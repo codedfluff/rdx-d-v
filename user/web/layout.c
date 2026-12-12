@@ -93,12 +93,29 @@ static int resolve(Len l, int base, int fallback) {
 }
 
 static int pad(Node *n, int i, int cw) {
+    if (n->style.display == D_TABLE && n->style.border_collapse) return 0; /* (a table with collapsed borders has no padding) */
     int v = resolve(n->style.padding[i], cw, 0);
     return v < 0 ? 0 : v;
 }
 
-static int frame_h(Node *n, int cw) { return pad(n, 1, cw) + pad(n, 3, cw) + n->style.border[1] + n->style.border[3]; }
-static int frame_v(Node *n, int cw) { return pad(n, 0, cw) + pad(n, 2, cw) + n->style.border[0] + n->style.border[2]; }
+/* The room a border takes in layout: a table with collapsed borders has
+   only half of its own inside its box (the rest is the cells'). */
+static int bord(Node *n, int i) {
+    int b = n->style.border[i];
+    if (n->style.display == D_TABLE && n->style.border_collapse) return i == 0 || i == 3 ? b / 2 : (b + 1) / 2;
+    return b;
+}
+
+/* The space between a table's cells (border-spacing, or the old cellspacing). */
+static int table_spacing(Node *table) {
+    char v[16];
+    if (table->style.border_collapse) return 0;
+    int sp = attr(table, "cellspacing", v, sizeof(v)) ? atoi(v) : table->style.border_spacing ? table->style.border_spacing - 1 : 2;
+    return sp < 0 ? 0 : sp;
+}
+
+static int frame_h(Node *n, int cw) { return pad(n, 1, cw) + pad(n, 3, cw) + bord(n, 1) + bord(n, 3); }
+static int frame_v(Node *n, int cw) { return pad(n, 0, cw) + pad(n, 2, cw) + bord(n, 0) + bord(n, 2); }
 
 static int margin(Node *n, int i, int cw) {
     Len l = n->style.margin_len[i];
@@ -346,10 +363,17 @@ static void text_widths(Node *t, int *mn, int *mx) {
     *mn = s->nowrap ? line : longest;
 }
 
+static Node *collapsing_table; /* the table with collapsed borders whose cells have their halves now */
+static void intrinsic_collapsed(Node *table, int *mn, int *mx);
+
 static void intrinsic(Node *n, int *mn, int *mx) {
     if (n->intrinsic_done == layout_pass) {
         *mn = n->min_content;
         *mx = n->max_content;
+        return;
+    }
+    if (n->type == NODE_ELEMENT && n->style.display == D_TABLE && n->style.border_collapse && collapsing_table != n) {
+        intrinsic_collapsed(n, mn, mx);
         return;
     }
     *mn = *mx = 0;
@@ -365,7 +389,7 @@ static void intrinsic(Node *n, int *mn, int *mx) {
         /* nothing */
     } else {
         Style *s = &n->style;
-        int fixed = s->width.unit == 'p' ? s->width.value + (s->box_sizing ? 0 : frame_h(n, 0)) : -1;
+        int fixed = s->width.unit == 'p' ? s->width.value + (s->box_sizing || s->display == D_TABLE ? 0 : frame_h(n, 0)) : -1;
         int run_mx = 0, run_mn = 0, ws_pending = 0;
         int row = n->style.display == D_FLEX || n->style.display == D_INLINE_FLEX ? !s->flex_dir : 0;
         int column = (n->style.display == D_FLEX || n->style.display == D_INLINE_FLEX) && s->flex_dir;
@@ -430,13 +454,19 @@ static void intrinsic(Node *n, int *mn, int *mx) {
             }
         }
         if (row && items > 1) gaps = s->gap_col * (items - 1);
-        if (table_row && items > 1) gaps = 2 * (items - 1);
+        if (table_row && items > 1) {
+            Node *t = n->parent;
+            if (t && t->type == NODE_ELEMENT && t->style.display != D_TABLE && !is(t->tag, "table")) t = t->parent;
+            gaps = t && t->type == NODE_ELEMENT ? table_spacing(t) * (items - 1) : 2 * (items - 1);
+        }
         *mx += gaps;
         if (row && !s->flex_wrap) *mn += gaps;
         if (run_mx > *mx) *mx = run_mx;
         if (run_mn > *mn) *mn = run_mn;
-        if (n->style.display == D_TABLE || n->style.display == D_TABLE_GROUP) {
-            /* Rows: the widest row. (Already so: rows are blocks here.) */
+        if (n->style.display == D_TABLE) { /* (rows: the widest row; and the spacing at its sides) */
+            int sp = table_spacing(n);
+            *mx += 2 * sp;
+            *mn += 2 * sp;
         }
         *mn += frame_h(n, 0);
         *mx += frame_h(n, 0);
@@ -621,8 +651,8 @@ static void gather(Node *n, int cw) {
         return;
     }
     if (s->display == D_INLINE && !is_replaced(n)) {
-        int left = pad(n, 3, cw) + s->border[3] + margin(n, 3, cw);
-        int right = pad(n, 1, cw) + s->border[1] + margin(n, 1, cw);
+        int left = pad(n, 3, cw) + bord(n, 3) + margin(n, 3, cw);
+        int right = pad(n, 1, cw) + bord(n, 1) + margin(n, 1, cw);
         if (left) add_atom((Atom){AT_SPACE, (unsigned char)pending_space, n, 1, 0, left, 0, 0}); /* (start 1: its left side) */
         if (left) pending_space = 0;
         for (Node *c = n->first; c; c = c->next) {
@@ -952,7 +982,7 @@ static int used_width(Node *n, int cw, int shrink) {
     int avail = cw - margin(n, 1, cw) - margin(n, 3, cw);
     int w = resolve(s->width, cw, -1);
     if (w >= 0) {
-        if (!s->box_sizing) w += fw;
+        if (!s->box_sizing && s->display != D_TABLE) w += fw; /* (a table's width is its border box's, as in browsers) */
     } else if (s->width.unit == 'x' || s->width.unit == 'm' || s->width.unit == 'f') {
         int mn, mx;
         intrinsic(n, &mn, &mx);
@@ -1076,6 +1106,21 @@ static int top_margin(Node *c, int cw, int depth) {
     return m;
 }
 
+static Node *flow_node; /* the box whose children layout_flow is placing */
+
+/* Does `n` start a new block formatting context (its floats stay inside it,
+   and floats outside it do not reach its lines)? A plain block in the flow
+   of the block being laid out does not: it shares that block's floats. */
+static int new_bfc(Node *n) {
+    if (n == html_element || n->type != NODE_ELEMENT || is_replaced(n)) return 1;
+    Style *s = &n->style;
+    if (s->floating || out_of_flow(n) || s->overflow_hidden || s->flow_root) return 1;
+    if (s->display != D_BLOCK && s->display != D_LIST_ITEM && s->display != D_INLINE) return 1;
+    Node *p = n->parent;
+    while (p && p != flow_node && p->type == NODE_ELEMENT && p->style.display == D_INLINE) p = p->parent;
+    return !p || p != flow_node; /* (flex and grid items, cells: laid out by another kind of container) */
+}
+
 static int layout_flow(Node *n, int left, int top, int width) {
     int y = top;
     int prev_margin = 0;
@@ -1084,9 +1129,16 @@ static int layout_flow(Node *n, int left, int top, int width) {
     int saved_floats_count = floats_count_now;
     static Float float_store[64][64];
     static int float_depth;
+    int root = new_bfc(n);
+    Node *saved_flow = flow_node;
+    flow_node = n;
     if (float_depth < 64) {
         floats_now = float_store[float_depth];
         floats_count_now = 0;
+        if (!root && saved_floats) { /* the floats around it reach its lines */
+            memcpy(floats_now, saved_floats, (size_t)saved_floats_count * sizeof(Float));
+            floats_count_now = saved_floats_count;
+        }
     }
     float_depth++;
     int right = left + width;
@@ -1141,9 +1193,10 @@ static int layout_flow(Node *n, int left, int top, int width) {
         int mt = at_start && hoisted_top ? 0 : top_margin(c, width, 0);
         int gap = combine_margins(prev_margin, mt);
         int by = y + gap;
-        /* Floats beside it narrow it (as if it started a new formatting context). */
-        int bl, br;
-        line_edges(left, right, by, 1, &bl, &br);
+        /* Floats beside it narrow a box with its own formatting context; a
+           plain block keeps its width, and only its lines go around them. */
+        int bl = left, br = right;
+        if (new_bfc(c)) line_edges(left, right, by, 1, &bl, &br);
         int avail = br - bl;
         int w = used_width(c, avail, 0);
         int x = bl + margin(c, 3, avail);
@@ -1173,10 +1226,15 @@ static int layout_flow(Node *n, int left, int top, int width) {
     n->trail_margin = 0;
     if (margins_meet(n, 1)) n->trail_margin = prev_margin; /* (it becomes part of ours) */
     else y += prev_margin > 0 ? prev_margin : 0;
-    /* Contain the floats. */
-    for (int i = 0; i < floats_count_now; i++) {
-        if (floats_now[i].y + floats_now[i].h > y) y = floats_now[i].y + floats_now[i].h;
+    if (root) { /* contain the floats */
+        for (int i = 0; i < floats_count_now; i++) {
+            if (floats_now[i].y + floats_now[i].h > y) y = floats_now[i].y + floats_now[i].h;
+        }
+    } else if (saved_floats && floats_now != saved_floats) { /* the floats it placed go on beside what follows it */
+        for (int i = saved_floats_count; i < floats_count_now && saved_floats_count < 64; i++)
+            saved_floats[saved_floats_count++] = floats_now[i];
     }
+    flow_node = saved_flow;
     float_depth--;
     floats_now = saved_floats;
     floats_count_now = saved_floats_count;
@@ -2161,12 +2219,142 @@ static int is_cell(Node *c) {
     return c->type == NODE_ELEMENT && c->style.display != D_NONE && (c->style.display == D_TABLE_CELL || is(c->tag, "td") || is(c->tag, "th"));
 }
 
+/* With border-collapse, the border between two cells (or a cell and the
+   table) is one line, as wide as the wider of the two, and each side holds
+   half of it (the upper or left side the smaller half). While a table's
+   cells are measured and laid out, their borders are those halves; the
+   lines are drawn after the cells. */
+typedef struct {
+    Node *cell;
+    int border[4];          /* its own */
+    int line[4];            /* the collapsed lines' widths */
+    unsigned line_color[4];
+} CellSave;
+
+typedef struct {
+    CellSave *saved;
+    int count;
+    Node *table, *prev_table;
+} Collapse;
+
+static void collapse_begin(Node *table, Collapse *cl) {
+    cl->table = table;
+    cl->prev_table = collapsing_table;
+    cl->saved = NULL;
+    cl->count = 0;
+    collapsing_table = table;
+    Node **rows = malloc(2048 * sizeof(Node *));
+    if (!rows) return;
+    int nrows = table_rows(table, rows, 2048), cols = 0, cells = 0;
+    for (int r = 0; r < nrows; r++) {
+        int count = 0;
+        for (Node *c = rows[r]->first; c; c = c->next)
+            if (is_cell(c)) count += colspan(c), cells++;
+        if (count > cols) cols = count;
+    }
+    if (cols > MAX_COLS) cols = MAX_COLS;
+    Node **grid = cols && nrows ? malloc((size_t)nrows * cols * sizeof(Node *)) : NULL;
+    if (grid) memset(grid, 0, (size_t)nrows * cols * sizeof(Node *));
+    cl->saved = cells ? malloc((size_t)cells * sizeof(CellSave)) : NULL;
+    if (!grid || !cl->saved) {
+        free(grid);
+        free(cl->saved);
+        cl->saved = NULL;
+        free(rows);
+        return;
+    }
+    for (int r = 0; r < nrows; r++) {
+        int col = 0;
+        for (Node *c = rows[r]->first; c && col < cols; c = c->next) {
+            if (!is_cell(c)) continue;
+            int span = colspan(c);
+            for (int k = col; k < col + span && k < cols; k++) grid[r * cols + k] = c;
+            col += span;
+        }
+    }
+    const Style *ts = &table->style;
+    for (int r = 0; r < nrows; r++) {
+        int col = 0;
+        for (Node *c = rows[r]->first; c && col < cols; c = c->next) {
+            if (!is_cell(c)) continue;
+            int span = colspan(c), end = col + span > cols ? cols : col + span;
+            CellSave *sv = &cl->saved[cl->count++];
+            sv->cell = c;
+            /* the other side of each line: a neighbour, or the table at the edge */
+            Node *up = r > 0 ? grid[(r - 1) * cols + col] : NULL, *down = r + 1 < nrows ? grid[(r + 1) * cols + col] : NULL;
+            Node *lf = col > 0 ? grid[r * cols + col - 1] : NULL, *rt = end < cols ? grid[r * cols + end] : NULL;
+            int ow[4] = {up ? up->style.border[2] : r == 0 ? ts->border[0] : 0, rt ? rt->style.border[3] : end == cols ? ts->border[1] : 0,
+                         down ? down->style.border[0] : r + 1 == nrows ? ts->border[2] : 0, lf ? lf->style.border[1] : col == 0 ? ts->border[3] : 0};
+            unsigned oc[4] = {up ? up->style.border_color[2] : ts->border_color[0], rt ? rt->style.border_color[3] : ts->border_color[1],
+                              down ? down->style.border_color[0] : ts->border_color[2], lf ? lf->style.border_color[1] : ts->border_color[3]};
+            for (int i = 0; i < 4; i++) {
+                sv->border[i] = c->style.border[i];
+                int own = c->style.border[i];
+                sv->line[i] = own >= ow[i] ? own : ow[i];
+                sv->line_color[i] = own >= ow[i] ? c->style.border_color[i] : oc[i];
+            }
+            col += span;
+        }
+    }
+    for (int i = 0; i < cl->count; i++) { /* the halves inside each cell */
+        CellSave *sv = &cl->saved[i];
+        Style *s = &sv->cell->style;
+        s->border[0] = (sv->line[0] + 1) / 2;
+        s->border[3] = (sv->line[3] + 1) / 2;
+        s->border[1] = sv->line[1] / 2;
+        s->border[2] = sv->line[2] / 2;
+    }
+    free(grid);
+    free(rows);
+}
+
+/* Put the cells' own borders back; `paint`: draw the collapsed lines (and
+   not the halves the cells drew themselves). */
+static void collapse_end(Collapse *cl, int paint) {
+    for (int i = 0; i < cl->count; i++) {
+        CellSave *sv = &cl->saved[i];
+        Node *c = sv->cell;
+        if (paint && !c->style.hidden) {
+            for (int k = c->items_from; k < c->items_from + 2 && k < item_count; k++)
+                if (items[k].kind == IT_BORDER && items[k].node == c)
+                    for (int b = 0; b < 4; b++) items[k].border[b] = 0;
+            if (sv->line[0] || sv->line[1] || sv->line[2] || sv->line[3]) {
+                int it = new_item(IT_BORDER);
+                if (it >= 0) {
+                    int x0 = c->x - sv->line[3] / 2, y0 = c->y - sv->line[0] / 2;
+                    int x1 = c->x + c->w + (sv->line[1] + 1) / 2, y1 = c->y + c->h + (sv->line[2] + 1) / 2;
+                    items[it].node = c;
+                    items[it].x = x0;
+                    items[it].y = y0;
+                    items[it].w = x1 - x0;
+                    items[it].h = y1 - y0;
+                    for (int b = 0; b < 4; b++) {
+                        items[it].border[b] = sv->line[b];
+                        items[it].border_color[b] = sv->line_color[b];
+                    }
+                }
+            }
+        }
+        for (int b = 0; b < 4; b++) c->style.border[b] = sv->border[b];
+    }
+    free(cl->saved);
+    cl->saved = NULL;
+    collapsing_table = cl->prev_table;
+}
+
+static void intrinsic_collapsed(Node *table, int *mn, int *mx) {
+    Collapse cl;
+    collapse_begin(table, &cl);
+    intrinsic(table, mn, mx);
+    collapse_end(&cl, 0);
+}
+
 static int layout_table(Node *table, int left, int top, int width) {
     /* Not static: tables inside table cells are laid out while this one is. */
     Node **rows = malloc(2048 * sizeof(Node *));
     if (!rows) return 0;
-    char v[16];
-    int spacing = attr(table, "cellspacing", v, sizeof(v)) ? atoi(v) : 2;
+    int collapse = table->style.border_collapse;
+    int spacing = table_spacing(table);
     int y = top;
     int nrows = table_rows(table, rows, 2048);
     int cols = 0;
@@ -2191,6 +2379,8 @@ static int layout_table(Node *table, int left, int top, int width) {
         }
     }
     if (cols > MAX_COLS) cols = MAX_COLS;
+    Collapse cl;
+    if (collapse) collapse_begin(table, &cl);
     int mins[MAX_COLS], maxs[MAX_COLS], fixed[MAX_COLS];
     for (int i = 0; i < cols; i++) mins[i] = maxs[i] = 0, fixed[i] = -1;
     int inner = width - spacing * (cols + 1);
@@ -2313,9 +2503,9 @@ static int layout_table(Node *table, int left, int top, int width) {
             }
             stretch_to(c, row_h);
         }
-        row->x = left;
+        row->x = left + spacing;
         row->y = y;
-        row->w = width;
+        row->w = width - 2 * spacing;
         row->h = row_h;
         if (row->bg_item >= 0) {
             items[row->bg_item].x = left + spacing;
@@ -2325,6 +2515,23 @@ static int layout_table(Node *table, int left, int top, int width) {
         }
         row->items_to = item_count;
         y += row_h + spacing;
+    }
+    if (collapse) collapse_end(&cl, 1);
+    /* Row groups (tbody...): the box around their rows. */
+    for (Node *g = table->first; g; g = g->next) {
+        if (g->type != NODE_ELEMENT || g->style.display == D_NONE || g->style.display == D_TABLE_ROW || is_cell(g)) continue;
+        if (g->style.display != D_TABLE_GROUP && !is(g->tag, "tbody") && !is(g->tag, "thead") && !is(g->tag, "tfoot")) continue;
+        int y0 = 0, y1 = 0, seen = 0;
+        for (int r = 0; r < nrows; r++) {
+            if (rows[r]->parent != g) continue;
+            if (!seen) y0 = rows[r]->y;
+            y1 = rows[r]->y + rows[r]->h;
+            seen = 1;
+        }
+        g->x = left + spacing;
+        g->y = seen ? y0 : y;
+        g->w = width - 2 * spacing;
+        g->h = seen ? y1 - y0 : 0;
     }
     for (Node *c = table->first; c; c = c->next) {
         if (c->type == NODE_ELEMENT && c->style.display == D_TABLE_CAPTION && c->style.caption_bottom) {
@@ -2368,8 +2575,8 @@ static void layout_box(Node *n, int x, int y, int width) {
         if (n->bg_item < 0) n->bg_item = border_item;
     }
     int cw = width; /* percentages of padding are of the containing block; this is close */
-    int content_x = x + s->border[3] + pad(n, 3, cw);
-    int content_y = y + s->border[0] + pad(n, 0, cw);
+    int content_x = x + bord(n, 3) + pad(n, 3, cw);
+    int content_y = y + bord(n, 0) + pad(n, 0, cw);
     int content_w = width - frame_h(n, cw);
     if (content_w < 0) content_w = 0;
     int content_h;

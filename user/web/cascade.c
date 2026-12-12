@@ -696,7 +696,13 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
                         s->radius[corner + 4] = corner_len(p[n > 1 ? 1 : 0], font);
                     }
                 }
-            } else if (!strncmp(rest, "collapse", 8) || !strcmp(rest, "spacing") || !strcmp(rest, "image")) {
+            } else if (!strcmp(rest, "collapse")) {
+                s->border_collapse = word_is(v, "collapse");
+            } else if (!strcmp(rest, "spacing")) {
+                int ok;
+                Len l = parse_len(v, font, &ok); /* (the horizontal one; the same both ways, mostly) */
+                if (ok && l.unit == 'p' && l.value >= 0 && l.value < 1000) s->border_spacing = (short)(l.value + 1);
+            } else if (!strcmp(rest, "image")) {
                 /* not drawn */
             } else {
                 char side[16];
@@ -745,6 +751,7 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
         return;
     case 'd':
         if (!strcmp(name, "display")) {
+            s->flow_root = word_is(v, "flow-root");
             if (word_is(v, "none")) s->display = D_NONE;
             else if (word_is(v, "list-item")) s->display = D_LIST_ITEM;
             else if (word_is(v, "inline-grid")) s->display = D_INLINE_GRID;
@@ -957,7 +964,7 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
         return;
     case 'l':
         if (!strcmp(name, "line-height")) {
-            s->line_height = parse_line_height(v, s->line_height, s->size);
+            s->line_height = parse_line_height(v, s->line_height, font); /* (em: of its own font size, wherever that is set) */
             return;
         }
         if (!strcmp(name, "left")) s->offset[3] = parse_len(v, font, &ok);
@@ -2197,6 +2204,8 @@ static char *default_css;
         (s)->face = (p)->face;         \
         (s)->alpha = (p)->alpha;       \
         (s)->line_height = (p)->line_height; \
+        (s)->border_collapse = (p)->border_collapse; \
+        (s)->border_spacing = (p)->border_spacing; \
     } while (0)
 
 /* Old HTML attributes that mean styles. */

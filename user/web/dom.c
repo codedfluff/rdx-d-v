@@ -102,8 +102,11 @@ typedef struct {
     unsigned char alpha;            /* opacity, this element's and its ancestors' together (255 opaque) */
     int indent;                     /* text-indent, px */
     int line_height;                /* 0 normal, > 0 px, < 0 a factor of the font size (* -100) */
+    unsigned char border_collapse;  /* border-collapse: collapse */
+    short border_spacing;           /* border-spacing in px + 1 (0: not set) */
     /* not inherited */
     unsigned char display, position, floating, clear, box_sizing, overflow_hidden, clip_rect;
+    unsigned char flow_root; /* display: flow-root (a block that contains its floats) */
     unsigned char masked; /* a mask-image we cannot apply: its background stays unpainted */
     unsigned char caption_bottom; /* caption-side: bottom */
     unsigned background;
@@ -729,6 +732,13 @@ static void parse_html(const char *html, int len) {
         if (is(name, "tr")) {
             Node *tr = open_element(current, "tr", (const char *const[]){"table", NULL});
             if (tr) current = tr->parent;
+            if (current->type == NODE_ELEMENT && is(current->tag, "table")) { /* rows go in a row group: an implied <tbody> */
+                Node *tb = new_node(NODE_ELEMENT, "tbody");
+                if (tb) {
+                    append_child(current, tb);
+                    current = tb;
+                }
+            }
         }
         if (is(name, "td") || is(name, "th")) {
             Node *cell = open_element(current, "td", (const char *const[]){"tr", "table", NULL});

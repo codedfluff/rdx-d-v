@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html><head><title>float formatting contexts</title>
+<style>
+body { font: 16px sans-serif; margin: 8px; width: 600px; }
+.side { float: right; width: 200px; height: 150px; background: #ddf; margin-left: 10px; }
+.left { float: left; width: 120px; height: 60px; background: #fdd; }
+p { margin: 0 0 8px; background: #efe; }
+.bfc { overflow: hidden; background: #fee; }
+.root { display: flow-root; background: #eef; }
+.wrap { background: #ffe; }
+.after { background: #eee; }
+.clear { clear: both; background: #def; }
+</style></head>
+<body>
+<!-- paragraphs beside a float keep their full width; only their lines are shorter -->
+<div id="c1">
+<div class="side" id="side1"></div>
+<p id="p1">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen</p>
+<p id="p2">short</p>
+<div class="bfc" id="bfc1">a box with overflow hidden goes beside the float</div>
+<p id="p3">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty</p>
+</div>
+<!-- a block whose only child floats has no height; the float goes on beside what follows -->
+<div class="wrap" id="wrap"><div class="left" id="left1"></div></div>
+<div class="after" id="after1">text after the wrapper goes around the float from inside it</div>
+<div class="clear" id="clear1">cleared</div>
+<!-- flow-root contains its float -->
+<div class="root" id="root1"><div class="left" id="left2"></div>inside</div>
+<div class="after" id="after2">after the flow-root</div>
+<!-- a nested block sees its parent's float -->
+<div id="outer"><div class="left" id="left3"></div><div id="mid"><div id="inner">nested text one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one</div></div></div>
+<div class="after" id="after3">end</div>
+</body></html>
