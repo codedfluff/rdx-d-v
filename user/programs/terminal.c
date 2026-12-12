@@ -14,11 +14,14 @@
    whatever it is running, with the standard escape sequence for that
    (ESC ] 0 ; title BEL).
 
+   Dragging with the mouse selects text and copies it to the clipboard;
+   a right click pastes (types) what is on the clipboard.
+
    Usage: terminal [command]    (default: sh) */
 #include "gui.h"
 
-#define COLS 80
-#define ROWS 25
+#define MAX_COLS 240
+#define MAX_ROWS 100
 #define PAD 4
 #define BG 0x0B0E14
 #define FG 0xD0D4DC
@@ -28,7 +31,8 @@ typedef struct {
     unsigned fg;
 } Cell;
 
-static Cell cells[ROWS][COLS];
+static Cell cells[MAX_ROWS][MAX_COLS];
+static int cols = 80, rows = 25; /* the grid's size now (it follows the window's) */
 static int cx, cy;
 static unsigned fg = FG;
 static gui_window *win;
@@ -54,7 +58,11 @@ static void set_title(const char *program) {
 }
 
 /* Rows that need drawing again. */
-static int dirty_top = ROWS, dirty_bottom = -1;
+static int dirty_top = MAX_ROWS, dirty_bottom = -1;
+
+/* Text selected with the mouse, from one cell to another (as positions
+   row * MAX_COLS + col, in either order); none when sel_a < 0. */
+static int sel_a = -1, sel_b = -1;
 
 static void mark(int row) {
     if (row < dirty_top) dirty_top = row;
@@ -62,30 +70,35 @@ static void mark(int row) {
 }
 
 static void clear_screen(void) {
-    for (int r = 0; r < ROWS; r++) {
-        for (int c = 0; c < COLS; c++) {
+    for (int r = 0; r < rows; r++) {
+        for (int c = 0; c < cols; c++) {
             cells[r][c].ch = ' ';
             cells[r][c].fg = FG;
         }
     }
     cx = cy = 0;
+    sel_a = sel_b = -1;
     mark(0);
-    mark(ROWS - 1);
+    mark(rows - 1);
 }
 
 static void newline(void) {
     cx = 0;
-    if (cy + 1 < ROWS) {
+    if (cy + 1 < rows) {
         cy++;
         return;
     }
-    memmove(cells[0], cells[1], sizeof(cells[0]) * (ROWS - 1));
-    for (int c = 0; c < COLS; c++) {
-        cells[ROWS - 1][c].ch = ' ';
-        cells[ROWS - 1][c].fg = FG;
+    memmove(cells[0], cells[1], sizeof(cells[0]) * (rows - 1));
+    for (int c = 0; c < cols; c++) {
+        cells[rows - 1][c].ch = ' ';
+        cells[rows - 1][c].fg = FG;
     }
+    /* A selection moves up with its text (and is gone once that is). */
+    sel_a -= MAX_COLS;
+    sel_b -= MAX_COLS;
+    if (sel_a < 0 || sel_b < 0) sel_a = sel_b = -1;
     mark(0);
-    mark(ROWS - 1);
+    mark(rows - 1);
 }
 
 /* ---- ANSI escape sequences: the same set the kernel console handles ---- */
@@ -108,15 +121,15 @@ static void control_sequence(char last) {
     int count = param(0) > 0 ? param(0) : 1;
     switch (last) {
     case 'A': cy = cy - count < 0 ? 0 : cy - count; break;
-    case 'B': cy = cy + count >= ROWS ? ROWS - 1 : cy + count; break;
-    case 'C': cx = cx + count >= COLS ? COLS - 1 : cx + count; break;
+    case 'B': cy = cy + count >= rows ? rows - 1 : cy + count; break;
+    case 'C': cx = cx + count >= cols ? cols - 1 : cx + count; break;
     case 'D':
         while (count--) {
             if (cx > 0) {
                 cx--;
             } else if (cy > 0) {
                 cy--;
-                cx = COLS - 1;
+                cx = cols - 1;
             }
         }
         break;
@@ -124,8 +137,8 @@ static void control_sequence(char last) {
     case 'f':
         cy = (param(0) > 0 ? param(0) : 1) - 1;
         cx = (param(1) > 0 ? param(1) : 1) - 1;
-        if (cy >= ROWS) cy = ROWS - 1;
-        if (cx >= COLS) cx = COLS - 1;
+        if (cy >= rows) cy = rows - 1;
+        if (cx >= cols) cx = cols - 1;
         break;
     case 'J':
         if (param(0) == 2) {
@@ -136,7 +149,7 @@ static void control_sequence(char last) {
         }
         break;
     case 'K':
-        for (int c = cx; c < COLS; c++) {
+        for (int c = cx; c < cols; c++) {
             cells[cy][c].ch = ' ';
             cells[cy][c].fg = FG;
         }
@@ -208,12 +221,65 @@ static void put(unsigned char b) {
         break;
     default:
         if (b < 32) break;
-        if (cx >= COLS) newline();
+        if (cx >= cols) newline();
         cells[cy][cx].ch = (char)b;
         cells[cy][cx].fg = fg;
         cx++;
     }
     mark(cy);
+}
+
+/* ---- selecting and the clipboard ---- */
+
+static int selected(int r, int c) {
+    if (sel_a < 0 || sel_a == sel_b) return 0;
+    int lo = sel_a < sel_b ? sel_a : sel_b, hi = sel_a < sel_b ? sel_b : sel_a, at = r * MAX_COLS + c;
+    return at >= lo && at < hi;
+}
+
+static int cell_at(int x, int y) {
+    int r = (y - PAD) / CHAR_HEIGHT, c = (x - PAD + CHAR_WIDTH / 2) / CHAR_WIDTH;
+    if (r < 0) r = 0;
+    if (r >= rows) r = rows - 1;
+    if (c < 0) c = 0;
+    if (c > cols) c = cols;
+    return r * MAX_COLS + c;
+}
+
+static void mark_selection(void) {
+    if (sel_a < 0) return;
+    mark(sel_a / MAX_COLS);
+    mark(sel_b / MAX_COLS);
+}
+
+static void drop_selection(void) {
+    mark_selection();
+    sel_a = sel_b = -1;
+}
+
+/* The selected text to the clipboard: lines without their trailing blanks. */
+static void copy_selection(void) {
+    if (sel_a < 0 || sel_a == sel_b) return;
+    int lo = sel_a < sel_b ? sel_a : sel_b, hi = sel_a < sel_b ? sel_b : sel_a;
+    static char out[MAX_ROWS * (MAX_COLS + 1)];
+    int n = 0;
+    for (int r = lo / MAX_COLS; r <= hi / MAX_COLS && r < rows; r++) {
+        int from = r == lo / MAX_COLS ? lo % MAX_COLS : 0, to = r == hi / MAX_COLS ? hi % MAX_COLS : cols;
+        if (to > cols) to = cols;
+        int end = to;
+        while (end > from && cells[r][end - 1].ch == ' ') end--;
+        for (int c = from; c < end; c++) out[n++] = cells[r][c].ch;
+        if (r < hi / MAX_COLS) out[n++] = '\n';
+    }
+    gui_clipboard_set(out, n);
+}
+
+static void paste(int master) {
+    static char clip[8192];
+    int n = gui_clipboard_get(clip, sizeof(clip)), k = 0;
+    for (int i = 0; i < n; i++)
+        if (clip[i] != '\r') clip[k++] = clip[i];
+    if (k) fd_write(master, clip, (size_t)k);
 }
 
 /* ---- drawing ---- */
@@ -228,19 +294,56 @@ static void render(void) {
     for (int r = dirty_top; r <= dirty_bottom; r++) {
         int y = PAD + r * CHAR_HEIGHT;
         fill_rect(&win->pixels, 0, y, win->width, CHAR_HEIGHT, BG);
-        for (int c = 0; c < COLS; c++) {
-            if (cells[r][c].ch != ' ') draw_char(&win->pixels, PAD + c * CHAR_WIDTH, y, cells[r][c].ch, cells[r][c].fg);
+        for (int c = 0; c < cols; c++) {
+            int sel = selected(r, c);
+            if (sel) fill_rect(&win->pixels, PAD + c * CHAR_WIDTH, y, CHAR_WIDTH, CHAR_HEIGHT, 0x3A5A9A);
+            if (cells[r][c].ch != ' ') draw_char(&win->pixels, PAD + c * CHAR_WIDTH, y, cells[r][c].ch, sel ? 0xFFFFFF : cells[r][c].fg);
         }
     }
     /* The cursor: a bar under the character, solid when focused. */
-    int x = PAD + (cx < COLS ? cx : COLS - 1) * CHAR_WIDTH, y = PAD + cy * CHAR_HEIGHT;
+    int x = PAD + (cx < cols ? cx : cols - 1) * CHAR_WIDTH, y = PAD + cy * CHAR_HEIGHT;
     if (focused) fill_rect(&win->pixels, x, y + CHAR_HEIGHT - 3, CHAR_WIDTH, 3, FG);
     else draw_rect(&win->pixels, x, y + CHAR_HEIGHT - 3, CHAR_WIDTH, 3, 0x6C7380);
 
     drawn_cy = cy;
     gui_update(win, 0, PAD + dirty_top * CHAR_HEIGHT, win->width, (dirty_bottom - dirty_top + 1) * CHAR_HEIGHT);
-    dirty_top = ROWS;
+    dirty_top = MAX_ROWS;
     dirty_bottom = -1;
+}
+
+/* The window changed size: as many cells as fit in it now. What is on
+   screen stays (cut off at the right, and moved up if the cursor's row no
+   longer fits); the program is told the new size through the terminal. */
+static void resize_grid(int master) {
+    int nc = (win->width - 2 * PAD) / CHAR_WIDTH, nr = (win->height - 2 * PAD) / CHAR_HEIGHT;
+    if (nc < 10) nc = 10;
+    if (nr < 3) nr = 3;
+    if (nc > MAX_COLS) nc = MAX_COLS;
+    if (nr > MAX_ROWS) nr = MAX_ROWS;
+    for (int r = 0; r < MAX_ROWS; r++)
+        for (int c = r < rows ? cols : 0; c < MAX_COLS; c++) {
+            cells[r][c].ch = ' ';
+            cells[r][c].fg = FG;
+        }
+    if (cy >= nr) {
+        int shift = cy - nr + 1;
+        memmove(cells[0], cells[shift], sizeof(cells[0]) * (size_t)(rows - shift));
+        for (int r = rows - shift; r < rows; r++)
+            for (int c = 0; c < MAX_COLS; c++) {
+                cells[r][c].ch = ' ';
+                cells[r][c].fg = FG;
+            }
+        cy -= shift;
+    }
+    cols = nc;
+    rows = nr;
+    sel_a = sel_b = -1;
+    if (cx > cols) cx = cols;
+    fill_rect(&win->pixels, 0, 0, win->width, win->height, BG);
+    mark(0);
+    mark(rows - 1);
+    drawn_cy = cy;
+    pty_resize(master, cols, rows);
 }
 
 /* Show a line of our own in the window. */
@@ -276,7 +379,7 @@ int main(int argc, char **argv) {
         printf("terminal: the desktop is not running (start it with: desktop)\n");
         return 1;
     }
-    win = gui_window_new(COLS * CHAR_WIDTH + 2 * PAD, ROWS * CHAR_HEIGHT + 2 * PAD, base_title);
+    win = gui_window_new_resizable(cols * CHAR_WIDTH + 2 * PAD, rows * CHAR_HEIGHT + 2 * PAD, base_title);
     if (!win) return 1;
     strcpy(shown_title, base_title);
     /* The shell checks this to know it may rename the window. */
@@ -287,7 +390,7 @@ int main(int argc, char **argv) {
     int ends[2];
     if (pty_open(ends) != 0) return 1;
     int master = ends[0];
-    pty_resize(master, COLS, ROWS);
+    pty_resize(master, cols, rows);
     int child = spawn_fds(command, ends[1], ends[1], ends[1]);
     close(ends[1]);
     /* A program with no shell around it: Ctrl+C goes straight to it, and
@@ -302,7 +405,7 @@ int main(int argc, char **argv) {
     render();
 
     char buf[4096];
-    int window_closed = 0;
+    int window_closed = 0, buttons = 0, selecting = 0;
     for (;;) {
         pollfd watch[2] = {{gui_fd(), POLLIN, 0}, {master, POLLIN, 0}};
         int ready = poll(watch, 2, -1);
@@ -320,11 +423,40 @@ int main(int argc, char **argv) {
             while ((got = gui_poll(&m)) > 0) {
                 if (m.type == MSG_KEY) {
                     char key = (char)m.a;
+                    if (sel_a >= 0) {
+                        drop_selection();
+                        render();
+                    }
                     fd_write(master, &key, 1);
+                } else if (m.type == MSG_MOUSE) {
+                    /* Drag to select (the selection is copied when the button
+                       is let go); a right click pastes. */
+                    int pressed = m.c & ~buttons;
+                    buttons = m.c;
+                    if (pressed & MOUSE_LEFT) {
+                        drop_selection();
+                        sel_a = sel_b = cell_at(m.a, m.b);
+                        selecting = 1;
+                    } else if (selecting && (m.c & MOUSE_LEFT)) {
+                        int at = cell_at(m.a, m.b);
+                        if (at != sel_b) {
+                            mark_selection();
+                            sel_b = at;
+                            mark_selection(); /* (marks the rows between too) */
+                            render();
+                        }
+                    } else if (selecting) {
+                        selecting = 0;
+                        copy_selection();
+                    }
+                    if (pressed & MOUSE_RIGHT) paste(master);
                 } else if (m.type == MSG_CLOSE) {
                     closing = 1;
                 } else if (m.type == MSG_FOCUS) {
                     focused = m.a;
+                    render();
+                } else if (m.type == MSG_RESIZED && gui_resized(win, &m) == 0) {
+                    resize_grid(master);
                     render();
                 }
             }

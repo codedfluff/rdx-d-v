@@ -30,6 +30,7 @@ mod disk;
 mod e1000;
 mod exec;
 mod fs;
+mod fwcfg;
 mod input;
 mod keyboard;
 mod local;
@@ -99,6 +100,7 @@ fn kmain(boot: &uefi::BootInfo) -> ! {
 
     clock::init();
     random::init(clock::now());
+    fwcfg::init();
     let skipped = boot.files_skipped;
     let (from_boot, from_disk) = fs::init(boot);
     ok("filesystem");

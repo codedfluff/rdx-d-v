@@ -27,6 +27,7 @@ proc = subprocess.Popen([
     qemu, "-machine", "q35", "-m", "256M", "-smp", "4",
     "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}",
     "-drive", f"format=raw,file=fat:rw:{ESP}",
+    "-fw_cfg", "name=opt/rdx/boot,string=text",  # (stay in the text console: the shell is driven over serial)
     "-drive", f"format=raw,file={DISK}",
     "-netdev",
     f"user,id=n0,hostfwd=tcp:127.0.0.1:{HTTP_FWD}-:8080,hostfwd=udp:127.0.0.1:{UDP_FWD}-:9999",

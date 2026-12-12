@@ -18,7 +18,7 @@ pub const DIR: &str = "proc";
 
 /// The files in /proc.
 pub const ENTRIES: &[&str] =
-    &["about", "cpu", "disk", "display", "mem", "memmap", "net", "uptime", "usb", "version"];
+    &["about", "boot", "cpu", "disk", "display", "mem", "memmap", "net", "uptime", "usb", "version"];
 
 /// If `key` is a path inside /proc, the name of the file it refers to.
 pub fn entry(key: &str) -> Option<&str> {
@@ -29,6 +29,7 @@ pub fn entry(key: &str) -> Option<&str> {
 pub fn read(name: &str) -> Option<String> {
     Some(match name {
         "about" => about(),
+        "boot" => format!("{}\n", crate::fwcfg::boot_options()), /* (how the machine was started: "text" keeps the console) */
         "cpu" => cpu(),
         "disk" => disk_info(),
         "display" => crate::display::status(),

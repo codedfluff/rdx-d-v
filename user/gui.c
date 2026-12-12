@@ -160,13 +160,14 @@ int gui_next(gui_message *m, int timeout_ms) {
     }
 }
 
-gui_window *gui_window_new(int width, int height, const char *title) {
+static gui_window *new_window(int width, int height, const char *title, int resizable) {
     if (gui_connect() < 0 || width <= 0 || height <= 0) return NULL;
     gui_message m;
     memset(&m, 0, sizeof(m));
     m.type = MSG_CREATE;
     m.a = width;
     m.b = height;
+    m.c = resizable;
     for (int i = 0; title[i] && i < 39; i++) m.text[i] = title[i];
     if (send_message(&m) != 0) return NULL;
     /* Wait for the answer, keeping anything else for later. */
@@ -195,6 +196,27 @@ gui_window *gui_window_new(int width, int height, const char *title) {
     return w;
 }
 
+gui_window *gui_window_new(int width, int height, const char *title) { return new_window(width, height, title, 0); }
+
+gui_window *gui_window_new_resizable(int width, int height, const char *title) { return new_window(width, height, title, 1); }
+
+int gui_resized(gui_window *w, const gui_message *m) {
+    if (m->type != MSG_RESIZED || m->window != w->id || m->a <= 0 || m->b <= 0) return -1;
+    char name[40];
+    memcpy(name, m->text, sizeof(name));
+    name[39] = 0;
+    unsigned *pixels = shm_open(name, (size_t)m->a * (size_t)m->b * 4);
+    if (!pixels) return -1;
+    shm_close(w->pixels.pixels);
+    memcpy(w->shm_name, name, sizeof(w->shm_name));
+    w->width = m->a;
+    w->height = m->b;
+    w->pixels.pixels = pixels;
+    w->pixels.width = w->pixels.stride = w->width;
+    w->pixels.height = w->height;
+    return 0;
+}
+
 void gui_update(gui_window *w, int x, int y, int width, int height) {
     gui_message m;
     memset(&m, 0, sizeof(m));
@@ -213,6 +235,42 @@ void gui_set_title(gui_window *w, const char *title) {
     m.type = MSG_TITLE;
     m.window = w->id;
     for (int i = 0; title[i] && i < 39; i++) m.text[i] = title[i];
+    send_message(&m);
+}
+
+/* The clipboard: a length (4 bytes) and then the text, in shared memory. */
+static unsigned char *clipboard;
+
+static unsigned char *clipboard_map(void) {
+    if (!clipboard) clipboard = shm_open("gui-clipboard", GUI_CLIPBOARD_MAX + 16);
+    return clipboard;
+}
+
+int gui_clipboard_set(const char *text, int len) {
+    unsigned char *c = clipboard_map();
+    if (!c || len < 0) return -1;
+    if (len > GUI_CLIPBOARD_MAX) len = GUI_CLIPBOARD_MAX;
+    memcpy(c + 4, text, (size_t)len);
+    memcpy(c, &len, 4);
+    return 0;
+}
+
+int gui_clipboard_get(char *buf, int max) {
+    unsigned char *c = clipboard_map();
+    if (!c || max <= 0) return 0;
+    int len;
+    memcpy(&len, c, 4);
+    if (len < 0 || len > GUI_CLIPBOARD_MAX) len = 0;
+    if (len > max - 1) len = max - 1;
+    memcpy(buf, c + 4, (size_t)len);
+    buf[len] = 0;
+    return len;
+}
+
+void gui_settings_changed(void) {
+    gui_message m;
+    memset(&m, 0, sizeof(m));
+    m.type = MSG_SETTINGS;
     send_message(&m);
 }
 

@@ -49,8 +49,9 @@
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 #include "web/js_frames.c"
 
-#define W 820
-#define H 580
+static int win_w = 820, win_h = 580; /* the window's size (it can be resized) */
+#define W win_w
+#define H win_h
 #define BAR 34
 #define STATUS 20
 #define SCROLLBAR 12
@@ -1910,7 +1911,15 @@ static JsObj *mouse_event(const char *type, int bubbles, Node *t, int x, int vy,
 static int last_buttons;
 
 static void handle(gui_message *m) {
+    if (m->type == MSG_RESIZED && gui_resized(win, m) == 0) { /* lay the page out again at the new width */
+        win_w = win->width;
+        win_h = win->height;
+        if (document) relayout();
+        if (scroll > max_scroll()) scroll = max_scroll();
+        draw();
+    }
     if (m->type == MSG_KEY) key(m->a);
+    if (m->type == MSG_WHEEL) scroll_by(m->c * 60);
     if (m->type == MSG_MOUSE) {
         int pressed = m->c & ~last_buttons;
         last_buttons = m->c;
@@ -1932,7 +1941,7 @@ int main(int argc, char **argv) {
         printf("         or print a page as text with: browser --dump <address>\n");
         return 1;
     }
-    win = gui_window_new(W, H, "Browser");
+    win = gui_window_new_resizable(W, H, "Browser");
     if (!win) return 1;
     go(argc > 1 ? argv[1] : HOME, 0, NULL);
     gui_message m;

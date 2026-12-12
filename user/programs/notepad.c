@@ -1,0 +1,551 @@
+/* notepad - a text editor in a window.
+
+   Usage: notepad [file]
+
+   Type to write; arrows, Home, End, Page Up/Down and a click move the
+   cursor. Drag to select (Ctrl+A selects everything); Ctrl+C copies,
+   Ctrl+X cuts, Ctrl+V (or a right click) pastes, with the clipboard all
+   programs share. The buttons at the top (or Ctrl+N, Ctrl+O, Ctrl+S) start a new
+   text, open a file and save. Opening, and saving a text with no name yet,
+   ask for the file's name in the field at the top: type it and press
+   Enter (Esc gives up). Ctrl+Q closes the window. */
+#include "gui.h"
+
+#define TOOLBAR_H 34
+#define STATUS_H 22
+#define PAD 6
+
+#define C_BG 0xFFFFFF
+#define C_TEXT 0x1E2230
+#define C_TOOLBAR 0xECEFF4
+#define C_BUTTON 0xFFFFFF
+#define C_BUTTON_EDGE 0xB8BFCC
+#define C_STATUS 0xE3E7EE
+#define C_CURSOR 0x2D5BD0
+#define C_DIM 0x6B7385
+#define C_SELECT 0xC9DAF8
+
+static gui_window *win;
+static char *text;
+static int len, cap;
+static int cursor;         /* offset in text */
+static int top_line;       /* first line shown */
+static int left_col;       /* first column shown */
+static int want_col = -1;  /* the column up/down keep to */
+static int modified;
+static char path[256];
+static char message[96];   /* shown in the status bar until the next key */
+
+/* The name field: asking for a file name. */
+static int asking;         /* 0 no, 1 to open, 2 to save */
+static char field[256];
+static int field_len;
+
+/* ---------------------------------------------------------------- the text */
+
+static int reserve(int more) {
+    if (len + more + 1 <= cap) return 1;
+    int want = cap ? cap * 2 : 4096;
+    while (want < len + more + 1) want *= 2;
+    char *bigger = realloc(text, (size_t)want);
+    if (!bigger) return 0;
+    text = bigger;
+    cap = want;
+    return 1;
+}
+
+static void insert(const char *s, int n) {
+    if (n <= 0 || !reserve(n)) return;
+    memmove(text + cursor + n, text + cursor, (size_t)(len - cursor));
+    memcpy(text + cursor, s, (size_t)n);
+    len += n;
+    cursor += n;
+    text[len] = 0;
+    modified = 1;
+}
+
+static void erase(int at, int n) {
+    if (at < 0 || n <= 0 || at + n > len) return;
+    memmove(text + at, text + at + n, (size_t)(len - at - n));
+    len -= n;
+    text[len] = 0;
+    if (cursor > at + n) cursor -= n;
+    else if (cursor > at) cursor = at;
+    modified = 1;
+}
+
+/* The selection: from `anchor` to the cursor (none when anchor < 0 or equal). */
+static int anchor = -1;
+
+static int has_selection(void) { return anchor >= 0 && anchor != cursor; }
+
+static void selection(int *from, int *to) {
+    *from = anchor < cursor ? anchor : cursor;
+    *to = anchor < cursor ? cursor : anchor;
+}
+
+/* Take the selected text out (typing, Backspace and paste replace it). */
+static int delete_selection(void) {
+    if (!has_selection()) {
+        anchor = -1;
+        return 0;
+    }
+    int from, to;
+    selection(&from, &to);
+    anchor = -1;
+    erase(from, to - from);
+    cursor = from;
+    return 1;
+}
+
+static void copy_selection(void) {
+    if (!has_selection()) return;
+    int from, to;
+    selection(&from, &to);
+    gui_clipboard_set(text + from, to - from);
+}
+
+static void paste(void) {
+    char *clip = malloc(GUI_CLIPBOARD_MAX + 1);
+    if (!clip) return;
+    int n = gui_clipboard_get(clip, GUI_CLIPBOARD_MAX + 1), k = 0;
+    for (int i = 0; i < n; i++)
+        if (clip[i] != '\r') clip[k++] = clip[i];
+    delete_selection();
+    insert(clip, k);
+    free(clip);
+}
+
+static int line_start(int at) {
+    while (at > 0 && text[at - 1] != '\n') at--;
+    return at;
+}
+
+static int line_end(int at) {
+    while (at < len && text[at] != '\n') at++;
+    return at;
+}
+
+/* Line and column of an offset (counting from 0; a tab is one column here). */
+static void where(int at, int *line, int *col) {
+    int l = 0, start = 0;
+    for (int i = 0; i < at; i++)
+        if (text[i] == '\n') l++, start = i + 1;
+    *line = l;
+    *col = at - start;
+}
+
+/* The offset of a line and column (clamped to the line). */
+static int offset_of(int line, int col) {
+    int at = 0;
+    for (int l = 0; l < line && at < len; at++)
+        if (text[at] == '\n') l++;
+    int end = line_end(at);
+    return at + col < end ? at + col : end;
+}
+
+static int line_count(void) {
+    int n = 1;
+    for (int i = 0; i < len; i++) n += text[i] == '\n';
+    return n;
+}
+
+/* ---------------------------------------------------------------- files */
+
+static const char *base_name(const char *p) {
+    const char *slash = strrchr(p, '/');
+    return slash ? slash + 1 : p;
+}
+
+static void set_title(void) {
+    static char shown[64];
+    char title[64];
+    snprintf(title, sizeof(title), "%s%s - Text editor", modified ? "*" : "", path[0] ? base_name(path) : "Untitled");
+    if (strcmp(title, shown) == 0) return; /* (only when it changes) */
+    strcpy(shown, title);
+    gui_set_title(win, title);
+}
+
+static void say(const char *a, const char *b) {
+    message[0] = 0;
+    strncat(message, a, sizeof(message) - 1);
+    if (b) strncat(message, b, sizeof(message) - 1 - strlen(message));
+}
+
+static int load(const char *name) {
+    i64 size = file_read(name, NULL, 0);
+    if (size < 0) {
+        say("No such file: ", name);
+        return 0;
+    }
+    char *data = malloc((size_t)size + 1);
+    if (!data) {
+        say("Not enough memory for ", name);
+        return 0;
+    }
+    file_read(name, data, (size_t)size);
+    data[size] = 0;
+    /* (carriage returns from other systems are dropped) */
+    int n = 0;
+    for (i64 i = 0; i < size; i++)
+        if (data[i] != '\r') data[n++] = data[i];
+    data[n] = 0;
+    free(text);
+    text = data;
+    len = n;
+    cap = (int)size + 1;
+    cursor = top_line = left_col = 0;
+    anchor = -1;
+    modified = 0;
+    strncpy(path, name, sizeof(path) - 1);
+    path[sizeof(path) - 1] = 0;
+    say("Opened ", name);
+    return 1;
+}
+
+static int save(const char *name) {
+    if (file_write(name, text ? text : "", (size_t)len) < 0) {
+        say("Could not save ", name);
+        return 0;
+    }
+    if (name != path) {
+        strncpy(path, name, sizeof(path) - 1);
+        path[sizeof(path) - 1] = 0;
+    }
+    modified = 0;
+    say("Saved ", name);
+    return 1;
+}
+
+static void new_text(void) {
+    len = cursor = top_line = left_col = 0;
+    anchor = -1;
+    if (text) text[0] = 0;
+    path[0] = 0;
+    modified = 0;
+    say("A new text", NULL);
+}
+
+/* ---------------------------------------------------------------- drawing */
+
+typedef struct {
+    const char *label;
+    int x, w;
+} Button;
+
+static Button tool[3] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}};
+
+static int rows_shown(void) { return (win->height - TOOLBAR_H - STATUS_H - 2 * PAD) / CHAR_HEIGHT; }
+static int cols_shown(void) { return (win->width - 2 * PAD) / CHAR_WIDTH; }
+
+static void keep_cursor_in_view(void) {
+    int line, col;
+    where(cursor, &line, &col);
+    int rows = rows_shown(), cols = cols_shown();
+    if (rows < 1) rows = 1;
+    if (cols < 1) cols = 1;
+    if (line < top_line) top_line = line;
+    if (line >= top_line + rows) top_line = line - rows + 1;
+    if (col < left_col) left_col = col;
+    if (col >= left_col + cols) left_col = col - cols + 1;
+}
+
+static void draw(void) {
+    canvas *c = &win->pixels;
+    int W = win->width, H = win->height;
+    fill_rect(c, 0, 0, W, H, C_BG);
+    /* The toolbar: buttons, then the file's name (or the field). */
+    fill_rect(c, 0, 0, W, TOOLBAR_H, C_TOOLBAR);
+    fill_rect(c, 0, TOOLBAR_H - 1, W, 1, 0xC9CFD9);
+    int x = 6;
+    for (int i = 0; i < 3; i++) {
+        tool[i].x = x;
+        tool[i].w = (int)strlen(tool[i].label) * CHAR_WIDTH + 20;
+        fill_rect(c, x, 5, tool[i].w, TOOLBAR_H - 10, C_BUTTON_EDGE);
+        fill_rect(c, x + 1, 6, tool[i].w - 2, TOOLBAR_H - 12, C_BUTTON);
+        draw_text(c, x + 10, (TOOLBAR_H - CHAR_HEIGHT) / 2, tool[i].label, C_TEXT);
+        x += tool[i].w + 6;
+    }
+    x += 8;
+    if (asking) {
+        const char *q = asking == 1 ? "Open:" : "Save as:";
+        draw_text(c, x, (TOOLBAR_H - CHAR_HEIGHT) / 2, q, C_TEXT);
+        int fx = x + (int)strlen(q) * CHAR_WIDTH + 8, fw = W - fx - 8;
+        fill_rect(c, fx, 5, fw, TOOLBAR_H - 10, C_CURSOR);
+        fill_rect(c, fx + 1, 6, fw - 2, TOOLBAR_H - 12, 0xFFFFFF);
+        int room = (fw - 12) / CHAR_WIDTH, from = field_len > room ? field_len - room : 0;
+        draw_text(c, fx + 6, (TOOLBAR_H - CHAR_HEIGHT) / 2, field + from, C_TEXT);
+        fill_rect(c, fx + 6 + (field_len - from) * CHAR_WIDTH, 9, 2, TOOLBAR_H - 18, C_CURSOR);
+    } else {
+        draw_text(c, x, (TOOLBAR_H - CHAR_HEIGHT) / 2, path[0] ? path : "(not saved yet)", C_DIM);
+    }
+    /* The text. */
+    keep_cursor_in_view();
+    int rows = rows_shown(), cols = cols_shown();
+    int at = offset_of(top_line, 0);
+    if (top_line > 0 && at == 0) at = 0;
+    int cur_line, cur_col;
+    where(cursor, &cur_line, &cur_col);
+    int sel_from = 0, sel_to = 0;
+    if (has_selection()) selection(&sel_from, &sel_to);
+    for (int r = 0; r < rows && at <= len; r++) {
+        int end = line_end(at);
+        int y = TOOLBAR_H + PAD + r * CHAR_HEIGHT;
+        for (int k = left_col; at + k <= end && k - left_col < cols; k++) {
+            int x = PAD + (k - left_col) * CHAR_WIDTH;
+            if (at + k >= sel_from && at + k < sel_to) fill_rect(c, x, y, CHAR_WIDTH, CHAR_HEIGHT, C_SELECT); /* (the line's end too) */
+            if (at + k == end) break;
+            char ch = text[at + k];
+            if (ch == '\t') ch = ' ';
+            draw_char(c, x, y, ch, C_TEXT);
+        }
+        if (top_line + r == cur_line && !asking) fill_rect(c, PAD + (cur_col - left_col) * CHAR_WIDTH, y, 2, CHAR_HEIGHT, C_CURSOR);
+        if (end >= len) break;
+        at = end + 1;
+    }
+    /* The status bar. */
+    fill_rect(c, 0, H - STATUS_H, W, STATUS_H, C_STATUS);
+    char status[160];
+    snprintf(status, sizeof(status), "Line %d, column %d   %s", cur_line + 1, cur_col + 1, message);
+    draw_text(c, 8, H - STATUS_H + (STATUS_H - CHAR_HEIGHT) / 2, status, C_DIM);
+    gui_update(win, 0, 0, W, H);
+    set_title();
+}
+
+/* ---------------------------------------------------------------- input */
+
+static void ask(int what) {
+    asking = what;
+    field_len = 0;
+    field[0] = 0;
+    if (what == 2 && path[0]) {
+        strcpy(field, path);
+        field_len = (int)strlen(field);
+    }
+}
+
+static void field_key(int key) {
+    if (key == KEY_ESCAPE) {
+        asking = 0;
+    } else if (key == '\n' || key == '\r') {
+        int what = asking;
+        asking = 0;
+        if (!field_len) return;
+        if (what == 1) load(field);
+        else save(field);
+    } else if (key == '\b' || key == 127) {
+        if (field_len) field[--field_len] = 0;
+    } else if (key >= 32 && key < 127 && field_len < (int)sizeof(field) - 1) {
+        field[field_len++] = (char)key;
+        field[field_len] = 0;
+    }
+}
+
+static void move_lines(int delta) {
+    int line, col;
+    where(cursor, &line, &col);
+    if (want_col < 0) want_col = col;
+    line += delta;
+    if (line < 0) line = 0;
+    int last = line_count() - 1;
+    if (line > last) line = last;
+    cursor = offset_of(line, want_col);
+}
+
+/* Returns 0 to close the window. */
+static int key(int k) {
+    message[0] = 0;
+    if (asking) {
+        field_key(k);
+        return 1;
+    }
+    if (k != KEY_UP && k != KEY_DOWN && k != KEY_PAGE_UP && k != KEY_PAGE_DOWN) want_col = -1;
+    switch (k) { /* the selection: kept by these, replaced by what is typed, dropped by moving */
+    case CTRL('A'):
+        anchor = 0;
+        cursor = len;
+        return 1;
+    case CTRL('C'):
+        copy_selection();
+        if (has_selection()) say("Copied", NULL);
+        return 1;
+    case CTRL('X'):
+        copy_selection();
+        delete_selection();
+        return 1;
+    case CTRL('V'):
+        paste();
+        return 1;
+    case KEY_DELETE:
+    case '\b':
+    case 127:
+        if (delete_selection()) return 1;
+        break;
+    case CTRL('Q'):
+    case CTRL('S'):
+    case CTRL('O'):
+    case CTRL('N'):
+        break;
+    default:
+        if (k >= 32 && k < 127) delete_selection();
+        else if (k == '\r' || k == '\n' || k == '\t') delete_selection();
+        else anchor = -1;
+    }
+    switch (k) {
+    case CTRL('Q'):
+        return 0;
+    case CTRL('S'):
+        if (path[0]) save(path);
+        else ask(2);
+        break;
+    case CTRL('O'):
+        ask(1);
+        break;
+    case CTRL('N'):
+        new_text();
+        break;
+    case KEY_LEFT:
+        if (cursor > 0) cursor--;
+        break;
+    case KEY_RIGHT:
+        if (cursor < len) cursor++;
+        break;
+    case KEY_UP:
+        move_lines(-1);
+        break;
+    case KEY_DOWN:
+        move_lines(1);
+        break;
+    case KEY_PAGE_UP:
+        move_lines(-rows_shown());
+        break;
+    case KEY_PAGE_DOWN:
+        move_lines(rows_shown());
+        break;
+    case KEY_HOME:
+        cursor = line_start(cursor);
+        break;
+    case KEY_END:
+        cursor = line_end(cursor);
+        break;
+    case KEY_DELETE:
+        if (cursor < len) erase(cursor, 1);
+        break;
+    case '\b':
+    case 127:
+        if (cursor > 0) erase(cursor - 1, 1);
+        break;
+    case '\r':
+    case '\n': {
+        /* A new line, indented like this one. */
+        char indent[81] = "\n";
+        int n = 1;
+        for (int i = line_start(cursor); i < cursor && (text[i] == ' ' || text[i] == '\t') && n < 80; i++) indent[n++] = text[i];
+        insert(indent, n);
+        break;
+    }
+    case '\t':
+        insert("    ", 4);
+        break;
+    default:
+        if (k >= 32 && k < 127) {
+            char ch = (char)k;
+            insert(&ch, 1);
+        }
+    }
+    return 1;
+}
+
+/* The offset of the character at a point in the text area. */
+static int offset_at(int x, int y) {
+    int line = top_line + (y - TOOLBAR_H - PAD) / CHAR_HEIGHT, col = left_col + (x - PAD + CHAR_WIDTH / 2) / CHAR_WIDTH;
+    if (y < TOOLBAR_H + PAD) line = top_line - 1; /* (dragging above the text scrolls up) */
+    if (line < 0) line = 0;
+    if (col < 0) col = 0;
+    int last = line_count() - 1;
+    if (line > last) line = last;
+    return offset_of(line, col);
+}
+
+/* Returns 1 if the press went into the text (a selection may follow). */
+static int click(int x, int y) {
+    if (y < TOOLBAR_H) {
+        for (int i = 0; i < 3; i++) {
+            if (x < tool[i].x || x >= tool[i].x + tool[i].w) continue;
+            if (i == 0) new_text();
+            else if (i == 1) ask(1);
+            else if (path[0]) save(path);
+            else ask(2);
+        }
+        return 0;
+    }
+    if (asking) asking = 0;
+    if (y >= win->height - STATUS_H) return 0;
+    cursor = anchor = offset_at(x, y);
+    want_col = -1;
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    GUI_PROGRAM();
+    if (gui_connect() < 0) {
+        printf("notepad: the desktop is not running (start it with: desktop)\n");
+        return 1;
+    }
+    win = gui_window_new_resizable(640, 440, "Text editor");
+    if (!win) return 1;
+    reserve(1);
+    if (text) text[0] = 0;
+    if (argc > 1 && !load(argv[1])) {
+        strncpy(path, argv[1], sizeof(path) - 1); /* a new file of that name */
+        say("New file: ", argv[1]);
+    }
+    draw();
+    int buttons = 0, selecting = 0;
+    for (;;) {
+        gui_message m;
+        int got = gui_next(&m, -1);
+        if (got < 0) return 0;
+        if (got == 0) continue;
+        if (m.type == MSG_CLOSE) break;
+        if (m.type == MSG_KEY) {
+            if (!key(m.a)) break;
+            draw();
+        } else if (m.type == MSG_MOUSE) {
+            int pressed = m.c & ~buttons;
+            buttons = m.c;
+            if (pressed & MOUSE_LEFT) {
+                selecting = click(m.a, m.b);
+                draw();
+            } else if (selecting && (m.c & MOUSE_LEFT)) { /* dragging: the selection follows */
+                int at = offset_at(m.a, m.b);
+                if (at != cursor) {
+                    cursor = at;
+                    draw();
+                }
+            } else if (selecting) {
+                selecting = 0;
+                if (anchor == cursor) anchor = -1;
+            }
+            if (pressed & MOUSE_RIGHT) { /* (right click: paste) */
+                paste();
+                draw();
+            }
+        } else if (m.type == MSG_RESIZED) {
+            if (gui_resized(win, &m) == 0) draw();
+        } else if (m.type == MSG_WHEEL) {
+            /* Scroll the view; the cursor stays where it is unless it would leave it. */
+            int last = line_count() - 1;
+            top_line += m.c * 3;
+            if (top_line > last) top_line = last;
+            if (top_line < 0) top_line = 0;
+            int line, col;
+            where(cursor, &line, &col);
+            if (line < top_line) cursor = offset_of(top_line, col);
+            else if (line >= top_line + rows_shown()) cursor = offset_of(top_line + rows_shown() - 1, col);
+            draw();
+        }
+    }
+    gui_window_close(win);
+    return 0;
+}

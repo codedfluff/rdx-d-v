@@ -1,13 +1,15 @@
 /* files - a file manager window.
 
    Lists the folder it is in. Click a folder to go into it, "Up" (or
-   Backspace) to go back out. Click a file to see what is in it. Keys: Up
-   and Down choose, Enter opens a folder or starts a program (.exe),
-   q closes the window. */
+   Backspace) to go back out. Click a file to see what is in it, and again
+   to open it: programs start, pictures open in the image viewer, web pages
+   in the browser, anything else in the text editor. Keys: Up and Down
+   choose, Enter opens, q closes the window. */
 #include "gui.h"
 
-#define W 620
-#define H 420
+static int win_w = 620, win_h = 420; /* (the window can be resized) */
+#define W win_w
+#define H win_h
 #define BAR 30
 #define ROW 20
 #define LIST_W 330
@@ -79,11 +81,14 @@ static void show(const Entry *e) {
         strcpy(preview[preview_lines++], !ends_with(e->name, ".exe") ? "(not text)"
                                          : gui_is_graphical(e->name) == 1 ? "A program with its own window."
                                                                           : "A text program: it opens in a terminal.");
-        if (ends_with(e->name, ".exe")) strcpy(preview[preview_lines++], "Click it again, or press Enter, to start it.");
+        strcpy(preview[preview_lines++], ends_with(e->name, ".exe") ? "Click it again, or press Enter, to start it."
+                                                                    : "Click it again, or press Enter, to open it.");
         return;
     }
+    strcpy(preview[preview_lines++], "Click it again, or press Enter, to edit it.");
+    preview[preview_lines++][0] = 0;
     int col = 0;
-    preview[0][0] = 0;
+    preview[preview_lines][0] = 0;
     for (i64 i = 0; i < n && preview_lines < 24; i++) {
         char c = head[i];
         if (c == '\n' || col == 34) {
@@ -188,6 +193,19 @@ static void open_selected(void) {
         int graphical = gui_is_graphical(name);
         strcpy(status, gui_launch(name) < 0 ? "could not start " : graphical ? "started " : "opened in a terminal: ");
         strcpy(status + strlen(status), name);
+    } else {
+        /* A file opens in the program for its kind: pictures in the image
+           viewer, web pages in the browser, anything else in the editor. */
+        char here[200], line[300];
+        getcwd(here, sizeof(here));
+        const char *n = e->name, *program = "notepad";
+        if (ends_with(n, ".png") || ends_with(n, ".jpg") || ends_with(n, ".jpeg") || ends_with(n, ".gif") ||
+            ends_with(n, ".bmp") || ends_with(n, ".ppm"))
+            program = "imgview";
+        else if (ends_with(n, ".html") || ends_with(n, ".htm"))
+            program = "browser";
+        snprintf(line, sizeof(line), "%s %s%s%s", program, here, strcmp(here, "/") == 0 ? "" : "/", n);
+        snprintf(status, sizeof(status), gui_launch(line) < 0 ? "could not open %s" : "opened %s", n);
     }
 }
 
@@ -206,7 +224,7 @@ int main(int argc, char **argv) {
         printf("files: the desktop is not running (start it with: desktop)\n");
         return 1;
     }
-    win = gui_window_new(W, H, "Files");
+    win = gui_window_new_resizable(W, H, "Files");
     if (!win) return 1;
     load();
     draw();
@@ -217,10 +235,25 @@ int main(int argc, char **argv) {
         if (got < 0) return 0;
         if (got == 0) continue;
         if (m.type == MSG_CLOSE) break;
-        if (m.type == MSG_KEY) {
+        if (m.type == MSG_RESIZED && gui_resized(win, &m) == 0) {
+            win_w = win->width;
+            win_h = win->height;
+            if (selected >= 0) select_entry(selected); /* (keeps it in view) */
+            draw();
+        } else if (m.type == MSG_WHEEL) {
+            int most = count - visible_rows();
+            scroll += m.c * 3;
+            if (scroll > most) scroll = most;
+            if (scroll < 0) scroll = 0;
+            draw();
+        } else if (m.type == MSG_KEY) {
             int k = m.a;
             if (k == 'q' || k == KEY_ESCAPE) break;
             if (k == KEY_DOWN) select_entry(selected + 1);
+            else if (k == KEY_PAGE_DOWN) select_entry(selected + visible_rows() < count ? selected + visible_rows() : count - 1);
+            else if (k == KEY_PAGE_UP) select_entry(selected > visible_rows() ? selected - visible_rows() : 0);
+            else if (k == KEY_HOME) select_entry(0);
+            else if (k == KEY_END) select_entry(count - 1);
             else if (k == KEY_UP) select_entry(selected > 0 ? selected - 1 : 0);
             else if (k == '\n') open_selected();
             else if (k == 8) go("..");

@@ -756,6 +756,13 @@ int main(int argc, char **argv) {
     }
 
     run_script("/startup.rc");
+    /* Then the desktop, unless startup.rc says `set DESKTOP=off`. (desktop
+       --boot does nothing when the machine was started for the text console,
+       when there is no screen, or when a desktop is already running: inside
+       one, every terminal's shell gets here too.) */
+    int in_desktop = getenv("RDX_DESKTOP") != NULL; /* (set by the desktop for the programs it starts) */
+    const char *autostart = getenv("DESKTOP");      /* (valid until the next getenv) */
+    if (!in_desktop && (!autostart || strcmp(autostart, "off") != 0)) execute("desktop --boot");
     printf("Type 'help' for a list of commands, 'ls' to see programs.\n\n");
     while (read_line()) {
         char *typed = trim(line);

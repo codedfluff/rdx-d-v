@@ -243,6 +243,8 @@ impl Keyboard {
                 let x = u16::from_le_bytes([report[1], report[2]]) as u32;
                 let y = u16::from_le_bytes([report[3], report[4]]) as u32;
                 crate::display::mouse_absolute(x, y, 0x7FFF, (report[0] & 7) as u32);
+                // The wheel: HID counts turns away from the user as positive.
+                crate::display::wheel(-(report[5] as i8 as i32));
                 return;
             }
             HidKind::Keyboard => {}

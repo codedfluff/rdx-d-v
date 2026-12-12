@@ -18,8 +18,15 @@ What's in it:
   `user/x509.c`).
 - **Shell:** pipes, redirection, variables, background jobs, and about 80
   command-line programs.
-- **Desktop:** a graphical desktop with windows: terminal, file manager,
-  system monitor, paint, image viewer.
+- **Desktop:** RDX boots into a graphical desktop with:
+  - a start menu, desktop icons, a taskbar and a clock;
+  - windows that can be moved, resized, maximized and minimized, and
+    scrolled with the mouse wheel;
+  - a clipboard shared by all programs (select and copy in the terminal and
+    the text editor);
+  - apps: terminal, file manager, web browser, text editor, paint,
+    calculator, a Mines game, system monitor, image viewer and settings
+    (wallpaper, whether to start the desktop at boot, system information).
 - **Languages:** a small scripting language (`rx`) and a C compiler that runs
   inside RDX (`c-comp`).
 - **Web browser** (`user/programs/browser.c` and `user/web/`):
@@ -46,8 +53,11 @@ run.cmd          builds and boots RDX in QEMU
 run.cmd nobuild  boots the last build
 ```
 
-Inside RDX, type `help` for the commands, or `desktop` for the graphical
-desktop. Files you create are saved to `build\disk.img`. RDX only ever
+RDX starts the desktop when it boots. Use **RDX → Log out** for the text
+console; there, type `help` for the commands, or `desktop` to go back.
+To boot to the text console instead, untick the option in Settings, or
+start QEMU with `-fw_cfg name=opt/rdx/boot,string=text`. Files you create
+are saved to `build\disk.img`. RDX only ever
 writes to a disk whose first sector starts with `RDXDISK1`, so it leaves
 other disks alone.
 
@@ -66,7 +76,12 @@ python tools/try.py "ls" "cat /proc/version"
 ```
 
 `tools/layoutdiff.py` compares how RDX and headless Chrome lay out a page,
-element by element.
+element by element. `tools/desktopshot.py` boots into the desktop, clicks
+and types through QEMU, and saves screenshots:
+
+```
+python tools/desktopshot.py shots/run "wait 14" "shot boot" "key t" "wait 3" "shot terminal"
+```
 
 ## Layout
 

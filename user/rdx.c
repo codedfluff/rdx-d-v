@@ -474,6 +474,33 @@ char *strchr(const char *s, int c) {
     }
 }
 
+char *strrchr(const char *s, int c) {
+    const char *last = NULL;
+    for (;; s++) {
+        if (*s == (char)c) last = s;
+        if (!*s) return (char *)last;
+    }
+}
+
+char *strcat(char *dst, const char *src) {
+    strcpy(dst + strlen(dst), src);
+    return dst;
+}
+
+char *strncat(char *dst, const char *src, size_t n) {
+    char *d = dst + strlen(dst);
+    while (n-- && *src) *d++ = *src++;
+    *d = 0;
+    return dst;
+}
+
+char *strncpy(char *dst, const char *src, size_t n) {
+    size_t i = 0;
+    for (; i < n && src[i]; i++) dst[i] = src[i];
+    for (; i < n; i++) dst[i] = 0;
+    return dst;
+}
+
 char *strstr(const char *haystack, const char *needle) {
     size_t n = strlen(needle);
     for (; *haystack; haystack++) {
@@ -880,7 +907,19 @@ int puts(const char *s) {
     return 0;
 }
 
-static void print_number(u64 value, unsigned base, int negative, int width, char pad) {
+/* Where formatted text goes: the console (buf NULL) or a buffer. */
+typedef struct {
+    char *buf;
+    size_t size, len;
+} Sink;
+
+static void emit(Sink *o, int c) {
+    if (!o->buf) put(c);
+    else if (o->len + 1 < o->size) o->buf[o->len] = (char)c;
+    o->len++;
+}
+
+static void print_number(Sink *o, u64 value, unsigned base, int negative, int width, char pad) {
     char digits[24];
     int n = 0;
     do {
@@ -888,19 +927,43 @@ static void print_number(u64 value, unsigned base, int negative, int width, char
         value /= base;
     } while (value);
     int len = n + negative;
-    if (negative && pad == '0') put('-');
-    while (len++ < width) put(pad);
-    if (negative && pad != '0') put('-');
-    while (n) put(digits[--n]);
+    if (negative && pad == '0') emit(o, '-');
+    while (len++ < width) emit(o, pad);
+    if (negative && pad != '0') emit(o, '-');
+    while (n) emit(o, digits[--n]);
 }
+
+static void format(Sink *o, const char *fmt, va_list ap);
 
 /* One whole formatted message is written under the lock, so output from
    different threads never interleaves mid-line. */
 int vprintf(const char *fmt, va_list ap) {
+    Sink o = {NULL, 0, 0};
     mutex_lock(&out_lock);
+    format(&o, fmt, ap);
+    mutex_unlock(&out_lock);
+    return (int)o.len;
+}
+
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
+    Sink o = {buf, size, 0};
+    format(&o, fmt, ap);
+    if (size) buf[o.len < size ? o.len : size - 1] = 0;
+    return (int)o.len;
+}
+
+int snprintf(char *buf, size_t size, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, size, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+static void format(Sink *o, const char *fmt, va_list ap) {
     for (; *fmt; fmt++) {
         if (*fmt != '%') {
-            put(*fmt);
+            emit(o, *fmt);
             continue;
         }
         fmt++;
@@ -919,44 +982,42 @@ int vprintf(const char *fmt, va_list ap) {
         case 'd':
         case 'i': {
             i64 v = longs ? va_arg(ap, i64) : va_arg(ap, int);
-            print_number(v < 0 ? 0 - (u64)v : (u64)v, 10, v < 0, width, pad);
+            print_number(o, v < 0 ? 0 - (u64)v : (u64)v, 10, v < 0, width, pad);
             break;
         }
         case 'u':
-            print_number(longs ? va_arg(ap, u64) : va_arg(ap, unsigned), 10, 0, width, pad);
+            print_number(o, longs ? va_arg(ap, u64) : va_arg(ap, unsigned), 10, 0, width, pad);
             break;
         case 'x':
-            print_number(longs ? va_arg(ap, u64) : va_arg(ap, unsigned), 16, 0, width, pad);
+            print_number(o, longs ? va_arg(ap, u64) : va_arg(ap, unsigned), 16, 0, width, pad);
             break;
         case 'p':
-            put('0');
-            put('x');
-            print_number(va_arg(ap, u64), 16, 0, 0, ' ');
+            emit(o, '0');
+            emit(o, 'x');
+            print_number(o, va_arg(ap, u64), 16, 0, 0, ' ');
             break;
         case 'c':
-            put(va_arg(ap, int));
+            emit(o, va_arg(ap, int));
             break;
         case 's': {
             const char *s = va_arg(ap, const char *);
             if (!s) s = "(null)";
             int len = (int)strlen(s);
-            while (len++ < width) put(' ');
-            while (*s) put(*s++);
+            while (len++ < width) emit(o, ' ');
+            while (*s) emit(o, *s++);
             break;
         }
         case '%':
-            put('%');
+            emit(o, '%');
             break;
         case '\0':
             fmt--; /* stray % at the end of the string */
             break;
         default:
-            put('%');
-            put(*fmt);
+            emit(o, '%');
+            emit(o, *fmt);
         }
     }
-    mutex_unlock(&out_lock);
-    return 0;
 }
 
 int printf(const char *fmt, ...) {

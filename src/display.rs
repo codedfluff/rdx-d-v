@@ -15,10 +15,11 @@
 //! or crashes - hands everything back to the console. So a broken
 //! graphical program can never leave the machine with a dead screen.
 //!
-//! Each event is 16 bytes: kind (u32: 1 key, 2 mouse), code (u32: the key's
-//! byte, or the mouse buttons held: bit 0 left, 1 right, 2 middle), then
-//! four i16: movement since the last event (dx, dy) and the pointer's
-//! position on the screen (x, y), which the kernel keeps within the screen.
+//! Each event is 16 bytes: kind (u32: 1 key, 2 mouse, 3 wheel), code (u32:
+//! the key's byte, or the mouse buttons held: bit 0 left, 1 right, 2
+//! middle), then four i16: movement since the last event (dx, dy) and the
+//! pointer's position on the screen (x, y), which the kernel keeps within
+//! the screen. A wheel event's dy is the steps turned (> 0: scroll down).
 
 use alloc::collections::VecDeque;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -34,6 +35,7 @@ pub const MAP_BASE: u64 = USER_BASE + 0x1_0000_0000;
 
 pub const EVENT_KEY: u32 = 1;
 pub const EVENT_MOUSE: u32 = 2;
+pub const EVENT_WHEEL: u32 = 3;
 const MAX_EVENTS: usize = 512;
 
 #[derive(Clone, Copy)]
@@ -208,6 +210,22 @@ pub fn mouse(dx: i32, dy: i32, buttons: u32) {
     if wake {
         sched::wake(Wait::Input);
     }
+}
+
+/// The mouse wheel turned: steps > 0 towards the user (scroll down), < 0 away.
+pub fn wheel(steps: i32) {
+    if steps == 0 || !owned() {
+        return;
+    }
+    {
+        let mut s = STATE.lock();
+        if s.mode.is_none() {
+            return;
+        }
+        let buttons = s.buttons;
+        push(&mut s, EVENT_WHEEL, buttons, 0, steps);
+    }
+    sched::wake(Wait::Input);
 }
 
 /// A pointing device that reports where it is rather than how far it

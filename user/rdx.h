@@ -142,13 +142,14 @@ typedef struct {
 int display_open(display_info *info);           /* -1 if it cannot (see last_error) */
 
 typedef struct {
-    unsigned kind;                              /* EVENT_KEY or EVENT_MOUSE */
+    unsigned kind;                              /* EVENT_KEY, EVENT_MOUSE or EVENT_WHEEL */
     unsigned code;                              /* the key (as getchar gives it), or MOUSE_ buttons held */
-    short dx, dy;                               /* how far the mouse moved */
+    short dx, dy;                               /* how far the mouse moved (a wheel: dy = steps, > 0 down) */
     short x, y;                                 /* where the pointer is now */
 } input_event;
 #define EVENT_KEY 1
 #define EVENT_MOUSE 2
+#define EVENT_WHEEL 3
 #define MOUSE_LEFT 1
 #define MOUSE_RIGHT 2
 #define MOUSE_MIDDLE 4
@@ -313,6 +314,10 @@ int strncmp(const char *a, const char *b, size_t n);
 int strncasecmp(const char *a, const char *b, size_t n);  /* ignoring upper/lower case */
 char *strchr(const char *s, int c);             /* first c in s, or NULL */
 char *strstr(const char *haystack, const char *needle);
+char *strrchr(const char *s, int c);            /* last c in s, or NULL */
+char *strcat(char *dst, const char *src);
+char *strncat(char *dst, const char *src, size_t n);   /* at most n of src, then a 0 */
+char *strncpy(char *dst, const char *src, size_t n);   /* pads with 0s; no 0 if src is n long or more */
 int tolower(int c);
 int toupper(int c);
 char *strcpy(char *dst, const char *src);
@@ -332,6 +337,10 @@ int puts(const char *s);
    zero-padded or space-padded width such as %5d or %08x. */
 int printf(const char *fmt, ...);
 int vprintf(const char *fmt, va_list ap);
+/* The same into buf (at most size bytes, always ended with a 0). Returns
+   the length the whole text would have. */
+int snprintf(char *buf, size_t size, const char *fmt, ...);
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
 /* Output is buffered until a newline; this pushes it out now. */
 void flush(void);
 /* Read a line with echo and backspace. Returns its length. */

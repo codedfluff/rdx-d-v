@@ -57,7 +57,9 @@ proc = subprocess.Popen([
     ] + sum([["-accel", a] for a in os.environ.get("RDX_ACCEL", "whpx,tcg").split(",")], []) + [
     "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}",
     "-drive", f"format=raw,file=fat:rw:{ESP}",
-] + ([] if os.environ.get("TRY_NODISK") else ["-drive", f"format=raw,file={DISK}"]) + [
+] + ([] if os.environ.get("TRY_DESKTOP") else [  # TRY_DESKTOP=1: boot as a person would, into the desktop
+    "-fw_cfg", "name=opt/rdx/boot,string=text",  # (stay in the text console: the shell is driven over serial)
+]) + ([] if os.environ.get("TRY_NODISK") else ["-drive", f"format=raw,file={DISK}"]) + [
     "-net", "none", "-no-reboot", "-display", "none",
     "-serial", f"tcp:127.0.0.1:{PORT},server=on,wait=off",
 ] + os.environ.get("TRY_EXTRA", "").split())

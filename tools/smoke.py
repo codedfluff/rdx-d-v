@@ -63,6 +63,9 @@ with open(os.path.join(TEST_ESP, "bin", "csstest.html"), "w", newline="\n") as f
 # certificates from them for the test servers, signatures to check.
 CERTS = os.path.join(ROOT, "build", "test-certs")
 HAVE_CERTS = False
+GIT_OPENSSL = r"C:\Program Files\Git\usr\bin"  # (Git for Windows brings an openssl)
+if not shutil.which("openssl") and os.path.exists(os.path.join(GIT_OPENSSL, "openssl.exe")):
+    os.environ["PATH"] += os.pathsep + GIT_OPENSSL
 if shutil.which("openssl"):
     shutil.rmtree(CERTS, ignore_errors=True)
     HAVE_CERTS = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "gencerts.py"), CERTS],
@@ -272,6 +275,7 @@ def start_qemu(machine="q35", extra=(), sata_disk=True):
     ] + sum([["-accel", a] for a in os.environ.get("RDX_ACCEL", "whpx,tcg").split(",")], []) + [
         "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}",
         "-drive", f"format=raw,file=fat:rw:{ESP}",
+    "-fw_cfg", "name=opt/rdx/boot,string=text",  # (stay in the text console: the shell is driven over serial)
     ] + (["-drive", f"format=raw,file={DISK}"] if sata_disk else []) + [
         "-net", "none", "-no-reboot", "-display", "none",
         "-serial", f"tcp:127.0.0.1:{SERIAL_PORT},server=on,wait=off",
@@ -383,10 +387,17 @@ try:
     check("SATA disk found and mounted", "saved file(s) restored from SATA disk" in log)
 
     check("help lists commands", run("help", "shutdown"))
+    def shell_and_init_seen():
+        # (a few tries: a kernel message printed in the middle of the list
+        # can break up a line)
+        if not (run("ps", "sh.exe") and wait_for("rdx> ", 5)):
+            return False
+        listing = log[log.rindex(" PID  TID"):]
+        return (re.search(r" 3 +[\d.]+ +sh\.exe", listing) is not None
+                and re.search(r" 0 +[\d.]+ +init", listing) is not None)
+
     check("the shell is a ring 3 program started by init",
-          run("ps", "sh.exe") and wait_for("rdx> ", 5)
-          and re.search(r" 3 +[\d.]+ +sh\.exe", log[log.rindex(" PID  TID"):]) is not None
-          and re.search(r" 0 +[\d.]+ +init", log[log.rindex(" PID  TID"):]) is not None)
+          any(shell_and_init_seen() for _ in range(3)))
     check("/proc files describe the kernel",
           run("cat /proc/version", "RDX 0.2.0\r\n") and wait_for("rdx> ", 5)
           and run("ls /proc", "memmap") and wait_for("rdx> ", 5)
@@ -695,15 +706,16 @@ try:
     click_at(1100, 200)
     type_keys("f")        # and f the file manager
     time.sleep(1.5)
-    click_at(130, 300)    # back into the terminal (the part not covered)
+    click_at(135, 300)    # back into the terminal (the part not covered)
     type_keys("ps > ps-inside.txt\r")
     type_keys("open sleep 100000\r")  # a text program: gets a terminal window of its own
     time.sleep(1.5)
-    click_at(130, 300)    # back into the first terminal
+    click_at(135, 300)    # back into the first terminal
     type_keys("ps > ps-open.txt\r")
-    click_at(748, 100)    # the first terminal's close box
+    click_at(755, 53)     # the first terminal's close box
     time.sleep(1.0)
-    click_at(498, 783)    # Log out
+    click_at(38, 783)     # the RDX button: the start menu...
+    click_at(60, 686)     # ...and Log out in it
     check("logging out returns to the console",
           wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5))
     check("typing in the terminal window reaches its shell",
@@ -726,6 +738,13 @@ try:
           and listing.count("sh.exe") == 1)
     check("the console has the screen back", run("cat /proc/display", "in use by the text console")
           and wait_for("rdx> ", 5))
+    check("/proc/boot shows how QEMU was started (text: no desktop at boot)",
+          run("cat /proc/boot", "text\r\n") and wait_for("rdx> ", 5))
+    check("desktop --boot stays out of the way when started for the text console",
+          run("desktop --boot", "rdx> ", 10) and "running on a" not in log[log.rindex("desktop --boot"):])
+    check("the desktop's own programs are there (editor, calculator, settings)",
+          all(run(f"ls | grep {name}", f"{name}.exe\r\n") and wait_for("rdx> ", 5)
+              for name in ["notepad", "calc", "settings", "paint"]))
 
     # ---- the browser, on pages stored on RDX ----
     check("the browser lays out a local page (headings, lists, links)",
@@ -845,7 +864,7 @@ try:
           run("ptyrun", "pseudo-terminal", 10) and wait_for("rdx> ", 10)
           and run("tty", "a terminal\r\n") and wait_for("rdx> ", 5))
     check("pipes, directories and screen control work inside it",
-          run("ls /proc | wc -l", "10\r\n") and wait_for("rdx> ", 5)
+          run("ls /proc | wc -l", "11\r\n") and wait_for("rdx> ", 5)
           and run("cd /proc", "rdx/proc> ") and run("cd /", "rdx> ")
           and run("top -n 1", "ptyrun.exe", 15) and wait_for("rdx> ", 5))
     send(b"sleep 100000\r")

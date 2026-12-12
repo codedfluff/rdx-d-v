@@ -1,6 +1,7 @@
 /* paint - draw with the mouse. RDX's first graphical program.
 
-   It takes over the whole screen (the text console comes back when it
+   On the desktop it opens a window; otherwise (or as `paint --screen`) it
+   takes over the whole screen (the text console comes back when it
    exits). Hold the left button and drag to draw; the right button rubs out.
    Keys: 1-8 pick a colour, + and - change the brush size, c clears the
    picture, s saves it as paint.ppm, q or Esc quits.
@@ -8,7 +9,7 @@
    How it draws: everything goes into a picture in memory first, then only
    the part that changed is copied to the screen, with the mouse pointer
    drawn on top. */
-#include "rdx.h"
+#include "gui.h"
 
 #define TOOLBAR 40
 #define PAPER 0xFFFFFF
@@ -66,8 +67,8 @@ static void draw_toolbar(void) {
     char *p = info + strlen(info);
     if (brush >= 10) *p++ = (char)('0' + brush / 10);
     *p++ = (char)('0' + brush % 10);
-    strcpy(p, "   left draws, right rubs out, +/- brush, c clear, s save, q quit");
-    draw_text(&picture, 300, 12, info, TEXT);
+    strcpy(p, picture.width >= 900 ? "   left draws, right rubs out, +/- brush, c clear, s save, q quit" : "   +/- brush  c clear  s save");
+    draw_text(&picture, 290, 12, info, TEXT);
     touched(0, 0, picture.width, TOOLBAR);
 }
 
@@ -121,7 +122,68 @@ static void save(void) {
     free(data);
 }
 
-int main(void) {
+/* On the desktop: the same, in a window (the picture is the window's pixels). */
+static int run_in_window(void) {
+    gui_window *win = gui_window_new_resizable(760, 520, "Paint");
+    if (!win) return 1;
+    picture = win->pixels;
+    clear_paper();
+    draw_toolbar();
+    int x = 0, y = 0, buttons = 0;
+    for (;;) {
+        if (dirty_x1 >= 0) {
+            gui_update(win, dirty_x0, dirty_y0, dirty_x1 - dirty_x0, dirty_y1 - dirty_y0);
+            dirty_x0 = dirty_y0 = 1 << 30;
+            dirty_x1 = dirty_y1 = -1;
+        }
+        gui_message m;
+        int got = gui_next(&m, -1);
+        if (got < 0) return 0;
+        if (got == 0) continue;
+        if (m.type == MSG_CLOSE) break;
+        if (m.type == MSG_RESIZED && gui_resized(win, &m) == 0) {
+            /* (the desktop kept what was drawn; the toolbar is redrawn to the new width) */
+            picture = win->pixels;
+            draw_toolbar();
+            touched(0, 0, picture.width, picture.height);
+        } else if (m.type == MSG_KEY) {
+            int k = m.a;
+            if (k == 'q' || k == KEY_ESCAPE || k == CTRL('Q')) break;
+            else if (k >= '1' && k <= '8') colour = palette[k - '1'];
+            else if (k == '+' || k == '=') brush = brush < 40 ? brush + 1 : 40;
+            else if (k == '-') brush = brush > 1 ? brush - 1 : 1;
+            else if (k == 'c') clear_paper();
+            else if (k == 's') save();
+            draw_toolbar();
+        } else if (m.type == MSG_MOUSE) {
+            int nx = m.a, ny = m.b, now = m.c;
+            if ((now & MOUSE_LEFT) && !(buttons & MOUSE_LEFT)) {
+                strokes++;
+                if (ny < TOOLBAR) {
+                    int slot = (nx - 8) / 34;
+                    if (slot >= 0 && slot < 8) colour = palette[slot];
+                    draw_toolbar();
+                } else {
+                    stroke(nx, ny, nx, ny, colour, brush);
+                }
+            } else if (now & MOUSE_LEFT) {
+                stroke(x, y, nx, ny, colour, brush);
+            } else if (now & MOUSE_RIGHT) {
+                stroke(x, y, nx, ny, PAPER, brush * 4);
+            }
+            x = nx;
+            y = ny;
+            buttons = now;
+        }
+    }
+    gui_window_close(win);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    GUI_PROGRAM();
+    /* With the desktop running, a window; otherwise (or with --screen) the whole screen. */
+    if (!(argc > 1 && strcmp(argv[1], "--screen") == 0) && gui_connect() >= 0) return run_in_window();
     int events = display_open(&screen);
     if (events < 0) {
         printf("paint: cannot use the display: %s\n", last_error());

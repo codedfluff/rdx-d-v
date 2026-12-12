@@ -1,4 +1,5 @@
-/* desktop - the RDX window server: windows, a taskbar and a mouse pointer.
+/* desktop - the RDX window server: windows, a taskbar, a start menu,
+   desktop icons and the mouse pointer.
 
    It takes over the display (the text console comes back when it exits)
    and listens for programs on the local connection name "desktop" (see
@@ -7,30 +8,41 @@
    together with the title bars, the taskbar and the pointer.
 
    Using it:
-     * the taskbar starts programs (Terminal, Files, Monitor, Browser) and lists the
-       open windows; Log out closes everything and returns to the console;
-     * drag a window by its title bar; the x closes it; clicking a window
-       brings it to the front and gives it the keyboard;
+     * the RDX button opens the start menu: programs, and Log out, Restart,
+       Shut down; the icons on the left start programs with a double click;
+     * the taskbar lists the open windows: a click brings one to the front,
+       or hides it (minimises) if it is in front already;
+     * drag a window by its title bar; its buttons minimise, maximise and
+       close it; a double click on the title bar maximises it too; windows
+       that can change size have a grip in their bottom right corner;
      * with no window selected (click the background), keys work as
-       shortcuts: t terminal, f files, m monitor, b browser, q log out.
+       shortcuts: t terminal, f files, b browser, e editor, p paint,
+       c calculator, g mines, m monitor, s settings, q log out.
 
-   Usage: desktop [program...]    starts those programs once it is up */
+   Usage: desktop [--boot] [program...]    starts those programs once it is up
+   --boot is how the shell starts it after startup.rc: it does nothing if
+   the machine was started for the text console (/proc/boot says "text"),
+   if there is no screen, or if a desktop is running already. */
 #include "gui.h"
 
 #define MAX_WINDOWS 32
 #define MAX_CLIENTS 24
-#define TITLE_H 24
+#define TITLE_H 26
 #define BORDER 1
-#define TASKBAR_H 34
+#define TASKBAR_H 36
+#define GRIP 14
 
 #define COLOR_TITLE 0x2B3245
 #define COLOR_TITLE_FOCUS 0x3D5A99
 #define COLOR_BORDER 0x151922
 #define COLOR_TASKBAR 0x161A24
 #define COLOR_BUTTON 0x262C3B
+#define COLOR_BUTTON_HOVER 0x343C50
 #define COLOR_BUTTON_ACTIVE 0x3D5A99
 #define COLOR_TEXT 0xE6E9EF
 #define COLOR_DIM 0x8A92A6
+#define COLOR_MENU 0x1D2230
+#define COLOR_MENU_HOVER 0x3D5A99
 
 typedef struct {
     int used;
@@ -38,8 +50,12 @@ typedef struct {
     int client;   /* which connection owns it */
     int x, y;     /* top left of the content area, on the screen */
     int w, h;     /* content size */
+    int resizable;
+    int minimized;
+    int maximized, saved_x, saved_y, saved_w, saved_h; /* (where it was before) */
+    unsigned generation; /* how many times its pixels were replaced (resizing) */
     char title[40];
-    char shm[40];
+    char shm[48];
     canvas content;
 } Window;
 
@@ -59,11 +75,16 @@ static Client clients[MAX_CLIENTS];
 
 static display_info screen;
 static canvas frame;     /* the whole screen, as it should look (minus the pointer) */
-static canvas wallpaper; /* the background, drawn once */
+static canvas wallpaper; /* the background and the icons, drawn once */
 static int pointer_x, pointer_y, buttons;
 static int dragging = -1, drag_dx, drag_dy; /* window being moved by its title bar */
+static int sizing = -1, size_w, size_h;     /* window being resized by its grip (the outline's size) */
 static int mouse_target = -1;               /* window that got a button press, until release */
-static int quit;
+static int menu_open;                       /* the start menu is showing */
+static int hover_item = -1;                 /* the menu item under the pointer */
+static int quit;                            /* 1 log out, 2 restart, 3 shut down */
+static u64 last_click_ms;                   /* for double clicks */
+static int last_click_x, last_click_y, last_click_what = -1;
 
 /* The part of the screen that needs drawing again. */
 static int dirty_x0, dirty_y0, dirty_x1, dirty_y1, dirty_any;
@@ -84,7 +105,50 @@ static void touched(int x, int y, int w, int h) {
     if (y + h > dirty_y1) dirty_y1 = y + h;
 }
 
+static void touch_taskbar(void) { touched(0, screen.height - TASKBAR_H, screen.width, TASKBAR_H); }
+
+/* ---------------------------------------------------------------- programs */
+
+/* What the start menu, the icons and the shortcut keys start. */
+typedef struct {
+    const char *label;
+    const char *command;
+    char key;       /* its shortcut, with no window selected */
+    char letter;    /* on its icon */
+    unsigned color; /* the icon's */
+} App;
+
+static const App APPS[] = {
+    {"Terminal", "terminal", 't', '>', 0x2E3440},
+    {"Files", "files", 'f', 'F', 0xD08C2E},
+    {"Web browser", "browser", 'b', 'W', 0x2E7DD0},
+    {"Text editor", "notepad", 'e', 'E', 0x4CA36A},
+    {"Paint", "paint", 'p', 'P', 0xD0507A},
+    {"Calculator", "calc", 'c', '=', 0x8E5BC4},
+    {"Mines", "mines", 'g', '*', 0x2E8B57},
+    {"System monitor", "monitor", 'm', 'M', 0xC4505B},
+    {"Settings", "settings", 's', 'S', 0x5B6B82},
+};
+#define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))
+
+/* The menu: the programs, a gap, then these. */
+static const char *POWER[] = {"Log out", "Restart", "Shut down"};
+#define POWER_COUNT 3
+#define MENU_ITEM_H 28
+#define MENU_W 220
+#define MENU_GAP 10
+
+static void load_settings(void);
+static void make_wallpaper(void);
+
+/* Text programs get a terminal window of their own (see gui_launch). */
+static void launch(const char *program) {
+    if (gui_launch(program) < 0) printf("desktop: cannot start %s\n", program);
+}
+
 /* ---------------------------------------------------------------- geometry */
+
+static int work_height(void) { return screen.height - TASKBAR_H; }
 
 static void outer_rect(const Window *w, int *x, int *y, int *width, int *height) {
     *x = w->x - BORDER;
@@ -99,23 +163,31 @@ static void touch_window(const Window *w) {
     touched(x, y, width, height);
 }
 
-static int inside(int px, int py, int x, int y, int w, int h) {
-    return px >= x && py >= y && px < x + w && py < y + h;
-}
+static int inside(int px, int py, int x, int y, int w, int h) { return px >= x && py >= y && px < x + w && py < y + h; }
 
-/* The close box at the right of a window's title bar. */
-static void close_box(const Window *w, int *x, int *y, int *size) {
+/* The buttons at the right of a title bar: 0 close, 1 maximise, 2 minimise. */
+static int title_button(const Window *w, int which, int *x, int *y, int *size) {
     *size = TITLE_H - 8;
-    *x = w->x + w->w - *size - 4;
+    int slot = which;
+    if (which == 2 && !w->resizable) slot = 1; /* (no maximise button: minimise moves over) */
+    if (which == 1 && !w->resizable) return 0;
+    *x = w->x + w->w - (*size + 4) * (slot + 1);
     *y = w->y - TITLE_H + 4;
+    return 1;
 }
 
-/* Topmost window under a point, or -1. */
+static int on_grip(const Window *w, int px, int py) {
+    return w->resizable && !w->maximized && inside(px, py, w->x + w->w - GRIP, w->y + w->h - GRIP, GRIP, GRIP);
+}
+
+/* Topmost visible window under a point, or -1. */
 static int window_at(int px, int py) {
     for (int i = window_count - 1; i >= 0; i--) {
-        int x, y, w, h;
-        outer_rect(&windows[order[i]], &x, &y, &w, &h);
-        if (inside(px, py, x, y, w, h)) return order[i];
+        const Window *w = &windows[order[i]];
+        if (w->minimized) continue;
+        int x, y, width, height;
+        outer_rect(w, &x, &y, &width, &height);
+        if (inside(px, py, x, y, width, height)) return order[i];
     }
     return -1;
 }
@@ -140,6 +212,12 @@ static void send_to(int client, unsigned type, unsigned window, int a, int b, in
     if (poll(&p, 1, 0) == 1 && (p.revents & POLLOUT)) fd_write(clients[client].fd, &m, sizeof(m));
 }
 
+static int top_visible(void) {
+    for (int i = window_count - 1; i >= 0; i--)
+        if (!windows[order[i]].minimized) return order[i];
+    return -1;
+}
+
 static void set_focus(int slot) {
     if (slot == focused) return;
     if (focused >= 0 && windows[focused].used) {
@@ -151,7 +229,7 @@ static void set_focus(int slot) {
         send_to(windows[slot].client, MSG_FOCUS, windows[slot].id, 1, 0, 0, NULL);
         touch_window(&windows[slot]);
     }
-    touched(0, screen.height - TASKBAR_H, screen.width, TASKBAR_H);
+    touch_taskbar();
 }
 
 static void raise_window(int slot) {
@@ -162,8 +240,28 @@ static void raise_window(int slot) {
     if (at < 0) return;
     for (int i = at; i < window_count - 1; i++) order[i] = order[i + 1];
     order[window_count - 1] = slot;
+    if (windows[slot].minimized) {
+        windows[slot].minimized = 0;
+        touch_taskbar();
+    }
     touch_window(&windows[slot]);
     set_focus(slot);
+}
+
+static void minimize(int slot) {
+    Window *w = &windows[slot];
+    touch_window(w);
+    w->minimized = 1;
+    if (dragging == slot) dragging = -1;
+    if (sizing == slot) sizing = -1;
+    if (mouse_target == slot) mouse_target = -1;
+    if (focused == slot) {
+        focused = -1;
+        send_to(w->client, MSG_FOCUS, w->id, 0, 0, 0, NULL);
+        int next = top_visible();
+        if (next >= 0) set_focus(next);
+    }
+    touch_taskbar();
 }
 
 static void remove_window(int slot) {
@@ -179,12 +277,14 @@ static void remove_window(int slot) {
     }
     window_count = j;
     if (dragging == slot) dragging = -1;
+    if (sizing == slot) sizing = -1;
     if (mouse_target == slot) mouse_target = -1;
     if (focused == slot) {
         focused = -1;
-        if (window_count) set_focus(order[window_count - 1]);
+        int next = top_visible();
+        if (next >= 0) set_focus(next);
     }
-    touched(0, screen.height - TASKBAR_H, screen.width, TASKBAR_H);
+    touch_taskbar();
 }
 
 static int find_window(int client, unsigned id) {
@@ -192,6 +292,36 @@ static int find_window(int client, unsigned id) {
         if (windows[i].used && windows[i].id == id && windows[i].client == client) return i;
     }
     return -1;
+}
+
+static void number_to(char *out, unsigned v) {
+    char digits[12];
+    int n = 0;
+    do digits[n++] = (char)('0' + v % 10);
+    while (v /= 10);
+    size_t at = strlen(out);
+    while (n) out[at++] = digits[--n];
+    out[at] = 0;
+}
+
+/* A shared memory name unique to this window and size. */
+static void pixels_name(Window *w) {
+    strcpy(w->shm, "desktop-window-");
+    number_to(w->shm, w->id);
+    if (w->generation) {
+        strcat(w->shm, "-");
+        number_to(w->shm, w->generation);
+    }
+}
+
+static int clamp_w(int v) {
+    int most = screen.width - 2 * BORDER;
+    return v < 80 ? 80 : v > most ? most : v;
+}
+
+static int clamp_h(int v) {
+    int most = work_height() - TITLE_H - 2 * BORDER;
+    return v < 40 ? 40 : v > most ? most : v;
 }
 
 static void create_window(int client, const gui_message *m) {
@@ -204,40 +334,91 @@ static void create_window(int client, const gui_message *m) {
     memset(w, 0, sizeof(*w));
     w->id = next_id++;
     w->client = client;
+    w->resizable = m->c & 1;
     w->w = m->a < 40 ? 40 : m->a > screen.width - 2 * BORDER ? screen.width - 2 * BORDER : m->a;
-    w->h = m->b < 20 ? 20 : m->b > screen.height - TASKBAR_H - TITLE_H - 2 * BORDER
-                                 ? screen.height - TASKBAR_H - TITLE_H - 2 * BORDER
-                                 : m->b;
+    w->h = m->b < 20 ? 20 : m->b > work_height() - TITLE_H - 2 * BORDER ? work_height() - TITLE_H - 2 * BORDER : m->b;
     memcpy(w->title, m->text, sizeof(w->title));
     w->title[39] = 0;
-    /* A name unique to this window for its pixels. */
-    strcpy(w->shm, "desktop-window-");
-    char digits[12];
-    int n = 0;
-    unsigned v = w->id;
-    do digits[n++] = (char)('0' + v % 10);
-    while (v /= 10);
-    size_t at = strlen(w->shm);
-    while (n) w->shm[at++] = digits[--n];
-    w->shm[at] = 0;
+    pixels_name(w);
     unsigned *pixels = shm_open(w->shm, (size_t)w->w * (size_t)w->h * 4);
     if (!pixels) return;
     w->content.pixels = pixels;
     w->content.width = w->content.stride = w->w;
     w->content.height = w->h;
     fill_rect(&w->content, 0, 0, w->w, w->h, 0xFFFFFF);
-    /* Cascade new windows down and to the right, within the screen. */
-    int step = (int)(w->id % 8);
-    w->x = 80 + step * 32;
-    w->y = 60 + step * 28 + TITLE_H;
-    if (w->x + w->w + BORDER > screen.width) w->x = screen.width - w->w - BORDER;
-    if (w->y + w->h + BORDER > screen.height - TASKBAR_H) w->y = screen.height - TASKBAR_H - w->h - BORDER;
-    if (w->x < BORDER) w->x = BORDER;
-    if (w->y < TITLE_H + BORDER) w->y = TITLE_H + BORDER;
+    /* Cascade new windows down and to the right, within the screen: the
+       first place in the cascade where no other window's corner already is,
+       so a new window never hides exactly behind or on top of another. */
+    for (int step = 0; step < 16; step++) {
+        int x = 120 + (step % 8) * 32 + (step / 8) * 200, y = 40 + (step % 8) * 28 + TITLE_H;
+        if (x + w->w + BORDER > screen.width) x = screen.width - w->w - BORDER;
+        if (y + w->h + BORDER > work_height()) y = work_height() - w->h - BORDER;
+        if (x < BORDER) x = BORDER;
+        if (y < TITLE_H + BORDER) y = TITLE_H + BORDER;
+        int taken = 0;
+        for (int i = 0; i < window_count && !taken; i++) {
+            const Window *o = &windows[order[i]];
+            if (!o->minimized && !o->maximized && o->x - x < 16 && x - o->x < 16 && o->y - y < 16 && y - o->y < 16) taken = 1;
+        }
+        w->x = x;
+        w->y = y;
+        if (!taken) break;
+    }
     w->used = 1;
     order[window_count++] = slot;
     send_to(client, MSG_CREATED, w->id, w->w, w->h, 0, w->shm);
     raise_window(slot);
+}
+
+/* Give a window new pixels of another size; the program is told
+   (MSG_RESIZED) and draws into them. Until it does, they show what the old
+   ones had, as far as it reaches. */
+static void resize_window(int slot, int x, int y, int width, int height) {
+    Window *w = &windows[slot];
+    width = clamp_w(width);
+    height = clamp_h(height);
+    touch_window(w);
+    if (width != w->w || height != w->h) {
+        char old_name[48];
+        strcpy(old_name, w->shm);
+        canvas old = w->content;
+        w->generation++;
+        pixels_name(w);
+        unsigned *pixels = shm_open(w->shm, (size_t)width * (size_t)height * 4);
+        if (!pixels) { /* no memory: it stays as it was */
+            w->generation--;
+            pixels_name(w);
+            return;
+        }
+        canvas now = {pixels, width, height, width};
+        fill_rect(&now, 0, 0, width, height, 0xFFFFFF);
+        blit(&now, 0, 0, &old, 0, 0, old.width < width ? old.width : width, old.height < height ? old.height : height);
+        shm_close(old.pixels);
+        shm_unlink(old_name); /* (the program still has it until it takes the new one) */
+        w->content = now;
+        w->w = width;
+        w->h = height;
+        send_to(w->client, MSG_RESIZED, w->id, width, height, 0, w->shm);
+    }
+    w->x = x;
+    w->y = y;
+    touch_window(w);
+}
+
+static void toggle_maximize(int slot) {
+    Window *w = &windows[slot];
+    if (!w->resizable) return;
+    if (w->maximized) {
+        w->maximized = 0;
+        resize_window(slot, w->saved_x, w->saved_y, w->saved_w, w->saved_h);
+    } else {
+        w->saved_x = w->x;
+        w->saved_y = w->y;
+        w->saved_w = w->w;
+        w->saved_h = w->h;
+        w->maximized = 1;
+        resize_window(slot, BORDER, TITLE_H + BORDER, screen.width - 2 * BORDER, work_height() - TITLE_H - 2 * BORDER);
+    }
 }
 
 static void handle_message(int client, const gui_message *m) {
@@ -247,18 +428,23 @@ static void handle_message(int client, const gui_message *m) {
         create_window(client, m);
         break;
     case MSG_UPDATE:
-        if (slot >= 0) touched(windows[slot].x + m->a, windows[slot].y + m->b, m->c, m->d);
+        if (slot >= 0 && !windows[slot].minimized) touched(windows[slot].x + m->a, windows[slot].y + m->b, m->c, m->d);
         break;
     case MSG_TITLE:
         if (slot >= 0) {
             memcpy(windows[slot].title, m->text, sizeof(windows[slot].title));
             windows[slot].title[39] = 0;
             touch_window(&windows[slot]);
-            touched(0, screen.height - TASKBAR_H, screen.width, TASKBAR_H);
+            touch_taskbar();
         }
         break;
     case MSG_DESTROY:
         if (slot >= 0) remove_window(slot);
+        break;
+    case MSG_SETTINGS:
+        load_settings();
+        make_wallpaper();
+        touched(0, 0, screen.width, screen.height);
         break;
     }
 }
@@ -292,99 +478,269 @@ static void read_client(int client) {
 
 /* Text drawn bigger: each pixel of the font becomes a scale x scale block. */
 static void draw_big(canvas *c, int x, int y, const char *text, int scale, unsigned color) {
+    canvas glyph = canvas_new(CHAR_WIDTH, CHAR_HEIGHT);
+    if (!glyph.pixels) return;
     for (; *text; text++, x += CHAR_WIDTH * scale) {
-        canvas glyph = canvas_new(CHAR_WIDTH, CHAR_HEIGHT);
-        if (!glyph.pixels) return;
         fill_rect(&glyph, 0, 0, CHAR_WIDTH, CHAR_HEIGHT, 0);
         draw_char(&glyph, 0, 0, *text, 1);
         for (int gy = 0; gy < CHAR_HEIGHT; gy++)
             for (int gx = 0; gx < CHAR_WIDTH; gx++)
                 if (glyph.pixels[gy * CHAR_WIDTH + gx]) fill_rect(c, x + gx * scale, y + gy * scale, scale, scale, color);
-        free(glyph.pixels);
     }
+    free(glyph.pixels);
+}
+
+static unsigned shade(unsigned color, int percent) {
+    int r = (int)(color >> 16 & 255) * percent / 100, g = (int)(color >> 8 & 255) * percent / 100, b = (int)(color & 255) * percent / 100;
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    if (b > 255) b = 255;
+    return (unsigned)(r << 16 | g << 8 | b);
+}
+
+/* A rounded-looking tile with the program's first letter. */
+static void draw_tile(canvas *c, int x, int y, int size, unsigned color, char letter) {
+    fill_rect(c, x + 2, y, size - 4, size, color);
+    fill_rect(c, x, y + 2, size, size - 4, color);
+    fill_rect(c, x + 2, y + 2, size - 4, (size - 4) / 2, shade(color, 115));
+    char text[2] = {letter, 0};
+    int scale = size >= 40 ? 2 : 1;
+    draw_big(c, x + (size - CHAR_WIDTH * scale) / 2, y + (size - CHAR_HEIGHT * scale) / 2, text, scale, 0xFFFFFF);
+}
+
+#define ICON_SIZE 44
+#define ICON_CELL_W 96
+#define ICON_CELL_H 82
+
+static void icon_cell(int i, int *x, int *y) {
+    int per_column = (work_height() - 16) / ICON_CELL_H;
+    if (per_column < 1) per_column = 1;
+    *x = 12 + (i / per_column) * ICON_CELL_W;
+    *y = 14 + (i % per_column) * ICON_CELL_H;
+}
+
+static int icon_at(int px, int py) {
+    for (int i = 0; i < APP_COUNT; i++) {
+        int x, y;
+        icon_cell(i, &x, &y);
+        if (inside(px, py, x, y, ICON_CELL_W, ICON_CELL_H - 6)) return i;
+    }
+    return -1;
+}
+
+
+/* The backgrounds (see DESKTOP_SETTINGS): a colour at the top fading to
+   one at the bottom, and the colour of the big RDX on it. */
+static const unsigned BACKGROUNDS[DESKTOP_BACKGROUNDS][3] = {
+    {0x121830, 0x3A2262, 0x2E3A5C}, /* midnight */
+    {0x0F3B5F, 0x1C7C8C, 0x2C6F8C}, /* ocean */
+    {0x13301F, 0x3E6B3A, 0x2F5A36}, /* forest */
+    {0x3B1E40, 0xC2664A, 0x8A4250}, /* sunset */
+    {0x1E2024, 0x4A4F59, 0x3A3E47}, /* graphite */
+    {0x4C6EA8, 0xD9A9B8, 0x8C9CC8}, /* dawn */
+};
+static int background;
+
+static void load_settings(void) {
+    char text[512];
+    i64 n = file_read(DESKTOP_SETTINGS, text, sizeof(text) - 1);
+    background = 0;
+    if (n <= 0) return;
+    text[n < (i64)sizeof(text) - 1 ? n : (i64)sizeof(text) - 1] = 0;
+    const char *b = strstr(text, "background=");
+    if (b) background = atoi(b + 11);
+    if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = 0;
+}
+
+static unsigned mix(unsigned a, unsigned b, int t) { /* t: 0..255 */
+    unsigned out = 0;
+    for (int shift = 0; shift <= 16; shift += 8) {
+        int x = (int)(a >> shift & 255), y = (int)(b >> shift & 255);
+        out |= (unsigned)(x + (y - x) * t / 255) << shift;
+    }
+    return out;
 }
 
 static void make_wallpaper(void) {
-    wallpaper = canvas_new(screen.width, screen.height);
-    for (int y = 0; y < screen.height; y++) {
-        /* A deep blue fading towards violet. */
-        int t = y * 255 / screen.height;
-        unsigned r = (unsigned)(18 + t * 40 / 255), g = (unsigned)(24 + t * 10 / 255), b = (unsigned)(48 + t * 50 / 255);
-        fill_rect(&wallpaper, 0, y, screen.width, 1, r << 16 | g << 8 | b);
-    }
+    if (!wallpaper.pixels) wallpaper = canvas_new(screen.width, screen.height);
+    if (!wallpaper.pixels) return;
+    const unsigned *bg = BACKGROUNDS[background];
+    for (int y = 0; y < screen.height; y++) fill_rect(&wallpaper, 0, y, screen.width, 1, mix(bg[0], bg[1], y * 255 / screen.height));
     int scale = screen.width >= 1000 ? 10 : 6;
     int w = 3 * CHAR_WIDTH * scale;
-    draw_big(&wallpaper, (screen.width - w) / 2, screen.height / 2 - CHAR_HEIGHT * scale / 2 - 40, "RDX", scale,
-             0x2E3A5C);
-    const char *hint = "Click the background, then: t terminal   f files   m monitor   b browser   q log out";
-    draw_text(&wallpaper, (screen.width - (int)strlen(hint) * CHAR_WIDTH) / 2,
-              screen.height / 2 + CHAR_HEIGHT * scale / 2 - 10, hint, 0x7C86A8);
+    draw_big(&wallpaper, (screen.width - w) / 2, work_height() / 2 - CHAR_HEIGHT * scale / 2 - 20, "RDX", scale, bg[2]);
+    /* The icons. */
+    for (int i = 0; i < APP_COUNT; i++) {
+        int x, y;
+        icon_cell(i, &x, &y);
+        draw_tile(&wallpaper, x + (ICON_CELL_W - ICON_SIZE) / 2, y + 4, ICON_SIZE, APPS[i].color, APPS[i].letter);
+        int tw = (int)strlen(APPS[i].label) * CHAR_WIDTH;
+        int tx = x + (ICON_CELL_W - tw) / 2;
+        draw_text(&wallpaper, tx + 1, y + ICON_SIZE + 11, APPS[i].label, 0x000000); /* (a shadow, to read on any background) */
+        draw_text(&wallpaper, tx, y + ICON_SIZE + 10, APPS[i].label, COLOR_TEXT);
+    }
+}
+
+static void draw_button_glyph(canvas *v, int x, int y, int size, int which, unsigned color) {
+    int m = size / 4;
+    if (which == 0) { /* x */
+        for (int i = 0; i < size - 2 * m; i++) {
+            fill_rect(v, x + m + i, y + m + i, 2, 2, color);
+            fill_rect(v, x + size - m - 2 - i, y + m + i, 2, 2, color);
+        }
+    } else if (which == 1) { /* a box */
+        fill_rect(v, x + m, y + m, size - 2 * m, 2, color);
+        fill_rect(v, x + m, y + size - m - 1, size - 2 * m, 1, color);
+        fill_rect(v, x + m, y + m, 1, size - 2 * m, color);
+        fill_rect(v, x + size - m - 1, y + m, 1, size - 2 * m, color);
+    } else { /* a line */
+        fill_rect(v, x + m, y + size - m - 2, size - 2 * m, 2, color);
+    }
 }
 
 static void draw_window(canvas *v, const Window *w, int ox, int oy) {
     int x, y, width, height;
     outer_rect(w, &x, &y, &width, &height);
-    int active = order[window_count - 1] == (int)(w - windows) && focused == (int)(w - windows);
+    int active = focused == (int)(w - windows);
     fill_rect(v, x + ox, y + oy, width, height, COLOR_BORDER);
     fill_rect(v, w->x + ox, w->y - TITLE_H + oy, w->w, TITLE_H, active ? COLOR_TITLE_FOCUS : COLOR_TITLE);
-    draw_text(v, w->x + 8 + ox, w->y - TITLE_H + 4 + oy, w->title, active ? COLOR_TEXT : COLOR_DIM);
-    int bx, by, size;
-    close_box(w, &bx, &by, &size);
-    fill_rect(v, bx + ox, by + oy, size, size, active ? 0xC0392B : 0x4A5268);
-    draw_char(v, bx + (size - CHAR_WIDTH) / 2 + ox, by + (size - CHAR_HEIGHT) / 2 + oy, 'x', COLOR_TEXT);
+    /* The title, cut short before the buttons. */
+    int room = (w->w - 16 - (TITLE_H - 4) * 3) / CHAR_WIDTH;
+    char title[40];
+    int n = 0;
+    for (; w->title[n] && n < room && n < 39; n++) title[n] = w->title[n];
+    title[n] = 0;
+    draw_text(v, w->x + 8 + ox, w->y - TITLE_H + (TITLE_H - CHAR_HEIGHT) / 2 + oy, title, active ? COLOR_TEXT : COLOR_DIM);
+    for (int b = 0; b < 3; b++) {
+        int bx, by, size;
+        if (!title_button(w, b, &bx, &by, &size)) continue;
+        int over = inside(pointer_x, pointer_y, bx, by, size, size);
+        unsigned bg = b == 0 ? (over ? 0xE04B3A : active ? 0xC0392B : 0x4A5268) : over ? COLOR_BUTTON_HOVER : active ? 0x4A69AA : 0x3A4257;
+        fill_rect(v, bx + ox, by + oy, size, size, bg);
+        draw_button_glyph(v, bx + ox, by + oy, size, b, COLOR_TEXT);
+    }
     blit(v, w->x + ox, w->y + oy, &w->content, 0, 0, w->w, w->h);
+    if (w->resizable && !w->maximized) { /* the grip: three short diagonals */
+        int gx = w->x + w->w - GRIP + ox, gy = w->y + w->h - GRIP + oy;
+        for (int k = 0; k < 3; k++)
+            for (int i = 0; i <= 4 + k * 4; i++) fill_rect(v, gx + GRIP - 2 - i, gy + GRIP - 6 - k * 4 + i, 1, 1, 0x8A92A6);
+    }
 }
 
-/* Taskbar buttons: the launchers, then one per window. */
-static const char *LAUNCHERS[] = {"Terminal", "Files", "Monitor", "Browser", "Log out"};
-static const char *LAUNCH_PROGRAMS[] = {"terminal", "files", "monitor", "browser", NULL};
-#define LAUNCHER_COUNT 5
-#define BUTTON_W 104
-#define WINDOW_BUTTON_W 150
+#define START_W 64
+#define WINDOW_BUTTON_W 160
 
 static void draw_taskbar(canvas *v, int ox, int oy) {
-    int y0 = screen.height - TASKBAR_H;
+    int y0 = work_height();
     fill_rect(v, ox, y0 + oy, screen.width, TASKBAR_H, COLOR_TASKBAR);
     fill_rect(v, ox, y0 + oy, screen.width, 1, 0x2E3445);
-    int x = 6;
-    for (int i = 0; i < LAUNCHER_COUNT; i++, x += BUTTON_W + 6) {
-        fill_rect(v, x + ox, y0 + 5 + oy, BUTTON_W, TASKBAR_H - 10, i == LAUNCHER_COUNT - 1 ? 0x5A2A35 : COLOR_BUTTON);
-        int tw = (int)strlen(LAUNCHERS[i]) * CHAR_WIDTH;
-        draw_text(v, x + (BUTTON_W - tw) / 2 + ox, y0 + 9 + oy, LAUNCHERS[i], COLOR_TEXT);
-    }
-    x += 12;
+    /* The start button. */
+    int over = inside(pointer_x, pointer_y, 6, y0 + 4, START_W, TASKBAR_H - 8);
+    fill_rect(v, 6 + ox, y0 + 4 + oy, START_W, TASKBAR_H - 8, menu_open ? COLOR_BUTTON_ACTIVE : over ? COLOR_BUTTON_HOVER : 0x2D3A5C);
+    draw_text(v, 6 + (START_W - 3 * CHAR_WIDTH) / 2 + ox, y0 + (TASKBAR_H - CHAR_HEIGHT) / 2 + oy, "RDX", COLOR_TEXT);
+    int x = 6 + START_W + 12;
     for (int i = 0; i < window_count && x + WINDOW_BUTTON_W < screen.width - 90; i++, x += WINDOW_BUTTON_W + 4) {
         const Window *w = &windows[order[i]];
-        fill_rect(v, x + ox, y0 + 5 + oy, WINDOW_BUTTON_W, TASKBAR_H - 10,
-                  order[i] == focused ? COLOR_BUTTON_ACTIVE : COLOR_BUTTON);
+        unsigned bg = order[i] == focused ? COLOR_BUTTON_ACTIVE : w->minimized ? 0x1E222E : COLOR_BUTTON;
+        fill_rect(v, x + ox, y0 + 4 + oy, WINDOW_BUTTON_W, TASKBAR_H - 8, bg);
         char label[19];
         int n = 0;
-        for (; w->title[n] && n < 17; n++) label[n] = w->title[n];
+        for (; w->title[n] && n < 18; n++) label[n] = w->title[n];
         label[n] = 0;
-        draw_text(v, x + 8 + ox, y0 + 9 + oy, label, COLOR_TEXT);
+        draw_text(v, x + 8 + ox, y0 + (TASKBAR_H - CHAR_HEIGHT) / 2 + oy, label, w->minimized ? COLOR_DIM : COLOR_TEXT);
     }
     /* The time, from the hardware clock. */
     char now[20];
     format_time(time_now(), now);
-    draw_text(v, screen.width - 8 * CHAR_WIDTH - 10 + ox, y0 + 9 + oy, now + 11, COLOR_TEXT);
+    draw_text(v, screen.width - 8 * CHAR_WIDTH - 10 + ox, y0 + (TASKBAR_H - CHAR_HEIGHT) / 2 + oy, now + 11, COLOR_TEXT);
 }
 
-/* Which taskbar button is at x: launcher index (0..), or a window slot
-   through *slot. Returns -1 for none. */
-static int taskbar_hit(int px, int *slot) {
-    *slot = -1;
-    int x = 6;
-    for (int i = 0; i < LAUNCHER_COUNT; i++, x += BUTTON_W + 6) {
-        if (px >= x && px < x + BUTTON_W) return i;
-    }
-    x += 12;
-    for (int i = 0; i < window_count && x + WINDOW_BUTTON_W < screen.width - 90; i++, x += WINDOW_BUTTON_W + 4) {
-        if (px >= x && px < x + WINDOW_BUTTON_W) {
-            *slot = order[i];
-            return -1;
-        }
+/* The window whose taskbar button is at x, or -1; *start: the start button. */
+static int taskbar_hit(int px, int *start) {
+    *start = px >= 6 && px < 6 + START_W;
+    int x = 6 + START_W + 12;
+    for (int i = 0; i < window_count && x + WINDOW_BUTTON_W < screen.width - 90; i++, x += WINDOW_BUTTON_W + 4)
+        if (px >= x && px < x + WINDOW_BUTTON_W) return order[i];
+    return -1;
+}
+
+/* ---------------------------------------------------------------- the start menu */
+
+static int menu_items(void) { return APP_COUNT + POWER_COUNT; }
+
+static void menu_rect(int *x, int *y, int *w, int *h) {
+    *w = MENU_W;
+    *h = 40 + menu_items() * MENU_ITEM_H + MENU_GAP + 8;
+    *x = 6;
+    *y = work_height() - *h;
+}
+
+static void menu_item_rect(int i, int *x, int *y, int *w, int *h) {
+    int mx, my, mw, mh;
+    menu_rect(&mx, &my, &mw, &mh);
+    *x = mx + 4;
+    *y = my + 40 + i * MENU_ITEM_H + (i >= APP_COUNT ? MENU_GAP : 0);
+    *w = mw - 8;
+    *h = MENU_ITEM_H;
+}
+
+static int menu_item_at(int px, int py) {
+    for (int i = 0; i < menu_items(); i++) {
+        int x, y, w, h;
+        menu_item_rect(i, &x, &y, &w, &h);
+        if (inside(px, py, x, y, w, h)) return i;
     }
     return -1;
+}
+
+static void touch_menu(void) {
+    int x, y, w, h;
+    menu_rect(&x, &y, &w, &h);
+    touched(x, y, w, h);
+}
+
+static void draw_menu(canvas *v, int ox, int oy) {
+    int x, y, w, h;
+    menu_rect(&x, &y, &w, &h);
+    fill_rect(v, x + ox, y + oy, w, h, 0x0E1118);
+    fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, h - 2, COLOR_MENU);
+    fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, 32, 0x2D3A5C);
+    draw_text(v, x + 12 + ox, y + 9 + oy, "RDX", COLOR_TEXT);
+    for (int i = 0; i < menu_items(); i++) {
+        int ix, iy, iw, ih;
+        menu_item_rect(i, &ix, &iy, &iw, &ih);
+        if (i == hover_item) fill_rect(v, ix + ox, iy + oy, iw, ih, COLOR_MENU_HOVER);
+        int text_x = ix + 10;
+        const char *label;
+        if (i < APP_COUNT) {
+            draw_tile(v, ix + 6 + ox, iy + 4 + oy, ih - 8, APPS[i].color, APPS[i].letter);
+            text_x = ix + ih + 6;
+            label = APPS[i].label;
+        } else {
+            label = POWER[i - APP_COUNT];
+            text_x = ix + 12;
+        }
+        draw_text(v, text_x + ox, iy + (ih - CHAR_HEIGHT) / 2 + oy, label, i >= APP_COUNT ? 0xF0C8C8 : COLOR_TEXT);
+    }
+    int sx, sy, sw, sh;
+    menu_item_rect(APP_COUNT, &sx, &sy, &sw, &sh);
+    fill_rect(v, sx + ox, sy - MENU_GAP / 2 - 1 + oy, sw, 1, 0x343C50);
+}
+
+static void set_menu(int open) {
+    if (menu_open == open) return;
+    touch_menu();
+    menu_open = open;
+    hover_item = -1;
+    touch_menu();
+    touch_taskbar();
+}
+
+static void menu_choose(int item) {
+    set_menu(0);
+    if (item < 0) return;
+    if (item < APP_COUNT) launch(APPS[item].command);
+    else quit = 1 + (item - APP_COUNT); /* log out, restart, shut down */
 }
 
 /* Recompose the dirty part of the screen and copy it out. */
@@ -398,8 +754,19 @@ static void redraw(void) {
     /* A view of just the dirty part, so all drawing is clipped to it. */
     canvas v = {frame.pixels + (size_t)y0 * (size_t)frame.stride + x0, x1 - x0, y1 - y0, frame.stride};
     blit(&v, 0, 0, &wallpaper, x0, y0, x1 - x0, y1 - y0);
-    for (int i = 0; i < window_count; i++) draw_window(&v, &windows[order[i]], -x0, -y0);
+    for (int i = 0; i < window_count; i++)
+        if (!windows[order[i]].minimized) draw_window(&v, &windows[order[i]], -x0, -y0);
+    if (sizing >= 0) { /* the new size, as an outline */
+        const Window *w = &windows[sizing];
+        unsigned c = 0xFFFFFF;
+        int ox = -x0, oy = -y0, wx = w->x - BORDER, wy = w->y - TITLE_H - BORDER, ww = size_w + 2 * BORDER, wh = size_h + TITLE_H + 2 * BORDER;
+        fill_rect(&v, wx + ox, wy + oy, ww, 2, c);
+        fill_rect(&v, wx + ox, wy + wh - 2 + oy, ww, 2, c);
+        fill_rect(&v, wx + ox, wy + oy, 2, wh, c);
+        fill_rect(&v, wx + ww - 2 + ox, wy + oy, 2, wh, c);
+    }
     draw_taskbar(&v, -x0, -y0);
+    if (menu_open) draw_menu(&v, -x0, -y0);
     present(&screen, &frame, x0, y0, x1 - x0, y1 - y0);
 }
 
@@ -424,19 +791,60 @@ static void draw_pointer(void) {
 
 /* ---------------------------------------------------------------- input */
 
-/* Text programs get a terminal window of their own (see gui_launch). */
-static void launch(const char *program) {
-    if (gui_launch(program) < 0) printf("desktop: cannot start %s\n", program);
+/* A second click on the same thing, soon after the first. `what` names
+   the thing (an icon, a title bar). */
+static int double_click(int what, int x, int y) {
+    u64 now = uptime_ms();
+    int twice = what == last_click_what && now - last_click_ms < 450 && x - last_click_x < 6 && last_click_x - x < 6 &&
+                y - last_click_y < 6 && last_click_y - y < 6;
+    last_click_what = twice ? -1 : what;
+    last_click_ms = now;
+    last_click_x = x;
+    last_click_y = y;
+    return twice;
 }
 
 static void taskbar_click(int px) {
-    int slot;
-    int launcher = taskbar_hit(px, &slot);
-    if (slot >= 0) {
-        raise_window(slot);
-    } else if (launcher >= 0) {
-        if (LAUNCH_PROGRAMS[launcher]) launch(LAUNCH_PROGRAMS[launcher]);
-        else quit = 1;
+    int start;
+    int slot = taskbar_hit(px, &start);
+    if (start) {
+        set_menu(!menu_open);
+        return;
+    }
+    set_menu(0);
+    if (slot < 0) return;
+    if (slot == focused && !windows[slot].minimized) minimize(slot);
+    else raise_window(slot);
+}
+
+static void window_press(int slot, int x, int y, int pressed, int now) {
+    Window *w = &windows[slot];
+    raise_window(slot);
+    for (int b = 0; b < 3; b++) {
+        int bx, by, size;
+        if (!title_button(w, b, &bx, &by, &size) || !inside(x, y, bx, by, size, size)) continue;
+        if (!(pressed & MOUSE_LEFT)) return;
+        if (b == 0) send_to(w->client, MSG_CLOSE, w->id, 0, 0, 0, NULL);
+        else if (b == 1) toggle_maximize(slot);
+        else minimize(slot);
+        return;
+    }
+    if (y < w->y) { /* the title bar */
+        if (!(pressed & MOUSE_LEFT)) return;
+        if (double_click(1000 + slot, x, y)) {
+            toggle_maximize(slot);
+        } else if (!w->maximized) {
+            dragging = slot;
+            drag_dx = x - w->x;
+            drag_dy = y - w->y;
+        }
+    } else if (on_grip(w, x, y) && (pressed & MOUSE_LEFT)) {
+        sizing = slot;
+        size_w = w->w;
+        size_h = w->h;
+    } else if (y >= w->y && x >= w->x && x < w->x + w->w) {
+        mouse_target = slot;
+        send_to(w->client, MSG_MOUSE, w->id, x - w->x, y - w->y, now, NULL);
     }
 }
 
@@ -444,9 +852,23 @@ static void mouse_event(const input_event *e) {
     int x = e->x, y = e->y, now = (int)e->code;
     int pressed = now & ~buttons, released = buttons & ~now;
     touched(pointer_x, pointer_y, ARROW_COLS, ARROW_ROWS);
+    /* Buttons light up under the pointer: redraw the title bars and the taskbar it crosses. */
+    int before = window_at(pointer_x, pointer_y), after = window_at(x, y);
     pointer_x = x;
     pointer_y = y;
     touched(pointer_x, pointer_y, ARROW_COLS, ARROW_ROWS);
+    if (before >= 0) touched(windows[before].x, windows[before].y - TITLE_H, windows[before].w, TITLE_H);
+    if (after >= 0 && after != before) touched(windows[after].x, windows[after].y - TITLE_H, windows[after].w, TITLE_H);
+    if (after >= 0) touched(windows[after].x, windows[after].y - TITLE_H, windows[after].w, TITLE_H);
+    if (y >= work_height() - 2) touched(0, work_height(), START_W + 12, TASKBAR_H);
+
+    if (menu_open) {
+        int item = menu_item_at(x, y);
+        if (item != hover_item) {
+            hover_item = item;
+            touch_menu();
+        }
+    }
 
     if (dragging >= 0) {
         Window *w = &windows[dragging];
@@ -455,35 +877,43 @@ static void mouse_event(const input_event *e) {
         w->y = y - drag_dy;
         /* Keep the title bar where it can be grabbed again. */
         if (w->y < TITLE_H + BORDER) w->y = TITLE_H + BORDER;
-        if (w->y > screen.height - TASKBAR_H) w->y = screen.height - TASKBAR_H;
+        if (w->y > work_height()) w->y = work_height();
         if (w->x + w->w < 60) w->x = 60 - w->w;
         if (w->x > screen.width - 60) w->x = screen.width - 60;
         touch_window(w);
         if (released & MOUSE_LEFT) dragging = -1;
+    } else if (sizing >= 0) {
+        Window *w = &windows[sizing];
+        touched(w->x - BORDER, w->y - TITLE_H - BORDER, size_w + 2 * BORDER, size_h + TITLE_H + 2 * BORDER);
+        size_w = clamp_w(x - w->x + GRIP / 2);
+        size_h = clamp_h(y - w->y + GRIP / 2);
+        touched(w->x - BORDER, w->y - TITLE_H - BORDER, size_w + 2 * BORDER, size_h + TITLE_H + 2 * BORDER);
+        if (released & MOUSE_LEFT) {
+            int slot = sizing;
+            sizing = -1;
+            resize_window(slot, w->x, w->y, size_w, size_h);
+        }
     } else if (pressed) {
-        if (y >= screen.height - TASKBAR_H) {
+        if (menu_open) {
+            int mx, my, mw, mh;
+            menu_rect(&mx, &my, &mw, &mh);
+            if (inside(x, y, mx, my, mw, mh)) {
+                if (pressed & MOUSE_LEFT) menu_choose(menu_item_at(x, y));
+                buttons = now;
+                return;
+            }
+        }
+        if (y >= work_height()) {
             if (pressed & MOUSE_LEFT) taskbar_click(x);
         } else {
+            set_menu(0);
             int slot = window_at(x, y);
             if (slot < 0) {
                 set_focus(-1); /* the background: keys become shortcuts */
+                int icon = icon_at(x, y);
+                if (icon >= 0 && (pressed & MOUSE_LEFT) && double_click(icon, x, y)) launch(APPS[icon].command);
             } else {
-                Window *w = &windows[slot];
-                raise_window(slot);
-                int bx, by, size;
-                close_box(w, &bx, &by, &size);
-                if (inside(x, y, bx, by, size, size)) {
-                    send_to(w->client, MSG_CLOSE, w->id, 0, 0, 0, NULL);
-                } else if (y < w->y) {
-                    if (pressed & MOUSE_LEFT) {
-                        dragging = slot;
-                        drag_dx = x - w->x;
-                        drag_dy = y - w->y;
-                    }
-                } else {
-                    mouse_target = slot;
-                    send_to(w->client, MSG_MOUSE, w->id, x - w->x, y - w->y, now, NULL);
-                }
+                window_press(slot, x, y, pressed, now);
             }
         }
     } else if (mouse_target >= 0) {
@@ -495,34 +925,67 @@ static void mouse_event(const input_event *e) {
     buttons = now;
 }
 
+/* The wheel scrolls the window under the pointer (focused or not). */
+static void wheel_event(const input_event *e) {
+    int slot = window_at(e->x, e->y);
+    if (slot < 0) return;
+    Window *w = &windows[slot];
+    if (e->y < w->y || e->x < w->x || e->x >= w->x + w->w) return; /* (its title bar or frame) */
+    send_to(w->client, MSG_WHEEL, w->id, e->x - w->x, e->y - w->y, e->dy, NULL);
+}
+
 static void key_event(int key) {
+    if (menu_open && key == 27) {
+        set_menu(0);
+        return;
+    }
     if (focused >= 0) {
         send_to(windows[focused].client, MSG_KEY, windows[focused].id, key, 0, 0, NULL);
         return;
     }
-    switch (key) {
-    case 't': launch("terminal"); break;
-    case 'f': launch("files"); break;
-    case 'm': launch("monitor"); break;
-    case 'b': launch("browser"); break;
-    case 'q': quit = 1; break;
+    if (key == 'q') {
+        quit = 1;
+        return;
     }
+    for (int i = 0; i < APP_COUNT; i++)
+        if (key == APPS[i].key) launch(APPS[i].command);
 }
 
 /* ---------------------------------------------------------------- main */
 
+/* Should a desktop started by the shell at boot stay out of the way? */
+static int boot_says_text(void) {
+    char text[64];
+    i64 n = file_read("/proc/boot", text, sizeof(text) - 1);
+    if (n <= 0) return 0;
+    text[n] = 0;
+    return strstr(text, "text") != NULL;
+}
+
 int main(int argc, char **argv) {
+    int boot = argc > 1 && strcmp(argv[1], "--boot") == 0;
+    if (boot) {
+        if (boot_says_text()) return 0;
+        int other = local_connect(GUI_SERVICE);
+        if (other >= 0) { /* one is running already */
+            close(other);
+            return 0;
+        }
+    }
     int listener = local_listen(GUI_SERVICE);
     if (listener < 0) {
-        printf("desktop: %s\n", last_error());
+        if (!boot) printf("desktop: %s\n", last_error());
         return 1;
     }
     int events = display_open(&screen);
     if (events < 0) {
-        printf("desktop: cannot use the display: %s\n", last_error());
-        return 1;
+        if (!boot) printf("desktop: cannot use the display: %s\n", last_error());
+        close(listener);
+        return boot ? 0 : 1;
     }
+    setenv("RDX_DESKTOP", "1"); /* (so the shells in its terminals do not start another) */
     frame = canvas_new(screen.width, screen.height);
+    load_settings();
     make_wallpaper();
     if (!frame.pixels || !wallpaper.pixels) {
         close(events);
@@ -534,7 +997,7 @@ int main(int argc, char **argv) {
     pointer_y = screen.mouse_y;
     touched(0, 0, screen.width, screen.height);
     printf("desktop: running on a %dx%d screen\n", screen.width, screen.height);
-    for (int i = 1; i < argc; i++) launch(argv[i]);
+    for (int i = boot ? 2 : 1; i < argc; i++) launch(argv[i]);
 
     u64 last_second = time_now();
     input_event batch[64];
@@ -562,7 +1025,7 @@ int main(int argc, char **argv) {
         u64 second = time_now();
         if (second != last_second) {
             last_second = second;
-            touched(screen.width - 120, screen.height - TASKBAR_H, 120, TASKBAR_H);
+            touched(screen.width - 120, work_height(), 120, TASKBAR_H);
         }
         if (ready <= 0) continue;
 
@@ -573,6 +1036,7 @@ int main(int argc, char **argv) {
                 for (int k = 0; k < count; k++) {
                     if (batch[k].kind == EVENT_MOUSE) mouse_event(&batch[k]);
                     else if (batch[k].kind == EVENT_KEY) key_event((int)batch[k].code);
+        else if (batch[k].kind == EVENT_WHEEL) wheel_event(&batch[k]);
                 }
             } else if (who[i] == -2) {
                 int fd = local_accept(listener);
@@ -599,6 +1063,14 @@ int main(int argc, char **argv) {
     }
     close(listener);
     close(events);
+    unsetenv("RDX_DESKTOP");
+    if (quit == 2) {
+        printf("desktop: restarting\n");
+        reboot();
+    } else if (quit == 3) {
+        printf("desktop: shutting down\n");
+        shutdown();
+    }
     printf("desktop: logged out\n");
     return 0;
 }
