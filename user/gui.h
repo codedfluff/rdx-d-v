@@ -38,6 +38,7 @@ typedef struct {
 #define MSG_TITLE 3   /* text = new title */
 #define MSG_DESTROY 4 /* the window is no longer wanted */
 #define MSG_SETTINGS 5 /* the desktop's settings (DESKTOP_SETTINGS) changed: read them again */
+#define MSG_NOTIFY 6   /* a notification, in pieces of 39 bytes: a = piece number, c = 1 on the last, text */
 
 /* The desktop's settings file, lines of name=value:
      background=N    the background picture, 0 to DESKTOP_BACKGROUNDS - 1 */
@@ -94,6 +95,12 @@ void gui_update(gui_window *w, int x, int y, int width, int height);
 void gui_set_title(gui_window *w, const char *title);
 /* Tell the desktop its settings file changed. */
 void gui_settings_changed(void);
+
+/* Show a notification in the corner of the desktop for a few seconds (up
+   to GUI_NOTIFY_MAX bytes; a newline starts a new line). Works from any
+   program while the desktop runs; -1 if it does not. */
+#define GUI_NOTIFY_MAX 156
+int gui_notify(const char *text);
 
 /* The clipboard, shared by every program (a block of shared memory, so it
    works whether or not the desktop is running). Text only, up to

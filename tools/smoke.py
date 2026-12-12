@@ -743,6 +743,8 @@ try:
           and wait_for("rdx> ", 5))
     check("/proc/boot shows how QEMU was started (text: no desktop at boot)",
           run("cat /proc/boot", "text\r\n") and wait_for("rdx> ", 5))
+    check("notify says so when there is no desktop to show it",
+          run("notify hello", "notify: the desktop is not running") and wait_for("rdx> ", 5))
     check("desktop --boot stays out of the way when started for the text console",
           run("desktop --boot", "rdx> ", 10) and "running on a" not in log[log.rindex("desktop --boot"):])
     check("the desktop's own programs are there (editor, calculator, settings)",

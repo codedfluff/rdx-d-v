@@ -5,8 +5,8 @@
    Type to write; arrows, Home, End, Page Up/Down and a click move the
    cursor. Drag to select (Ctrl+A selects everything); Ctrl+C copies,
    Ctrl+X cuts, Ctrl+V (or a right click) pastes, with the clipboard all
-   programs share. The buttons at the top (or Ctrl+N, Ctrl+O, Ctrl+S) start a new
-   text, open a file and save. Opening, and saving a text with no name yet,
+   programs share. Ctrl+Z undoes, Ctrl+Y redoes. The buttons at the top
+   (or Ctrl+N, Ctrl+O, Ctrl+S) start a new text, open a file and save. Opening, and saving a text with no name yet,
    ask for the file's name in the field at the top: type it and press
    Enter (Esc gives up). Ctrl+Q closes the window. */
 #include "gui.h"
@@ -54,8 +54,76 @@ static int reserve(int more) {
     return 1;
 }
 
+/* Undo and redo: every change is kept as "these bytes were put in (or
+   taken out) at this place". Typing a run of letters, or rubbing out a
+   run, is kept as one change, so Ctrl+Z takes back a word at a time. */
+typedef struct {
+    char kind; /* 'i' inserted, 'e' erased */
+    int at, n;
+    char *bytes;
+    u64 when;
+} Change;
+
+#define UNDO_MAX 300
+static Change undo_list[UNDO_MAX], redo_list[UNDO_MAX];
+static int undo_count, redo_count, recording = 1;
+
+static void forget(Change *list, int *count) {
+    for (int i = 0; i < *count; i++) free(list[i].bytes);
+    *count = 0;
+}
+
+static void push_change(Change *list, int *count, Change c) {
+    if (*count == UNDO_MAX) { /* full: the oldest is forgotten */
+        free(list[0].bytes);
+        memmove(&list[0], &list[1], sizeof(Change) * (UNDO_MAX - 1));
+        (*count)--;
+    }
+    list[(*count)++] = c;
+}
+
+static void remember(char kind, int at, const char *bytes, int n) {
+    if (!recording || n <= 0) return;
+    forget(redo_list, &redo_count);
+    u64 now = uptime_ms();
+    Change *last = undo_count ? &undo_list[undo_count - 1] : NULL;
+    int word_end = n == 1 && (bytes[0] == ' ' || bytes[0] == '\n');
+    /* One more letter of the same run (within a few seconds): grow it. */
+    if (last && last->kind == kind && n == 1 && now - last->when < 3000 && !word_end) {
+        if (kind == 'i' && at == last->at + last->n) {
+            char *b = realloc(last->bytes, (size_t)last->n + 1);
+            if (b) {
+                b[last->n++] = bytes[0];
+                last->bytes = b;
+                last->when = now;
+                return;
+            }
+        } else if (kind == 'e' && (at + 1 == last->at || at == last->at)) {
+            char *b = realloc(last->bytes, (size_t)last->n + 1);
+            if (b) {
+                if (at + 1 == last->at) { /* Backspace: in front */
+                    memmove(b + 1, b, (size_t)last->n);
+                    b[0] = bytes[0];
+                    last->at = at;
+                } else { /* Delete: behind */
+                    b[last->n] = bytes[0];
+                }
+                last->n++;
+                last->bytes = b;
+                last->when = now;
+                return;
+            }
+        }
+    }
+    Change c = {kind, at, n, malloc((size_t)n), now};
+    if (!c.bytes) return;
+    memcpy(c.bytes, bytes, (size_t)n);
+    push_change(undo_list, &undo_count, c);
+}
+
 static void insert(const char *s, int n) {
     if (n <= 0 || !reserve(n)) return;
+    remember('i', cursor, s, n);
     memmove(text + cursor + n, text + cursor, (size_t)(len - cursor));
     memcpy(text + cursor, s, (size_t)n);
     len += n;
@@ -66,6 +134,7 @@ static void insert(const char *s, int n) {
 
 static void erase(int at, int n) {
     if (at < 0 || n <= 0 || at + n > len) return;
+    remember('e', at, text + at, n);
     memmove(text + at, text + at + n, (size_t)(len - at - n));
     len -= n;
     text[len] = 0;
@@ -73,6 +142,28 @@ static void erase(int at, int n) {
     else if (cursor > at) cursor = at;
     modified = 1;
 }
+
+/* Take back the last change (or, from the redo list, do it again). */
+static int replay(Change *from, int *from_count, Change *to, int *to_count) {
+    if (!*from_count) return 0;
+    Change c = from[--*from_count];
+    recording = 0;
+    if (c.kind == 'i') { /* it was put in: take it out (or, redoing an erase, take it out again) */
+        erase(c.at, c.n);
+        cursor = c.at;
+    } else {
+        cursor = c.at;
+        insert(c.bytes, c.n);
+    }
+    recording = 1;
+    c.kind = c.kind == 'i' ? 'e' : 'i'; /* doing it again is the opposite */
+    c.when = 0;                          /* (never grown by later typing) */
+    push_change(to, to_count, c);
+    return 1;
+}
+
+static int undo(void) { return replay(undo_list, &undo_count, redo_list, &redo_count); }
+static int redo(void) { return replay(redo_list, &redo_count, undo_list, &undo_count); }
 
 /* The selection: from `anchor` to the cursor (none when anchor < 0 or equal). */
 static int anchor = -1;
@@ -196,6 +287,8 @@ static int load(const char *name) {
     cap = (int)size + 1;
     cursor = top_line = left_col = 0;
     anchor = -1;
+    forget(undo_list, &undo_count);
+    forget(redo_list, &redo_count);
     modified = 0;
     strncpy(path, name, sizeof(path) - 1);
     path[sizeof(path) - 1] = 0;
@@ -220,6 +313,8 @@ static int save(const char *name) {
 static void new_text(void) {
     len = cursor = top_line = left_col = 0;
     anchor = -1;
+    forget(undo_list, &undo_count);
+    forget(redo_list, &redo_count);
     if (text) text[0] = 0;
     path[0] = 0;
     modified = 0;
@@ -403,6 +498,12 @@ static int key(int k) {
         break;
     case CTRL('N'):
         new_text();
+        break;
+    case CTRL('Z'):
+        if (!undo()) say("Nothing to undo", NULL);
+        break;
+    case CTRL('Y'):
+        if (!redo()) say("Nothing to redo", NULL);
         break;
     case KEY_LEFT:
         if (cursor > 0) cursor--;

@@ -294,6 +294,8 @@ void mutex_unlock(mutex_t *m);
 #define KEY_PAGE_UP 0x86
 #define KEY_PAGE_DOWN 0x87
 #define KEY_DELETE 0x88
+#define KEY_SWITCH 0x89      /* Alt+Tab (Tab again while Alt is held) */
+#define KEY_SWITCH_DONE 0x8A /* Alt let go after Alt+Tab */
 #define KEY_ESCAPE 0x1B
 #define CTRL(letter) ((letter) & 0x1F)          /* e.g. CTRL('S') */
 

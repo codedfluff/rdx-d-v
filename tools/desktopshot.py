@@ -9,6 +9,7 @@ Steps:
   move X Y              move the pointer (screen pixels)
   click X Y             left click there
   rclick X Y            right click there
+  keydown NAME / keyup NAME   hold a key down / let it go (e.g. alt, for alt+tab)
   wheel X Y STEPS       turn the wheel there (STEPS > 0 scrolls down)
   dclick X Y            double click
   drag X1 Y1 X2 Y2      press at one place, release at the other
@@ -170,6 +171,9 @@ try:
             for _ in range(abs(steps)):
                 button(True, "wheel-down" if steps > 0 else "wheel-up")
                 button(False, "wheel-down" if steps > 0 else "wheel-up")
+        elif cmd in ("keydown", "keyup"):  # hold a key (e.g. alt) across other steps
+            qmp_cmd("input-send-event", {"events": [{"type": "key", "data": {"down": cmd == "keydown", "key": {"type": "qcode", "data": args[0]}}}]})
+            time.sleep(0.1)
         elif cmd == "rclick":
             move(int(args[0]), int(args[1]))
             button(True, "right")

@@ -142,8 +142,15 @@ static void load_settings(void);
 static void make_wallpaper(void);
 
 /* Text programs get a terminal window of their own (see gui_launch). */
+static void add_toast(const char *text);
+
 static void launch(const char *program) {
-    if (gui_launch(program) < 0) printf("desktop: cannot start %s\n", program);
+    if (gui_launch(program) < 0) {
+        printf("desktop: cannot start %s\n", program);
+        char text[96];
+        snprintf(text, sizeof(text), "Could not start %s: %s", program, last_error());
+        add_toast(text);
+    }
 }
 
 /* ---------------------------------------------------------------- geometry */
@@ -424,6 +431,123 @@ static void toggle_maximize(int slot) {
     }
 }
 
+/* ---------------------------------------------------------------- notifications */
+
+/* Shown in the bottom right corner, newest lowest, for a few seconds (a
+   click puts one away sooner). */
+#define TOASTS 4
+#define TOAST_W 340
+#define TOAST_LINES 5
+#define TOAST_MS 6000
+
+typedef struct {
+    char lines[TOAST_LINES][44];
+    int line_count;
+    u64 until;
+} Toast;
+
+static Toast toasts[TOASTS];
+static int toast_count;
+static char notify_text[MAX_CLIENTS][GUI_NOTIFY_MAX + 40]; /* pieces arriving */
+
+static int toast_h(const Toast *t) { return 16 + t->line_count * CHAR_HEIGHT; }
+
+/* The whole stack's area (to redraw it). */
+static void touch_toasts(void) {
+    int h = 0;
+    for (int i = 0; i < toast_count; i++) h += toast_h(&toasts[i]) + 8;
+    touched(screen.width - TOAST_W - 16, work_height() - h - 8, TOAST_W + 16, h + 8);
+}
+
+static void add_toast(const char *text) {
+    touch_toasts();
+    if (toast_count == TOASTS) { /* full: the oldest goes */
+        memmove(&toasts[0], &toasts[1], sizeof(Toast) * (TOASTS - 1));
+        toast_count--;
+    }
+    Toast *t = &toasts[toast_count++];
+    memset(t, 0, sizeof(*t));
+    /* Word-wrapped into lines that fit. */
+    int room = (TOAST_W - 24) / CHAR_WIDTH;
+    if (room > 43) room = 43;
+    const char *p = text;
+    while (*p && t->line_count < TOAST_LINES) {
+        int n = 0;
+        while (p[n] && p[n] != '\n' && n < room) n++;
+        if (p[n] && p[n] != '\n' && n == room) { /* break at the last space, if there is one */
+            int k = n;
+            while (k > 0 && p[k] != ' ') k--;
+            if (k > 0) n = k;
+        }
+        memcpy(t->lines[t->line_count], p, (size_t)n);
+        t->lines[t->line_count++][n] = 0;
+        p += n;
+        while (*p == ' ' || *p == '\n') p++;
+    }
+    if (!t->line_count) t->line_count = 1;
+    t->until = uptime_ms() + TOAST_MS;
+    touch_toasts();
+}
+
+static void remove_toast(int i) {
+    touch_toasts();
+    memmove(&toasts[i], &toasts[i + 1], sizeof(Toast) * (size_t)(toast_count - i - 1));
+    toast_count--;
+}
+
+static void expire_toasts(void) {
+    u64 now = uptime_ms();
+    for (int i = 0; i < toast_count;) {
+        if (now >= toasts[i].until) remove_toast(i);
+        else i++;
+    }
+}
+
+/* Where toast i is (the newest is at the bottom). */
+static void toast_rect(int i, int *x, int *y, int *w, int *h) {
+    int bottom = work_height() - 8;
+    for (int k = toast_count - 1; k > i; k--) bottom -= toast_h(&toasts[k]) + 8;
+    *w = TOAST_W;
+    *h = toast_h(&toasts[i]);
+    *x = screen.width - TOAST_W - 10;
+    *y = bottom - *h;
+}
+
+static int toast_at(int px, int py) {
+    for (int i = 0; i < toast_count; i++) {
+        int x, y, w, h;
+        toast_rect(i, &x, &y, &w, &h);
+        if (inside(px, py, x, y, w, h)) return i;
+    }
+    return -1;
+}
+
+static void draw_toasts(canvas *v, int ox, int oy) {
+    for (int i = 0; i < toast_count; i++) {
+        int x, y, w, h;
+        toast_rect(i, &x, &y, &w, &h);
+        fill_rect(v, x + 3 + ox, y + 3 + oy, w, h, 0x05070B);
+        fill_rect(v, x + ox, y + oy, w, h, 0x0E1118);
+        fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, h - 2, COLOR_MENU);
+        fill_rect(v, x + 1 + ox, y + 1 + oy, 4, h - 2, COLOR_BUTTON_ACTIVE);
+        for (int l = 0; l < toasts[i].line_count; l++)
+            draw_text(v, x + 14 + ox, y + 8 + l * CHAR_HEIGHT + oy, toasts[i].lines[l], COLOR_TEXT);
+    }
+}
+
+static void notify_piece(int client, const gui_message *m) {
+    char *buf = notify_text[client];
+    if (m->a < 0 || m->a > GUI_NOTIFY_MAX / 39) return;
+    if (m->a == 0) buf[0] = 0;
+    char piece[40];
+    memcpy(piece, m->text, 39);
+    piece[39] = 0;
+    size_t at = (size_t)m->a * 39;
+    if (strlen(buf) != at) return; /* (a piece went missing) */
+    strcpy(buf + at, piece);
+    if (m->c) add_toast(buf);
+}
+
 static void handle_message(int client, const gui_message *m) {
     int slot = m->type == MSG_CREATE ? -1 : find_window(client, m->window);
     switch (m->type) {
@@ -443,6 +567,9 @@ static void handle_message(int client, const gui_message *m) {
         break;
     case MSG_DESTROY:
         if (slot >= 0) remove_window(slot);
+        break;
+    case MSG_NOTIFY:
+        notify_piece(client, m);
         break;
     case MSG_SETTINGS:
         load_settings();
@@ -515,11 +642,65 @@ static void draw_tile(canvas *c, int x, int y, int size, unsigned color, char le
 #define ICON_CELL_W 96
 #define ICON_CELL_H 82
 
-static void icon_cell(int i, int *x, int *y) {
+/* Where each icon is: in a grid down the left side, unless it was dragged
+   somewhere else (kept in ICON_FILE as "command column row" lines). */
+#define ICON_FILE "/desktop-icons.cfg"
+static int icon_col[APP_COUNT], icon_row[APP_COUNT];
+
+static int icon_rows(void) {
     int per_column = (work_height() - 16) / ICON_CELL_H;
-    if (per_column < 1) per_column = 1;
-    *x = 12 + (i / per_column) * ICON_CELL_W;
-    *y = 14 + (i % per_column) * ICON_CELL_H;
+    return per_column < 1 ? 1 : per_column;
+}
+
+static int icon_cols(void) { return (screen.width - 12) / ICON_CELL_W; }
+
+static void icon_cell(int i, int *x, int *y) {
+    *x = 12 + icon_col[i] * ICON_CELL_W;
+    *y = 14 + icon_row[i] * ICON_CELL_H;
+}
+
+static int icon_in_cell(int col, int row) {
+    for (int i = 0; i < APP_COUNT; i++)
+        if (icon_col[i] == col && icon_row[i] == row) return i;
+    return -1;
+}
+
+static void load_icons(void) {
+    for (int i = 0; i < APP_COUNT; i++) {
+        icon_col[i] = i / icon_rows();
+        icon_row[i] = i % icon_rows();
+    }
+    char text[1024];
+    i64 n = file_read(ICON_FILE, text, sizeof(text) - 1);
+    if (n <= 0) return;
+    text[n < (i64)sizeof(text) - 1 ? n : (i64)sizeof(text) - 1] = 0;
+    for (char *line = text; *line;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        char *space = strchr(line, ' ');
+        if (space) {
+            *space = 0;
+            int col = atoi(space + 1);
+            char *second = strchr(space + 1, ' ');
+            int row = second ? atoi(second + 1) : -1;
+            for (int i = 0; i < APP_COUNT; i++)
+                if (strcmp(APPS[i].command, line) == 0 && col >= 0 && row >= 0 && col < icon_cols() && row < icon_rows() &&
+                    icon_in_cell(col, row) < 0) {
+                    icon_col[i] = col;
+                    icon_row[i] = row;
+                }
+        }
+        if (!end) break;
+        line = end + 1;
+    }
+}
+
+static void save_icons(void) {
+    char text[1024];
+    int n = 0;
+    for (int i = 0; i < APP_COUNT; i++)
+        n += snprintf(text + n, sizeof(text) - (size_t)n, "%s %d %d\n", APPS[i].command, icon_col[i], icon_row[i]);
+    file_write(ICON_FILE, text, (size_t)n);
 }
 
 static int icon_at(int px, int py) {
@@ -890,6 +1071,137 @@ static void draw_popup(canvas *v, int ox, int oy) {
     }
 }
 
+/* ---------------------------------------------------------------- moving icons */
+
+/* Pressing on an icon and moving the mouse drags it: an outline shows the
+   grid cell it would land in; letting go puts it there (trading places
+   with an icon already in that cell). */
+static int icon_press = -1, icon_dragging, icon_press_x, icon_press_y;
+static int icon_drop_col, icon_drop_row;
+
+static void drop_cell_at(int x, int y, int *col, int *row) {
+    *col = (x - 12) / ICON_CELL_W;
+    *row = (y - 14) / ICON_CELL_H;
+    if (*col < 0) *col = 0;
+    if (*row < 0) *row = 0;
+    if (*col >= icon_cols()) *col = icon_cols() - 1;
+    if (*row >= icon_rows()) *row = icon_rows() - 1;
+}
+
+static void touch_drop_outline(void) {
+    touched(12 + icon_drop_col * ICON_CELL_W - 2, 14 + icon_drop_row * ICON_CELL_H - 2, ICON_CELL_W + 4, ICON_CELL_H + 4);
+}
+
+/* A move or the release while an icon is pressed. */
+static void icon_drag_event(int x, int y, int released) {
+    if (!icon_dragging && (x - icon_press_x > 5 || icon_press_x - x > 5 || y - icon_press_y > 5 || icon_press_y - y > 5)) {
+        icon_dragging = 1;
+        drop_cell_at(x, y, &icon_drop_col, &icon_drop_row);
+        touch_drop_outline();
+    }
+    if (icon_dragging) {
+        int col, row;
+        drop_cell_at(x, y, &col, &row);
+        if (col != icon_drop_col || row != icon_drop_row) {
+            touch_drop_outline();
+            icon_drop_col = col;
+            icon_drop_row = row;
+            touch_drop_outline();
+        }
+    }
+    if (!released) return;
+    if (icon_dragging) {
+        touch_drop_outline();
+        int other = icon_in_cell(icon_drop_col, icon_drop_row), i = icon_press;
+        if (other != i) {
+            if (other >= 0) { /* trade places */
+                icon_col[other] = icon_col[i];
+                icon_row[other] = icon_row[i];
+            }
+            icon_col[i] = icon_drop_col;
+            icon_row[i] = icon_drop_row;
+            save_icons();
+            make_wallpaper();
+            touched(0, 0, screen.width, work_height());
+        }
+    }
+    icon_press = -1;
+    icon_dragging = 0;
+}
+
+static void draw_drop_outline(canvas *v, int ox, int oy) {
+    int x = 12 + icon_drop_col * ICON_CELL_W + ox, y = 14 + icon_drop_row * ICON_CELL_H + oy, w = ICON_CELL_W, h = ICON_CELL_H - 6;
+    fill_rect(v, x, y, w, h, 0x3D5A99); /* (a tint would be nicer; a solid box with a hole will do) */
+    fill_rect(v, x + 2, y + 2, w - 4, h - 4, 0x1D2230);
+    const App *a = &APPS[icon_press];
+    draw_tile(v, x + (w - ICON_SIZE) / 2, y + 4, ICON_SIZE, a->color, a->letter);
+    int tw = (int)strlen(a->label) * CHAR_WIDTH;
+    draw_text(v, x + (w - tw) / 2, y + ICON_SIZE + 10, a->label, COLOR_TEXT);
+}
+
+/* ---------------------------------------------------------------- Alt+Tab */
+
+/* While Alt is held after Alt+Tab: the windows, the most recently used
+   first, with one picked; letting Alt go brings that one forward. */
+static int switching, switch_count, switch_pick;
+static int switch_list[MAX_WINDOWS];
+
+#define SWITCH_W 460
+#define SWITCH_ROW 32
+
+static void switch_rect(int *x, int *y, int *w, int *h) {
+    *w = SWITCH_W;
+    *h = 44 + switch_count * SWITCH_ROW + 10;
+    *x = (screen.width - *w) / 2;
+    *y = (work_height() - *h) / 2;
+}
+
+static void touch_switcher(void) {
+    int x, y, w, h;
+    switch_rect(&x, &y, &w, &h);
+    touched(x, y, w + 4, h + 4);
+}
+
+static void switch_key(int key) {
+    if (key == KEY_SWITCH) {
+        if (!switching) {
+            switch_count = 0;
+            for (int i = window_count - 1; i >= 0; i--) switch_list[switch_count++] = order[i];
+            if (switch_count == 0) return;
+            /* The focused window is first; start on the one after it. */
+            switching = 1;
+            switch_pick = switch_count > 1 && switch_list[0] == focused ? 1 : 0;
+            set_menu(0);
+            close_popup();
+        } else {
+            switch_pick = (switch_pick + 1) % switch_count;
+        }
+        touch_switcher();
+    } else if (key == KEY_SWITCH_DONE && switching) {
+        touch_switcher();
+        switching = 0;
+        int slot = switch_list[switch_pick];
+        if (windows[slot].used) raise_window(slot);
+    }
+}
+
+static void draw_switcher(canvas *v, int ox, int oy) {
+    int x, y, w, h;
+    switch_rect(&x, &y, &w, &h);
+    fill_rect(v, x + 4 + ox, y + 4 + oy, w, h, 0x05070B);
+    fill_rect(v, x + ox, y + oy, w, h, 0x0E1118);
+    fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, h - 2, COLOR_MENU);
+    draw_text(v, x + 14 + ox, y + 14 + oy, "Switch to (Tab: next, let go of Alt: choose)", COLOR_DIM);
+    for (int i = 0; i < switch_count; i++) {
+        const Window *win = &windows[switch_list[i]];
+        int iy = y + 44 + i * SWITCH_ROW;
+        if (i == switch_pick) fill_rect(v, x + 6 + ox, iy + oy, w - 12, SWITCH_ROW - 2, COLOR_MENU_HOVER);
+        char label[56];
+        snprintf(label, sizeof(label), "%s%s", win->title, win->minimized ? "  (minimized)" : "");
+        draw_text(v, x + 18 + ox, iy + (SWITCH_ROW - 2 - CHAR_HEIGHT) / 2 + oy, label, win->minimized && i != switch_pick ? COLOR_DIM : COLOR_TEXT);
+    }
+}
+
 /* Recompose the dirty part of the screen and copy it out. */
 static void redraw(void) {
     if (!dirty_any) return;
@@ -915,6 +1227,9 @@ static void redraw(void) {
     draw_taskbar(&v, -x0, -y0);
     if (menu_open) draw_menu(&v, -x0, -y0);
     if (popup_open) draw_popup(&v, -x0, -y0);
+    if (icon_dragging) draw_drop_outline(&v, -x0, -y0);
+    if (toast_count) draw_toasts(&v, -x0, -y0);
+    if (switching) draw_switcher(&v, -x0, -y0);
     present(&screen, &frame, x0, y0, x1 - x0, y1 - y0);
 }
 
@@ -1048,7 +1363,15 @@ static void mouse_event(const input_event *e) {
             sizing = -1;
             resize_window(slot, w->x, w->y, size_w, size_h);
         }
+    } else if (icon_press >= 0) {
+        icon_drag_event(x, y, released & MOUSE_LEFT);
     } else if (pressed) {
+        int toast = toast_at(x, y);
+        if (toast >= 0) { /* a click puts a notification away */
+            remove_toast(toast);
+            buttons = now;
+            return;
+        }
         if (popup_open) { /* a click on the menu chooses; anywhere else closes it */
             int px, py, pw, ph;
             popup_rect(&px, &py, &pw, &ph);
@@ -1092,7 +1415,15 @@ static void mouse_event(const input_event *e) {
             if (slot < 0) {
                 set_focus(-1); /* the background: keys become shortcuts */
                 int icon = icon_at(x, y);
-                if (icon >= 0 && (pressed & MOUSE_LEFT) && double_click(icon, x, y)) launch(APPS[icon].command);
+                if (icon >= 0 && (pressed & MOUSE_LEFT)) {
+                    if (double_click(icon, x, y)) {
+                        launch(APPS[icon].command);
+                    } else { /* maybe the start of a drag */
+                        icon_press = icon;
+                        icon_press_x = x;
+                        icon_press_y = y;
+                    }
+                }
             } else {
                 window_press(slot, x, y, pressed, now);
             }
@@ -1116,6 +1447,10 @@ static void wheel_event(const input_event *e) {
 }
 
 static void key_event(int key) {
+    if (key == KEY_SWITCH || key == KEY_SWITCH_DONE) {
+        switch_key(key);
+        return;
+    }
     if (popup_open && key == 27) {
         close_popup();
         return;
@@ -1171,6 +1506,7 @@ int main(int argc, char **argv) {
     setenv("RDX_DESKTOP", "1"); /* (so the shells in its terminals do not start another) */
     frame = canvas_new(screen.width, screen.height);
     load_settings();
+    load_icons();
     make_wallpaper();
     if (!frame.pixels || !wallpaper.pixels) {
         close(events);
@@ -1212,6 +1548,7 @@ int main(int argc, char **argv) {
             last_second = second;
             touched(screen.width - 120, work_height(), 120, TASKBAR_H);
         }
+        expire_toasts();
         if (ready <= 0) continue;
 
         for (int i = 0; i < n; i++) {
@@ -1221,7 +1558,7 @@ int main(int argc, char **argv) {
                 for (int k = 0; k < count; k++) {
                     if (batch[k].kind == EVENT_MOUSE) mouse_event(&batch[k]);
                     else if (batch[k].kind == EVENT_KEY) key_event((int)batch[k].code);
-        else if (batch[k].kind == EVENT_WHEEL) wheel_event(&batch[k]);
+                    else if (batch[k].kind == EVENT_WHEEL) wheel_event(&batch[k]);
                 }
             } else if (who[i] == -2) {
                 int fd = local_accept(listener);

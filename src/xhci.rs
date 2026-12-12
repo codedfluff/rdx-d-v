@@ -254,9 +254,17 @@ impl Keyboard {
         }
         let shift = report[0] & 0x22 != 0;
         let ctrl = report[0] & 0x11 != 0;
+        let alt = report[0] & 0x44 != 0;
+        if alt != (self.last[0] & 0x44 != 0) {
+            keyboard::alt(alt);
+        }
         for &usage in &report[2..8] {
             if usage < 4 || self.last[2..8].contains(&usage) {
                 continue; // nothing, or already down last time
+            }
+            if usage == 0x2B && alt {
+                keyboard::alt_tab(); // Alt+Tab
+                continue;
             }
             if usage == 57 {
                 keyboard::caps_lock().fetch_xor(true, Ordering::Relaxed);

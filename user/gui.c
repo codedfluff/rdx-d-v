@@ -267,6 +267,24 @@ int gui_clipboard_get(char *buf, int max) {
     return len;
 }
 
+int gui_notify(const char *text) {
+    if (gui_connect() < 0) return -1;
+    int len = (int)strlen(text);
+    if (len > GUI_NOTIFY_MAX) len = GUI_NOTIFY_MAX;
+    int pieces = len ? (len + 38) / 39 : 1;
+    for (int i = 0; i < pieces; i++) {
+        gui_message m;
+        memset(&m, 0, sizeof(m));
+        m.type = MSG_NOTIFY;
+        m.a = i;
+        m.c = i == pieces - 1;
+        int n = len - i * 39;
+        memcpy(m.text, text + i * 39, (size_t)(n > 39 ? 39 : n));
+        send_message(&m);
+    }
+    return 0;
+}
+
 void gui_settings_changed(void) {
     gui_message m;
     memset(&m, 0, sizeof(m));

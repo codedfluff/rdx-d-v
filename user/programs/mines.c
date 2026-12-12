@@ -87,6 +87,12 @@ static void place_mines(int sx, int sy) {
 static void finish(int how) {
     over = how;
     finished = uptime_ms();
+    if (how == 1) {
+        char text[80];
+        snprintf(text, sizeof(text), "Mines: you cleared the %s field in %d seconds!", LEVELS[level].name,
+                 (int)((finished - started) / 1000));
+        gui_notify(text);
+    }
 }
 
 /* Uncover a square, and everything around it while there is nothing near. */

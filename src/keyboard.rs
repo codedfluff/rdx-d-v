@@ -17,11 +17,31 @@ pub const KEY_END: u8 = 0x85;
 pub const KEY_PAGE_UP: u8 = 0x86;
 pub const KEY_PAGE_DOWN: u8 = 0x87;
 pub const KEY_DELETE: u8 = 0x88;
+/// Alt+Tab (and Tab again while Alt is held): switch windows.
+pub const KEY_SWITCH: u8 = 0x89;
+/// Alt let go after Alt+Tab: the switch is chosen.
+pub const KEY_SWITCH_DONE: u8 = 0x8A;
 
 static SHIFT: AtomicBool = AtomicBool::new(false);
 static CAPS: AtomicBool = AtomicBool::new(false);
 static CTRL: AtomicBool = AtomicBool::new(false);
 static EXTENDED: AtomicBool = AtomicBool::new(false);
+static ALT: AtomicBool = AtomicBool::new(false);
+static SWITCHING: AtomicBool = AtomicBool::new(false);
+
+/// Alt went down or up (from this driver and the USB keyboard's).
+pub fn alt(held: bool) {
+    ALT.store(held, Ordering::Relaxed);
+    if !held && SWITCHING.swap(false, Ordering::Relaxed) {
+        input::push(KEY_SWITCH_DONE);
+    }
+}
+
+/// Tab with Alt held.
+pub fn alt_tab() {
+    SWITCHING.store(true, Ordering::Relaxed);
+    input::push(KEY_SWITCH);
+}
 
 static PRESENT: AtomicBool = AtomicBool::new(false);
 
@@ -77,6 +97,8 @@ fn handle_scancode(code: u8) {
         // delivered to programs as single bytes 0x80..0x88.
         if code & 0x7F == 0x1D {
             CTRL.store(code & 0x80 == 0, Ordering::Relaxed);
+        } else if code & 0x7F == 0x38 {
+            alt(code & 0x80 == 0); // right Alt (AltGr)
         } else if code & 0x80 == 0 {
             let key = match code {
                 0x48 => KEY_UP,
@@ -102,6 +124,8 @@ fn handle_scancode(code: u8) {
     match key {
         0x2A | 0x36 => SHIFT.store(!released, Ordering::Relaxed),
         0x1D => CTRL.store(!released, Ordering::Relaxed),
+        0x38 => alt(!released),
+        0x0F if !released && ALT.load(Ordering::Relaxed) => alt_tab(),
         0x3A if !released => {
             CAPS.fetch_xor(true, Ordering::Relaxed);
         }
