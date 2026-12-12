@@ -1,6 +1,7 @@
-//! PS/2 keyboard: scancode set 1 -> ASCII, US layout.
+//! PS/2 keyboard: scancode set 1 -> ASCII. Also the keyboard layouts,
+//! which the USB keyboard driver uses too.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use crate::arch::{inb, outb};
 use crate::input;
@@ -46,6 +47,187 @@ pub fn alt_tab(back: bool) {
 }
 
 static PRESENT: AtomicBool = AtomicBool::new(false);
+/// Right Alt, which is AltGr on most keyboards outside the US.
+static ALTGR: AtomicBool = AtomicBool::new(false);
+
+// ---------------------------------------------------------------- layouts
+//
+// A key is named by what it types on a US keyboard without Shift; the
+// extra key next to left Shift on ISO (European) keyboards, which US
+// keyboards lack, is ISO_KEY. A layout lists the keys that differ from US:
+// (key, plain, with Shift, with AltGr). 0 means nothing: characters
+// outside ASCII (like the German umlauts or the pound sign) are left out
+// until the font has them.
+
+/// The key between left Shift and Z on ISO keyboards.
+pub const ISO_KEY: u8 = 1;
+
+/// The layout names, as /proc/settings takes them (input.layout).
+pub const LAYOUTS: &[&str] = &["us", "uk", "de", "fr", "dvorak"];
+static LAYOUT: AtomicU8 = AtomicU8::new(0);
+
+type Keys = &'static [(u8, u8, u8, u8)];
+
+const UK: Keys = &[
+    (b'2', b'2', b'"', 0),
+    (b'3', b'3', 0, 0),
+    (b'\'', b'\'', b'@', 0),
+    (b'\\', b'#', b'~', 0),
+    (ISO_KEY, b'\\', b'|', 0),
+    (b'`', b'`', 0, b'|'),
+];
+
+const GERMAN: Keys = &[
+    (b'y', b'z', b'Z', 0),
+    (b'z', b'y', b'Y', 0),
+    (b'q', b'q', b'Q', b'@'),
+    (b'2', b'2', b'"', 0),
+    (b'3', b'3', 0, 0),
+    (b'6', b'6', b'&', 0),
+    (b'7', b'7', b'/', b'{'),
+    (b'8', b'8', b'(', b'['),
+    (b'9', b'9', b')', b']'),
+    (b'0', b'0', b'=', b'}'),
+    (b'-', 0, b'?', b'\\'),
+    (b'=', 0, b'`', 0),
+    (b'[', 0, 0, 0),
+    (b']', b'+', b'*', b'~'),
+    (b';', 0, 0, 0),
+    (b'\'', 0, 0, 0),
+    (b'`', b'^', 0, 0),
+    (b'\\', b'#', b'\'', 0),
+    (b',', b',', b';', 0),
+    (b'.', b'.', b':', 0),
+    (b'/', b'-', b'_', 0),
+    (ISO_KEY, b'<', b'>', b'|'),
+];
+
+const FRENCH: Keys = &[
+    (b'q', b'a', b'A', 0),
+    (b'w', b'z', b'Z', 0),
+    (b'a', b'q', b'Q', 0),
+    (b'z', b'w', b'W', 0),
+    (b';', b'm', b'M', 0),
+    (b'm', b',', b'?', 0),
+    (b',', b';', b'.', 0),
+    (b'.', b':', b'/', 0),
+    (b'/', b'!', 0, 0),
+    (b'1', b'&', b'1', 0),
+    (b'2', 0, b'2', b'~'),
+    (b'3', b'"', b'3', b'#'),
+    (b'4', b'\'', b'4', b'{'),
+    (b'5', b'(', b'5', b'['),
+    (b'6', b'-', b'6', b'|'),
+    (b'7', 0, b'7', b'`'),
+    (b'8', b'_', b'8', b'\\'),
+    (b'9', 0, b'9', b'^'),
+    (b'0', 0, b'0', b'@'),
+    (b'-', b')', 0, b']'),
+    (b'=', b'=', b'+', b'}'),
+    (b'[', b'^', 0, 0),
+    (b']', b'$', 0, 0),
+    (b'\'', 0, b'%', 0),
+    (b'\\', b'*', 0, 0),
+    (b'`', 0, 0, 0),
+    (ISO_KEY, b'<', b'>', 0),
+];
+
+const DVORAK: Keys = &[
+    (b'-', b'[', b'{', 0),
+    (b'=', b']', b'}', 0),
+    (b'q', b'\'', b'"', 0),
+    (b'w', b',', b'<', 0),
+    (b'e', b'.', b'>', 0),
+    (b'r', b'p', b'P', 0),
+    (b't', b'y', b'Y', 0),
+    (b'y', b'f', b'F', 0),
+    (b'u', b'g', b'G', 0),
+    (b'i', b'c', b'C', 0),
+    (b'o', b'r', b'R', 0),
+    (b'p', b'l', b'L', 0),
+    (b'[', b'/', b'?', 0),
+    (b']', b'=', b'+', 0),
+    (b's', b'o', b'O', 0),
+    (b'd', b'e', b'E', 0),
+    (b'f', b'u', b'U', 0),
+    (b'g', b'i', b'I', 0),
+    (b'h', b'd', b'D', 0),
+    (b'j', b'h', b'H', 0),
+    (b'k', b't', b'T', 0),
+    (b'l', b'n', b'N', 0),
+    (b';', b's', b'S', 0),
+    (b'\'', b'-', b'_', 0),
+    (b'z', b';', b':', 0),
+    (b'x', b'q', b'Q', 0),
+    (b'c', b'j', b'J', 0),
+    (b'v', b'k', b'K', 0),
+    (b'b', b'x', b'X', 0),
+    (b'n', b'b', b'B', 0),
+    (b',', b'w', b'W', 0),
+    (b'.', b'v', b'V', 0),
+    (b'/', b'z', b'Z', 0),
+];
+
+/// Use a layout from LAYOUTS (false if there is none by that name).
+pub fn set_layout(name: &str) -> bool {
+    match LAYOUTS.iter().position(|&l| l == name) {
+        Some(i) => {
+            LAYOUT.store(i as u8, Ordering::Relaxed);
+            true
+        }
+        None => false,
+    }
+}
+
+/// What a key types on a US keyboard with Shift.
+fn us_shifted(key: u8) -> u8 {
+    match LOWER.iter().position(|&c| c == key) {
+        Some(i) if key >= b' ' => UPPER[i],
+        _ => match key {
+            ISO_KEY => b'|', // (US has no such key; it types what \ does)
+            _ => key,
+        },
+    }
+}
+
+/// The character a printable key types, in the layout in use. `key` is the
+/// key's US name (see above); 0 means it types nothing.
+pub fn character(key: u8, shift: bool, altgr: bool, caps: bool, ctrl: bool) -> u8 {
+    let keys: Keys = match LAYOUT.load(Ordering::Relaxed) {
+        1 => UK,
+        2 => GERMAN,
+        3 => FRENCH,
+        4 => DVORAK,
+        _ => &[],
+    };
+    let (plain, shifted, alt) = match keys.iter().find(|k| k.0 == key) {
+        Some(&(_, p, s, a)) => (p, s, a),
+        None if key == ISO_KEY => (b'\\', b'|', 0),
+        None => (key, us_shifted(key), 0),
+    };
+    // With AltGr only the AltGr characters (a US keyboard has none, so
+    // there right Alt is plain Alt and the key types as usual).
+    let mut ch = if altgr && !keys.is_empty() {
+        alt
+    } else if shift {
+        shifted
+    } else {
+        plain
+    };
+    if caps && plain.is_ascii_alphabetic() && ch.is_ascii_alphabetic() {
+        ch ^= 0x20;
+    }
+    if ctrl && ch.is_ascii_alphabetic() {
+        ch &= 0x1F; // Ctrl+C -> 0x03, etc.
+    }
+    ch
+}
+
+/// Is right Alt (AltGr) held? (Set by this driver; the USB driver reads
+/// its own reports.)
+fn altgr() -> bool {
+    ALTGR.load(Ordering::Relaxed)
+}
 
 /// Key repeat: how long a key is held before it repeats, and then how
 /// often (milliseconds). The USB keyboard driver repeats in software with
@@ -148,6 +330,7 @@ fn handle_scancode(code: u8) {
         if code & 0x7F == 0x1D {
             CTRL.store(code & 0x80 == 0, Ordering::Relaxed);
         } else if code & 0x7F == 0x38 {
+            ALTGR.store(code & 0x80 == 0, Ordering::Relaxed);
             alt(code & 0x80 == 0); // right Alt (AltGr)
         } else if code & 0x80 == 0 {
             let key = match code {
@@ -180,6 +363,14 @@ fn handle_scancode(code: u8) {
             CAPS.fetch_xor(true, Ordering::Relaxed);
         }
         _ if released => {}
+        // Keys that type characters: through the layout.
+        0x56 | 0x02..=0x0D | 0x10..=0x1B | 0x1E..=0x29 | 0x2B..=0x35 | 0x39 => {
+            let name = if key == 0x56 { ISO_KEY } else { LOWER[key as usize] };
+            let ch = character(name, SHIFT.load(Ordering::Relaxed), altgr(), CAPS.load(Ordering::Relaxed), CTRL.load(Ordering::Relaxed));
+            if ch != 0 {
+                input::push(ch);
+            }
+        }
         _ if (key as usize) < LOWER.len() => {
             let shift = SHIFT.load(Ordering::Relaxed);
             let mut ch = if shift { UPPER[key as usize] } else { LOWER[key as usize] };

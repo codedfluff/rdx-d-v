@@ -168,6 +168,7 @@ impl Fs {
         if let Err(e) = disk::save(entries.iter().map(|(name, data)| (name, data))) {
             console::set_fg(console::RED);
             crate::println!("warning: could not save to disk: {}", e);
+            crate::klog::write_fmt(format_args!("[disk] could not save: {}\n", e));
             console::reset_fg();
         }
     }

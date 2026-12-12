@@ -628,10 +628,13 @@ fn handle_exception(frame: *mut Frame) -> *mut Frame {
             crate::console::set_fg(crate::console::RED);
             let ring = if f.cs & 3 == 3 { "user" } else { "kernel" };
             crate::print!("task {} crashed in {} mode: {} (error {:#x}) at rip {:#x}", id, ring, name, f.error, f.rip);
+            crate::klog::write_fmt(format_args!("[crash] task {} crashed in {} mode: {} (error {:#x}) at rip {:#x}", id, ring, name, f.error, f.rip));
             if f.vector == 14 {
                 crate::print!(", address {:#x}", read_cr2());
+                crate::klog::write_fmt(format_args!(", address {:#x}", read_cr2()));
             }
             crate::println!();
+            crate::klog::write("\n");
             crate::console::reset_fg();
             return next;
         }

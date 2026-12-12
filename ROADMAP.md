@@ -37,7 +37,7 @@ from Settings (`settings` opens it at the Desktop page).
 | **USB** | The devices found on each port: kind, speed, maker; Eject for flash drives | more detail in `/proc/usb`, a safe eject | CP-3 |
 | **Storage** | Each disk: model, size, used and free with a bar; the RDX disk's files; set up a new RDX disk (only disks marked RDXDISK1 are ever written) | `/proc/disk` detail; GPT partition reading | CP-3 |
 | **Keyboard layout** | US, UK, German, French, Dvorak (characters outside ASCII wait for a bigger font) | layout tables for PS/2 and USB | CP-3 |
-| **Display** | Current mode, the modes the firmware offers, the mode to use at the next boot; text size | modes recorded at boot; the choice kept where the boot code can read it (a UEFI variable) | CP-4 |
+| **Display** | Current mode, the modes the firmware offers, the mode to use at the next boot; text size | modes recorded at boot; the choice kept where the boot code can read it (the RDX disk's first sector) | CP-4 |
 | **Power** | Shut down, restart, idle lock; battery on laptops | battery needs ACPI's AML interpreter (XL), so later | CP-4 |
 
 ### Steps
@@ -50,12 +50,26 @@ from Settings (`settings` opens it at the Desktop page).
   `timesync` (NTP) and `date -u`; the desktop clock in the time zone, 12 or
   24-hour; double-click and wheel speed; the Mouse and keyboard and Date and
   time pages.
-- [ ] **CP-3**: USB, Storage, keyboard layouts.
-- [ ] **CP-4**: Display modes, Power.
+- [x] **CP-3**: `/proc/usbdevices` (with the names devices give
+  themselves) and `/proc/disks` (what is on each disk: RDX, GPT or MBR
+  partitions, read only); `disk.eject` saves and stops using a USB RDX disk;
+  `input.layout` (US, UK, German, French, Dvorak; ASCII characters only) for
+  PS/2 and USB keyboards; the USB and Storage pages and the layout chooser.
+  Setting up a new RDX disk from RDX itself is left out: it would mean
+  writing to a disk without the signature.
+- [x] **CP-4**: the boot code lists the firmware's screen modes
+  (`/proc/displaymodes`) and switches to the one asked for; `display.mode`
+  keeps the choice in the RDX disk's first sector (read by the boot code
+  through UEFI Block I/O, read only; no UEFI variables are written). The
+  Display page; the Power page (shut down, restart, lock through the desktop,
+  the screen going black when idle). Text size and the battery are still to
+  do (the battery needs an AML interpreter).
 
 ## 2. Developer features
 
-- [ ] Kernel log: messages kept in a ring buffer, `/proc/log`, `dmesg`, and a viewer window (S)
+- [x] Kernel log: messages kept in a ring buffer, `/proc/log`, `dmesg`, and a viewer window (S)
+  (start-up output, then `[net]`, `[usb]`, `[settings]`, `[disk]` and
+  `[crash]` reports; `logview`, also from the Control panel's System page)
 - [ ] Crash reports: a window with the program, the fault, its registers and address (S-M)
 - [ ] Task manager: end a task, memory and CPU per process, threads, graphs (S)
 - [ ] Code mode in the text editor: line numbers, syntax colours for C and rx, go to line, tabs (M)

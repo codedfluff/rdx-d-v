@@ -33,6 +33,7 @@ mod fs;
 mod fwcfg;
 mod input;
 mod keyboard;
+mod klog;
 mod local;
 mod memory;
 mod mouse;
@@ -146,9 +147,10 @@ fn kmain(boot: &uefi::BootInfo) -> ! {
         None => println!("       no supported network adapter"),
     }
     sysconf::load(); // the settings kept in /system.cfg (see /proc/settings)
-    sched::spawn("init", shell::init);
     ok("scheduler started, USB driver running in the background (see: usb)");
     println!();
+    klog::started();
+    sched::spawn("init", shell::init);
 
     // From here on this context is the idle task: it only runs when nothing
     // else can, and tidies up after dead tasks.

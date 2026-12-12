@@ -40,8 +40,12 @@ What's in it:
   - an image viewer for PNG, JPEG, GIF, BMP and PPM with zoom and panning;
   - a Control panel: system information with live graphs; the network
     (adapter, DHCP or a fixed address, renew, traffic, a connection test);
-    every PCI device and the driver running it; mouse and keyboard (key
-    repeat, pointer, double-click and wheel speed); date and time (time
+    every PCI device and the driver running it; USB devices, with Eject for
+    a USB RDX disk; every disk and what is on it; the screen mode (from
+    the modes the firmware offers, used from the next start); power (shut
+    down, restart, lock, the screen going black when idle); mouse and keyboard
+    (layout: US, UK, German, French or Dvorak; key repeat, pointer,
+    double-click and wheel speed); date and time (time
     zone, 12/24-hour clock, setting the time, internet time over NTP); and
     the desktop's settings (wallpaper, start-up, lock screen);
   - apps: terminal, file manager, web browser, text editor, paint,
@@ -50,7 +54,9 @@ What's in it:
   kernel's settings, and writing `name=value` to it changes one (for
   example `write /proc/settings net.mode=dhcp`). They are kept in
   `/system.cfg`. `lspci` lists the PCI devices; `timesync` sets the clock
-  from an internet time server; `date -u` shows UTC. See [ROADMAP.md](ROADMAP.md)
+  from an internet time server; `date -u` shows UTC; `dmesg` (or
+  `/proc/log`, or the Kernel log window) shows what the kernel reported
+  since it started, including programs that crashed. See [ROADMAP.md](ROADMAP.md)
   for what is planned next.
 - **Languages:** a small scripting language (`rx`) and a C compiler that runs
   inside RDX (`c-comp`).

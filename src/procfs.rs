@@ -18,8 +18,8 @@ pub const DIR: &str = "proc";
 
 /// The files in /proc.
 pub const ENTRIES: &[&str] = &[
-    "about", "boot", "cpu", "disk", "display", "mem", "memmap", "net", "netinfo", "pci", "settings", "uptime", "usb",
-    "version",
+    "about", "boot", "cpu", "disk", "disks", "display", "displaymodes", "log", "mem", "memmap", "net", "netinfo", "pci", "settings", "uptime",
+    "usb", "usbdevices", "version",
 ];
 
 /// The files in /proc that can be written to (everything else is read-only).
@@ -47,7 +47,16 @@ pub fn read(name: &str) -> Option<String> {
         "boot" => format!("{}\n", crate::fwcfg::boot_options()), /* (how the machine was started: "text" keeps the console) */
         "cpu" => cpu(),
         "disk" => disk_info(),
+        "disks" => lines(
+            crate::disk::found()
+                .iter()
+                .map(|d| format!("{}\t{}\t{}\t{}\t{}\t{}", d.kind, d.place, d.model, d.bytes, d.state, d.layout))
+                .collect(),
+        ),
+        "usbdevices" => lines(xhci::devices()),
         "display" => crate::display::status(),
+        "log" => crate::klog::contents(),
+        "displaymodes" => lines(crate::display::modes()),
         "mem" => mem(),
         "memmap" => memmap(),
         "net" => lines(net::status()),

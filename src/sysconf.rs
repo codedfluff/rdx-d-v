@@ -13,6 +13,10 @@
 //!   input.pointer_speed=PCT    how far a mouse moves the pointer (25-400 %)
 //!   clock.zone=MINUTES         the time zone, minutes east of UTC (-720 to 840)
 //!   clock.set=SECONDS          (action) set the time, seconds since 1970 UTC
+//!   input.layout=NAME          the keyboard layout: us, uk, de, fr or dvorak
+//!   display.mode=WxH|auto      the screen mode from the next boot on (see
+//!                              /proc/displaymodes); kept on the RDX disk too
+//!   disk.eject=1               (action) save, then stop using the USB RDX disk
 //!
 //! Writes are all or nothing: if any line is wrong, nothing changes.
 
@@ -37,10 +41,12 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("input.repeat_rate", "25"),
     ("input.pointer_speed", "100"),
     ("clock.zone", "0"),
+    ("input.layout", "us"),
+    ("display.mode", "auto"),
 ];
 
 /// Names that are actions rather than settings.
-const ACTIONS: &[&str] = &["net.renew", "clock.set"];
+const ACTIONS: &[&str] = &["net.renew", "clock.set", "disk.eject"];
 
 static VALUES: IrqLock<Vec<(String, String)>> = IrqLock::new(Vec::new());
 
@@ -86,6 +92,24 @@ fn check(name: &str, value: &str) -> Result<(), &'static str> {
         "input.repeat_rate" => number(value, 2, 30, "input.repeat_rate is 2 to 30 (a second)"),
         "input.pointer_speed" => number(value, 25, 400, "input.pointer_speed is 25 to 400 (percent)"),
         "clock.zone" => number(value, -720, 840, "clock.zone is -720 to 840 (minutes east of UTC)"),
+        "input.layout" => {
+            if keyboard::LAYOUTS.contains(&value) {
+                Ok(())
+            } else {
+                Err("input.layout is us, uk, de, fr or dvorak")
+            }
+        }
+        "disk.eject" => Ok(()),
+        "display.mode" => {
+            let mut parts = value.split('x');
+            let w = parts.next().and_then(|p| p.parse::<u32>().ok());
+            let h = parts.next().and_then(|p| p.parse::<u32>().ok());
+            match (w, h) {
+                _ if value == "auto" => Ok(()),
+                (Some(w), Some(h)) if display::has_mode(w, h) => Ok(()),
+                _ => Err("display.mode is auto or one of /proc/displaymodes"),
+            }
+        }
         "clock.set" => number(value, 1_577_836_800, 4_102_444_800, "clock.set is seconds since 1970 (2020 to 2100)"),
         _ => Err("there is no setting by that name (cat /proc/settings lists them)"),
     }
@@ -107,6 +131,7 @@ fn apply_others(values: &[(String, String)]) {
     keyboard::set_repeat(get_number(values, "input.repeat_delay") as u32, get_number(values, "input.repeat_rate") as u32);
     display::set_pointer_speed(get_number(values, "input.pointer_speed") as u32);
     clock::set_zone_minutes(get_number(values, "clock.zone") as i32);
+    keyboard::set_layout(get(values, "input.layout"));
 }
 
 /// Make the network match the settings.
@@ -132,7 +157,7 @@ fn save(values: &[(String, String)]) {
         text.push('\n');
     }
     if fs::write(FILE, text.into_bytes()).is_err() {
-        serial::write_str("[settings] could not save /system.cfg\n");
+        serial::log("[settings] could not save /system.cfg\n");
     }
 }
 
@@ -161,13 +186,20 @@ pub fn write(data: &[u8]) -> Result<(), &'static str> {
     let mut others_changed = false;
     let mut renew = false;
     let mut set_time = None;
+    let mut eject = false;
     for (name, value) in changes {
         if ACTIONS.contains(&name.as_str()) {
             renew |= name == "net.renew";
+            eject |= name == "disk.eject";
             if name == "clock.set" {
                 set_time = value.parse::<u64>().ok();
             }
             continue;
+        }
+        if name == "display.mode" && value != get(&values, "display.mode") {
+            // For the boot code, which cannot read /system.cfg.
+            let note = if value == "auto" { String::new() } else { alloc::format!("display={}\n", value) };
+            crate::disk::set_boot_note(&note)?;
         }
         others_changed |= !name.starts_with("net.");
         net_changed |= name.starts_with("net.");
@@ -195,6 +227,10 @@ pub fn write(data: &[u8]) -> Result<(), &'static str> {
     }
     *VALUES.lock() = values.clone();
     save(&values);
+    if eject {
+        // (After saving the settings, so they are on the disk too.)
+        crate::xhci::eject()?;
+    }
     Ok(())
 }
 
@@ -203,7 +239,7 @@ pub fn load() {
     let Some(data) = fs::read(FILE) else { return };
     let text = String::from_utf8_lossy(&data);
     let Ok(changes) = parse(&text) else {
-        serial::write_str("[settings] /system.cfg has a mistake in it; using the defaults\n");
+        serial::log("[settings] /system.cfg has a mistake in it; using the defaults\n");
         return;
     };
     let mut values = current();
@@ -217,7 +253,7 @@ pub fn load() {
         }
     }
     if apply_net(&values).is_err() {
-        serial::write_str("[settings] the saved network settings are incomplete; using DHCP\n");
+        serial::log("[settings] the saved network settings are incomplete; using DHCP\n");
     }
     apply_others(&values);
     *VALUES.lock() = values;

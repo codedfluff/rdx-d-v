@@ -886,7 +886,7 @@ try:
           run("ptyrun", "pseudo-terminal", 10) and wait_for("rdx> ", 10)
           and run("tty", "a terminal\r\n") and wait_for("rdx> ", 5))
     check("pipes, directories and screen control work inside it",
-          run("ls /proc | wc -l", "14\r\n") and wait_for("rdx> ", 5)
+          run("ls /proc | wc -l", "18\r\n") and wait_for("rdx> ", 5)
           and run("cd /proc", "rdx/proc> ") and run("cd /", "rdx> ")
           and run("top -n 1", "ptyrun.exe", 15) and wait_for("rdx> ", 5))
     send(b"sleep 100000\r")
@@ -1258,6 +1258,30 @@ try:
           run(f"timesync 10.0.2.2:{NTP_PORT}", "timesync: 2030-01-01 01:30:", 30) and wait_for("rdx> ", 5)
           and run("date -u", "2030-01-01 00:00:") and wait_for("rdx> ", 5)
           and run("timesync 10.0.2.2:1", "did not answer", 30) and wait_for("rdx> ", 5))
+    mark = len(log)
+    check("/proc/disks says what is on each disk; keyboard layouts are a setting",
+          run("cat /proc/disks", "RDX disk") and wait_for("rdx> ", 5)
+          and "in use" in log[mark:] and "MBR, 1 partition(s): FAT" in log[mark:]
+          and run("write /proc/settings input.layout=qwerty", "us, uk, de, fr or dvorak") and wait_for("rdx> ", 5)
+          and run("write /proc/settings input.layout=de", "rdx> ")
+          and run("cat /proc/settings", "input.layout=de") and wait_for("rdx> ", 5)
+          and run("write /proc/settings input.layout=us", "rdx> ")
+          and run("write /proc/settings disk.eject=1", "no USB disk is in use") and wait_for("rdx> ", 5))
+    mark = len(log)
+    check("display modes are listed; a mode for the next boot is checked and kept",
+          run("cat /proc/displaymodes", "current") and wait_for("rdx> ", 5)
+          and "640x480" in log[mark:]
+          and run("write /proc/settings display.mode=123x45", "auto or one of /proc/displaymodes") and wait_for("rdx> ", 5)
+          and run("write /proc/settings display.mode=800x600", "rdx> ")
+          and run("cat /proc/settings", "display.mode=800x600") and wait_for("rdx> ", 5)
+          and b"display=800x600\n" in open(DISK, "rb").read(512)
+          and run("write /proc/settings display.mode=auto", "rdx> "))
+    mark = len(log)
+    check("the kernel log keeps start-up, network and crash reports (dmesg)",
+          run("dmesg filesystem", "[ ok ] filesystem") and wait_for("rdx> ", 5)
+          and run("dmesg net]", "[net] address 10.0.2.15 via DHCP") and wait_for("rdx> ", 5)
+          and run("evil", "crashed in user mode") and wait_for("rdx> ", 10)
+          and run("dmesg crash", "[crash] task") and wait_for("rdx> ", 5))
     # Back to the real time and settings, for what comes after.
     run(f"write /proc/settings clock.set={int(time.time())}", "rdx> ")
     run("write /proc/settings clock.zone=0", "rdx> ")
@@ -1347,7 +1371,18 @@ try:
     check("USB drive is mounted as the RDX disk", run("disk", "USB disk") and wait_for("rdx> ", 5))
     check("files can be written while it is attached",
           run("echo kept on a usb stick > stick.txt", "rdx> ") and run("seq 500 > numbers.txt", "rdx> "))
-    time.sleep(2.0)  # the USB thread writes changes out in the background
+    mark = len(log)
+    check("/proc/usbdevices and /proc/disks list the drive",
+          run("cat /proc/usbdevices", "drive") and wait_for("rdx> ", 5)
+          and "\tdrive\t" in log[mark:]
+          and run("cat /proc/disks", "USB port") and wait_for("rdx> ", 5) and "in use\tRDX disk" in log[mark:])
+    mark = len(log)
+    check("ejecting saves the files, then stops using the drive",
+          run("write /proc/settings disk.eject=1", "safe to unplug", 15) and wait_for("rdx> ", 5)
+          and run("cat /proc/disks", "ejected") and wait_for("rdx> ", 5)
+          and run("disk", "No RDX disk") and wait_for("rdx> ", 5)
+          and run("echo too late > late.txt", "rdx> "))
+    time.sleep(2.0)
     stop_qemu()
 
     mark = len(log)
@@ -1355,9 +1390,10 @@ try:
     check("reboots with the USB drive", wait_for("rdx> ", 60))
     time.sleep(2.0)
     check("files saved on the USB drive survived the reboot",
-          run("usb", "2 saved file(s) restored") and wait_for("rdx> ", 5)
+          run("usb", "3 saved file(s) restored") and wait_for("rdx> ", 5)
           and run("cat stick.txt", "kept on a usb stick\r\n") and wait_for("rdx> ", 5)
-          and run("wc -l numbers.txt", "500\r\n") and wait_for("rdx> ", 5))
+          and run("wc -l numbers.txt", "500\r\n") and wait_for("rdx> ", 5)
+          and run("cat late.txt", "rdx> ") and "too late" not in log[log.rindex("cat late.txt"):])
     stop_qemu()
 except Exception as e:  # noqa: BLE001
     check(f"harness error: {e!r}", False)

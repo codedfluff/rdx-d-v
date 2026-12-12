@@ -61,7 +61,44 @@ static OWNER: AtomicU32 = AtomicU32::new(0);
 /// Has any mouse ever reported? (For `/proc` and the mouse program.)
 static MOUSE_SEEN: AtomicBool = AtomicBool::new(false);
 
+/// The screen modes the firmware offered at boot, and what the RDX disk
+/// asked for (see uefi.rs). A fixed array: `init` runs before the heap.
+struct Modes {
+    list: [(u32, u32); crate::uefi::MAX_MODES],
+    count: usize,
+    wanted: (u32, u32),
+    used: bool,
+}
+static MODES: IrqLock<Modes> = IrqLock::new(Modes { list: [(0, 0); crate::uefi::MAX_MODES], count: 0, wanted: (0, 0), used: false });
+
+/// One line per mode, smallest first: "1280x800", then a tab and "current"
+/// for the one in use. Then, if the RDX disk asked for a mode, a line
+/// "wanted WxH used" or "wanted WxH missing".
+pub fn modes() -> alloc::vec::Vec<alloc::string::String> {
+    let (mut list, wanted, used) = {
+        let m = MODES.lock();
+        (m.list[..m.count].to_vec(), m.wanted, m.used)
+    };
+    let current = STATE.lock().mode.map(|m| (m.width as u32, m.height as u32));
+    list.sort_by_key(|&(w, h)| (w as u64 * h as u64, w));
+    let mut lines: alloc::vec::Vec<alloc::string::String> = list
+        .iter()
+        .map(|&(w, h)| alloc::format!("{}x{}{}", w, h, if Some((w, h)) == current { "\tcurrent" } else { "" }))
+        .collect();
+    if wanted != (0, 0) {
+        lines.push(alloc::format!("wanted {}x{} {}", wanted.0, wanted.1, if used { "used" } else { "missing" }));
+    }
+    lines
+}
+
+/// Is WxH one of the modes the firmware offers?
+pub fn has_mode(width: u32, height: u32) -> bool {
+    let m = MODES.lock();
+    m.list[..m.count].contains(&(width, height))
+}
+
 pub fn init(boot: &BootInfo) {
+    *MODES.lock() = Modes { list: boot.modes, count: boot.mode_count, wanted: boot.mode_wanted, used: boot.mode_used };
     if !boot.has_fb {
         return;
     }

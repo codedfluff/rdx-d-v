@@ -39,6 +39,7 @@ typedef struct {
 #define MSG_DESTROY 4 /* the window is no longer wanted */
 #define MSG_SETTINGS 5 /* the desktop's settings (DESKTOP_SETTINGS) changed: read them again */
 #define MSG_NOTIFY 6   /* a notification, in pieces of 39 bytes: a = piece number, c = 1 on the last, text */
+#define MSG_POWER 7    /* a = GUI_LOCK, GUI_LOG_OUT, GUI_RESTART or GUI_SHUT_DOWN */
 
 /* The desktop's settings file, lines of name=value:
      background=N    the background picture, 0 to DESKTOP_BACKGROUNDS - 1
@@ -97,6 +98,11 @@ void gui_update(gui_window *w, int x, int y, int width, int height);
 void gui_set_title(gui_window *w, const char *title);
 /* Tell the desktop its settings file changed. */
 void gui_settings_changed(void);
+
+/* Ask the desktop to lock the screen, log out, restart or shut down (as
+   its start menu does: windows are closed first). */
+enum { GUI_LOCK, GUI_LOG_OUT, GUI_RESTART, GUI_SHUT_DOWN };
+void gui_power(int what);
 /* One setting's value (NUL-terminated, at most max - 1 bytes): 0, or -1
    if it is not set. */
 int gui_setting(const char *name, char *out, int max);

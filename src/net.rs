@@ -687,7 +687,7 @@ impl Net {
                 self.gateway = router;
                 self.dns = dns;
                 self.dhcp = Dhcp::Bound;
-                serial::write_str(&format!("[net] address {} via DHCP\n", format_ip(offered)));
+                serial::log(&format!("[net] address {} via DHCP\n", format_ip(offered)));
             }
             // Refused: start over.
             (Dhcp::Requesting { .. }, 6) => self.dhcp = Dhcp::Discovering,
@@ -1226,7 +1226,7 @@ pub fn set_fixed(ip: Ip, mask: Ip, gateway: Ip, dns: Ip) -> bool {
     net.dhcp = Dhcp::Bound;
     net.arp.clear();
     net.arp_asked.clear();
-    serial::write_str(&format!("[net] fixed address {}\n", format_ip(ip)));
+    serial::log(&format!("[net] fixed address {}\n", format_ip(ip)));
     true
 }
 

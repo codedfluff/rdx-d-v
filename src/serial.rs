@@ -33,6 +33,12 @@ pub fn write_str(s: &str) {
     }
 }
 
+/// A kernel report ("[net] ..."): to the serial port and the kernel log.
+pub fn log(s: &str) {
+    write_str(s);
+    crate::klog::write(s);
+}
+
 pub fn try_read() -> Option<u8> {
     let status = inb(COM1 + 5);
     // 0xFF = floating bus, i.e. no UART present.

@@ -1,8 +1,14 @@
 //! Minimal hand-rolled UEFI bindings: just enough to grab the framebuffer and
 //! memory map, then leave boot services for good.
+//!
+//! The screen mode: the firmware's own choice, unless the RDX disk asks for
+//! another (the Control panel's Display page). The boot code finds the RDX
+//! disk through the firmware's block devices, only reading their first
+//! sector; the request is a "display=WIDTHxHEIGHT" line in that sector,
+//! from byte 64 on (see disk::set_boot_note).
 
 use core::ffi::c_void;
-use core::ptr::{addr_of_mut, null_mut};
+use core::ptr::{addr_of_mut, null, null_mut};
 
 pub type Handle = *mut c_void;
 
@@ -62,6 +68,32 @@ const ACPI2_GUID: [u8; 16] =
 const ACPI1_GUID: [u8; 16] =
     [0x30, 0x2D, 0x9D, 0xEB, 0x88, 0x2D, 0xD3, 0x11, 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D];
 
+const BLOCK_IO_GUID: Guid = Guid(0x964E5B21, 0x6459, 0x11D2, [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
+
+#[repr(C)]
+struct BlockIo {
+    revision: u64,
+    media: *const BlockMedia,
+    reset: usize,
+    read_blocks: extern "efiapi" fn(*mut BlockIo, u32, u64, usize, *mut u8) -> usize,
+}
+
+#[repr(C)]
+struct BlockMedia {
+    media_id: u32,
+    removable: u8,
+    present: u8,
+    logical_partition: u8,
+    read_only: u8,
+    write_caching: u8,
+    block_size: u32,
+    io_align: u32,
+    last_block: u64,
+}
+
+type QueryModeFn = extern "efiapi" fn(*mut c_void, u32, *mut usize, *mut *const GopModeInfo) -> usize;
+type SetModeFn = extern "efiapi" fn(*mut c_void, u32) -> usize;
+
 const LOADED_IMAGE_GUID: Guid = Guid(0x5B1B31A1, 0x9562, 0x11D2, [0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
 const FILE_SYSTEM_GUID: Guid = Guid(0x964E5B22, 0x6459, 0x11D2, [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
 
@@ -91,6 +123,7 @@ const BS_GET_MEMORY_MAP: usize = 4;
 const BS_ALLOCATE_POOL: usize = 5;
 const BS_HANDLE_PROTOCOL: usize = 16;
 const BS_EXIT_BOOT_SERVICES: usize = 26;
+const BS_LOCATE_HANDLE_BUFFER: usize = 36;
 const BS_LOCATE_PROTOCOL: usize = 37;
 
 type GetMemoryMapFn = extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut usize, *mut u32) -> usize;
@@ -98,6 +131,7 @@ type AllocatePoolFn = extern "efiapi" fn(u32, usize, *mut *mut u8) -> usize;
 type HandleProtocolFn = extern "efiapi" fn(Handle, *const Guid, *mut *mut c_void) -> usize;
 type ExitBootServicesFn = extern "efiapi" fn(Handle, usize) -> usize;
 type LocateProtocolFn = extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> usize;
+type LocateHandleBufferFn = extern "efiapi" fn(u32, *const Guid, *mut c_void, *mut usize, *mut *mut Handle) -> usize;
 
 pub const MAX_BOOT_FILES: usize = 512;
 
@@ -232,6 +266,74 @@ pub struct BootInfo {
     pub files_skipped: bool,
     /// Physical address of the ACPI root pointer, or 0 if the firmware has none.
     pub rsdp: u64,
+    /// The screen modes the firmware offers (width, height) with a simple
+    /// framebuffer, and how many.
+    pub modes: [(u32, u32); MAX_MODES],
+    pub mode_count: usize,
+    /// The mode the RDX disk asked for ((0, 0): none), and whether it was
+    /// found and used.
+    pub mode_wanted: (u32, u32),
+    pub mode_used: bool,
+}
+
+pub const MAX_MODES: usize = 32;
+
+#[repr(C, align(4096))]
+struct SectorBuf([u8; 4096]);
+static mut SECTOR_BUF: SectorBuf = SectorBuf([0; 4096]);
+
+/// The first sector of the RDX disk, if the firmware can see one: only
+/// whole disks are looked at, and only read.
+unsafe fn rdx_first_sector(bs: *mut c_void) -> Option<&'static [u8]> {
+    let locate_handles: LocateHandleBufferFn = core::mem::transmute(bs_fn(bs, BS_LOCATE_HANDLE_BUFFER));
+    let handle_protocol: HandleProtocolFn = core::mem::transmute(bs_fn(bs, BS_HANDLE_PROTOCOL));
+    let mut count = 0usize;
+    let mut handles: *mut Handle = null_mut();
+    // 2 = every handle with this protocol.
+    if locate_handles(2, &BLOCK_IO_GUID, null_mut(), &mut count, &mut handles) != 0 || handles.is_null() {
+        return None;
+    }
+    let buf = addr_of_mut!(SECTOR_BUF) as *mut u8;
+    for i in 0..count {
+        let mut io: *mut c_void = null_mut();
+        if handle_protocol(*handles.add(i), &BLOCK_IO_GUID, &mut io) != 0 || io.is_null() {
+            continue;
+        }
+        let io = io as *mut BlockIo;
+        let media = (*io).media;
+        if media.is_null() {
+            continue;
+        }
+        let m = &*media;
+        if m.logical_partition != 0 || m.present == 0 || !(m.block_size == 512 || m.block_size == 4096) || m.io_align > 4096 {
+            continue;
+        }
+        if ((*io).read_blocks)(io, m.media_id, 0, m.block_size as usize, buf) == 0 {
+            let sector = core::slice::from_raw_parts(buf, 512);
+            if &sector[..8] == b"RDXDISK1" {
+                return Some(sector);
+            }
+        }
+    }
+    None
+}
+
+/// "display=1920x1080" in the RDX disk's boot note -> (1920, 1080).
+fn wanted_mode(sector: &[u8]) -> (u32, u32) {
+    let note = &sector[64..512];
+    let end = note.iter().position(|&b| b == 0).unwrap_or(note.len());
+    for line in note[..end].split(|&b| b == b'\n') {
+        if let Some(value) = line.strip_prefix(b"display=") {
+            let mut parts = value.split(|&b| b == b'x');
+            let number = |p: Option<&[u8]>| -> u32 {
+                p.map_or(0, |d| d.iter().take_while(|c| c.is_ascii_digit()).fold(0u32, |n, c| n.saturating_mul(10).saturating_add((c - b'0') as u32)))
+            };
+            let w = number(parts.next());
+            let h = number(parts.next());
+            return (w, h);
+        }
+    }
+    (0, 0)
 }
 
 impl BootInfo {
@@ -276,6 +378,10 @@ pub unsafe fn exit_to_kernel(image: Handle, st: *const SystemTable) -> BootInfo 
         file_count: 0,
         files_skipped: false,
         rsdp: 0,
+        modes: [(0, 0); MAX_MODES],
+        mode_count: 0,
+        mode_wanted: (0, 0),
+        mode_used: false,
     };
 
     load_boot_files(image, bs, &mut info);
@@ -302,6 +408,34 @@ pub unsafe fn exit_to_kernel(image: Handle, st: *const SystemTable) -> BootInfo 
     let locate: LocateProtocolFn = core::mem::transmute(bs_fn(bs, BS_LOCATE_PROTOCOL));
     let mut gop: *mut c_void = null_mut();
     if locate(&GOP_GUID, null_mut(), &mut gop) == 0 && !gop.is_null() {
+        if let Some(sector) = rdx_first_sector(bs) {
+            info.mode_wanted = wanted_mode(sector);
+        }
+        // The modes on offer; switch to the wanted one if it is there.
+        let g = gop as *const Gop;
+        let query: QueryModeFn = core::mem::transmute((*g).query_mode);
+        let set_mode: SetModeFn = core::mem::transmute((*g).set_mode);
+        let mut target = None;
+        if !(*g).mode.is_null() {
+            for number in 0..(*(*g).mode).max_mode.min(128) {
+                let mut size = 0usize;
+                let mut mi: *const GopModeInfo = null();
+                if query(gop, number, &mut size, &mut mi) != 0 || mi.is_null() || (*mi).pixel_format > 1 {
+                    continue;
+                }
+                let wh = ((*mi).width, (*mi).height);
+                if info.mode_count < MAX_MODES && !info.modes[..info.mode_count].contains(&wh) {
+                    info.modes[info.mode_count] = wh;
+                    info.mode_count += 1;
+                }
+                if wh == info.mode_wanted && target.is_none() {
+                    target = Some(number);
+                }
+            }
+            if let Some(number) = target {
+                info.mode_used = number == (*(*g).mode).mode || set_mode(gop, number) == 0;
+            }
+        }
         let mode = (*(gop as *const Gop)).mode;
         if !mode.is_null() && !(*mode).info.is_null() {
             let mi = &*(*mode).info;

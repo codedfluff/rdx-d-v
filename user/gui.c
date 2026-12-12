@@ -293,6 +293,14 @@ void gui_settings_changed(void) {
     send_message(&m);
 }
 
+void gui_power(int what) {
+    gui_message m;
+    memset(&m, 0, sizeof(m));
+    m.type = MSG_POWER;
+    m.a = what;
+    send_message(&m);
+}
+
 /* Is this line "name=..."? */
 static int is_setting(const char *line, const char *name) {
     size_t n = strlen(name);

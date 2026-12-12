@@ -494,6 +494,7 @@ pub fn reset_fg() {
 
 #[doc(hidden)]
 pub fn _print(args: fmt::Arguments) {
+    crate::klog::console(args);
     let _ = CONSOLE.lock().write_fmt(args);
 }
 

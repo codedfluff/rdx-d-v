@@ -55,9 +55,13 @@ proc = subprocess.Popen([
     ] + sum([["-accel", a] for a in os.environ.get("RDX_ACCEL", "whpx,tcg").split(",")], []) + [
     "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}",
     "-drive", f"format=raw,file=fat:rw:{ESP}",
-    "-drive", f"format=raw,file={DISK}",
-    "-device", "qemu-xhci", "-device", "usb-tablet",
-    ] + (["-netdev", "user,id=net0", "-device", "e1000,netdev=net0"] if os.environ.get("SHOT_NET") else ["-net", "none"]) + [
+    ] + (
+    # SHOT_USB=1: the RDX disk is a USB drive (with a USB keyboard too).
+    ["-device", "qemu-xhci", "-device", "usb-tablet", "-device", "usb-kbd",
+     "-drive", f"if=none,id=stick,format=raw,file={DISK}", "-device", "usb-storage,drive=stick"]
+    if os.environ.get("SHOT_USB") else
+    ["-drive", f"format=raw,file={DISK}", "-device", "qemu-xhci", "-device", "usb-tablet"]
+    ) + (["-netdev", "user,id=net0", "-device", "e1000,netdev=net0"] if os.environ.get("SHOT_NET") else ["-net", "none"]) + [
     "-no-reboot", "-display", "none",
     "-serial", f"tcp:127.0.0.1:{SERIAL_PORT},server=on,wait=off",
     "-qmp", f"tcp:127.0.0.1:{QMP_PORT},server=on,wait=off",

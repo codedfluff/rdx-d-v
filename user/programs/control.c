@@ -1,6 +1,6 @@
 /* control - the Control panel.
 
-   Usage: control [system | network | devices | input | time | desktop]
+   Usage: control [system | network | devices | usb | storage | display | power | input | time | desktop]
 
    Pages, chosen down the left side:
      System   - the version, processors, memory and disk, with graphs of
@@ -8,7 +8,13 @@
      Network  - the adapter, how the address is got (DHCP or a fixed one,
                 with Apply), Renew, traffic counts, and Test connection.
      Devices  - every PCI device, with the driver RDX runs it with.
-     Mouse and keyboard - key repeat (with a box to try it), pointer
+     USB      - what is plugged in, and Eject for the RDX disk on a USB
+                drive.
+     Storage  - every disk, what is on it (read only), and how full the
+                RDX disk is.
+     Display  - the screen mode the firmware offers, for the next start.
+     Power    - restart, shut down, lock; the screen going black when idle.
+     Mouse and keyboard - the layout, key repeat (with a box to try it), pointer
                 speed, double-click speed (with a box to try it), wheel.
      Date and time - time zone, 12/24-hour clock, setting the date and
                 time, and the time from the internet (NTP), now or at
@@ -41,9 +47,9 @@ static gui_window *win;
 static char note[120];       /* a message at the bottom, until the next click or key */
 static unsigned note_color = C_ACCENT;
 
-enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_INPUT, PAGE_TIME, PAGE_DESKTOP, PAGES };
-static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "Mouse and keyboard", "Date and time", "Desktop"};
-static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "input", "time", "desktop"};
+enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_USB, PAGE_STORAGE, PAGE_DISPLAY, PAGE_POWER, PAGE_INPUT, PAGE_TIME, PAGE_DESKTOP, PAGES };
+static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "USB", "Storage", "Display", "Power", "Mouse and keyboard", "Date and time", "Desktop"};
+static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "usb", "storage", "display", "power", "input", "time", "desktop"};
 static int page;
 
 /* ---------------------------------------------------------------- small helpers */
@@ -52,7 +58,7 @@ static int page;
 typedef struct {
     int x, y, w, h, id;
 } Hit;
-#define MAX_HITS 96
+#define MAX_HITS 128
 static Hit hits[MAX_HITS];
 static int hit_count;
 
@@ -61,14 +67,18 @@ enum {
     ID_DHCP, ID_FIXED, ID_APPLY, ID_RENEW, ID_TEST,
     ID_AUTOSTART, ID_LOCK_SET, ID_LOCK_REMOVE,
     ID_DELAY_DOWN, ID_DELAY_UP, ID_RATE_DOWN, ID_RATE_UP, ID_SPEED_DOWN, ID_SPEED_UP, ID_DCLICK_TEST,
-    ID_ZONE_DOWN, ID_ZONE_UP, ID_CLOCK24, ID_CLOCK12, ID_TIME_SET, ID_SYNC, ID_SYNC_START,
+    ID_ZONE_DOWN, ID_ZONE_UP, ID_CLOCK24, ID_CLOCK12, ID_TIME_SET, ID_SYNC, ID_SYNC_START, ID_EJECT,
+    ID_RESTART, ID_SHUT_DOWN, ID_LOCK_NOW, ID_MODE_AUTO, ID_KLOG,
     ID_FIELD = 30,       /* + field number */
     ID_BACKGROUND = 40,  /* + background number */
     ID_AFTER = 60,       /* + choice */
     ID_DCLICK = 70,      /* + choice */
     ID_WHEEL = 80,       /* + choice */
+    ID_LAYOUT = 90,      /* + layout */
+    ID_BLANK = 95,       /* + choice */
     ID_PAGE = 100,       /* + page */
     ID_DEVICE = 200,     /* + row */
+    ID_MODE = 300,       /* + screen mode */
 };
 
 static void hit(int x, int y, int w, int h, int id) {
@@ -307,6 +317,8 @@ static void draw_system(canvas *c) {
     graph(c, LEFT, 332, 270, 130, cpu_history, 0x5B8DEF, "Processors busy");
     graph(c, LEFT + 300, 332, 270, 130, mem_history, 0x4CAF7A, "Memory used");
     draw_text(c, LEFT, 474, "(one bar a second; the newest on the right)", C_DIM);
+    button(c, LEFT, 500, 140, "Kernel log", ID_KLOG, 1);
+    draw_text(c, LEFT + 156, 505, "what RDX itself reported, since it started", C_DIM);
 }
 
 /* ---------------------------------------------------------------- Network */
@@ -608,6 +620,286 @@ static void draw_devices(canvas *c) {
     draw_text(c, LEFT, y + 40, line, strcmp(d->driver, "none") == 0 ? C_DIM : C_GOOD);
 }
 
+/* ---------------------------------------------------------------- USB and Storage */
+
+/* Split a line at tabs, in place. Returns how many fields. */
+static int split_tabs(char *line, char **field, int max) {
+    int n = 0;
+    for (char *p = line; n < max;) {
+        field[n++] = p;
+        char *tab = strchr(p, '\t');
+        if (!tab) break;
+        *tab = 0;
+        p = tab + 1;
+    }
+    return n;
+}
+
+/* Text cut to fit `chars` characters, with ".." at the end if cut. */
+static void fit(char *text, int chars) {
+    if ((int)strlen(text) > chars) strcpy(text + chars - 2, "..");
+}
+
+/* Is the RDX disk on a USB drive, and in use? (from /proc/disks) */
+static int usb_disk_in_use(const char *disks) {
+    for (const char *p = disks; (p = strstr(p, "USB\t")) != NULL; p++) {
+        const char *end = strchr(p, '\n');
+        const char *use = strstr(p, "\tin use\t");
+        if (use && (!end || use < end)) return 1;
+    }
+    return 0;
+}
+
+static void eject(void) {
+    const char *text = "disk.eject=1\n";
+    if (file_write("/proc/settings", text, strlen(text)) < 0) {
+        char m[120];
+        snprintf(m, sizeof(m), "Not ejected: %s", last_error());
+        say(C_BAD, m);
+    } else {
+        say(C_GOOD, "Ejected: your files are saved on it, and it is safe to unplug");
+    }
+}
+
+static unsigned kind_color(const char *kind) {
+    if (strcmp(kind, "keyboard") == 0) return 0x3D7EDB;
+    if (strcmp(kind, "mouse") == 0 || strcmp(kind, "tablet") == 0) return 0x8E5BD6;
+    if (strcmp(kind, "drive") == 0) return 0xD9822B;
+    if (strcmp(kind, "error") == 0) return C_BAD;
+    return C_DIM;
+}
+
+static void draw_usb(canvas *c) {
+    char *text = slurp("/proc/usbdevices");
+    char *disks = slurp("/proc/disks");
+    int count = 0;
+    for (char *p = text; *p; p++) count += *p == '\n';
+    char line[160];
+    snprintf(line, sizeof(line), "USB devices plugged in: %d", count);
+    heading(c, 22, line);
+    int y = 58, in_use = usb_disk_in_use(disks), ejected = strstr(disks, "\tejected\t") != NULL;
+    for (char *row = text; *row && y < H - 120;) {
+        char *end = strchr(row, '\n');
+        if (end) *end = 0;
+        char *f[8];
+        if (split_tabs(row, f, 8) == 8) {
+            /* f: controller, port, speed, ids, maker, product, kind, state */
+            fill_rect(c, LEFT, y, 6, 54, kind_color(f[6]));
+            char name[96];
+            if (strcmp(f[5], "-") == 0) snprintf(name, sizeof(name), "A USB device RDX has no name for");
+            else if (strcmp(f[4], "-") == 0 || strncmp(f[5], f[4], strlen(f[4])) == 0) snprintf(name, sizeof(name), "%s", f[5]);
+            else snprintf(name, sizeof(name), "%s %s", f[4], f[5]);
+            fit(name, 52);
+            draw_text(c, LEFT + 16, y + 2, name, C_TEXT);
+            char kind[24];
+            snprintf(kind, sizeof(kind), "%s", f[6]);
+            kind[0] = (char)(kind[0] - 32 * (kind[0] >= 'a' && kind[0] <= 'z'));
+            draw_text(c, W - 24 - (int)strlen(kind) * CHAR_WIDTH, y + 2, kind, kind_color(f[6]));
+            snprintf(line, sizeof(line), "%s", f[7]);
+            fit(line, 60);
+            draw_text(c, LEFT + 16, y + 20, line, strcmp(f[6], "error") == 0 ? C_BAD : C_GOOD);
+            snprintf(line, sizeof(line), "Port %s    %s    %s    controller %s", f[1], f[2], f[3], f[0]);
+            draw_text(c, LEFT + 16, y + 38, line, C_DIM);
+            if (strcmp(f[6], "drive") == 0 && in_use && strstr(f[7], "in use")) {
+                button(c, W - 120, y + 26, 96, "Eject", ID_EJECT, 1);
+            } else if (strcmp(f[6], "drive") == 0 && ejected) {
+                draw_text(c, W - 130, y + 30, "safe to unplug", C_GOOD);
+            }
+            y += 66;
+        }
+        if (!end) break;
+        row = end + 1;
+    }
+    if (count == 0) draw_text(c, LEFT, y, "Nothing is plugged in (or the USB driver is still starting).", C_DIM);
+    fill_rect(c, LEFT, H - 112, W - LEFT - 24, 1, C_LINE);
+    draw_text(c, LEFT, H - 100, "RDX drives USB keyboards, mice, QEMU's tablet and drives (flash", C_DIM);
+    draw_text(c, LEFT, H - 84, "drives, external disks). Hubs are not supported yet: plug devices", C_DIM);
+    draw_text(c, LEFT, H - 68, "straight into the computer. The list follows plugging and unplugging.", C_DIM);
+    free(text);
+    free(disks);
+}
+
+static void draw_storage(canvas *c) {
+    char *text = slurp("/proc/disks");
+    sys_info info;
+    if (sysinfo(&info) != 0) memset(&info, 0, sizeof(info));
+    int count = 0;
+    for (char *p = text; *p; p++) count += *p == '\n';
+    char line[200];
+    snprintf(line, sizeof(line), "Disks: %d", count);
+    heading(c, 22, line);
+    int y = 58;
+    for (char *row = text; *row && y < H - 150;) {
+        char *end = strchr(row, '\n');
+        if (end) *end = 0;
+        char *f[6];
+        if (split_tabs(row, f, 6) == 6) {
+            /* f: kind, place, model, bytes, state, layout */
+            int in_use = strcmp(f[4], "in use") == 0;
+            int rdx = in_use || strcmp(f[4], "RDX disk, not in use") == 0 || strcmp(f[4], "ejected") == 0;
+            fill_rect(c, LEFT, y, 6, in_use ? 80 : 58, in_use ? C_GOOD : rdx ? C_ACCENT : C_LINE);
+            char size[24];
+            u64 bytes = 0;
+            for (const char *d = f[3]; *d >= '0' && *d <= '9'; d++) bytes = bytes * 10 + (u64)(*d - '0');
+            human_bytes(bytes, size, sizeof(size));
+            snprintf(line, sizeof(line), "%s  (%s, %s)", f[2], f[1], size);
+            draw_text(c, LEFT + 16, y + 2, line, C_TEXT);
+            snprintf(line, sizeof(line), "%s", f[5]);
+            fit(line, 70);
+            draw_text(c, LEFT + 16, y + 20, line, C_DIM);
+            const char *what = in_use ? "RDX's disk: your files are saved here"
+                               : strcmp(f[4], "ejected") == 0 ? "RDX's disk, ejected: safe to unplug"
+                               : rdx ? "An RDX disk, not in use (another one is)"
+                                     : "Not an RDX disk: RDX only reads it, to show what is on it";
+            draw_text(c, LEFT + 16, y + 38, what, in_use ? C_GOOD : rdx ? C_ACCENT : C_DIM);
+            if (in_use) {
+                bar(c, LEFT + 16, y + 60, 220, info.disk_used, info.disk_capacity, C_ACCENT);
+                char used[24], total[24];
+                human_bytes(info.disk_used, used, sizeof(used));
+                human_bytes(info.disk_capacity, total, sizeof(total));
+                snprintf(line, sizeof(line), "%s of %s used", used, total);
+                draw_text(c, LEFT + 250, y + 56, line, C_TEXT);
+                if (strcmp(f[0], "USB") == 0) button(c, W - 120, y + 50, 96, "Eject", ID_EJECT, 1);
+            }
+            y += in_use ? 98 : 74;
+        }
+        if (!end) break;
+        row = end + 1;
+    }
+    if (count == 0) draw_text(c, LEFT, y, "No disks were found.", C_DIM);
+    fill_rect(c, LEFT, H - 136, W - LEFT - 24, 1, C_LINE);
+    draw_text(c, LEFT, H - 124, "RDX only ever writes to a disk that starts with its own signature", C_DIM);
+    draw_text(c, LEFT, H - 108, "(RDXDISK1); every other disk, like one with Windows or Linux on it,", C_DIM);
+    draw_text(c, LEFT, H - 92, "is left as it is. run.cmd and build.cmd make RDX disks. Half of an", C_DIM);
+    draw_text(c, LEFT, H - 76, "RDX disk holds your files; the other half the copy before the last save.", C_DIM);
+    free(text);
+}
+
+/* ---------------------------------------------------------------- Display and Power */
+
+#define MAX_MODES 32
+static char modes[MAX_MODES][16];  /* "1280x800", smallest first */
+static int mode_count, mode_current = -1;
+static char mode_setting[24];      /* display.mode: "auto" or "WxH" */
+static char mode_wanted[64];       /* the line about what the disk asked for, if any */
+
+static void load_display(void) {
+    char *text = slurp("/proc/displaymodes");
+    mode_count = 0;
+    mode_current = -1;
+    mode_wanted[0] = 0;
+    for (char *line = text; *line;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        if (strncmp(line, "wanted ", 7) == 0) {
+            snprintf(mode_wanted, sizeof(mode_wanted), "%s", line + 7);
+        } else if (*line && mode_count < MAX_MODES) {
+            char *tab = strchr(line, '\t');
+            if (tab) {
+                *tab = 0;
+                mode_current = mode_count;
+            }
+            snprintf(modes[mode_count++], sizeof(modes[0]), "%s", line);
+        }
+        if (!end) break;
+        line = end + 1;
+    }
+    free(text);
+    char *settings = slurp("/proc/settings");
+    value_of(settings, "display.mode", mode_setting, sizeof(mode_setting));
+    free(settings);
+    if (!mode_setting[0]) snprintf(mode_setting, sizeof(mode_setting), "auto");
+}
+
+static void choose_mode(const char *value) {
+    char text[48];
+    snprintf(text, sizeof(text), "display.mode=%s\n", value);
+    if (file_write("/proc/settings", text, strlen(text)) < 0) {
+        char m[120];
+        snprintf(m, sizeof(m), "Not changed: %s", last_error());
+        say(C_BAD, m);
+        return;
+    }
+    snprintf(mode_setting, sizeof(mode_setting), "%s", value);
+    say(C_ACCENT, "Kept on the RDX disk: it takes effect at the next start");
+}
+
+static void draw_display(canvas *c) {
+    char line[120];
+    heading(c, 22, "Screen");
+    snprintf(line, sizeof(line), "Now: %s", mode_current >= 0 ? modes[mode_current] : "no graphics mode");
+    draw_text(c, LEFT, 52, line, C_TEXT);
+    if (mode_wanted[0]) {
+        char wh[24];
+        snprintf(wh, sizeof(wh), "%s", mode_wanted);
+        char *space = strchr(wh, ' ');
+        if (space) *space = 0;
+        int missing = strstr(mode_wanted, "missing") != NULL;
+        snprintf(line, sizeof(line), missing ? "The RDX disk asked for %s, which the firmware does not offer" : "(%s, as chosen here)", wh);
+        draw_text(c, LEFT + 180, 52, line, missing ? C_BAD : C_DIM);
+    }
+
+    heading(c, 84, "Mode from the next start");
+    int auto_on = strcmp(mode_setting, "auto") == 0;
+    fill_rect(c, LEFT, 114, 270, 26, auto_on ? C_ACCENT : C_LINE);
+    draw_text(c, LEFT + 10, 119, "The firmware's choice", auto_on ? 0xFFFFFF : C_TEXT);
+    hit(LEFT, 114, 270, 26, ID_MODE_AUTO);
+    for (int i = 0; i < mode_count; i++) {
+        int x = LEFT + (i % 4) * 142, y = 150 + (i / 4) * 32;
+        int on = strcmp(modes[i], mode_setting) == 0;
+        fill_rect(c, x, y, 134, 26, on ? C_ACCENT : i == mode_current ? 0xCFE0FF : C_LINE);
+        int tw = (int)strlen(modes[i]) * CHAR_WIDTH;
+        draw_text(c, x + (134 - tw) / 2, y + 5, modes[i], on ? 0xFFFFFF : C_TEXT);
+        hit(x, y, 134, 26, ID_MODE + i);
+    }
+    if (mode_count == 0) draw_text(c, LEFT, 152, "The firmware offered no modes RDX can use.", C_DIM);
+    int y = 150 + ((mode_count + 3) / 4) * 32 + 14;
+    button(c, LEFT, y, 140, "Restart now", ID_RESTART, 1);
+    draw_text(c, LEFT + 156, y + 5, "(the light blue one is in use now)", C_DIM);
+    fill_rect(c, LEFT, H - 104, W - LEFT - 24, 1, C_LINE);
+    draw_text(c, LEFT, H - 92, "These are the modes the computer's firmware offers. RDX picks one", C_DIM);
+    draw_text(c, LEFT, H - 76, "before it starts, so a change needs a restart. The choice is kept in", C_DIM);
+    draw_text(c, LEFT, H - 60, "the RDX disk's first sector; nothing is written to the firmware.", C_DIM);
+}
+
+static int blank_after;
+static const int BLANK[] = {0, 5, 10, 30};
+static const char *BLANK_NAMES[] = {"Never", "5 min", "10 min", "30 min"};
+
+static void load_power(void) {
+    char v[16];
+    blank_after = gui_setting("blank_after", v, sizeof(v)) == 0 ? atoi(v) : 0;
+}
+
+static void draw_power(canvas *c) {
+    heading(c, 22, "Power");
+    button(c, LEFT, 54, 120, "Shut down", ID_SHUT_DOWN, 1);
+    button(c, LEFT + 132, 54, 120, "Restart", ID_RESTART, 1);
+    button(c, LEFT + 264, 54, 120, "Lock", ID_LOCK_NOW, 1);
+    draw_text(c, LEFT, 92, "Windows are closed first, as with the start menu. Files are saved", C_DIM);
+    draw_text(c, LEFT, 108, "as they change, so nothing is lost.", C_DIM);
+
+    heading(c, 144, "When the computer is not used");
+    draw_text(c, LEFT, 179, "Screen black after", C_TEXT);
+    int chosen = 0;
+    for (int i = 0; i < 4; i++)
+        if (BLANK[i] == blank_after) chosen = i;
+    for (int i = 0; i < 4; i++) {
+        int on = i == chosen, x = LEFT + 170 + i * 92;
+        fill_rect(c, x, 174, 86, 26, on ? C_ACCENT : C_LINE);
+        int tw = (int)strlen(BLANK_NAMES[i]) * CHAR_WIDTH;
+        draw_text(c, x + (86 - tw) / 2, 179, BLANK_NAMES[i], on ? 0xFFFFFF : C_TEXT);
+        hit(x, 174, 86, 26, ID_BLANK + i);
+    }
+    draw_text(c, LEFT, 214, "(a key or the mouse brings it back; locking after a while is on the", C_DIM);
+    draw_text(c, LEFT, 230, "Desktop page)", C_DIM);
+
+    heading(c, 266, "Battery");
+    draw_text(c, LEFT, 296, "RDX cannot read a laptop's battery yet: that needs ACPI's own", C_DIM);
+    draw_text(c, LEFT, 312, "language (AML), which RDX does not run.", C_DIM);
+    draw_text(c, LEFT, 340, "When nothing is running, the processors halt until the next interrupt.", C_DIM);
+}
+
 /* ---------------------------------------------------------------- kernel settings */
 
 static int kernel_setting(const char *name, int otherwise) {
@@ -667,12 +959,22 @@ static int test_click_seen; /* ...and whether a double click was seen */
 static const int DCLICK_MS[] = {700, 450, 300};
 static const char *DCLICK_NAMES[] = {"Slow", "Medium", "Fast"};
 static const char *WHEEL_NAMES[] = {"Normal", "Faster", "Fastest"};
+#define LAYOUTS 5
+static const char *LAYOUT_ARGS[LAYOUTS] = {"us", "uk", "de", "fr", "dvorak"};
+static const char *LAYOUT_NAMES[LAYOUTS] = {"US", "UK", "German", "French", "Dvorak"};
+static int layout;
 
 static void load_input(void) {
+    char *settings = slurp("/proc/settings");
+    char v[16];
+    value_of(settings, "input.layout", v, sizeof(v));
+    free(settings);
+    layout = 0;
+    for (int i = 0; i < LAYOUTS; i++)
+        if (strcmp(v, LAYOUT_ARGS[i]) == 0) layout = i;
     repeat_delay = kernel_setting("input.repeat_delay", 400);
     repeat_rate = kernel_setting("input.repeat_rate", 25);
     pointer_speed = kernel_setting("input.pointer_speed", 100);
-    char v[16];
     dclick_ms = gui_setting("double_click_ms", v, sizeof(v)) == 0 ? atoi(v) : 450;
     wheel_speed = gui_setting("wheel_speed", v, sizeof(v)) == 0 ? atoi(v) : 1;
 }
@@ -680,34 +982,37 @@ static void load_input(void) {
 static void draw_input(canvas *c) {
     char v[48];
     heading(c, 22, "Keyboard");
-    draw_text(c, LEFT, 61, "Repeat delay", C_TEXT);
+    draw_text(c, LEFT, 61, "Layout", C_TEXT);
+    choices(c, LEFT + 100, 56, LAYOUT_NAMES, LAYOUTS, layout, ID_LAYOUT);
+    draw_text(c, LEFT, 97, "Repeat delay", C_TEXT);
     snprintf(v, sizeof(v), "%d ms", repeat_delay);
-    stepper(c, LEFT + 150, 56, v, ID_DELAY_DOWN, ID_DELAY_UP);
-    draw_text(c, LEFT + 370, 61, "(then a held key repeats)", C_DIM);
-    draw_text(c, LEFT, 97, "Repeat rate", C_TEXT);
+    stepper(c, LEFT + 150, 92, v, ID_DELAY_DOWN, ID_DELAY_UP);
+    draw_text(c, LEFT + 370, 97, "(then a held key repeats)", C_DIM);
+    draw_text(c, LEFT, 133, "Repeat rate", C_TEXT);
     snprintf(v, sizeof(v), "%d a second", repeat_rate);
-    stepper(c, LEFT + 150, 92, v, ID_RATE_DOWN, ID_RATE_UP);
-    draw_text(c, LEFT, 133, "Try it here", C_TEXT);
-    draw_field(c, LEFT + 150, 128, 380, &try_box, FOCUS_TRY, 1);
-    draw_text(c, LEFT + 150, 160, "(click the box, then hold a key down)", C_DIM);
+    stepper(c, LEFT + 150, 128, v, ID_RATE_DOWN, ID_RATE_UP);
+    draw_text(c, LEFT, 169, "Try it here", C_TEXT);
+    draw_field(c, LEFT + 150, 164, 380, &try_box, FOCUS_TRY, 1);
+    draw_text(c, LEFT + 150, 196, "(click the box, then type or hold a key down)", C_DIM);
 
-    heading(c, 196, "Mouse");
-    draw_text(c, LEFT, 235, "Pointer speed", C_TEXT);
+    heading(c, 228, "Mouse");
+    draw_text(c, LEFT, 267, "Pointer speed", C_TEXT);
     snprintf(v, sizeof(v), "%d %%", pointer_speed);
-    stepper(c, LEFT + 150, 230, v, ID_SPEED_DOWN, ID_SPEED_UP);
-    draw_text(c, LEFT + 370, 228, "(for a mouse; a tablet", C_DIM);
-    draw_text(c, LEFT + 370, 244, "says where it goes)", C_DIM);
-    draw_text(c, LEFT, 277, "Double-click", C_TEXT);
+    stepper(c, LEFT + 150, 262, v, ID_SPEED_DOWN, ID_SPEED_UP);
+    draw_text(c, LEFT + 370, 260, "(for a mouse; a tablet", C_DIM);
+    draw_text(c, LEFT + 370, 276, "says where it goes)", C_DIM);
+    draw_text(c, LEFT, 309, "Double-click", C_TEXT);
     int chosen = dclick_ms >= 600 ? 0 : dclick_ms >= 400 ? 1 : 2;
-    choices(c, LEFT + 150, 272, DCLICK_NAMES, 3, chosen, ID_DCLICK);
-    int bx = LEFT + 440, by = 266;
+    choices(c, LEFT + 150, 304, DCLICK_NAMES, 3, chosen, ID_DCLICK);
+    int bx = LEFT + 440, by = 298;
     fill_rect(c, bx, by, 130, 38, test_click_seen ? C_GOOD : C_DIM);
     draw_text(c, bx + 10, by + 3, test_click_seen ? "Seen! Again" : "Double-click", 0xFFFFFF);
     draw_text(c, bx + 10, by + 19, test_click_seen ? "to reset." : "this box", 0xFFFFFF);
     hit(bx, by, 130, 38, ID_DCLICK_TEST);
-    draw_text(c, LEFT, 323, "Wheel", C_TEXT);
-    choices(c, LEFT + 150, 318, WHEEL_NAMES, 3, wheel_speed - 1, ID_WHEEL);
-    draw_text(c, LEFT, 370, "Changes take effect at once and are kept for the next boot.", C_DIM);
+    draw_text(c, LEFT, 355, "Wheel", C_TEXT);
+    choices(c, LEFT + 150, 350, WHEEL_NAMES, 3, wheel_speed - 1, ID_WHEEL);
+    draw_text(c, LEFT, 400, "Changes take effect at once and are kept for the next boot.", C_DIM);
+    draw_text(c, LEFT, 418, "Letters outside ASCII (like the German umlauts) do not type yet.", C_DIM);
 }
 
 static void input_click(int id) {
@@ -744,6 +1049,11 @@ static void input_click(int id) {
         if (id >= ID_DCLICK && id < ID_DCLICK + 3) {
             dclick_ms = DCLICK_MS[id - ID_DCLICK];
             set_desktop("double_click_ms", dclick_ms);
+        } else if (id >= ID_LAYOUT && id < ID_LAYOUT + LAYOUTS) {
+            char text[32];
+            snprintf(text, sizeof(text), "input.layout=%s\n", LAYOUT_ARGS[id - ID_LAYOUT]);
+            if (file_write("/proc/settings", text, strlen(text)) < 0) say(C_BAD, "Could not change the layout");
+            else layout = id - ID_LAYOUT;
         } else if (id >= ID_WHEEL && id < ID_WHEEL + 3) {
             wheel_speed = id - ID_WHEEL + 1;
             set_desktop("wheel_speed", wheel_speed);
@@ -1084,6 +1394,10 @@ static void draw(void) {
     if (page == PAGE_SYSTEM) draw_system(c);
     else if (page == PAGE_NETWORK) draw_network(c);
     else if (page == PAGE_DEVICES) draw_devices(c);
+    else if (page == PAGE_USB) draw_usb(c);
+    else if (page == PAGE_STORAGE) draw_storage(c);
+    else if (page == PAGE_DISPLAY) draw_display(c);
+    else if (page == PAGE_POWER) draw_power(c);
     else if (page == PAGE_INPUT) draw_input(c);
     else if (page == PAGE_TIME) draw_time(c);
     else draw_desktop(c);
@@ -1105,6 +1419,10 @@ static void show_page(int p) {
         read_devices();
     } else if (p == PAGE_DESKTOP) {
         load_desktop();
+    } else if (p == PAGE_DISPLAY) {
+        load_display();
+    } else if (p == PAGE_POWER) {
+        load_power();
     } else if (p == PAGE_INPUT) {
         load_input();
     } else if (p == PAGE_TIME) {
@@ -1115,7 +1433,9 @@ static void show_page(int p) {
 static void click(int x, int y) {
     note[0] = 0;
     int id = hit_at(x, y);
-    if (id >= ID_DEVICE) {
+    if (id >= ID_MODE) {
+        if (id - ID_MODE < mode_count) choose_mode(modes[id - ID_MODE]);
+    } else if (id >= ID_DEVICE) {
         device_pick = id - ID_DEVICE;
     } else if (id >= ID_PAGE) {
         show_page(id - ID_PAGE);
@@ -1127,6 +1447,11 @@ static void click(int x, int y) {
             lock_after = minutes;
             gui_settings_changed();
         }
+    } else if (id >= ID_BLANK && id < ID_BLANK + 4) {
+        blank_after = BLANK[id - ID_BLANK];
+        char text[16];
+        snprintf(text, sizeof(text), "%d", blank_after);
+        if (gui_setting_set("blank_after", blank_after ? text : NULL) == 0) gui_settings_changed();
     } else if (id >= ID_BACKGROUND && id < ID_BACKGROUND + DESKTOP_BACKGROUNDS) {
         background = id - ID_BACKGROUND;
         char text[16];
@@ -1157,6 +1482,12 @@ static void click(int x, int y) {
             save_autostart();
             break;
         case ID_LOCK_SET: set_password(); break;
+        case ID_EJECT: eject(); break;
+        case ID_MODE_AUTO: choose_mode("auto"); break;
+        case ID_RESTART: gui_power(GUI_RESTART); break;
+        case ID_SHUT_DOWN: gui_power(GUI_SHUT_DOWN); break;
+        case ID_LOCK_NOW: gui_power(GUI_LOCK); break;
+        case ID_KLOG: gui_launch("logview"); break;
         case ID_LOCK_REMOVE:
             if (gui_lock_set("") == 0) {
                 has_password = 0;
@@ -1254,7 +1585,7 @@ int main(int argc, char **argv) {
                 read_netinfo();
                 if (net_choice == 0) fill_net_values(); /* (what DHCP gave, once it has) */
             }
-            if (page == PAGE_SYSTEM || page == PAGE_NETWORK || page == PAGE_TIME) draw();
+            if (page == PAGE_SYSTEM || page == PAGE_NETWORK || page == PAGE_TIME || page == PAGE_USB || page == PAGE_STORAGE) draw();
         }
     }
     gui_window_close(win);

@@ -579,6 +579,10 @@ static void handle_message(int client, const gui_message *m) {
         make_wallpaper();
         touched(0, 0, screen.width, screen.height);
         break;
+    case MSG_POWER:
+        if (m->a == GUI_LOCK) lock_screen();
+        else if (m->a >= GUI_LOG_OUT && m->a <= GUI_SHUT_DOWN) quit = m->a; /* (1 log out, 2 restart, 3 shut down) */
+        break;
     }
 }
 
@@ -846,6 +850,8 @@ static int lock_after; /* minutes with no input before the screen locks; 0: neve
 static int clock24 = 1;          /* the clock: 24-hour, or 12-hour with am/pm */
 static int double_click_ms = 450; /* how quick two clicks must be to count as a double click */
 static int wheel_speed = 1;      /* the wheel's steps are multiplied by this */
+static int blank_after;          /* minutes with no input before the screen goes black; 0: never */
+static int blanked;              /* the screen is black until the next input */
 
 /* The time where the person is, as the clock shows it: "14:02:11" or
    "2:02:11 pm" (with seconds), or "14:02" / "2:02 pm" (without). */
@@ -875,6 +881,8 @@ static void load_settings(void) {
     double_click_ms = gui_setting("double_click_ms", text, sizeof(text)) == 0 ? atoi(text) : 450;
     if (double_click_ms < 150 || double_click_ms > 1500) double_click_ms = 450;
     wheel_speed = gui_setting("wheel_speed", text, sizeof(text)) == 0 ? atoi(text) : 1;
+    blank_after = gui_setting("blank_after", text, sizeof(text)) == 0 ? atoi(text) : 0;
+    if (blank_after < 0) blank_after = 0;
     if (wheel_speed < 1 || wheel_speed > 5) wheel_speed = 1;
 }
 
@@ -1811,8 +1819,10 @@ int main(int argc, char **argv) {
     u64 last_second = time_now();
     input_event batch[64];
     while (!quit) {
-        redraw();
-        draw_pointer();
+        if (!blanked) {
+            redraw();
+            draw_pointer();
+        }
 
         pollfd watch[2 + MAX_CLIENTS];
         int who[2 + MAX_CLIENTS];
@@ -1841,6 +1851,13 @@ int main(int argc, char **argv) {
             }
         }
         if (!locked && lock_after > 0 && uptime_ms() - last_input_ms > (u64)lock_after * 60000) lock_screen();
+        if (!blanked && blank_after > 0 && uptime_ms() - last_input_ms > (u64)blank_after * 60000) {
+            /* Black until something is pressed or moved. */
+            blanked = 1;
+            canvas whole = {frame.pixels, screen.width, screen.height, frame.stride};
+            fill_rect(&whole, 0, 0, screen.width, screen.height, 0);
+            present(&screen, &frame, 0, 0, screen.width, screen.height);
+        }
         expire_toasts();
         if (ready <= 0) continue;
 
@@ -1849,6 +1866,11 @@ int main(int argc, char **argv) {
             if (who[i] == -1) {
                 int count = read_events(events, batch, 64);
                 if (count > 0) last_input_ms = uptime_ms();
+                if (count > 0 && blanked) { /* (that input only wakes the screen) */
+                    blanked = 0;
+                    touched(0, 0, screen.width, screen.height);
+                    continue;
+                }
                 for (int k = 0; k < count; k++) {
                     if (batch[k].kind == EVENT_MOUSE) mouse_event(&batch[k]);
                     else if (batch[k].kind == EVENT_KEY) key_event((int)batch[k].code);

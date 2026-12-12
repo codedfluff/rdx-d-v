@@ -36,9 +36,7 @@ use crate::{arch, fs, input, keyboard, memory, pci, sched, serial};
 static STATUS: IrqLock<Vec<String>> = IrqLock::new(Vec::new());
 
 fn log(message: String) {
-    serial::write_str("[usb] ");
-    serial::write_str(&message);
-    serial::write_str("\n");
+    serial::log(&format!("[usb] {}\n", message));
     let mut status = STATUS.lock();
     if status.len() < 40 {
         status.push(message);
@@ -48,6 +46,81 @@ fn log(message: String) {
 /// What the USB driver has found so far, for the shell's `usb` command.
 pub fn status() -> Vec<String> {
     STATUS.lock().clone()
+}
+
+/// A device plugged in, for /proc/usbdevices and the Control panel.
+#[derive(Clone)]
+struct UsbDevice {
+    controller: String,
+    port: usize,
+    speed: u32,
+    ids: (u16, u16),
+    maker: String,
+    product: String,
+    /// keyboard, mouse, tablet, drive, other or error
+    kind: &'static str,
+    /// What became of it ("keyboard ready", "drive ready, in use as ...").
+    state: String,
+}
+
+static DEVICES: IrqLock<Vec<UsbDevice>> = IrqLock::new(Vec::new());
+
+fn speed_text(speed: u32) -> &'static str {
+    match speed {
+        1 => "12 Mbit/s",
+        2 => "1.5 Mbit/s",
+        3 => "480 Mbit/s",
+        4 => "5 Gbit/s",
+        5 => "10 Gbit/s",
+        _ => "20 Gbit/s",
+    }
+}
+
+/// One line per device: controller, port, speed, vendor:product, maker,
+/// product, kind, state (tab-separated).
+pub fn devices() -> Vec<String> {
+    DEVICES
+        .lock()
+        .iter()
+        .map(|d| {
+            format!(
+                "{}\t{}\t{}\t{:04x}:{:04x}\t{}\t{}\t{}\t{}",
+                d.controller,
+                d.port + 1,
+                speed_text(d.speed),
+                d.ids.0,
+                d.ids.1,
+                if d.maker.is_empty() { "-" } else { &d.maker },
+                if d.product.is_empty() { "-" } else { &d.product },
+                d.kind,
+                d.state
+            )
+        })
+        .collect()
+}
+
+/// Asking the USB thread to eject the RDX disk: 0 nothing asked, 1 asked,
+/// 2 done, 3 there was none, 4 the last save failed.
+static EJECT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// Write out any changed files, then stop using the USB RDX disk so it can
+/// be unplugged safely.
+pub fn eject() -> Result<(), &'static str> {
+    if !disk::info().is_some_and(|info| info.kind == "USB") {
+        return Err("no USB disk is in use");
+    }
+    EJECT.store(1, Ordering::SeqCst);
+    let deadline = arch::ticks() + sched::ms_to_ticks(15_000);
+    while arch::ticks() < deadline {
+        match EJECT.load(Ordering::SeqCst) {
+            1 => sched::sleep_ms(20),
+            2 => return Ok(()),
+            3 => return Err("no USB disk is in use"),
+            _ => return Err("the files could not be saved to it first, so it was not ejected"),
+        }
+    }
+    EJECT.store(0, Ordering::SeqCst);
+    Err("the USB driver did not answer")
 }
 
 // ---------------------------------------------------------------- helpers
@@ -162,18 +235,20 @@ const LOWER: &[u8; 53] = b"abcdefghijklmnopqrstuvwxyz1234567890\n\x1b\x08\t -=[]
 const UPPER: &[u8; 53] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\n\x1b\x08\t _+{}|\0:\"~<>?";
 
 /// HID keyboard usage code -> the byte RDX programs see (0 = no character).
-fn translate(usage: u8, shift: bool, ctrl: bool, caps: bool) -> u8 {
+fn translate(usage: u8, shift: bool, ctrl: bool, caps: bool, altgr: bool) -> u8 {
     match usage {
-        4..=56 => {
+        // Keys that type characters go through the keyboard layout.
+        4..=39 | 44..=56 | 0x64 => {
+            let name = match usage {
+                0x32 => b'\\', // the ISO keyboard's # key, where US has \
+                0x64 => keyboard::ISO_KEY,
+                _ => LOWER[(usage - 4) as usize],
+            };
+            keyboard::character(name, shift, altgr, caps, ctrl)
+        }
+        40..=43 => {
             let i = (usage - 4) as usize;
-            let mut ch = if shift { UPPER[i] } else { LOWER[i] };
-            if caps && ch.is_ascii_alphabetic() {
-                ch ^= 0x20;
-            }
-            if ctrl && ch.is_ascii_alphabetic() {
-                ch &= 0x1F;
-            }
-            ch
+            if shift { UPPER[i] } else { LOWER[i] }
         }
         74 => keyboard::KEY_HOME,
         75 => keyboard::KEY_PAGE_UP,
@@ -270,7 +345,7 @@ impl Keyboard {
                 keyboard::caps_lock().fetch_xor(true, Ordering::Relaxed);
                 continue;
             }
-            let ch = translate(usage, shift, ctrl, keyboard::caps_lock().load(Ordering::Relaxed));
+            let ch = translate(usage, shift, ctrl, keyboard::caps_lock().load(Ordering::Relaxed), report[0] & 0x40 != 0);
             if ch != 0 {
                 input::push(ch);
                 self.repeat_usage = usage;
@@ -375,6 +450,8 @@ struct Controller {
     port_slot: Vec<u8>,
     keyboards: Vec<Keyboard>,
     drives: Vec<Drive>,
+    /// What `enumerate` learnt about the device it last brought up.
+    last_found: Option<UsbDevice>,
 }
 
 impl Controller {
@@ -451,6 +528,7 @@ impl Controller {
                 port_slot: vec![0; ports],
                 keyboards: Vec::new(),
                 drives: Vec::new(),
+                last_found: None,
             };
             const OOM: &str = "out of suitable memory";
             c.dcbaa = c.page().ok_or(OOM)?;
@@ -613,6 +691,29 @@ impl Controller {
         self.wait_event(EVENT_TRANSFER, slot, 1, 1000).is_some_and(|e| e.ok())
     }
 
+    /// A string descriptor (in US English), as ASCII; empty if there is none.
+    fn string(&mut self, slot: u8, ep0: &mut Ring, index: u8) -> String {
+        if index == 0 {
+            return String::new();
+        }
+        let buf = self.scratch;
+        let value = 0x0300 | index as u16;
+        // Its length first, then the whole of it.
+        if !self.control(slot, ep0, 0x80, 6, value, 0x0409, buf, 2) {
+            return String::new();
+        }
+        let len = unsafe { *(buf as *const u8) } as u16 & !1;
+        if len < 4 || !self.control(slot, ep0, 0x80, 6, value, 0x0409, buf, len) {
+            return String::new();
+        }
+        let mut text = String::new();
+        for i in (2..len as u64).step_by(2) {
+            let c = unsafe { *((buf + i) as *const u8) as u16 | (*((buf + i + 1) as *const u8) as u16) << 8 };
+            text.push(if (0x20..0x7F).contains(&c) { c as u8 as char } else { '?' });
+        }
+        String::from(text.trim())
+    }
+
     /// Something was plugged into `port`: bring it up, and if it is a
     /// keyboard start reading it. Returns a description for the log.
     fn enumerate(&mut self, port: usize) -> Result<&'static str, &'static str> {
@@ -683,6 +784,19 @@ impl Controller {
                 return Err("could not read the device descriptor");
             }
             let ids = (bytes(8) as u16 | (bytes(9) as u16) << 8, bytes(10) as u16 | (bytes(11) as u16) << 8);
+            let (maker_index, product_index) = (bytes(14), bytes(15));
+            let maker = self.string(slot, &mut ep0, maker_index);
+            let product = self.string(slot, &mut ep0, product_index);
+            self.last_found = Some(UsbDevice {
+                controller: self.name.clone(),
+                port,
+                speed,
+                ids,
+                maker,
+                product,
+                kind: "other",
+                state: String::new(),
+            });
 
             // Configuration descriptor: header first for its total length,
             // then the whole thing (interfaces and endpoints follow it).
@@ -894,6 +1008,16 @@ impl Controller {
         }
         self.drives[d].sectors = last_block + 1;
         log(format!("drive \"{}\", {} MiB", self.drives[d].name, (last_block + 1) / 2048));
+        let (rdx, what) = disk::layout(&mut DriveIo { controller: self, drive: d });
+        let place = format!("USB port {}", port + 1);
+        disk::found_add(disk::Found {
+            kind: "USB",
+            place: place.clone(),
+            model: self.drives[d].name.clone(),
+            bytes: (last_block + 1) * SECTOR as u64,
+            state: if rdx { "RDX disk, not in use" } else { "not RDX" },
+            layout: what,
+        });
 
         // Use it for saving files if it carries the RDX signature and no
         // other disk is in use already.
@@ -906,6 +1030,7 @@ impl Controller {
                 let restored = fs::merge_saved(files);
                 disk::set_info(Some(volume.info("USB", &self.drives[d].name, self.drives[d].sectors)));
                 self.drives[d].volume = Some(volume);
+                disk::found_state(&place, "in use");
                 log(format!("RDX disk mounted, {} saved file(s) restored", restored));
                 Ok("drive ready, in use as the RDX disk")
             }
@@ -994,6 +1119,11 @@ impl Controller {
     /// If files have changed, write them to the mounted USB disk.
     fn sync_drives(&mut self) {
         let Some(d) = self.drives.iter().position(|drive| drive.volume.is_some()) else { return };
+        if let Some(note) = disk::take_pending_note() {
+            if let Err(e) = disk::write_note(&mut DriveIo { controller: self, drive: d }, &note) {
+                log(format!("could not write the boot note to the USB disk: {}", e));
+            }
+        }
         if !fs::take_dirty() {
             return;
         }
@@ -1006,9 +1136,30 @@ impl Controller {
         self.drives[d].volume = Some(volume);
     }
 
+    /// Save to the USB RDX disk one last time and stop using it (asked for
+    /// through `eject`). Returns the answer for EJECT.
+    fn eject_disk(&mut self) -> u8 {
+        let Some(d) = self.drives.iter().position(|drive| drive.volume.is_some()) else { return 3 };
+        fs::take_dirty();
+        let mut volume = self.drives[d].volume.take().unwrap();
+        if let Err(e) = volume.save(&mut DriveIo { controller: self, drive: d }, fs::snapshot()) {
+            log(format!("could not save to the USB disk before ejecting it: {}", e));
+            self.drives[d].volume = Some(volume);
+            return 4;
+        }
+        disk::set_info(None);
+        disk::found_state(&format!("USB port {}", self.drives[d].port + 1), "ejected");
+        log(String::from("the RDX disk was ejected: it is safe to unplug; files are no longer being saved"));
+        2
+    }
+
     /// One pass of housekeeping: key reports, auto-repeat, saving files,
     /// plug and unplug.
     fn service(&mut self) {
+        if EJECT.load(Ordering::SeqCst) == 1 && self.drives.iter().any(|drive| drive.volume.is_some()) {
+            let answer = self.eject_disk();
+            EJECT.store(answer, Ordering::SeqCst);
+        }
         while let Some(event) = self.next_event() {
             self.handle_unsolicited(event);
         }
@@ -1028,12 +1179,35 @@ impl Controller {
             if connected && self.port_state[port] == 0 {
                 self.port_state[port] = 1;
                 sched::sleep_ms(100); // let the plug settle
+                self.last_found = None;
                 let outcome = self.enumerate(port);
                 let text = match outcome {
                     Ok(text) => text,
                     Err(text) => text,
                 };
                 log(format!("controller {} port {}: {}", self.name, port + 1, text));
+                let mut device = self.last_found.take().unwrap_or(UsbDevice {
+                    controller: self.name.clone(),
+                    port,
+                    speed: (unsafe { rd32(self.port_register(port)) } >> 10) & 0xF,
+                    ids: (0, 0),
+                    maker: String::new(),
+                    product: String::new(),
+                    kind: "other",
+                    state: String::new(),
+                });
+                device.kind = match outcome {
+                    Err(_) => "error",
+                    Ok(t) if t.starts_with("keyboard") => "keyboard",
+                    Ok(t) if t.starts_with("mouse") => "mouse",
+                    Ok(t) if t.starts_with("tablet") => "tablet",
+                    Ok(t) if t.starts_with("drive") => "drive",
+                    Ok(_) => "other",
+                };
+                device.state = String::from(text);
+                let mut devices = DEVICES.lock();
+                devices.retain(|d| !(d.controller == device.controller && d.port == port));
+                devices.push(device);
             } else if !connected && self.port_state[port] != 0 {
                 self.port_state[port] = 0;
                 self.keyboards.retain(|k| k.port != port);
@@ -1042,6 +1216,9 @@ impl Controller {
                     log(String::from("the RDX disk was unplugged; files are no longer being saved"));
                 }
                 self.drives.retain(|drive| drive.port != port);
+                disk::found_remove(&format!("USB port {}", port + 1));
+                let name = self.name.clone();
+                DEVICES.lock().retain(|d| !(d.controller == name && d.port == port));
                 let slot = core::mem::take(&mut self.port_slot[port]);
                 if slot != 0 {
                     self.command(0, TRB_DISABLE_SLOT << 10 | (slot as u32) << 24);
