@@ -20,19 +20,27 @@ What's in it:
   command-line programs.
 - **Desktop:** RDX boots into a graphical desktop with:
   - a start menu, desktop icons (drag them anywhere), a taskbar and a
-    clock, and right-click menus on the desktop, title bars and taskbar
-    buttons;
-  - Alt+Tab to switch windows, and notifications in the corner (programs
-    call `gui_notify`; scripts run `notify <text>`);
+    clock, and right-click menus on the desktop, icons, title bars and
+    taskbar buttons;
+  - shortcuts to your own files and folders on the desktop ("To desktop"
+    in Files; right-click an icon to remove it);
+  - Alt+Tab and Shift+Alt+Tab to switch windows, and notifications in the
+    corner (programs call `gui_notify`; scripts run `notify <text>`);
+  - a lock screen (start menu > Lock), with an optional password and
+    locking after a few idle minutes, both set in Settings. With a
+    password set, the desktop also starts locked. Only a salted hash of
+    the password is kept. The lock guards the desktop, not the disk: the
+    files on it are not encrypted;
   - windows that can be moved, resized, maximized and minimized, and
     scrolled with the mouse wheel;
   - a clipboard shared by all programs (select and copy in the terminal and
-    the text editor), undo and redo in the editor, and 1000 lines of
-    scrollback in the terminal;
+    the text editor), and 1000 lines of scrollback in the terminal;
+  - in the text editor: undo and redo, find (Ctrl+F, then Ctrl+G for the
+    next match) and replace all (Ctrl+R);
   - an image viewer for PNG, JPEG, GIF, BMP and PPM with zoom and panning;
   - apps: terminal, file manager, web browser, text editor, paint,
     calculator, a Mines game, system monitor, image viewer and settings
-    (wallpaper, whether to start the desktop at boot, system information).
+    (wallpaper, start-up, lock screen, system information).
 - **Languages:** a small scripting language (`rx`) and a C compiler that runs
   inside RDX (`c-comp`).
 - **Web browser** (`user/programs/browser.c` and `user/web/`):

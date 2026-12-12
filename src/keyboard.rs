@@ -21,6 +21,8 @@ pub const KEY_DELETE: u8 = 0x88;
 pub const KEY_SWITCH: u8 = 0x89;
 /// Alt let go after Alt+Tab: the switch is chosen.
 pub const KEY_SWITCH_DONE: u8 = 0x8A;
+/// Shift+Alt+Tab: switch windows, going backwards.
+pub const KEY_SWITCH_BACK: u8 = 0x8B;
 
 static SHIFT: AtomicBool = AtomicBool::new(false);
 static CAPS: AtomicBool = AtomicBool::new(false);
@@ -37,10 +39,10 @@ pub fn alt(held: bool) {
     }
 }
 
-/// Tab with Alt held.
-pub fn alt_tab() {
+/// Tab with Alt held (and Shift too when `back`).
+pub fn alt_tab(back: bool) {
     SWITCHING.store(true, Ordering::Relaxed);
-    input::push(KEY_SWITCH);
+    input::push(if back { KEY_SWITCH_BACK } else { KEY_SWITCH });
 }
 
 static PRESENT: AtomicBool = AtomicBool::new(false);
@@ -125,7 +127,7 @@ fn handle_scancode(code: u8) {
         0x2A | 0x36 => SHIFT.store(!released, Ordering::Relaxed),
         0x1D => CTRL.store(!released, Ordering::Relaxed),
         0x38 => alt(!released),
-        0x0F if !released && ALT.load(Ordering::Relaxed) => alt_tab(),
+        0x0F if !released && ALT.load(Ordering::Relaxed) => alt_tab(SHIFT.load(Ordering::Relaxed)),
         0x3A if !released => {
             CAPS.fetch_xor(true, Ordering::Relaxed);
         }

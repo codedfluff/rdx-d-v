@@ -17,7 +17,9 @@ Steps:
   type TEXT             type letters, digits, spaces and . / - _ = + * ( )
 
 The serial log (the kernel's and the shell's messages) is printed at the
-end. Uses a scratch disk (build/shot-disk.img). Env: SHOT_MEM (default 1G).
+end. Uses a scratch disk (build/shot-disk.img), made new each time unless
+SHOT_KEEP_DISK is set (to boot again with what the last run saved, e.g.
+after its "Restart", which ends the run). Env: SHOT_MEM (default 1G).
 """
 import json
 import os
@@ -37,9 +39,10 @@ SERIAL_PORT, QMP_PORT = 45570, 45571
 qemu = shutil.which("qemu-system-x86_64") or r"C:\Program Files\qemu\qemu-system-x86_64.exe"
 ovmf = os.path.join(os.path.dirname(qemu), "share", "edk2-x86_64-code.fd")
 
-with open(DISK, "wb") as f:
-    f.write(b"RDXDISK1")
-    f.truncate(16 * 1024 * 1024)
+if not (os.environ.get("SHOT_KEEP_DISK") and os.path.exists(DISK)):
+    with open(DISK, "wb") as f:
+        f.write(b"RDXDISK1")
+        f.truncate(16 * 1024 * 1024)
 
 prefix = sys.argv[1]
 if os.path.dirname(prefix):

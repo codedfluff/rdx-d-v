@@ -132,14 +132,16 @@ static const App APPS[] = {
 #define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))
 
 /* The menu: the programs, a gap, then these. */
-static const char *POWER[] = {"Log out", "Restart", "Shut down"};
-#define POWER_COUNT 3
+static const char *POWER[] = {"Lock", "Log out", "Restart", "Shut down"};
+#define POWER_COUNT 4
 #define MENU_ITEM_H 28
 #define MENU_W 220
 #define MENU_GAP 10
 
 static void load_settings(void);
+static void load_icons(void);
 static void make_wallpaper(void);
+static void lock_screen(void);
 
 /* Text programs get a terminal window of their own (see gui_launch). */
 static void add_toast(const char *text);
@@ -573,6 +575,7 @@ static void handle_message(int client, const gui_message *m) {
         break;
     case MSG_SETTINGS:
         load_settings();
+        load_icons();
         make_wallpaper();
         touched(0, 0, screen.width, screen.height);
         break;
@@ -642,10 +645,18 @@ static void draw_tile(canvas *c, int x, int y, int size, unsigned color, char le
 #define ICON_CELL_W 96
 #define ICON_CELL_H 82
 
-/* Where each icon is: in a grid down the left side, unless it was dragged
-   somewhere else (kept in ICON_FILE as "command column row" lines). */
-#define ICON_FILE "/desktop-icons.cfg"
-static int icon_col[APP_COUNT], icon_row[APP_COUNT];
+/* The icons: the programs, then files and folders put on the desktop
+   (with the "To desktop" button in Files). Each sits in a cell of a grid
+   down the left side, unless it was dragged somewhere else; the places are
+   kept in DESKTOP_ICONS as "name column row" lines (see gui.h). */
+#define MAX_SHORTCUTS 32
+#define MAX_ICONS (APP_COUNT + MAX_SHORTCUTS)
+#define SHORTCUT_MAX 128
+static char shortcut[MAX_SHORTCUTS][SHORTCUT_MAX]; /* full paths */
+static int shortcut_count;
+static int icon_col[MAX_ICONS], icon_row[MAX_ICONS];
+
+static int icon_count(void) { return APP_COUNT + shortcut_count; }
 
 static int icon_rows(void) {
     int per_column = (work_height() - 16) / ICON_CELL_H;
@@ -660,51 +671,158 @@ static void icon_cell(int i, int *x, int *y) {
 }
 
 static int icon_in_cell(int col, int row) {
-    for (int i = 0; i < APP_COUNT; i++)
+    for (int i = 0; i < icon_count(); i++)
         if (icon_col[i] == col && icon_row[i] == row) return i;
     return -1;
 }
 
-static void load_icons(void) {
-    for (int i = 0; i < APP_COUNT; i++) {
-        icon_col[i] = i / icon_rows();
-        icon_row[i] = i % icon_rows();
+static int ends_with_any_case(const char *s, const char *tail) {
+    size_t n = strlen(s), m = strlen(tail);
+    if (n < m) return 0;
+    for (size_t i = 0; i < m; i++)
+        if (tolower((unsigned char)s[n - m + i]) != tail[i]) return 0;
+    return 1;
+}
+
+/* An icon's name (made to fit under it), letter and colour. A file's
+   shows its kind: a folder, a program, a picture, a web page or text. */
+static void icon_look(int i, char *label, char *letter, unsigned *color) {
+    if (i < APP_COUNT) {
+        strcpy(label, APPS[i].label);
+        *letter = APPS[i].letter;
+        *color = APPS[i].color;
+        return;
     }
-    char text[1024];
-    i64 n = file_read(ICON_FILE, text, sizeof(text) - 1);
-    if (n <= 0) return;
-    text[n < (i64)sizeof(text) - 1 ? n : (i64)sizeof(text) - 1] = 0;
-    for (char *line = text; *line;) {
-        char *end = strchr(line, '\n');
-        if (end) *end = 0;
-        char *space = strchr(line, ' ');
-        if (space) {
-            *space = 0;
-            int col = atoi(space + 1);
-            char *second = strchr(space + 1, ' ');
-            int row = second ? atoi(second + 1) : -1;
-            for (int i = 0; i < APP_COUNT; i++)
-                if (strcmp(APPS[i].command, line) == 0 && col >= 0 && row >= 0 && col < icon_cols() && row < icon_rows() &&
-                    icon_in_cell(col, row) < 0) {
-                    icon_col[i] = col;
-                    icon_row[i] = row;
-                }
-        }
-        if (!end) break;
-        line = end + 1;
+    const char *path = shortcut[i - APP_COUNT];
+    const char *name = strrchr(path, '/');
+    name = name && name[1] ? name + 1 : path;
+    int n = (int)strlen(name), room = ICON_CELL_W / CHAR_WIDTH;
+    if (n <= room) {
+        strcpy(label, name);
+    } else {
+        memcpy(label, name, (size_t)(room - 2));
+        strcpy(label + room - 2, "..");
+    }
+    *letter = (char)toupper((unsigned char)name[0]);
+    *color = 0x6F7A90; /* text */
+    if (file_stat(path, NULL, NULL) == 1) {
+        *letter = '/';
+        *color = 0x3D7DFF;
+    } else if (ends_with_any_case(name, ".exe")) {
+        *color = 0x30A46C;
+    } else if (ends_with_any_case(name, ".png") || ends_with_any_case(name, ".jpg") || ends_with_any_case(name, ".jpeg") ||
+               ends_with_any_case(name, ".gif") || ends_with_any_case(name, ".bmp") || ends_with_any_case(name, ".ppm")) {
+        *letter = '#';
+        *color = 0xB0569E;
+    } else if (ends_with_any_case(name, ".html") || ends_with_any_case(name, ".htm")) {
+        *letter = '@';
+        *color = 0x2E7DD0;
+    }
+}
+
+static void open_icon(int i) {
+    if (i < APP_COUNT) {
+        launch(APPS[i].command);
+    } else if (gui_open(shortcut[i - APP_COUNT]) < 0) {
+        char text[GUI_NOTIFY_MAX];
+        snprintf(text, sizeof(text), "Could not open %s", shortcut[i - APP_COUNT]);
+        add_toast(text);
     }
 }
 
 static void save_icons(void) {
-    char text[1024];
+    static char text[MAX_ICONS * (SHORTCUT_MAX + 24)];
     int n = 0;
-    for (int i = 0; i < APP_COUNT; i++)
-        n += snprintf(text + n, sizeof(text) - (size_t)n, "%s %d %d\n", APPS[i].command, icon_col[i], icon_row[i]);
-    file_write(ICON_FILE, text, (size_t)n);
+    for (int i = 0; i < icon_count(); i++)
+        n += snprintf(text + n, sizeof(text) - (size_t)n, "%s %d %d\n", i < APP_COUNT ? APPS[i].command : shortcut[i - APP_COUNT],
+                      icon_col[i], icon_row[i]);
+    file_write(DESKTOP_ICONS, text, (size_t)n);
+}
+
+static int cell_free(int col, int row) {
+    return col >= 0 && row >= 0 && col < icon_cols() && row < icon_rows() && icon_in_cell(col, row) < 0;
+}
+
+/* Put an icon in the first empty cell, going down each column in turn. */
+static void place_anywhere(int i) {
+    for (int col = 0; col < icon_cols(); col++)
+        for (int row = 0; row < icon_rows(); row++)
+            if (cell_free(col, row)) {
+                icon_col[i] = col;
+                icon_row[i] = row;
+                return;
+            }
+    icon_col[i] = icon_row[i] = 0; /* (the screen is full of icons: share a cell) */
+}
+
+static void load_icons(void) {
+    shortcut_count = 0;
+    for (int i = 0; i < MAX_ICONS; i++) icon_col[i] = icon_row[i] = -1;
+    int newcomers = 0;
+    size_t len = 0;
+    char *text = read_all(DESKTOP_ICONS, &len);
+    for (char *line = text; line && *line;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        /* "name column row": the place is the last two words. */
+        char *b = strrchr(line, ' ');
+        if (b) *b = 0;
+        char *a = b ? strrchr(line, ' ') : NULL;
+        if (a) {
+            *a = 0;
+            int col = atoi(a + 1), row = atoi(b + 1), i = -1;
+            if (line[0] == '/') {
+                int seen = 0;
+                for (int k = 0; k < shortcut_count; k++) seen |= strcmp(shortcut[k], line) == 0;
+                if (!seen && shortcut_count < MAX_SHORTCUTS && strlen(line) < SHORTCUT_MAX) {
+                    strcpy(shortcut[shortcut_count], line);
+                    i = APP_COUNT + shortcut_count++;
+                }
+            } else {
+                for (int k = 0; k < APP_COUNT; k++)
+                    if (strcmp(APPS[k].command, line) == 0 && icon_col[k] < 0) i = k;
+            }
+            if (i >= 0 && cell_free(col, row)) {
+                icon_col[i] = col;
+                icon_row[i] = row;
+            } else if (i >= APP_COUNT) {
+                newcomers = 1;
+            }
+        }
+        if (!end) break;
+        line = end + 1;
+    }
+    free(text);
+    /* Programs with no place yet go down the left side, in order. */
+    for (int i = 0; i < APP_COUNT; i++) {
+        if (icon_col[i] >= 0) continue;
+        if (cell_free(i / icon_rows(), i % icon_rows())) {
+            icon_col[i] = i / icon_rows();
+            icon_row[i] = i % icon_rows();
+        } else {
+            place_anywhere(i);
+        }
+    }
+    for (int i = APP_COUNT; i < icon_count(); i++)
+        if (icon_col[i] < 0) place_anywhere(i);
+    if (newcomers) save_icons(); /* (where the new ones went) */
+}
+
+/* Take a file's icon off the desktop (the file stays). */
+static void remove_shortcut(int i) {
+    if (i < APP_COUNT || i >= icon_count()) return;
+    int k = i - APP_COUNT;
+    memmove(shortcut[k], shortcut[k + 1], (size_t)(shortcut_count - k - 1) * SHORTCUT_MAX);
+    memmove(&icon_col[i], &icon_col[i + 1], (size_t)(icon_count() - i - 1) * sizeof(int));
+    memmove(&icon_row[i], &icon_row[i + 1], (size_t)(icon_count() - i - 1) * sizeof(int));
+    shortcut_count--;
+    save_icons();
+    make_wallpaper();
+    touched(0, 0, screen.width, work_height());
 }
 
 static int icon_at(int px, int py) {
-    for (int i = 0; i < APP_COUNT; i++) {
+    for (int i = 0; i < icon_count(); i++) {
         int x, y;
         icon_cell(i, &x, &y);
         if (inside(px, py, x, y, ICON_CELL_W, ICON_CELL_H - 6)) return i;
@@ -724,16 +842,16 @@ static const unsigned BACKGROUNDS[DESKTOP_BACKGROUNDS][3] = {
     {0x4C6EA8, 0xD9A9B8, 0x8C9CC8}, /* dawn */
 };
 static int background;
+static int lock_after; /* minutes with no input before the screen locks; 0: never */
 
 static void load_settings(void) {
     char text[512];
-    i64 n = file_read(DESKTOP_SETTINGS, text, sizeof(text) - 1);
     background = 0;
-    if (n <= 0) return;
-    text[n < (i64)sizeof(text) - 1 ? n : (i64)sizeof(text) - 1] = 0;
-    const char *b = strstr(text, "background=");
-    if (b) background = atoi(b + 11);
+    lock_after = 0;
+    if (gui_setting("background", text, sizeof(text)) == 0) background = atoi(text);
     if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = 0;
+    if (gui_setting("lock_after", text, sizeof(text)) == 0) lock_after = atoi(text);
+    if (lock_after < 0) lock_after = 0;
 }
 
 static unsigned mix(unsigned a, unsigned b, int t) { /* t: 0..255 */
@@ -754,14 +872,17 @@ static void make_wallpaper(void) {
     int w = 3 * CHAR_WIDTH * scale;
     draw_big(&wallpaper, (screen.width - w) / 2, work_height() / 2 - CHAR_HEIGHT * scale / 2 - 20, "RDX", scale, bg[2]);
     /* The icons. */
-    for (int i = 0; i < APP_COUNT; i++) {
+    for (int i = 0; i < icon_count(); i++) {
         int x, y;
         icon_cell(i, &x, &y);
-        draw_tile(&wallpaper, x + (ICON_CELL_W - ICON_SIZE) / 2, y + 4, ICON_SIZE, APPS[i].color, APPS[i].letter);
-        int tw = (int)strlen(APPS[i].label) * CHAR_WIDTH;
+        char label[SHORTCUT_MAX], letter;
+        unsigned color;
+        icon_look(i, label, &letter, &color);
+        draw_tile(&wallpaper, x + (ICON_CELL_W - ICON_SIZE) / 2, y + 4, ICON_SIZE, color, letter);
+        int tw = (int)strlen(label) * CHAR_WIDTH;
         int tx = x + (ICON_CELL_W - tw) / 2;
-        draw_text(&wallpaper, tx + 1, y + ICON_SIZE + 11, APPS[i].label, 0x000000); /* (a shadow, to read on any background) */
-        draw_text(&wallpaper, tx, y + ICON_SIZE + 10, APPS[i].label, COLOR_TEXT);
+        draw_text(&wallpaper, tx + 1, y + ICON_SIZE + 11, label, 0x000000); /* (a shadow, to read on any background) */
+        draw_text(&wallpaper, tx, y + ICON_SIZE + 10, label, COLOR_TEXT);
     }
 }
 
@@ -924,13 +1045,15 @@ static void menu_choose(int item) {
     set_menu(0);
     if (item < 0) return;
     if (item < APP_COUNT) launch(APPS[item].command);
-    else quit = 1 + (item - APP_COUNT); /* log out, restart, shut down */
+    else if (item == APP_COUNT) lock_screen();
+    else quit = item - APP_COUNT; /* log out, restart, shut down */
 }
 
 /* ---------------------------------------------------------------- right-click menus */
 
 /* What a popup item does: start an app (ACT_APP + its index), or one of these. */
-enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_APP = 100 };
+enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_OPEN_ICON, ACT_REMOVE_ICON, ACT_LOCK,
+       ACT_APP = 100 };
 
 #define POPUP_MAX 10
 #define POPUP_W 200
@@ -939,6 +1062,7 @@ enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLO
 
 static int popup_open, popup_x, popup_y, popup_count, popup_hover = -1;
 static int popup_window = -1; /* the window the menu is about */
+static int popup_icon = -1;   /* or the icon */
 static const char *popup_label[POPUP_MAX];
 static int popup_action[POPUP_MAX]; /* ACT_NONE with no label: a separator */
 
@@ -1000,12 +1124,26 @@ static void show_popup(int x, int y) {
 static void popup_for_desktop(int x, int y) {
     popup_count = 0;
     popup_window = -1;
+    popup_icon = -1;
     for (int i = 0; i < APP_COUNT && i < 4; i++) popup_add(APPS[i].label, ACT_APP + i); /* terminal, files, browser, editor */
     popup_add(NULL, ACT_NONE);
     popup_add("Next wallpaper", ACT_WALLPAPER);
     popup_add("Show the desktop", ACT_SHOW_DESKTOP);
+    popup_add("Lock the screen", ACT_LOCK);
     for (int i = 0; i < APP_COUNT; i++)
         if (strcmp(APPS[i].command, "settings") == 0) popup_add("Settings", ACT_APP + i);
+    show_popup(x, y);
+}
+
+static void popup_for_icon(int icon, int x, int y) {
+    popup_count = 0;
+    popup_window = -1;
+    popup_icon = icon;
+    popup_add("Open", ACT_OPEN_ICON);
+    if (icon >= APP_COUNT) {
+        popup_add(NULL, ACT_NONE);
+        popup_add("Remove from the desktop", ACT_REMOVE_ICON);
+    }
     show_popup(x, y);
 }
 
@@ -1013,6 +1151,7 @@ static void popup_for_window(int slot, int x, int y) {
     const Window *w = &windows[slot];
     popup_count = 0;
     popup_window = slot;
+    popup_icon = -1;
     if (w->minimized) popup_add("Restore", ACT_RESTORE);
     else popup_add("Minimize", ACT_MINIMIZE);
     if (w->resizable) popup_add(w->maximized ? "Restore size" : "Maximize", ACT_MAXIMIZE);
@@ -1027,17 +1166,23 @@ static void forget_popup_window(int slot) {
 }
 
 static void popup_choose(int item) {
-    int action = item >= 0 ? popup_action[item] : ACT_NONE, slot = popup_window;
+    int action = item >= 0 ? popup_action[item] : ACT_NONE, slot = popup_window, icon = popup_icon;
     close_popup();
     if (action >= ACT_APP) {
         launch(APPS[action - ACT_APP].command);
+    } else if (action == ACT_OPEN_ICON && icon >= 0 && icon < icon_count()) {
+        open_icon(icon);
+    } else if (action == ACT_REMOVE_ICON) {
+        remove_shortcut(icon);
     } else if (action == ACT_WALLPAPER) {
         background = (background + 1) % DESKTOP_BACKGROUNDS;
         char text[32];
-        snprintf(text, sizeof(text), "background=%d\n", background);
-        file_write(DESKTOP_SETTINGS, text, strlen(text));
+        snprintf(text, sizeof(text), "%d", background);
+        gui_setting_set("background", text);
         make_wallpaper();
         touched(0, 0, screen.width, screen.height);
+    } else if (action == ACT_LOCK) {
+        lock_screen();
     } else if (action == ACT_SHOW_DESKTOP) {
         for (int i = 0; i < window_count; i++)
             if (!windows[order[i]].minimized) minimize(order[i]);
@@ -1133,10 +1278,12 @@ static void draw_drop_outline(canvas *v, int ox, int oy) {
     int x = 12 + icon_drop_col * ICON_CELL_W + ox, y = 14 + icon_drop_row * ICON_CELL_H + oy, w = ICON_CELL_W, h = ICON_CELL_H - 6;
     fill_rect(v, x, y, w, h, 0x3D5A99); /* (a tint would be nicer; a solid box with a hole will do) */
     fill_rect(v, x + 2, y + 2, w - 4, h - 4, 0x1D2230);
-    const App *a = &APPS[icon_press];
-    draw_tile(v, x + (w - ICON_SIZE) / 2, y + 4, ICON_SIZE, a->color, a->letter);
-    int tw = (int)strlen(a->label) * CHAR_WIDTH;
-    draw_text(v, x + (w - tw) / 2, y + ICON_SIZE + 10, a->label, COLOR_TEXT);
+    char label[SHORTCUT_MAX], letter;
+    unsigned color;
+    icon_look(icon_press, label, &letter, &color);
+    draw_tile(v, x + (w - ICON_SIZE) / 2, y + 4, ICON_SIZE, color, letter);
+    int tw = (int)strlen(label) * CHAR_WIDTH;
+    draw_text(v, x + (w - tw) / 2, y + ICON_SIZE + 10, label, COLOR_TEXT);
 }
 
 /* ---------------------------------------------------------------- Alt+Tab */
@@ -1163,16 +1310,21 @@ static void touch_switcher(void) {
 }
 
 static void switch_key(int key) {
-    if (key == KEY_SWITCH) {
+    if (key == KEY_SWITCH || key == KEY_SWITCH_BACK) {
+        int back = key == KEY_SWITCH_BACK;
         if (!switching) {
             switch_count = 0;
             for (int i = window_count - 1; i >= 0; i--) switch_list[switch_count++] = order[i];
             if (switch_count == 0) return;
-            /* The focused window is first; start on the one after it. */
+            /* The focused window is first; start on the one after it
+               (or, going backwards, on the last). */
             switching = 1;
-            switch_pick = switch_count > 1 && switch_list[0] == focused ? 1 : 0;
+            if (back) switch_pick = switch_count - 1;
+            else switch_pick = switch_count > 1 && switch_list[0] == focused ? 1 : 0;
             set_menu(0);
             close_popup();
+        } else if (back) {
+            switch_pick = (switch_pick + switch_count - 1) % switch_count;
         } else {
             switch_pick = (switch_pick + 1) % switch_count;
         }
@@ -1191,7 +1343,7 @@ static void draw_switcher(canvas *v, int ox, int oy) {
     fill_rect(v, x + 4 + ox, y + 4 + oy, w, h, 0x05070B);
     fill_rect(v, x + ox, y + oy, w, h, 0x0E1118);
     fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, h - 2, COLOR_MENU);
-    draw_text(v, x + 14 + ox, y + 14 + oy, "Switch to (Tab: next, let go of Alt: choose)", COLOR_DIM);
+    draw_text(v, x + 14 + ox, y + 14 + oy, "Tab: next   Shift+Tab: back   let go of Alt: choose", COLOR_DIM);
     for (int i = 0; i < switch_count; i++) {
         const Window *win = &windows[switch_list[i]];
         int iy = y + 44 + i * SWITCH_ROW;
@@ -1200,6 +1352,99 @@ static void draw_switcher(canvas *v, int ox, int oy) {
         snprintf(label, sizeof(label), "%s%s", win->title, win->minimized ? "  (minimized)" : "");
         draw_text(v, x + 18 + ox, iy + (SWITCH_ROW - 2 - CHAR_HEIGHT) / 2 + oy, label, win->minimized && i != switch_pick ? COLOR_DIM : COLOR_TEXT);
     }
+}
+
+/* ---------------------------------------------------------------- the lock screen */
+
+/* Locked, the screen shows only the time over the background. With a
+   password (set in Settings) it has to be typed to go back; without one,
+   a click or a key does. Programs keep running underneath. */
+static int locked, lock_has_password, lock_len, lock_wrong;
+static char lock_typed[64];
+static u64 lock_wait_until, last_input_ms, lock_minute;
+
+static void lock_screen(void) {
+    if (locked) return;
+    set_menu(0);
+    close_popup();
+    switching = 0;
+    dragging = sizing = mouse_target = icon_press = -1;
+    icon_dragging = 0;
+    locked = 1;
+    lock_has_password = gui_lock_has_password();
+    lock_len = lock_wrong = 0;
+    memset(lock_typed, 0, sizeof(lock_typed));
+    touched(0, 0, screen.width, screen.height);
+}
+
+static void unlock(void) {
+    locked = 0;
+    lock_len = lock_wrong = 0;
+    memset(lock_typed, 0, sizeof(lock_typed));
+    touched(0, 0, screen.width, screen.height);
+}
+
+static void lock_key(int key) {
+    if (!lock_has_password) {
+        if (key != KEY_SWITCH_DONE) unlock(); /* (letting go of Alt is not a key press) */
+        return;
+    }
+    if (uptime_ms() < lock_wait_until) return; /* (a pause after a wrong password) */
+    if (key == '\n' || key == '\r') {
+        if (gui_lock_check(lock_typed)) {
+            unlock();
+            return;
+        }
+        lock_wrong = 1;
+        lock_wait_until = uptime_ms() + 1500;
+        lock_len = 0;
+        memset(lock_typed, 0, sizeof(lock_typed));
+    } else if (key == '\b' || key == 127) {
+        if (lock_len) lock_typed[--lock_len] = 0;
+    } else if (key == KEY_ESCAPE) {
+        lock_len = 0;
+        memset(lock_typed, 0, sizeof(lock_typed));
+    } else if (key >= 32 && key < 127 && lock_len < (int)sizeof(lock_typed) - 1) {
+        lock_typed[lock_len++] = (char)key;
+        lock_wrong = 0;
+    }
+    touched(0, 0, screen.width, screen.height);
+}
+
+static void draw_centered(canvas *v, int y, const char *text, unsigned color, int ox, int oy) {
+    int w = (int)strlen(text) * CHAR_WIDTH;
+    draw_text(v, (screen.width - w) / 2 + ox, y + oy, text, color);
+}
+
+static void draw_lock(canvas *v, int ox, int oy) {
+    const unsigned *bg = BACKGROUNDS[background];
+    int from = -oy, to = -oy + v->height; /* (only the rows being redrawn) */
+    if (from < 0) from = 0;
+    if (to > screen.height) to = screen.height;
+    for (int y = from; y < to; y++) fill_rect(v, ox, y + oy, screen.width, 1, shade(mix(bg[0], bg[1], y * 255 / screen.height), 60));
+    char now[20], hm[6], date[11];
+    format_time(time_now(), now);
+    memcpy(hm, now + 11, 5);
+    hm[5] = 0;
+    memcpy(date, now, 10);
+    date[10] = 0;
+    int scale = screen.width >= 1000 ? 9 : 6;
+    int ty = screen.height / 2 - CHAR_HEIGHT * scale - 30;
+    draw_big(v, (screen.width - 5 * CHAR_WIDTH * scale) / 2 + ox, ty + oy, hm, scale, 0xFFFFFF);
+    int dy = ty + CHAR_HEIGHT * scale + 14;
+    draw_big(v, (screen.width - 10 * CHAR_WIDTH * 2) / 2 + ox, dy + oy, date, 2, 0xD8DEEA);
+    int y = dy + CHAR_HEIGHT * 2 + 44;
+    if (!lock_has_password) {
+        draw_centered(v, y, "Locked. Click or press a key to unlock.", 0xD8DEEA, ox, oy);
+        return;
+    }
+    int bw = 320, bh = 36, bx = (screen.width - bw) / 2;
+    fill_rect(v, bx + ox, y + oy, bw, bh, lock_wrong ? 0xE06666 : 0x8FA3D0);
+    fill_rect(v, bx + 2 + ox, y + 2 + oy, bw - 4, bh - 4, 0x161B26);
+    for (int i = 0; i < lock_len && 16 + i * 16 < bw - 16; i++) fill_rect(v, bx + 14 + i * 16 + ox, y + bh / 2 - 4 + oy, 9, 9, 0xFFFFFF);
+    if (lock_len == 0) draw_text(v, bx + 14 + ox, y + (bh - CHAR_HEIGHT) / 2 + oy, "Password", 0x6B7590);
+    draw_centered(v, y + bh + 14, lock_wrong ? "That is not the password." : "Type the password, then press Enter.",
+                  lock_wrong ? 0xFFB0B0 : 0xD8DEEA, ox, oy);
 }
 
 /* Recompose the dirty part of the screen and copy it out. */
@@ -1212,6 +1457,11 @@ static void redraw(void) {
     if (x1 <= x0 || y1 <= y0) return;
     /* A view of just the dirty part, so all drawing is clipped to it. */
     canvas v = {frame.pixels + (size_t)y0 * (size_t)frame.stride + x0, x1 - x0, y1 - y0, frame.stride};
+    if (locked) { /* (nothing else shows) */
+        draw_lock(&v, -x0, -y0);
+        present(&screen, &frame, x0, y0, x1 - x0, y1 - y0);
+        return;
+    }
     blit(&v, 0, 0, &wallpaper, x0, y0, x1 - x0, y1 - y0);
     for (int i = 0; i < window_count; i++)
         if (!windows[order[i]].minimized) draw_window(&v, &windows[order[i]], -x0, -y0);
@@ -1324,6 +1574,11 @@ static void mouse_event(const input_event *e) {
     if (after >= 0 && after != before) touched(windows[after].x, windows[after].y - TITLE_H, windows[after].w, TITLE_H);
     if (after >= 0) touched(windows[after].x, windows[after].y - TITLE_H, windows[after].w, TITLE_H);
     if (y >= work_height() - 2) touched(0, work_height(), START_W + 12, TASKBAR_H);
+    if (locked) {
+        if (pressed && !lock_has_password) unlock();
+        buttons = now;
+        return;
+    }
 
     if (menu_open) {
         int item = menu_item_at(x, y);
@@ -1387,7 +1642,8 @@ static void mouse_event(const input_event *e) {
             if (y < work_height() && slot < 0) {
                 set_menu(0);
                 set_focus(-1);
-                popup_for_desktop(x, y);
+                if (icon_at(x, y) >= 0) popup_for_icon(icon_at(x, y), x, y);
+                else popup_for_desktop(x, y);
                 buttons = now;
                 return;
             }
@@ -1417,7 +1673,7 @@ static void mouse_event(const input_event *e) {
                 int icon = icon_at(x, y);
                 if (icon >= 0 && (pressed & MOUSE_LEFT)) {
                     if (double_click(icon, x, y)) {
-                        launch(APPS[icon].command);
+                        open_icon(icon);
                     } else { /* maybe the start of a drag */
                         icon_press = icon;
                         icon_press_x = x;
@@ -1439,6 +1695,7 @@ static void mouse_event(const input_event *e) {
 
 /* The wheel scrolls the window under the pointer (focused or not). */
 static void wheel_event(const input_event *e) {
+    if (locked) return;
     int slot = window_at(e->x, e->y);
     if (slot < 0) return;
     Window *w = &windows[slot];
@@ -1447,7 +1704,11 @@ static void wheel_event(const input_event *e) {
 }
 
 static void key_event(int key) {
-    if (key == KEY_SWITCH || key == KEY_SWITCH_DONE) {
+    if (locked) {
+        lock_key(key);
+        return;
+    }
+    if (key == KEY_SWITCH || key == KEY_SWITCH_BACK || key == KEY_SWITCH_DONE) {
         switch_key(key);
         return;
     }
@@ -1519,6 +1780,9 @@ int main(int argc, char **argv) {
     touched(0, 0, screen.width, screen.height);
     printf("desktop: running on a %dx%d screen\n", screen.width, screen.height);
     for (int i = boot ? 2 : 1; i < argc; i++) launch(argv[i]);
+    /* Started at boot with a password set: it has to be typed first. */
+    if (boot && gui_lock_has_password()) lock_screen();
+    last_input_ms = uptime_ms();
 
     u64 last_second = time_now();
     input_event batch[64];
@@ -1547,7 +1811,12 @@ int main(int argc, char **argv) {
         if (second != last_second) {
             last_second = second;
             touched(screen.width - 120, work_height(), 120, TASKBAR_H);
+            if (locked && second / 60 != lock_minute) { /* (its clock) */
+                lock_minute = second / 60;
+                touched(0, 0, screen.width, screen.height);
+            }
         }
+        if (!locked && lock_after > 0 && uptime_ms() - last_input_ms > (u64)lock_after * 60000) lock_screen();
         expire_toasts();
         if (ready <= 0) continue;
 
@@ -1555,6 +1824,7 @@ int main(int argc, char **argv) {
             if (!watch[i].revents) continue;
             if (who[i] == -1) {
                 int count = read_events(events, batch, 64);
+                if (count > 0) last_input_ms = uptime_ms();
                 for (int k = 0; k < count; k++) {
                     if (batch[k].kind == EVENT_MOUSE) mouse_event(&batch[k]);
                     else if (batch[k].kind == EVENT_KEY) key_event((int)batch[k].code);

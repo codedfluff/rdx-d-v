@@ -1,5 +1,6 @@
 /* gui.c - the client side of the RDX desktop (see gui.h). */
 #include "gui.h"
+#include "tls.h" /* (sha256, for the lock screen's password) */
 
 static int connection = -1;
 
@@ -290,6 +291,174 @@ void gui_settings_changed(void) {
     memset(&m, 0, sizeof(m));
     m.type = MSG_SETTINGS;
     send_message(&m);
+}
+
+/* Is this line "name=..."? */
+static int is_setting(const char *line, const char *name) {
+    size_t n = strlen(name);
+    return strncmp(line, name, n) == 0 && line[n] == '=';
+}
+
+int gui_setting(const char *name, char *out, int max) {
+    size_t len = 0;
+    char *text = read_all(DESKTOP_SETTINGS, &len);
+    int found = -1;
+    for (char *line = text; line && *line;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        if (is_setting(line, name) && max > 0) {
+            snprintf(out, (size_t)max, "%s", line + strlen(name) + 1);
+            found = 0;
+        }
+        if (!end) break;
+        line = end + 1;
+    }
+    free(text);
+    return found;
+}
+
+int gui_setting_set(const char *name, const char *value) {
+    size_t len = 0, n = strlen(name), v = value ? strlen(value) : 0;
+    char *text = read_all(DESKTOP_SETTINGS, &len);
+    char *out = malloc(len + n + v + 4);
+    if (!out) {
+        free(text);
+        return -1;
+    }
+    size_t at = 0;
+    for (char *line = text; line && *line;) {
+        char *end = strchr(line, '\n');
+        size_t l = end ? (size_t)(end - line) : strlen(line);
+        if (l && !is_setting(line, name)) { /* (the others stay as they are) */
+            memcpy(out + at, line, l);
+            at += l;
+            out[at++] = '\n';
+        }
+        if (!end) break;
+        line = end + 1;
+    }
+    if (value) {
+        memcpy(out + at, name, n);
+        at += n;
+        out[at++] = '=';
+        memcpy(out + at, value, v);
+        at += v;
+        out[at++] = '\n';
+    }
+    free(text);
+    i64 wrote = file_write(DESKTOP_SETTINGS, out, at);
+    free(out);
+    return wrote < 0 ? -1 : 0;
+}
+
+/* The password's hash, as hex: SHA-256 of the salt and the password, then
+   of that again many times over (so guessing is slow). */
+static void lock_hash(const char *salt, const char *password, char out[65]) {
+    unsigned char h[32];
+    sha256_ctx c;
+    sha256_init(&c);
+    sha256_update(&c, salt, strlen(salt));
+    sha256_update(&c, password, strlen(password));
+    sha256_final(&c, h);
+    for (int i = 0; i < 20000; i++) sha256(h, sizeof(h), h);
+    static const char HEX[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        out[2 * i] = HEX[h[i] >> 4];
+        out[2 * i + 1] = HEX[h[i] & 15];
+    }
+    out[64] = 0;
+}
+
+int gui_lock_set(const char *password) {
+    if (!password || !*password) return gui_setting_set("lock", NULL);
+    unsigned char random[8];
+    getrandom(random, sizeof(random));
+    char value[17 + 1 + 65];
+    static const char HEX[] = "0123456789abcdef";
+    for (int i = 0; i < 8; i++) {
+        value[2 * i] = HEX[random[i] >> 4];
+        value[2 * i + 1] = HEX[random[i] & 15];
+    }
+    value[16] = ':';
+    value[17] = 0;
+    lock_hash(value, password, value + 17); /* (the salt is hashed with its colon) */
+    return gui_setting_set("lock", value);
+}
+
+int gui_lock_check(const char *password) {
+    char value[128], hash[65];
+    if (gui_setting("lock", value, sizeof(value)) < 0 || !value[0]) return 1;
+    char *colon = strchr(value, ':');
+    if (!colon) return 1; /* (unreadable: as if there were none) */
+    char salt[64];
+    size_t n = (size_t)(colon - value) + 1;
+    if (n >= sizeof(salt)) return 0;
+    memcpy(salt, value, n);
+    salt[n] = 0;
+    lock_hash(salt, password, hash);
+    int differ = 0;
+    for (int i = 0; i < 64; i++) differ |= hash[i] ^ colon[1 + i];
+    return differ == 0 && strlen(colon + 1) == 64;
+}
+
+int gui_lock_has_password(void) {
+    char value[128];
+    return gui_setting("lock", value, sizeof(value)) == 0 && strchr(value, ':') != NULL;
+}
+
+static int has_ending(const char *s, const char *tail) {
+    size_t n = strlen(s), m = strlen(tail);
+    if (n < m) return 0;
+    for (size_t i = 0; i < m; i++)
+        if (tolower((unsigned char)s[n - m + i]) != tail[i]) return 0;
+    return 1;
+}
+
+int gui_open(const char *path) {
+    char line[300];
+    const char *program = "notepad";
+    if (file_stat(path, NULL, NULL) == 1) program = "files";
+    else if (has_ending(path, ".exe")) return gui_launch(path);
+    else if (has_ending(path, ".png") || has_ending(path, ".jpg") || has_ending(path, ".jpeg") || has_ending(path, ".gif") ||
+             has_ending(path, ".bmp") || has_ending(path, ".ppm"))
+        program = "imgview";
+    else if (has_ending(path, ".html") || has_ending(path, ".htm"))
+        program = "browser";
+    snprintf(line, sizeof(line), "%s %s", program, path);
+    return gui_launch(line);
+}
+
+int gui_desktop_add(const char *path) {
+    if (path[0] != '/' || strchr(path, '\n')) return -1;
+    size_t n = strlen(path), len = 0;
+    char *old = read_all(DESKTOP_ICONS, &len);
+    /* Already there? (a line that is the path, a space and the place) */
+    for (char *line = old; line && *line;) {
+        if (strncmp(line, path, n) == 0 && line[n] == ' ') {
+            free(old);
+            return 1;
+        }
+        char *end = strchr(line, '\n');
+        line = end ? end + 1 : line + strlen(line);
+    }
+    char *text = malloc(len + n + 16);
+    if (!text) {
+        free(old);
+        return -1;
+    }
+    size_t at = 0;
+    if (old) {
+        memcpy(text, old, len);
+        at = len;
+        if (at && text[at - 1] != '\n') text[at++] = '\n';
+    }
+    at += (size_t)snprintf(text + at, n + 16, "%s -1 -1\n", path); /* (-1: the desktop finds it a place) */
+    free(old);
+    i64 wrote = file_write(DESKTOP_ICONS, text, at);
+    free(text);
+    if (wrote < 0) return -1;
+    if (gui_connect() >= 0) gui_settings_changed();
+    return 0;
 }
 
 void gui_window_close(gui_window *w) {

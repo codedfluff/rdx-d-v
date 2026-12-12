@@ -41,7 +41,9 @@ typedef struct {
 #define MSG_NOTIFY 6   /* a notification, in pieces of 39 bytes: a = piece number, c = 1 on the last, text */
 
 /* The desktop's settings file, lines of name=value:
-     background=N    the background picture, 0 to DESKTOP_BACKGROUNDS - 1 */
+     background=N    the background picture, 0 to DESKTOP_BACKGROUNDS - 1
+     lock=SALT:HASH  the lock screen's password (see gui_lock_set)
+     lock_after=N    lock the screen after N minutes with no input (0: never) */
 #define DESKTOP_SETTINGS "/desktop.cfg"
 #define DESKTOP_BACKGROUNDS 6
 /* Desktop -> program */
@@ -95,6 +97,33 @@ void gui_update(gui_window *w, int x, int y, int width, int height);
 void gui_set_title(gui_window *w, const char *title);
 /* Tell the desktop its settings file changed. */
 void gui_settings_changed(void);
+/* One setting's value (NUL-terminated, at most max - 1 bytes): 0, or -1
+   if it is not set. */
+int gui_setting(const char *name, char *out, int max);
+/* Change one setting, keeping the others (value NULL: remove it). 0, or
+   -1 if the file could not be written. Then call gui_settings_changed. */
+int gui_setting_set(const char *name, const char *value);
+
+/* The lock screen's password. Only a salted hash is kept (the lock
+   setting). gui_lock_set("") removes it (the lock screen then opens with
+   a click). gui_lock_check is 1 for the right password (or when none is
+   set), 0 for a wrong one. */
+int gui_lock_set(const char *password);
+int gui_lock_check(const char *password);
+int gui_lock_has_password(void);
+
+/* Open a file (a full path) in the program for its kind: programs (.exe)
+   start, folders open in Files, pictures in the image viewer, web pages in
+   the browser, anything else in the text editor. Returns like gui_launch. */
+int gui_open(const char *path);
+
+/* The desktop's icons: where each is, as "name column row" lines. The name
+   is a program's command, or (starting with /) a file the person put on
+   the desktop. */
+#define DESKTOP_ICONS "/desktop-icons.cfg"
+/* Put an icon for a file or folder (a full path) on the desktop. Returns
+   0, 1 if it is there already, or -1 if it could not be added. */
+int gui_desktop_add(const char *path);
 
 /* Show a notification in the corner of the desktop for a few seconds (up
    to GUI_NOTIFY_MAX bytes; a newline starts a new line). Works from any

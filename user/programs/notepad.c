@@ -6,9 +6,13 @@
    cursor. Drag to select (Ctrl+A selects everything); Ctrl+C copies,
    Ctrl+X cuts, Ctrl+V (or a right click) pastes, with the clipboard all
    programs share. Ctrl+Z undoes, Ctrl+Y redoes. The buttons at the top
-   (or Ctrl+N, Ctrl+O, Ctrl+S) start a new text, open a file and save. Opening, and saving a text with no name yet,
-   ask for the file's name in the field at the top: type it and press
-   Enter (Esc gives up). Ctrl+Q closes the window. */
+   (or Ctrl+N, Ctrl+O, Ctrl+S) start a new text, open a file and save.
+   Opening, and saving a text with no name yet, ask for the file's name
+   in the field at the top: type it and press Enter (Esc gives up).
+   Find (Ctrl+F) selects the next match and Ctrl+G the one after;
+   Replace (Ctrl+R) asks what to replace and with what, then replaces
+   every match (capitals or not), which one Ctrl+Z puts back.
+   Ctrl+Q closes the window. */
 #include "gui.h"
 
 #define TOOLBAR_H 34
@@ -37,7 +41,10 @@ static char path[256];
 static char message[96];   /* shown in the status bar until the next key */
 
 /* The name field: asking for a file name. */
-static int asking;         /* 0 no, 1 to open, 2 to save */
+static int asking;         /* 0 no, 1 to open, 2 to save, or one of these: */
+#define ASK_FIND 3         /* what to find */
+#define ASK_REPLACE 4      /* what to replace */
+#define ASK_WITH 5         /* what to replace it with */
 static char field[256];
 static int field_len;
 
@@ -62,11 +69,13 @@ typedef struct {
     int at, n;
     char *bytes;
     u64 when;
+    int group; /* changes with the same (nonzero) group are undone together */
 } Change;
 
 #define UNDO_MAX 300
 static Change undo_list[UNDO_MAX], redo_list[UNDO_MAX];
 static int undo_count, redo_count, recording = 1;
+static int group_now, group_seq; /* the group changes made now go into */
 
 static void forget(Change *list, int *count) {
     for (int i = 0; i < *count; i++) free(list[i].bytes);
@@ -89,7 +98,7 @@ static void remember(char kind, int at, const char *bytes, int n) {
     Change *last = undo_count ? &undo_list[undo_count - 1] : NULL;
     int word_end = n == 1 && (bytes[0] == ' ' || bytes[0] == '\n');
     /* One more letter of the same run (within a few seconds): grow it. */
-    if (last && last->kind == kind && n == 1 && now - last->when < 3000 && !word_end) {
+    if (last && last->kind == kind && n == 1 && now - last->when < 3000 && !word_end && !group_now && !last->group) {
         if (kind == 'i' && at == last->at + last->n) {
             char *b = realloc(last->bytes, (size_t)last->n + 1);
             if (b) {
@@ -115,7 +124,7 @@ static void remember(char kind, int at, const char *bytes, int n) {
             }
         }
     }
-    Change c = {kind, at, n, malloc((size_t)n), now};
+    Change c = {kind, at, n, malloc((size_t)n), now, group_now};
     if (!c.bytes) return;
     memcpy(c.bytes, bytes, (size_t)n);
     push_change(undo_list, &undo_count, c);
@@ -144,8 +153,7 @@ static void erase(int at, int n) {
 }
 
 /* Take back the last change (or, from the redo list, do it again). */
-static int replay(Change *from, int *from_count, Change *to, int *to_count) {
-    if (!*from_count) return 0;
+static void replay_one(Change *from, int *from_count, Change *to, int *to_count) {
     Change c = from[--*from_count];
     recording = 0;
     if (c.kind == 'i') { /* it was put in: take it out (or, redoing an erase, take it out again) */
@@ -159,6 +167,14 @@ static int replay(Change *from, int *from_count, Change *to, int *to_count) {
     c.kind = c.kind == 'i' ? 'e' : 'i'; /* doing it again is the opposite */
     c.when = 0;                          /* (never grown by later typing) */
     push_change(to, to_count, c);
+}
+
+/* A whole group (such as Replace all) goes at once. */
+static int replay(Change *from, int *from_count, Change *to, int *to_count) {
+    if (!*from_count) return 0;
+    int group = from[*from_count - 1].group;
+    do replay_one(from, from_count, to, to_count);
+    while (group && *from_count && from[*from_count - 1].group == group);
     return 1;
 }
 
@@ -321,6 +337,68 @@ static void new_text(void) {
     say("A new text", NULL);
 }
 
+/* ---------------------------------------------------------------- find and replace */
+
+static char find_text[128];
+
+/* Where `what` next appears at or after `from` (capitals or not), or -1. */
+static int search(int from, const char *what) {
+    int n = (int)strlen(what);
+    if (n == 0) return -1;
+    for (int at = from; at + n <= len; at++) {
+        int k = 0;
+        while (k < n && tolower((unsigned char)text[at + k]) == tolower((unsigned char)what[k])) k++;
+        if (k == n) return at;
+    }
+    return -1;
+}
+
+/* Select the next match after the cursor (going round to the top). */
+static void find_next(void) {
+    if (!find_text[0]) {
+        say("Nothing to find yet (Ctrl+F)", NULL);
+        return;
+    }
+    int from = cursor;
+    if (has_selection()) {
+        int a, b;
+        selection(&a, &b);
+        from = b;
+    }
+    int at = search(from, find_text);
+    int wrapped = 0;
+    if (at < 0) {
+        at = search(0, find_text);
+        wrapped = 1;
+    }
+    if (at < 0) {
+        say("Not found: ", find_text);
+        return;
+    }
+    anchor = at;
+    cursor = at + (int)strlen(find_text);
+    say(wrapped ? "Went round to the top (Ctrl+G: next)" : "Found (Ctrl+G: next)", NULL);
+}
+
+/* Replace every match; one Ctrl+Z takes them all back. */
+static void replace_all(const char *with) {
+    int fn = (int)strlen(find_text), wn = (int)strlen(with), count = 0;
+    if (fn == 0) return;
+    group_now = ++group_seq;
+    for (int at = search(0, find_text); at >= 0; at = search(at + wn, find_text)) {
+        erase(at, fn);
+        cursor = at;
+        insert(with, wn);
+        count++;
+    }
+    group_now = 0;
+    anchor = -1;
+    char note[48];
+    if (count) snprintf(note, sizeof(note), "Replaced %d (Ctrl+Z puts them back)", count);
+    else snprintf(note, sizeof(note), "Not found: ");
+    say(note, count ? NULL : find_text);
+}
+
 /* ---------------------------------------------------------------- drawing */
 
 typedef struct {
@@ -328,7 +406,8 @@ typedef struct {
     int x, w;
 } Button;
 
-static Button tool[3] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}};
+#define TOOLS 5
+static Button tool[TOOLS] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}, {"Find", 0, 0}, {"Replace", 0, 0}};
 
 static int rows_shown(void) { return (win->height - TOOLBAR_H - STATUS_H - 2 * PAD) / CHAR_HEIGHT; }
 static int cols_shown(void) { return (win->width - 2 * PAD) / CHAR_WIDTH; }
@@ -353,7 +432,7 @@ static void draw(void) {
     fill_rect(c, 0, 0, W, TOOLBAR_H, C_TOOLBAR);
     fill_rect(c, 0, TOOLBAR_H - 1, W, 1, 0xC9CFD9);
     int x = 6;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < TOOLS; i++) {
         tool[i].x = x;
         tool[i].w = (int)strlen(tool[i].label) * CHAR_WIDTH + 20;
         fill_rect(c, x, 5, tool[i].w, TOOLBAR_H - 10, C_BUTTON_EDGE);
@@ -363,7 +442,7 @@ static void draw(void) {
     }
     x += 8;
     if (asking) {
-        const char *q = asking == 1 ? "Open:" : "Save as:";
+        const char *q = asking == 1 ? "Open:" : asking == 2 ? "Save as:" : asking == ASK_FIND ? "Find:" : asking == ASK_REPLACE ? "Replace:" : "With:";
         draw_text(c, x, (TOOLBAR_H - CHAR_HEIGHT) / 2, q, C_TEXT);
         int fx = x + (int)strlen(q) * CHAR_WIDTH + 8, fw = W - fx - 8;
         fill_rect(c, fx, 5, fw, TOOLBAR_H - 10, C_CURSOR);
@@ -413,10 +492,22 @@ static void ask(int what) {
     asking = what;
     field_len = 0;
     field[0] = 0;
-    if (what == 2 && path[0]) {
-        strcpy(field, path);
-        field_len = (int)strlen(field);
+    if (what == 2 && path[0]) strcpy(field, path);
+    if (what == ASK_FIND || what == ASK_REPLACE) {
+        /* Start from the selected words (if short and on one line), or the last search. */
+        int a = 0, b = 0;
+        if (has_selection()) selection(&a, &b);
+        int one_line = 1;
+        for (int i = a; i < b; i++)
+            if (text[i] == '\n') one_line = 0;
+        if (b > a && b - a < (int)sizeof(find_text) && one_line) {
+            memcpy(field, text + a, (size_t)(b - a));
+            field[b - a] = 0;
+        } else {
+            strcpy(field, find_text);
+        }
     }
+    field_len = (int)strlen(field);
 }
 
 static void field_key(int key) {
@@ -425,9 +516,22 @@ static void field_key(int key) {
     } else if (key == '\n' || key == '\r') {
         int what = asking;
         asking = 0;
+        if (what == ASK_WITH) { /* (replacing with nothing is fine) */
+            replace_all(field);
+            return;
+        }
         if (!field_len) return;
         if (what == 1) load(field);
-        else save(field);
+        else if (what == 2) save(field);
+        else {
+            strncpy(find_text, field, sizeof(find_text) - 1);
+            find_text[sizeof(find_text) - 1] = 0;
+            if (what == ASK_FIND) {
+                find_next();
+            } else {
+                ask(ASK_WITH);
+            }
+        }
     } else if (key == '\b' || key == 127) {
         if (field_len) field[--field_len] = 0;
     } else if (key >= 32 && key < 127 && field_len < (int)sizeof(field) - 1) {
@@ -480,6 +584,9 @@ static int key(int k) {
     case CTRL('S'):
     case CTRL('O'):
     case CTRL('N'):
+    case CTRL('F'):
+    case CTRL('G'):
+    case CTRL('R'):
         break;
     default:
         if (k >= 32 && k < 127) delete_selection();
@@ -498,6 +605,15 @@ static int key(int k) {
         break;
     case CTRL('N'):
         new_text();
+        break;
+    case CTRL('F'):
+        ask(ASK_FIND);
+        break;
+    case CTRL('G'):
+        find_next();
+        break;
+    case CTRL('R'):
+        ask(ASK_REPLACE);
         break;
     case CTRL('Z'):
         if (!undo()) say("Nothing to undo", NULL);
@@ -571,10 +687,12 @@ static int offset_at(int x, int y) {
 /* Returns 1 if the press went into the text (a selection may follow). */
 static int click(int x, int y) {
     if (y < TOOLBAR_H) {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < TOOLS; i++) {
             if (x < tool[i].x || x >= tool[i].x + tool[i].w) continue;
             if (i == 0) new_text();
             else if (i == 1) ask(1);
+            else if (i == 3) ask(ASK_FIND);
+            else if (i == 4) ask(ASK_REPLACE);
             else if (path[0]) save(path);
             else ask(2);
         }

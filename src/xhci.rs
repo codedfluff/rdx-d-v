@@ -263,7 +263,7 @@ impl Keyboard {
                 continue; // nothing, or already down last time
             }
             if usage == 0x2B && alt {
-                keyboard::alt_tab(); // Alt+Tab
+                keyboard::alt_tab(shift); // Alt+Tab, or Shift+Alt+Tab
                 continue;
             }
             if usage == 57 {

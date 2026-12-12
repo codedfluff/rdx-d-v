@@ -3,8 +3,9 @@
    Lists the folder it is in. Click a folder to go into it, "Up" (or
    Backspace) to go back out. Click a file to see what is in it, and again
    to open it: programs start, pictures open in the image viewer, web pages
-   in the browser, anything else in the text editor. Keys: Up and Down
-   choose, Enter opens, q closes the window. */
+   in the browser, anything else in the text editor. "To desktop" (or d)
+   puts an icon for the selected file or folder on the desktop. Keys: Up
+   and Down choose, Enter opens, q closes the window. */
 #include "gui.h"
 
 static int win_w = 620, win_h = 420; /* (the window can be resized) */
@@ -37,6 +38,17 @@ static int preview_lines;
 static char status[80];
 
 static int visible_rows(void) { return (H - BAR - 4) / ROW; }
+
+/* The "To desktop" button, at the right of the top bar. */
+#define DESK_W 100
+static int desk_x(void) { return W - DESK_W - 6; }
+
+/* The selected entry's full path. */
+static void full_path(const Entry *e, char *out, size_t max) {
+    char here[200];
+    getcwd(here, sizeof(here));
+    snprintf(out, max, "%s%s%s", here, strcmp(here, "/") == 0 ? "" : "/", e->name);
+}
 
 static void load(void) {
     count = 0;
@@ -134,6 +146,8 @@ static void draw(void) {
     char path[256];
     getcwd(path, sizeof(path));
     draw_text(c, 68, 7, path, 0xFFFFFF);
+    fill_rect(c, desk_x(), 4, DESK_W, BAR - 8, selected >= 0 ? 0x3D4560 : 0x323848);
+    draw_text(c, desk_x() + 10, 7, "To desktop", selected >= 0 ? 0xFFFFFF : 0x7A8296);
 
     /* The list. */
     int rows = visible_rows();
@@ -196,17 +210,23 @@ static void open_selected(void) {
     } else {
         /* A file opens in the program for its kind: pictures in the image
            viewer, web pages in the browser, anything else in the editor. */
-        char here[200], line[300];
-        getcwd(here, sizeof(here));
-        const char *n = e->name, *program = "notepad";
-        if (ends_with(n, ".png") || ends_with(n, ".jpg") || ends_with(n, ".jpeg") || ends_with(n, ".gif") ||
-            ends_with(n, ".bmp") || ends_with(n, ".ppm"))
-            program = "imgview";
-        else if (ends_with(n, ".html") || ends_with(n, ".htm"))
-            program = "browser";
-        snprintf(line, sizeof(line), "%s %s%s%s", program, here, strcmp(here, "/") == 0 ? "" : "/", n);
-        snprintf(status, sizeof(status), gui_launch(line) < 0 ? "could not open %s" : "opened %s", n);
+        char where[300];
+        full_path(e, where, sizeof(where));
+        snprintf(status, sizeof(status), gui_open(where) < 0 ? "could not open %s" : "opened %s", e->name);
     }
+}
+
+/* Put an icon for the selected entry on the desktop. */
+static void to_desktop(void) {
+    if (selected < 0) {
+        strcpy(status, "choose a file first");
+        return;
+    }
+    char where[300];
+    full_path(&entries[selected], where, sizeof(where));
+    int got = gui_desktop_add(where);
+    snprintf(status, sizeof(status), got < 0 ? "could not put %s on the desktop" : got ? "%s is on the desktop already" : "put %s on the desktop",
+             entries[selected].name);
 }
 
 static void select_entry(int i) {
@@ -257,6 +277,7 @@ int main(int argc, char **argv) {
             else if (k == KEY_UP) select_entry(selected > 0 ? selected - 1 : 0);
             else if (k == '\n') open_selected();
             else if (k == 8) go("..");
+            else if (k == 'd') to_desktop();
             draw();
         } else if (m.type == MSG_MOUSE) {
             int pressed = m.c & ~last_buttons;
@@ -264,6 +285,7 @@ int main(int argc, char **argv) {
             if (!(pressed & MOUSE_LEFT)) continue;
             if (m.b < BAR) {
                 if (m.a < 60) go("..");
+                else if (m.a >= desk_x()) to_desktop();
             } else if (m.a < LIST_W) {
                 int i = scroll + (m.b - BAR - 2) / ROW;
                 if (i < count) {
