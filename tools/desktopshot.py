@@ -19,7 +19,8 @@ Steps:
 The serial log (the kernel's and the shell's messages) is printed at the
 end. Uses a scratch disk (build/shot-disk.img), made new each time unless
 SHOT_KEEP_DISK is set (to boot again with what the last run saved, e.g.
-after its "Restart", which ends the run). Env: SHOT_MEM (default 1G).
+after its "Restart", which ends the run). Env: SHOT_MEM (default 1G);
+SHOT_NET=1 adds an e1000 network adapter on QEMU's user network.
 """
 import json
 import os
@@ -56,7 +57,8 @@ proc = subprocess.Popen([
     "-drive", f"format=raw,file=fat:rw:{ESP}",
     "-drive", f"format=raw,file={DISK}",
     "-device", "qemu-xhci", "-device", "usb-tablet",
-    "-net", "none", "-no-reboot", "-display", "none",
+    ] + (["-netdev", "user,id=net0", "-device", "e1000,netdev=net0"] if os.environ.get("SHOT_NET") else ["-net", "none"]) + [
+    "-no-reboot", "-display", "none",
     "-serial", f"tcp:127.0.0.1:{SERIAL_PORT},server=on,wait=off",
     "-qmp", f"tcp:127.0.0.1:{QMP_PORT},server=on,wait=off",
 ])

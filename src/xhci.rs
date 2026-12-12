@@ -236,7 +236,7 @@ impl Keyboard {
         match self.kind {
             HidKind::Mouse => {
                 // Boot mouse report: buttons, then x and y movement.
-                crate::display::mouse(report[1] as i8 as i32, report[2] as i8 as i32, (report[0] & 7) as u32);
+                crate::display::mouse_relative(report[1] as i8 as i32, report[2] as i8 as i32, (report[0] & 7) as u32);
                 return;
             }
             HidKind::Tablet => {
@@ -275,7 +275,7 @@ impl Keyboard {
                 input::push(ch);
                 self.repeat_usage = usage;
                 self.repeat_char = ch;
-                self.repeat_at = arch::ticks() + sched::ms_to_ticks(400);
+                self.repeat_at = arch::ticks() + sched::ms_to_ticks(keyboard::repeat_timing().0 as u64);
             }
         }
         if !report[2..8].contains(&self.repeat_usage) {
@@ -1017,7 +1017,7 @@ impl Controller {
         for k in self.keyboards.iter_mut() {
             if k.repeat_usage != 0 && now >= k.repeat_at {
                 input::push(k.repeat_char);
-                k.repeat_at = now + sched::ms_to_ticks(40);
+                k.repeat_at = now + sched::ms_to_ticks(keyboard::repeat_timing().1 as u64);
             }
         }
 
@@ -1058,6 +1058,7 @@ fn task() {
     for device in pci::find(0x0C_03_30) {
         match Controller::start(device) {
             Ok(c) => {
+                pci::claim(&device, "xhci");
                 log(format!("xHCI controller {} started, {} ports", c.name, c.ports));
                 controllers.push(c);
             }

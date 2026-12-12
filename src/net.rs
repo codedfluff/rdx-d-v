@@ -513,6 +513,10 @@ struct Net {
     dns_queries: Vec<DnsQuery>,
     sent: u64,
     received: u64,
+    sent_bytes: u64,
+    received_bytes: u64,
+    /// A fixed address set by hand (no DHCP).
+    fixed: bool,
 }
 
 static NET: IrqLock<Option<Net>> = IrqLock::new(None);
@@ -526,6 +530,7 @@ impl Net {
         frame.extend_from_slice(payload);
         if self.nic.send(&frame) {
             self.sent += 1;
+            self.sent_bytes += frame.len() as u64;
         }
     }
 
@@ -961,6 +966,7 @@ impl Net {
             return;
         }
         self.received += 1;
+        self.received_bytes += frame.len() as u64;
         let from: Mac = frame[6..12].try_into().unwrap();
         let payload = &frame[14..];
         match u16::from_be_bytes([frame[12], frame[13]]) {
@@ -1052,7 +1058,7 @@ impl Net {
             sched::wake(sched::Wait::Net);
         }
         let now = arch::ticks();
-        if self.dhcp != Dhcp::Bound && now >= self.dhcp_next_try && self.nic.link_up() {
+        if !self.fixed && self.dhcp != Dhcp::Bound && now >= self.dhcp_next_try && self.nic.link_up() {
             self.dhcp = Dhcp::Discovering;
             self.dhcp_id = self.dhcp_id.wrapping_mul(1_103_515_245).wrapping_add(12_345 + now as u32);
             self.send_dhcp(1, None);
@@ -1106,6 +1112,9 @@ pub fn start() -> Option<String> {
         dns_queries: Vec::new(),
         sent: 0,
         received: 0,
+        sent_bytes: 0,
+        received_bytes: 0,
+        fixed: false,
     });
     sched::spawn("net", task);
     Some(description)
@@ -1127,12 +1136,20 @@ pub fn status() -> Vec<String> {
         format!("hardware: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]),
     ];
     if net.dhcp == Dhcp::Bound {
-        lines.push(format!("address:  {} (mask {})", format_ip(net.ip), format_ip(net.mask)));
+        lines.push(format!(
+            "address:  {} (mask {}), {}",
+            format_ip(net.ip),
+            format_ip(net.mask),
+            if net.fixed { "fixed" } else { "by DHCP" }
+        ));
         lines.push(format!("gateway:  {}    DNS: {}", format_ip(net.gateway), format_ip(net.dns)));
     } else {
         lines.push(String::from("address:  none yet (waiting for a DHCP server)"));
     }
-    lines.push(format!("packets:  {} sent, {} received", net.sent, net.received));
+    lines.push(format!(
+        "packets:  {} sent, {} received ({} / {} bytes)",
+        net.sent, net.received, net.sent_bytes, net.received_bytes
+    ));
     for socket in &net.sockets {
         lines.push(match &socket.kind {
             Kind::Udp { port, queue } => format!("socket:   UDP port {} ({} datagram(s) waiting)", port, queue.len()),
@@ -1153,6 +1170,80 @@ pub fn status() -> Vec<String> {
         });
     }
     lines
+}
+
+/// /proc/netinfo: the same facts as name=value lines, for programs
+/// (the Control panel). "arp" lines are "address hardware-address".
+pub fn info() -> Vec<String> {
+    let guard = NET.lock();
+    let Some(net) = guard.as_ref() else {
+        return vec![String::from("adapter=none")];
+    };
+    let m = net.nic.mac;
+    let bound = net.dhcp == Dhcp::Bound;
+    let ip = |a: Ip| if bound && a != [0; 4] { format_ip(a) } else { String::new() };
+    let mut lines = vec![
+        format!("adapter=Intel Ethernet (device {:04x})", net.nic.model),
+        format!("driver=e1000"),
+        format!("mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]),
+        format!("link={}", if net.nic.link_up() { "up" } else { "down" }),
+        format!("mode={}", if net.fixed { "fixed" } else { "dhcp" }),
+        format!("state={}", if bound { "ready" } else { "waiting" }),
+        format!("address={}", ip(net.ip)),
+        format!("mask={}", ip(net.mask)),
+        format!("gateway={}", ip(net.gateway)),
+        format!("dns={}", ip(net.dns)),
+        format!("sent_packets={}", net.sent),
+        format!("received_packets={}", net.received),
+        format!("sent_bytes={}", net.sent_bytes),
+        format!("received_bytes={}", net.received_bytes),
+        format!("sockets={}", net.sockets.len()),
+    ];
+    for (a, h) in &net.arp {
+        lines.push(format!(
+            "arp={} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            format_ip(*a),
+            h[0],
+            h[1],
+            h[2],
+            h[3],
+            h[4],
+            h[5]
+        ));
+    }
+    lines
+}
+
+/// Use a fixed address (mask, gateway and DNS server may be zero: none).
+pub fn set_fixed(ip: Ip, mask: Ip, gateway: Ip, dns: Ip) -> bool {
+    let mut guard = NET.lock();
+    let Some(net) = guard.as_mut() else { return false };
+    net.fixed = true;
+    net.ip = ip;
+    net.mask = mask;
+    net.gateway = gateway;
+    net.dns = dns;
+    net.dhcp = Dhcp::Bound;
+    net.arp.clear();
+    net.arp_asked.clear();
+    serial::write_str(&format!("[net] fixed address {}\n", format_ip(ip)));
+    true
+}
+
+/// Get an address from DHCP (again): drops the current one and asks anew.
+pub fn renew() -> bool {
+    let mut guard = NET.lock();
+    let Some(net) = guard.as_mut() else { return false };
+    net.fixed = false;
+    net.ip = [0; 4];
+    net.mask = [0; 4];
+    net.gateway = [0; 4];
+    net.dns = [0; 4];
+    net.dhcp = Dhcp::Discovering;
+    net.dhcp_next_try = 0;
+    net.arp.clear();
+    net.arp_asked.clear();
+    true
 }
 
 /// Address, mask, gateway and DNS server, once DHCP has provided them.

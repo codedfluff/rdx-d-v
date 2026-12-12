@@ -125,7 +125,7 @@ pub fn byte(b: u8) {
     let dx = packet[1] as i32 - if flags & 0x10 != 0 { 256 } else { 0 };
     let dy = packet[2] as i32 - if flags & 0x20 != 0 { 256 } else { 0 };
     // The mouse counts y upwards; the screen counts it downwards.
-    display::mouse(dx, -dy, (flags & 0x07) as u32);
+    display::mouse_relative(dx, -dy, (flags & 0x07) as u32);
     if PACKET_SIZE.load(Ordering::Relaxed) == 4 {
         display::wheel(packet[3] as i8 as i32); // (> 0: turned towards the user)
     }

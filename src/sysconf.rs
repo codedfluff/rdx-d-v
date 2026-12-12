@@ -1,0 +1,224 @@
+//! The kernel's settings: what /proc/settings shows and changes.
+//!
+//! Reading /proc/settings lists them as name=value lines. Writing
+//! name=value lines to it changes them: each is checked, applied at once,
+//! and kept in /system.cfg (saved on the RDX disk like any file), which is
+//! read again at boot. A few names are actions, done but not kept:
+//!
+//!   net.mode=dhcp|fixed        how the address is got
+//!   net.address, net.mask, net.gateway, net.dns   the fixed address
+//!   net.renew=1                (action) ask DHCP for an address again
+//!   input.repeat_delay=MS      how long a key is held before it repeats (200-1000)
+//!   input.repeat_rate=N        then how many times a second (2-30)
+//!   input.pointer_speed=PCT    how far a mouse moves the pointer (25-400 %)
+//!   clock.zone=MINUTES         the time zone, minutes east of UTC (-720 to 840)
+//!   clock.set=SECONDS          (action) set the time, seconds since 1970 UTC
+//!
+//! Writes are all or nothing: if any line is wrong, nothing changes.
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use crate::net::{self, Ip};
+use crate::sync::IrqLock;
+use crate::{clock, display, fs, keyboard, serial};
+
+/// Where the settings are kept (a filesystem key: no leading slash).
+const FILE: &str = "system.cfg";
+
+/// The names that can be set, and their values before anything is set.
+const DEFAULTS: &[(&str, &str)] = &[
+    ("net.mode", "dhcp"),
+    ("net.address", ""),
+    ("net.mask", "255.255.255.0"),
+    ("net.gateway", ""),
+    ("net.dns", ""),
+    ("input.repeat_delay", "400"),
+    ("input.repeat_rate", "25"),
+    ("input.pointer_speed", "100"),
+    ("clock.zone", "0"),
+];
+
+/// Names that are actions rather than settings.
+const ACTIONS: &[&str] = &["net.renew", "clock.set"];
+
+static VALUES: IrqLock<Vec<(String, String)>> = IrqLock::new(Vec::new());
+
+fn current() -> Vec<(String, String)> {
+    let mut values = VALUES.lock().clone();
+    if values.is_empty() {
+        values = DEFAULTS.iter().map(|&(n, v)| (n.to_string(), v.to_string())).collect();
+    }
+    values
+}
+
+fn get<'a>(values: &'a [(String, String)], name: &str) -> &'a str {
+    values.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str()).unwrap_or("")
+}
+
+/// The text of /proc/settings.
+pub fn list() -> String {
+    let mut text = String::new();
+    for (name, value) in current() {
+        text.push_str(&name);
+        text.push('=');
+        text.push_str(&value);
+        text.push('\n');
+    }
+    text
+}
+
+/// An address, or zeros for an empty value.
+fn address(value: &str) -> Result<Ip, &'static str> {
+    if value.is_empty() {
+        return Ok([0; 4]);
+    }
+    net::parse_ip(value).ok_or("that is not an IPv4 address (like 192.168.1.20)")
+}
+
+fn check(name: &str, value: &str) -> Result<(), &'static str> {
+    match name {
+        "net.mode" if value == "dhcp" || value == "fixed" => Ok(()),
+        "net.mode" => Err("net.mode is dhcp or fixed"),
+        "net.address" | "net.mask" | "net.gateway" | "net.dns" => address(value).map(|_| ()),
+        "net.renew" => Ok(()),
+        "input.repeat_delay" => number(value, 200, 1000, "input.repeat_delay is 200 to 1000 (milliseconds)"),
+        "input.repeat_rate" => number(value, 2, 30, "input.repeat_rate is 2 to 30 (a second)"),
+        "input.pointer_speed" => number(value, 25, 400, "input.pointer_speed is 25 to 400 (percent)"),
+        "clock.zone" => number(value, -720, 840, "clock.zone is -720 to 840 (minutes east of UTC)"),
+        "clock.set" => number(value, 1_577_836_800, 4_102_444_800, "clock.set is seconds since 1970 (2020 to 2100)"),
+        _ => Err("there is no setting by that name (cat /proc/settings lists them)"),
+    }
+}
+
+fn number(value: &str, low: i64, high: i64, problem: &'static str) -> Result<(), &'static str> {
+    match value.parse::<i64>() {
+        Ok(n) if n >= low && n <= high => Ok(()),
+        _ => Err(problem),
+    }
+}
+
+fn get_number(values: &[(String, String)], name: &str) -> i64 {
+    get(values, name).parse().unwrap_or(0)
+}
+
+/// Make the keyboard, mouse and clock match the settings.
+fn apply_others(values: &[(String, String)]) {
+    keyboard::set_repeat(get_number(values, "input.repeat_delay") as u32, get_number(values, "input.repeat_rate") as u32);
+    display::set_pointer_speed(get_number(values, "input.pointer_speed") as u32);
+    clock::set_zone_minutes(get_number(values, "clock.zone") as i32);
+}
+
+/// Make the network match the settings.
+fn apply_net(values: &[(String, String)]) -> Result<(), &'static str> {
+    if get(values, "net.mode") != "fixed" {
+        return Ok(()); // (DHCP is what the stack does by itself)
+    }
+    let ip = address(get(values, "net.address"))?;
+    if ip == [0; 4] {
+        return Err("a fixed address needs net.address");
+    }
+    let mask = address(get(values, "net.mask"))?;
+    net::set_fixed(ip, mask, address(get(values, "net.gateway"))?, address(get(values, "net.dns"))?);
+    Ok(())
+}
+
+fn save(values: &[(String, String)]) {
+    let mut text = String::from("# RDX's settings (see /proc/settings)\n");
+    for (name, value) in values {
+        text.push_str(name);
+        text.push('=');
+        text.push_str(value);
+        text.push('\n');
+    }
+    if fs::write(FILE, text.into_bytes()).is_err() {
+        serial::write_str("[settings] could not save /system.cfg\n");
+    }
+}
+
+/// name=value lines (blank lines and # comments are skipped).
+fn parse(text: &str) -> Result<Vec<(String, String)>, &'static str> {
+    let mut changes = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (name, value) = line.split_once('=').ok_or("each line is name=value")?;
+        let (name, value) = (name.trim(), value.trim());
+        check(name, value)?;
+        changes.push((name.to_string(), value.to_string()));
+    }
+    Ok(changes)
+}
+
+/// A write to /proc/settings.
+pub fn write(data: &[u8]) -> Result<(), &'static str> {
+    let text = core::str::from_utf8(data).map_err(|_| "settings are text")?;
+    let changes = parse(text)?;
+    let mut values = current();
+    let mut net_changed = false;
+    let mut others_changed = false;
+    let mut renew = false;
+    let mut set_time = None;
+    for (name, value) in changes {
+        if ACTIONS.contains(&name.as_str()) {
+            renew |= name == "net.renew";
+            if name == "clock.set" {
+                set_time = value.parse::<u64>().ok();
+            }
+            continue;
+        }
+        others_changed |= !name.starts_with("net.");
+        net_changed |= name.starts_with("net.");
+        match values.iter_mut().find(|(n, _)| *n == name) {
+            Some(entry) => entry.1 = value,
+            None => values.push((name, value)),
+        }
+    }
+    if net_changed {
+        // Check before anything changes; switching back to DHCP renews.
+        if get(&values, "net.mode") == "fixed" {
+            apply_net(&values)?;
+        } else if get(&current(), "net.mode") == "fixed" {
+            renew = true;
+        }
+    }
+    if renew && get(&values, "net.mode") != "fixed" {
+        net::renew();
+    }
+    if others_changed {
+        apply_others(&values);
+    }
+    if let Some(seconds) = set_time {
+        clock::set(seconds);
+    }
+    *VALUES.lock() = values.clone();
+    save(&values);
+    Ok(())
+}
+
+/// At boot, after the filesystem and the network: take up the saved settings.
+pub fn load() {
+    let Some(data) = fs::read(FILE) else { return };
+    let text = String::from_utf8_lossy(&data);
+    let Ok(changes) = parse(&text) else {
+        serial::write_str("[settings] /system.cfg has a mistake in it; using the defaults\n");
+        return;
+    };
+    let mut values = current();
+    for (name, value) in changes {
+        if ACTIONS.contains(&name.as_str()) {
+            continue;
+        }
+        match values.iter_mut().find(|(n, _)| *n == name) {
+            Some(entry) => entry.1 = value,
+            None => values.push((name, value)),
+        }
+    }
+    if apply_net(&values).is_err() {
+        serial::write_str("[settings] the saved network settings are incomplete; using DHCP\n");
+    }
+    apply_others(&values);
+    *VALUES.lock() = values;
+}

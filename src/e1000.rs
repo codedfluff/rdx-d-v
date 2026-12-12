@@ -140,6 +140,7 @@ impl Nic {
         // Enable; pad short packets; standard collision settings.
         nic.write(REG_TCTL, 1 << 1 | 1 << 3 | 0x10 << 4 | 0x40 << 12);
         nic.write(REG_TIPG, 0x0060_200A);
+        pci::claim(&device, "e1000");
         Some(nic)
     }
 

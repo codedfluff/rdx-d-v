@@ -49,6 +49,7 @@ mod shm;
 mod smp;
 mod sync;
 mod syscall;
+mod sysconf;
 mod timer;
 mod uefi;
 mod xhci;
@@ -144,6 +145,7 @@ fn kmain(boot: &uefi::BootInfo) -> ! {
         }
         None => println!("       no supported network adapter"),
     }
+    sysconf::load(); // the settings kept in /system.cfg (see /proc/settings)
     sched::spawn("init", shell::init);
     ok("scheduler started, USB driver running in the background (see: usb)");
     println!();

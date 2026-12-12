@@ -830,6 +830,17 @@ i64 env_entry(int index, char *buf, size_t max) { return syscall(48, index, (i64
 
 u64 time_now(void) { return (u64)syscall(49, 0, 0, 0); }
 
+int time_zone_minutes(void) {
+    sys_info info;
+    if (sysinfo(&info) != 0) return 0;
+    return (int)info.zone_minutes;
+}
+
+u64 local_time(void) {
+    i64 t = (i64)time_now() + (i64)time_zone_minutes() * 60;
+    return t > 0 ? (u64)t : 0;
+}
+
 void getrandom(void *buf, size_t len) {
     for (size_t done = 0; done < len;) {
         size_t n = len - done > 4096 ? 4096 : len - done;

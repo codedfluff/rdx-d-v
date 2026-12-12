@@ -133,6 +133,22 @@ class UdpHandler(socketserver.BaseRequestHandler):
         sock.sendto(b"echo: " + data, self.client_address)
 
 
+NTP_TIME = 1893456000  # what the test time server says: 2030-01-01 00:00:00 UTC
+
+
+class NtpHandler(socketserver.BaseRequestHandler):
+    """A time server that always says NTP_TIME."""
+
+    def handle(self):
+        data, sock = self.request
+        if len(data) >= 48:
+            reply = bytearray(48)
+            reply[0] = 0x24  # no leap warning, version 4, a server answering
+            reply[1] = 2
+            reply[40:44] = (NTP_TIME + 2208988800).to_bytes(4, "big")
+            sock.sendto(bytes(reply), self.client_address)
+
+
 def serve(server):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server.server_address[1]
@@ -247,6 +263,7 @@ if HAVE_CERTS:
     HTTPS_12_EC_PORT = https_server("chain_ec.pem", "leaf_ec.key", tls12=True)
 ECHO_PORT = serve(socketserver.ThreadingTCPServer(("127.0.0.1", 0), EchoHandler))
 UDP_PORT = serve(socketserver.ThreadingUDPServer(("127.0.0.1", 0), UdpHandler))
+NTP_PORT = serve(socketserver.ThreadingUDPServer(("127.0.0.1", 0), NtpHandler))
 with socket.socket() as probe:  # a free port to forward to RDX's own web server
     probe.bind(("127.0.0.1", 0))
     FORWARD_PORT = probe.getsockname()[1]
@@ -869,7 +886,7 @@ try:
           run("ptyrun", "pseudo-terminal", 10) and wait_for("rdx> ", 10)
           and run("tty", "a terminal\r\n") and wait_for("rdx> ", 5))
     check("pipes, directories and screen control work inside it",
-          run("ls /proc | wc -l", "11\r\n") and wait_for("rdx> ", 5)
+          run("ls /proc | wc -l", "14\r\n") and wait_for("rdx> ", 5)
           and run("cd /proc", "rdx/proc> ") and run("cd /", "rdx> ")
           and run("top -n 1", "ptyrun.exe", 15) and wait_for("rdx> ", 5))
     send(b"sleep 100000\r")
@@ -1202,6 +1219,50 @@ try:
               run("browser --dump https://example.com/", "Title: Example Domain", 30) and wait_for("rdx> ", 15))
     else:
         print("SKIP  name lookup over DNS (this PC appears to be offline)")
+
+    # ---- the Control panel's kernel side: devices, settings, a fixed address ----
+    mark = len(log)
+    check("lspci lists the devices and the drivers RDX runs them with",
+          run("lspci", "e1000") and wait_for("rdx> ", 5) and "SATA controller" in log[mark:] and "xhci" in log[mark:])
+    mark = len(log)
+    check("/proc/settings lists the settings and refuses a wrong value",
+          run("cat /proc/settings", "net.mode=dhcp") and wait_for("rdx> ", 5)
+          and run("write /proc/settings net.mode=bogus", "dhcp or fixed") and wait_for("rdx> ", 5)
+          and run("write /proc/settings no.such=1", "no setting by that name") and wait_for("rdx> ", 5))
+    mark = len(log)
+    check("a fixed address set through /proc/settings is used, then DHCP again",
+          run("write /proc/settings net.address=10.0.2.77", "rdx> ")
+          and run("write /proc/settings net.mode=fixed", "fixed address 10.0.2.77", 10) and wait_for("rdx> ", 5)
+          and run("cat /proc/netinfo", "mode=fixed") and wait_for("rdx> ", 5)
+          and "address=10.0.2.77" in log[mark:]
+          and run("ping 10.0.2.2", "4 sent, 4 received", 15) and wait_for("rdx> ", 5)
+          and run("cat /system.cfg", "net.mode=fixed") and wait_for("rdx> ", 5)
+          and run("write /proc/settings net.mode=dhcp", "address 10.0.2.15 via DHCP", 20) and wait_for("rdx> ", 5)
+          and run("cat /proc/netinfo", "mode=dhcp") and wait_for("rdx> ", 5))
+    mark = len(log)
+    check("key repeat and pointer speed are settings, checked and kept",
+          run("write /proc/settings input.repeat_delay=5", "200 to 1000") and wait_for("rdx> ", 5)
+          and run("write /proc/settings input.repeat_rate=12", "rdx> ")
+          and run("write /proc/settings input.pointer_speed=150", "rdx> ")
+          and run("cat /proc/settings", "input.pointer_speed=150") and wait_for("rdx> ", 5)
+          and "input.repeat_rate=12" in log[mark:]
+          and run("cat /system.cfg", "input.repeat_rate=12") and wait_for("rdx> ", 5))
+    mark = len(log)
+    check("the time zone moves the time date shows, not UTC",
+          run("write /proc/settings clock.zone=90", "rdx> ")
+          and run("date", "UTC+01:30") and wait_for("rdx> ", 5)
+          and run("date -u", " UTC\r\n") and wait_for("rdx> ", 5)
+          and run("write /proc/settings clock.zone=900", "-720 to 840") and wait_for("rdx> ", 5))
+    mark = len(log)
+    check("timesync sets the clock from a time server (NTP)",
+          run(f"timesync 10.0.2.2:{NTP_PORT}", "timesync: 2030-01-01 01:30:", 30) and wait_for("rdx> ", 5)
+          and run("date -u", "2030-01-01 00:00:") and wait_for("rdx> ", 5)
+          and run("timesync 10.0.2.2:1", "did not answer", 30) and wait_for("rdx> ", 5))
+    # Back to the real time and settings, for what comes after.
+    run(f"write /proc/settings clock.set={int(time.time())}", "rdx> ")
+    run("write /proc/settings clock.zone=0", "rdx> ")
+    run("write /proc/settings input.repeat_rate=25", "rdx> ")
+    run("write /proc/settings input.pointer_speed=100", "rdx> ")
 
     # ---- multi-core: threads in parallel, and everything else still right ----
     threads_ok = run("threads", "shared counter: 200000 (expected 200000) OK", 60) and wait_for("rdx> ", 10)

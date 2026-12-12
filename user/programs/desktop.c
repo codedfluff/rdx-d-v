@@ -127,7 +127,7 @@ static const App APPS[] = {
     {"Calculator", "calc", 'c', '=', 0x8E5BC4},
     {"Mines", "mines", 'g', '*', 0x2E8B57},
     {"System monitor", "monitor", 'm', 'M', 0xC4505B},
-    {"Settings", "settings", 's', 'S', 0x5B6B82},
+    {"Control panel", "control", 's', 'C', 0x5B6B82},
 };
 #define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))
 
@@ -843,6 +843,25 @@ static const unsigned BACKGROUNDS[DESKTOP_BACKGROUNDS][3] = {
 };
 static int background;
 static int lock_after; /* minutes with no input before the screen locks; 0: never */
+static int clock24 = 1;          /* the clock: 24-hour, or 12-hour with am/pm */
+static int double_click_ms = 450; /* how quick two clicks must be to count as a double click */
+static int wheel_speed = 1;      /* the wheel's steps are multiplied by this */
+
+/* The time where the person is, as the clock shows it: "14:02:11" or
+   "2:02:11 pm" (with seconds), or "14:02" / "2:02 pm" (without). */
+static void clock_text(char *out, int size, int seconds) {
+    char now[20];
+    format_time(local_time(), now);
+    int hour = atoi(now + 11), minute = atoi(now + 14), second = atoi(now + 17);
+    if (clock24) {
+        if (seconds) snprintf(out, (size_t)size, "%02d:%02d:%02d", hour, minute, second);
+        else snprintf(out, (size_t)size, "%02d:%02d", hour, minute);
+    } else {
+        int h = hour % 12 ? hour % 12 : 12;
+        if (seconds) snprintf(out, (size_t)size, "%d:%02d:%02d %s", h, minute, second, hour < 12 ? "am" : "pm");
+        else snprintf(out, (size_t)size, "%d:%02d %s", h, minute, hour < 12 ? "am" : "pm");
+    }
+}
 
 static void load_settings(void) {
     char text[512];
@@ -852,6 +871,11 @@ static void load_settings(void) {
     if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = 0;
     if (gui_setting("lock_after", text, sizeof(text)) == 0) lock_after = atoi(text);
     if (lock_after < 0) lock_after = 0;
+    clock24 = gui_setting("clock24", text, sizeof(text)) == 0 ? atoi(text) != 0 : 1;
+    double_click_ms = gui_setting("double_click_ms", text, sizeof(text)) == 0 ? atoi(text) : 450;
+    if (double_click_ms < 150 || double_click_ms > 1500) double_click_ms = 450;
+    wheel_speed = gui_setting("wheel_speed", text, sizeof(text)) == 0 ? atoi(text) : 1;
+    if (wheel_speed < 1 || wheel_speed > 5) wheel_speed = 1;
 }
 
 static unsigned mix(unsigned a, unsigned b, int t) { /* t: 0..255 */
@@ -954,10 +978,11 @@ static void draw_taskbar(canvas *v, int ox, int oy) {
         label[n] = 0;
         draw_text(v, x + 8 + ox, y0 + (TASKBAR_H - CHAR_HEIGHT) / 2 + oy, label, w->minimized ? COLOR_DIM : COLOR_TEXT);
     }
-    /* The time, from the hardware clock. */
-    char now[20];
-    format_time(time_now(), now);
-    draw_text(v, screen.width - 8 * CHAR_WIDTH - 10 + ox, y0 + (TASKBAR_H - CHAR_HEIGHT) / 2 + oy, now + 11, COLOR_TEXT);
+    /* The time (in the time zone set in the Control panel). */
+    char now[24];
+    clock_text(now, sizeof(now), 1);
+    int tw = (int)strlen(now) * CHAR_WIDTH;
+    draw_text(v, screen.width - tw - 10 + ox, y0 + (TASKBAR_H - CHAR_HEIGHT) / 2 + oy, now, COLOR_TEXT);
 }
 
 /* The window whose taskbar button is at x, or -1; *start: the start button. */
@@ -1131,7 +1156,7 @@ static void popup_for_desktop(int x, int y) {
     popup_add("Show the desktop", ACT_SHOW_DESKTOP);
     popup_add("Lock the screen", ACT_LOCK);
     for (int i = 0; i < APP_COUNT; i++)
-        if (strcmp(APPS[i].command, "settings") == 0) popup_add("Settings", ACT_APP + i);
+        if (strcmp(APPS[i].command, "control") == 0) popup_add("Control panel", ACT_APP + i);
     show_popup(x, y);
 }
 
@@ -1422,15 +1447,14 @@ static void draw_lock(canvas *v, int ox, int oy) {
     if (from < 0) from = 0;
     if (to > screen.height) to = screen.height;
     for (int y = from; y < to; y++) fill_rect(v, ox, y + oy, screen.width, 1, shade(mix(bg[0], bg[1], y * 255 / screen.height), 60));
-    char now[20], hm[6], date[11];
-    format_time(time_now(), now);
-    memcpy(hm, now + 11, 5);
-    hm[5] = 0;
+    char now[20], hm[16], date[11];
+    format_time(local_time(), now);
+    clock_text(hm, sizeof(hm), 0);
     memcpy(date, now, 10);
     date[10] = 0;
     int scale = screen.width >= 1000 ? 9 : 6;
     int ty = screen.height / 2 - CHAR_HEIGHT * scale - 30;
-    draw_big(v, (screen.width - 5 * CHAR_WIDTH * scale) / 2 + ox, ty + oy, hm, scale, 0xFFFFFF);
+    draw_big(v, (screen.width - (int)strlen(hm) * CHAR_WIDTH * scale) / 2 + ox, ty + oy, hm, scale, 0xFFFFFF);
     int dy = ty + CHAR_HEIGHT * scale + 14;
     draw_big(v, (screen.width - 10 * CHAR_WIDTH * 2) / 2 + ox, dy + oy, date, 2, 0xD8DEEA);
     int y = dy + CHAR_HEIGHT * 2 + 44;
@@ -1508,7 +1532,7 @@ static void draw_pointer(void) {
    the thing (an icon, a title bar). */
 static int double_click(int what, int x, int y) {
     u64 now = uptime_ms();
-    int twice = what == last_click_what && now - last_click_ms < 450 && x - last_click_x < 6 && last_click_x - x < 6 &&
+    int twice = what == last_click_what && now - last_click_ms < (u64)double_click_ms && x - last_click_x < 6 && last_click_x - x < 6 &&
                 y - last_click_y < 6 && last_click_y - y < 6;
     last_click_what = twice ? -1 : what;
     last_click_ms = now;
@@ -1700,7 +1724,7 @@ static void wheel_event(const input_event *e) {
     if (slot < 0) return;
     Window *w = &windows[slot];
     if (e->y < w->y || e->x < w->x || e->x >= w->x + w->w) return; /* (its title bar or frame) */
-    send_to(w->client, MSG_WHEEL, w->id, e->x - w->x, e->y - w->y, e->dy, NULL);
+    send_to(w->client, MSG_WHEEL, w->id, e->x - w->x, e->y - w->y, e->dy * wheel_speed, NULL);
 }
 
 static void key_event(int key) {

@@ -231,6 +231,29 @@ pub fn wheel(steps: i32) {
 /// A pointing device that reports where it is rather than how far it
 /// moved (a tablet, or QEMU's virtual one): x and y are 0..=range across
 /// the whole screen.
+/// How far the pointer goes for a mouse's movement, in percent (tablets,
+/// which say where the pointer is, are not affected).
+static POINTER_SPEED: AtomicU32 = AtomicU32::new(100);
+/// What was left over after scaling, so slow movements are not lost.
+static LEFT_OVER: IrqLock<(i32, i32)> = IrqLock::new((0, 0));
+
+pub fn set_pointer_speed(percent: u32) {
+    POINTER_SPEED.store(percent.clamp(25, 400), Ordering::Relaxed);
+}
+
+/// A mouse moved by (dx, dy): scaled by the pointer speed.
+pub fn mouse_relative(dx: i32, dy: i32, buttons: u32) {
+    let speed = POINTER_SPEED.load(Ordering::Relaxed) as i32;
+    let (sx, sy) = {
+        let mut left = LEFT_OVER.lock();
+        let x = dx * speed + left.0;
+        let y = dy * speed + left.1;
+        *left = (x % 100, y % 100);
+        (x / 100, y / 100)
+    };
+    mouse(sx, sy, buttons);
+}
+
 pub fn mouse_absolute(x: u32, y: u32, range: u32, buttons: u32) {
     let (dx, dy) = {
         let s = STATE.lock();

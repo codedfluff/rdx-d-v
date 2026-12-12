@@ -403,8 +403,9 @@ fn task_record(t: &sched::TaskInfo) -> [u8; 64] {
 }
 
 /// Facts about the machine and the system, as sysinfo hands them to
-/// programs: ten 64-bit numbers, then the version as text (16 bytes).
-fn system_record() -> [u8; 96] {
+/// programs: ten 64-bit numbers, the version as text (16 bytes), then the
+/// time zone in minutes east of UTC (a signed 64-bit number).
+fn system_record() -> [u8; 104] {
     let m = memory::stats();
     let d = disk::info();
     let (file_bytes, file_count) = fs::usage();
@@ -420,13 +421,14 @@ fn system_record() -> [u8; 96] {
         file_bytes as u64,
         file_count as u64,
     ];
-    let mut record = [0u8; 96];
+    let mut record = [0u8; 104];
     for (i, n) in numbers.iter().enumerate() {
         record[i * 8..i * 8 + 8].copy_from_slice(&n.to_le_bytes());
     }
     let version = env!("CARGO_PKG_VERSION").as_bytes();
     let n = version.len().min(15);
     record[80..80 + n].copy_from_slice(&version[..n]);
+    record[96..104].copy_from_slice(&(crate::clock::zone_minutes() as i64).to_le_bytes());
     record
 }
 

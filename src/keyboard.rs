@@ -1,8 +1,8 @@
 //! PS/2 keyboard: scancode set 1 -> ASCII, US layout.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::arch::inb;
+use crate::arch::{inb, outb};
 use crate::input;
 
 const LOWER: &[u8; 58] = b"\0\x1b1234567890-=\x08\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
@@ -47,6 +47,51 @@ pub fn alt_tab(back: bool) {
 
 static PRESENT: AtomicBool = AtomicBool::new(false);
 
+/// Key repeat: how long a key is held before it repeats, and then how
+/// often (milliseconds). The USB keyboard driver repeats in software with
+/// these; a PS/2 keyboard repeats by itself, and is told them.
+static REPEAT_DELAY_MS: AtomicU32 = AtomicU32::new(400);
+static REPEAT_EVERY_MS: AtomicU32 = AtomicU32::new(40);
+
+/// (delay, interval) in milliseconds.
+pub fn repeat_timing() -> (u32, u32) {
+    (REPEAT_DELAY_MS.load(Ordering::Relaxed), REPEAT_EVERY_MS.load(Ordering::Relaxed))
+}
+
+/// Set key repeat: wait `delay_ms`, then `rate` characters a second.
+pub fn set_repeat(delay_ms: u32, rate: u32) {
+    let rate = rate.clamp(2, 30);
+    REPEAT_DELAY_MS.store(delay_ms.clamp(200, 1000), Ordering::Relaxed);
+    REPEAT_EVERY_MS.store(1000 / rate, Ordering::Relaxed);
+    if PRESENT.load(Ordering::Relaxed) {
+        // PS/2 "set typematic": bits 5-6 the delay (250, 500, 750 or 1000
+        // ms), bits 0-4 the rate, as a period of (8 + A) * 2^B * 4.17 ms.
+        let delay_bits = ((delay_ms.clamp(250, 1000) + 125) / 250 - 1) as u8;
+        let mut best = 0u8;
+        let mut best_error = u32::MAX;
+        for code in 0..32u8 {
+            let period_us = (8 + (code & 7) as u32) * (1 << ((code >> 3) & 3)) * 4170;
+            let error = (1_000_000 / period_us).abs_diff(rate);
+            if error < best_error {
+                best = code;
+                best_error = error;
+            }
+        }
+        send(0xF3);
+        send(delay_bits << 5 | best);
+    }
+}
+
+/// A byte for the keyboard itself (its answer, 0xFA, is skipped by poll).
+fn send(byte: u8) {
+    for _ in 0..100_000 {
+        if inb(0x64) & 0x02 == 0 {
+            break; // the controller can take a byte
+        }
+    }
+    outb(0x60, byte);
+}
+
 /// Returns true if the machine has a PS/2 controller.
 pub fn init() -> bool {
     // With no controller the status port floats and reads as all ones.
@@ -90,6 +135,9 @@ pub fn caps_lock() -> &'static AtomicBool {
 }
 
 fn handle_scancode(code: u8) {
+    if code == 0xFA {
+        return; // the keyboard acknowledging a command (see `send`)
+    }
     if code == 0xE0 {
         EXTENDED.store(true, Ordering::Relaxed);
         return;

@@ -348,7 +348,11 @@ pub fn write(key: &str, data: Vec<u8>) -> Result<(), &'static str> {
         return Err("that is not a usable file name");
     }
     if in_proc(key) {
-        return Err(PROC_READ_ONLY);
+        // A few /proc files take commands (see procfs::writable).
+        return match procfs::entry(key) {
+            Some(name) if procfs::writable(name) => procfs::write(name, &data),
+            _ => Err(PROC_READ_ONLY),
+        };
     }
     let mut fs = FS.lock();
     if fs.is_dir(key) {

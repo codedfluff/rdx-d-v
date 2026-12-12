@@ -1,5 +1,7 @@
 //! PCI configuration space access (legacy port mechanism) and device lookup.
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::arch::{inl, outl};
@@ -62,6 +64,11 @@ impl Device {
 /// Every device whose class code (class << 16 | subclass << 8 | interface)
 /// matches.
 pub fn find(class_code: u32) -> Vec<Device> {
+    all().into_iter().filter(|d| d.read(0x08) >> 8 == class_code).collect()
+}
+
+/// Every device (each function of a multi-function one) on every bus.
+pub fn all() -> Vec<Device> {
     let mut found = Vec::new();
     for bus in 0..=255u8 {
         for dev in 0..32u8 {
@@ -72,11 +79,141 @@ pub fn find(class_code: u32) -> Vec<Device> {
             let multifunction = first.read(0x0C) & 0x0080_0000 != 0;
             for func in 0..if multifunction { 8u8 } else { 1 } {
                 let d = Device { bus, dev, func };
-                if d.read(0) & 0xFFFF != 0xFFFF && d.read(0x08) >> 8 == class_code {
+                if d.read(0) & 0xFFFF != 0xFFFF {
                     found.push(d);
                 }
             }
         }
     }
     found
+}
+
+// ---------------------------------------------------------------- /proc/pci
+
+/// Which driver took which device: (bus, device, function, driver).
+static CLAIMED: IrqLock<Vec<(u8, u8, u8, &'static str)>> = IrqLock::new(Vec::new());
+
+/// A driver says it is running this device (shown in /proc/pci).
+pub fn claim(d: &Device, driver: &'static str) {
+    let mut claimed = CLAIMED.lock();
+    if !claimed.iter().any(|&(b, v, f, _)| (b, v, f) == (d.bus, d.dev, d.func)) {
+        claimed.push((d.bus, d.dev, d.func, driver));
+    }
+}
+
+fn vendor_name(vendor: u16) -> &'static str {
+    match vendor {
+        0x8086 => "Intel",
+        0x1022 | 0x1002 => "AMD",
+        0x10DE => "NVIDIA",
+        0x10EC => "Realtek",
+        0x14E4 => "Broadcom",
+        0x168C => "Qualcomm Atheros",
+        0x1B21 => "ASMedia",
+        0x1B36 => "Red Hat (QEMU)",
+        0x1AF4 => "Red Hat (virtio)",
+        0x1234 => "QEMU",
+        0x15AD => "VMware",
+        0x80EE => "VirtualBox",
+        0x1106 => "VIA",
+        0x1912 => "Renesas",
+        0x144D => "Samsung",
+        0x1C5C => "SK hynix",
+        0x15B7 => "SanDisk / WD",
+        _ => "unknown maker",
+    }
+}
+
+fn device_name(vendor: u16, device: u16) -> &'static str {
+    match (vendor, device) {
+        (0x8086, 0x100E) => "82540EM Gigabit Ethernet (e1000)",
+        (0x8086, 0x100F) => "82545EM Gigabit Ethernet",
+        (0x8086, 0x10D3) => "82574L Gigabit Ethernet",
+        (0x8086, 0x153A) | (0x8086, 0x15B8) | (0x8086, 0x15BC) => "Ethernet I217/I219",
+        (0x8086, 0x29C0) => "82G33 / Q35 host bridge",
+        (0x8086, 0x2918) => "ICH9 LPC bridge",
+        (0x8086, 0x2922) => "ICH9 SATA (AHCI)",
+        (0x8086, 0x2930) => "ICH9 SMBus",
+        (0x8086, 0x1237) => "440FX host bridge",
+        (0x8086, 0x7000) => "PIIX3 ISA bridge",
+        (0x8086, 0x7010) => "PIIX3 IDE",
+        (0x8086, 0x7113) => "PIIX4 power management",
+        (0x8086, 0x293E) | (0x8086, 0x2668) => "HD Audio",
+        (0x1B36, 0x000D) => "xHCI USB controller",
+        (0x1B36, 0x0100) => "QXL display",
+        (0x1234, 0x1111) => "standard VGA display",
+        (0x1AF4, 0x1000) | (0x1AF4, 0x1041) => "virtio network",
+        (0x1AF4, 0x1001) | (0x1AF4, 0x1042) => "virtio disk",
+        (0x1AF4, 0x1050) => "virtio display",
+        (0x10EC, 0x8139) => "RTL8139 Fast Ethernet",
+        (0x10EC, 0x8168) => "RTL8111/8168 Gigabit Ethernet",
+        _ => "",
+    }
+}
+
+/// What a class code is, in words.
+pub fn kind(class_code: u32) -> &'static str {
+    match class_code >> 8 {
+        0x0101 => "IDE controller",
+        0x0106 => "SATA controller",
+        0x0108 => "NVMe controller",
+        0x0100..=0x01FF => "storage controller",
+        0x0200 => "Ethernet adapter",
+        0x0280 => "wireless adapter",
+        0x0200..=0x02FF => "network adapter",
+        0x0300 => "VGA display",
+        0x0300..=0x03FF => "display",
+        0x0401 | 0x0403 => "audio device",
+        0x0400..=0x04FF => "multimedia device",
+        0x0500..=0x05FF => "memory controller",
+        0x0600 => "host bridge",
+        0x0601 => "ISA bridge",
+        0x0604 => "PCI bridge",
+        0x0600..=0x06FF => "bridge",
+        0x0C03 => match class_code & 0xFF {
+            0x30 => "USB 3 (xHCI) controller",
+            0x20 => "USB 2 (EHCI) controller",
+            0x10 => "USB 1 (OHCI) controller",
+            0x00 => "USB 1 (UHCI) controller",
+            _ => "USB controller",
+        },
+        0x0C05 => "SMBus controller",
+        0x0C00..=0x0CFF => "serial bus controller",
+        0x0800..=0x08FF => "system device",
+        0x0D00..=0x0DFF => "wireless controller",
+        _ => "other device",
+    }
+}
+
+/// /proc/pci: one line per device, fields separated by tabs:
+/// slot, vendor:device, class code, driver ("none" if RDX does not drive
+/// it), maker, device name (may be empty), kind.
+pub fn describe() -> Vec<String> {
+    let claimed = CLAIMED.lock().clone();
+    all()
+        .iter()
+        .map(|d| {
+            let id = d.read(0);
+            let (vendor, device) = (id as u16, (id >> 16) as u16);
+            let class = d.read(0x08) >> 8;
+            let driver = claimed
+                .iter()
+                .find(|&&(b, v, f, _)| (b, v, f) == (d.bus, d.dev, d.func))
+                .map(|c| c.3)
+                .unwrap_or(if class >> 16 == 0x03 { "framebuffer" } else { "none" });
+            format!(
+                "{:02x}:{:02x}.{}\t{:04x}:{:04x}\t{:06x}\t{}\t{}\t{}\t{}",
+                d.bus,
+                d.dev,
+                d.func,
+                vendor,
+                device,
+                class,
+                driver,
+                vendor_name(vendor),
+                device_name(vendor, device),
+                kind(class)
+            )
+        })
+        .collect()
 }

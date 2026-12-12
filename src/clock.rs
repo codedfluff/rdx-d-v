@@ -5,16 +5,34 @@
 //! asking for it is cheap and never touches the hardware again.
 //!
 //! Times are whole seconds since 1970-01-01 00:00:00, taking the hardware
-//! clock to be UTC (RDX has no time zones).
+//! clock to be UTC. The time zone (see /proc/settings) is only an offset
+//! that programs add when they show the time (sysinfo hands it out).
 
 use alloc::format;
 use alloc::string::String;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use crate::arch::{self, inb, outb, TICK_HZ};
 
 /// The time at tick zero.
 static BOOT_TIME: AtomicU64 = AtomicU64::new(0);
+/// Minutes east of UTC where the person is.
+static ZONE_MINUTES: AtomicI32 = AtomicI32::new(0);
+
+pub fn zone_minutes() -> i32 {
+    ZONE_MINUTES.load(Ordering::Relaxed)
+}
+
+pub fn set_zone_minutes(minutes: i32) {
+    ZONE_MINUTES.store(minutes.clamp(-720, 840), Ordering::Relaxed);
+}
+
+/// Set the time (seconds since 1970, UTC) until the next boot. The
+/// hardware clock is left alone: other systems on the machine may keep it
+/// in their own way.
+pub fn set(seconds: u64) {
+    BOOT_TIME.store(seconds.saturating_sub(arch::ticks() / TICK_HZ), Ordering::Relaxed);
+}
 
 fn cmos(reg: u8) -> u8 {
     outb(0x70, reg);

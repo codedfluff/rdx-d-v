@@ -38,9 +38,20 @@ What's in it:
   - in the text editor: undo and redo, find (Ctrl+F, then Ctrl+G for the
     next match) and replace all (Ctrl+R);
   - an image viewer for PNG, JPEG, GIF, BMP and PPM with zoom and panning;
+  - a Control panel: system information with live graphs; the network
+    (adapter, DHCP or a fixed address, renew, traffic, a connection test);
+    every PCI device and the driver running it; mouse and keyboard (key
+    repeat, pointer, double-click and wheel speed); date and time (time
+    zone, 12/24-hour clock, setting the time, internet time over NTP); and
+    the desktop's settings (wallpaper, start-up, lock screen);
   - apps: terminal, file manager, web browser, text editor, paint,
-    calculator, a Mines game, system monitor, image viewer and settings
-    (wallpaper, start-up, lock screen, system information).
+    calculator, a Mines game, system monitor and image viewer.
+- **Settings for programs and scripts:** `cat /proc/settings` lists the
+  kernel's settings, and writing `name=value` to it changes one (for
+  example `write /proc/settings net.mode=dhcp`). They are kept in
+  `/system.cfg`. `lspci` lists the PCI devices; `timesync` sets the clock
+  from an internet time server; `date -u` shows UTC. See [ROADMAP.md](ROADMAP.md)
+  for what is planned next.
 - **Languages:** a small scripting language (`rx`) and a C compiler that runs
   inside RDX (`c-comp`).
 - **Web browser** (`user/programs/browser.c` and `user/web/`):

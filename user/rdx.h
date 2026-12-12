@@ -222,6 +222,11 @@ u64 time_now(void);                             /* seconds since 1970-01-01 (har
 /* Fill buf with unpredictable bytes, good enough for encryption keys. */
 void getrandom(void *buf, size_t len);
 void format_time(u64 seconds, char buf[20]);    /* "2026-11-13 14:02:11" */
+/* The time where the person is: time_now() moved by the time zone set in
+   the Control panel (clock.zone in /proc/settings). For showing, not for
+   storing: files and the network use time_now(). */
+u64 local_time(void);
+int time_zone_minutes(void);                    /* minutes east of UTC */
 
 /* ---- the system: tasks, memory, disk, power ---- */
 typedef struct {
@@ -243,6 +248,7 @@ typedef struct {
     u64 cpus, uptime_ms;
     u64 file_bytes, file_count;                 /* everything in the filesystem */
     char version[16];
+    i64 zone_minutes;                           /* the time zone: minutes east of UTC */
 } sys_info;
 int sysinfo(sys_info *out);
 void shutdown(void);

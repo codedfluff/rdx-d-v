@@ -18,6 +18,7 @@ fn find_controller() -> Option<u64> {
     for device in pci::find(0x01_06_01) {
         device.enable();
         if let Some(registers) = device.bar_mmio(5).and_then(|abar| memory::map_mmio(abar, 0x2000)) {
+            pci::claim(&device, "ahci");
             return Some(registers);
         }
     }

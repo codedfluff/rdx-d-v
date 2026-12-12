@@ -17,8 +17,23 @@ use crate::{console, disk, memory, net, smp, xhci};
 pub const DIR: &str = "proc";
 
 /// The files in /proc.
-pub const ENTRIES: &[&str] =
-    &["about", "boot", "cpu", "disk", "display", "mem", "memmap", "net", "uptime", "usb", "version"];
+pub const ENTRIES: &[&str] = &[
+    "about", "boot", "cpu", "disk", "display", "mem", "memmap", "net", "netinfo", "pci", "settings", "uptime", "usb",
+    "version",
+];
+
+/// The files in /proc that can be written to (everything else is read-only).
+pub fn writable(name: &str) -> bool {
+    name == "settings"
+}
+
+/// A write to a /proc file that takes them (see `writable`).
+pub fn write(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    match name {
+        "settings" => crate::sysconf::write(data),
+        _ => Err("/proc is maintained by the kernel and cannot be changed"),
+    }
+}
 
 /// If `key` is a path inside /proc, the name of the file it refers to.
 pub fn entry(key: &str) -> Option<&str> {
@@ -36,6 +51,9 @@ pub fn read(name: &str) -> Option<String> {
         "mem" => mem(),
         "memmap" => memmap(),
         "net" => lines(net::status()),
+        "netinfo" => lines(net::info()),
+        "pci" => lines(crate::pci::describe()),
+        "settings" => crate::sysconf::list(),
         "uptime" => uptime(),
         "usb" => {
             let status = xhci::status();
