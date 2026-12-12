@@ -15,7 +15,9 @@
    (ESC ] 0 ; title BEL).
 
    Dragging with the mouse selects text and copies it to the clipboard;
-   a right click pastes (types) what is on the clipboard.
+   a right click pastes (types) what is on the clipboard. The mouse wheel
+   scrolls back through the last 1000 lines that went off the top; typing
+   returns to the live screen.
 
    Usage: terminal [command]    (default: sh) */
 #include "gui.h"
@@ -69,6 +71,37 @@ static void mark(int row) {
     if (row > dirty_bottom) dirty_bottom = row;
 }
 
+/* Scrollback: the lines that went off the top, newest last (a ring). */
+#define HISTORY 1000
+static Cell history[HISTORY][MAX_COLS];
+static int history_count, history_next;
+static int back; /* how many lines the view is scrolled back (0: the live screen) */
+
+static void keep_line(const Cell *row) {
+    memcpy(history[history_next], row, sizeof(history[0]));
+    history_next = (history_next + 1) % HISTORY;
+    if (history_count < HISTORY) history_count++;
+    /* Scrolled back, the view stays on the same text while more arrives. */
+    if (back && back < history_count) back++;
+}
+
+/* What is shown on screen row r: the live grid, or older lines while scrolled back. */
+static const Cell *shown_row(int r) {
+    int at = r - back;
+    if (at >= 0) return cells[at];
+    return history[((history_next + at) % HISTORY + HISTORY) % HISTORY];
+}
+
+static void scroll_view(int to) {
+    if (to > history_count) to = history_count;
+    if (to < 0) to = 0;
+    if (to == back) return;
+    back = to;
+    sel_a = sel_b = -1;
+    mark(0);
+    mark(rows - 1);
+}
+
 static void clear_screen(void) {
     for (int r = 0; r < rows; r++) {
         for (int c = 0; c < cols; c++) {
@@ -88,15 +121,20 @@ static void newline(void) {
         cy++;
         return;
     }
+    int was_back = back;
+    keep_line(cells[0]);
     memmove(cells[0], cells[1], sizeof(cells[0]) * (rows - 1));
     for (int c = 0; c < cols; c++) {
         cells[rows - 1][c].ch = ' ';
         cells[rows - 1][c].fg = FG;
     }
-    /* A selection moves up with its text (and is gone once that is). */
-    sel_a -= MAX_COLS;
-    sel_b -= MAX_COLS;
-    if (sel_a < 0 || sel_b < 0) sel_a = sel_b = -1;
+    /* A selection moves up with its text (and is gone once that is) -
+       unless the view is scrolled back and so did not move. */
+    if (!was_back || back == was_back) {
+        sel_a -= MAX_COLS;
+        sel_b -= MAX_COLS;
+        if (sel_a < 0 || sel_b < 0) sel_a = sel_b = -1;
+    }
     mark(0);
     mark(rows - 1);
 }
@@ -267,8 +305,9 @@ static void copy_selection(void) {
         int from = r == lo / MAX_COLS ? lo % MAX_COLS : 0, to = r == hi / MAX_COLS ? hi % MAX_COLS : cols;
         if (to > cols) to = cols;
         int end = to;
-        while (end > from && cells[r][end - 1].ch == ' ') end--;
-        for (int c = from; c < end; c++) out[n++] = cells[r][c].ch;
+        const Cell *row = shown_row(r);
+        while (end > from && (row[end - 1].ch == ' ' || !row[end - 1].ch)) end--;
+        for (int c = from; c < end; c++) out[n++] = row[c].ch ? row[c].ch : ' ';
         if (r < hi / MAX_COLS) out[n++] = '\n';
     }
     gui_clipboard_set(out, n);
@@ -289,23 +328,36 @@ static int drawn_cy;
 static void render(void) {
     /* The row the cursor was drawn on needs repainting too. */
     mark(drawn_cy);
-    mark(cy);
+    if (cy + back < rows) mark(cy + back);
+    if (back) mark(0); /* (the note) */
     if (dirty_bottom < dirty_top) return;
     for (int r = dirty_top; r <= dirty_bottom; r++) {
         int y = PAD + r * CHAR_HEIGHT;
         fill_rect(&win->pixels, 0, y, win->width, CHAR_HEIGHT, BG);
+        const Cell *row = shown_row(r);
         for (int c = 0; c < cols; c++) {
             int sel = selected(r, c);
             if (sel) fill_rect(&win->pixels, PAD + c * CHAR_WIDTH, y, CHAR_WIDTH, CHAR_HEIGHT, 0x3A5A9A);
-            if (cells[r][c].ch != ' ') draw_char(&win->pixels, PAD + c * CHAR_WIDTH, y, cells[r][c].ch, sel ? 0xFFFFFF : cells[r][c].fg);
+            if (row[c].ch && row[c].ch != ' ') draw_char(&win->pixels, PAD + c * CHAR_WIDTH, y, row[c].ch, sel ? 0xFFFFFF : row[c].fg);
         }
     }
-    /* The cursor: a bar under the character, solid when focused. */
-    int x = PAD + (cx < cols ? cx : cols - 1) * CHAR_WIDTH, y = PAD + cy * CHAR_HEIGHT;
-    if (focused) fill_rect(&win->pixels, x, y + CHAR_HEIGHT - 3, CHAR_WIDTH, 3, FG);
-    else draw_rect(&win->pixels, x, y + CHAR_HEIGHT - 3, CHAR_WIDTH, 3, 0x6C7380);
+    /* The cursor: a bar under the character, solid when focused (where
+       its row is in view). */
+    int x = PAD + (cx < cols ? cx : cols - 1) * CHAR_WIDTH, y = PAD + (cy + back) * CHAR_HEIGHT;
+    if (cy + back < rows) {
+        if (focused) fill_rect(&win->pixels, x, y + CHAR_HEIGHT - 3, CHAR_WIDTH, 3, FG);
+        else draw_rect(&win->pixels, x, y + CHAR_HEIGHT - 3, CHAR_WIDTH, 3, 0x6C7380);
+    }
+    /* Scrolled back: say so, top right. */
+    if (back && dirty_top == 0) {
+        char note[48];
+        snprintf(note, sizeof(note), " %d line%s back - type to return ", back, back == 1 ? "" : "s");
+        int w = (int)strlen(note) * CHAR_WIDTH, nx = win->width - PAD - w;
+        fill_rect(&win->pixels, nx, PAD, w, CHAR_HEIGHT, 0x3D5A99);
+        draw_text(&win->pixels, nx, PAD, note, 0xFFFFFF);
+    }
 
-    drawn_cy = cy;
+    drawn_cy = cy + back < rows ? cy + back : 0;
     gui_update(win, 0, PAD + dirty_top * CHAR_HEIGHT, win->width, (dirty_bottom - dirty_top + 1) * CHAR_HEIGHT);
     dirty_top = MAX_ROWS;
     dirty_bottom = -1;
@@ -327,6 +379,7 @@ static void resize_grid(int master) {
         }
     if (cy >= nr) {
         int shift = cy - nr + 1;
+        for (int r = 0; r < shift; r++) keep_line(cells[r]);
         memmove(cells[0], cells[shift], sizeof(cells[0]) * (size_t)(rows - shift));
         for (int r = rows - shift; r < rows; r++)
             for (int c = 0; c < MAX_COLS; c++) {
@@ -338,6 +391,7 @@ static void resize_grid(int master) {
     cols = nc;
     rows = nr;
     sel_a = sel_b = -1;
+    back = 0;
     if (cx > cols) cx = cols;
     fill_rect(&win->pixels, 0, 0, win->width, win->height, BG);
     mark(0);
@@ -423,11 +477,18 @@ int main(int argc, char **argv) {
             while ((got = gui_poll(&m)) > 0) {
                 if (m.type == MSG_KEY) {
                     char key = (char)m.a;
+                    if (back) { /* typing returns to the live screen */
+                        scroll_view(0);
+                        render();
+                    }
                     if (sel_a >= 0) {
                         drop_selection();
                         render();
                     }
                     fd_write(master, &key, 1);
+                } else if (m.type == MSG_WHEEL) {
+                    scroll_view(back - m.c * 3);
+                    render();
                 } else if (m.type == MSG_MOUSE) {
                     /* Drag to select (the selection is copied when the button
                        is let go); a right click pastes. */

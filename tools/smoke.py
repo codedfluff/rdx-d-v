@@ -674,6 +674,9 @@ try:
     check("paint saved its picture",
           run("ls -l paint.ppm", "paint.ppm") and wait_for("rdx> ", 5)
           and run("cat paint.ppm | head -1", "P6\r\n") and wait_for("rdx> ", 5))
+    check("the image viewer reads the picture paint saved (PPM)",
+          run("imgview --info paint.ppm", "decoded in", 15) and wait_for("rdx> ", 5)
+          and "pixel 0,0 = ff ff ff ff" in log[log.rindex("imgview --info paint.ppm"):])
     check("the mouse is reported in /proc/display",
           run("cat /proc/display", "mouse:   working") and wait_for("rdx> ", 5))
 

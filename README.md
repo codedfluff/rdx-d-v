@@ -19,11 +19,13 @@ What's in it:
 - **Shell:** pipes, redirection, variables, background jobs, and about 80
   command-line programs.
 - **Desktop:** RDX boots into a graphical desktop with:
-  - a start menu, desktop icons, a taskbar and a clock;
+  - a start menu, desktop icons, a taskbar and a clock, and right-click
+    menus on the desktop, title bars and taskbar buttons;
   - windows that can be moved, resized, maximized and minimized, and
     scrolled with the mouse wheel;
   - a clipboard shared by all programs (select and copy in the terminal and
-    the text editor);
+    the text editor), and 1000 lines of scrollback in the terminal;
+  - an image viewer for PNG, JPEG, GIF, BMP and PPM with zoom and panning;
   - apps: terminal, file manager, web browser, text editor, paint,
     calculator, a Mines game, system monitor, image viewer and settings
     (wallpaper, whether to start the desktop at boot, system information).

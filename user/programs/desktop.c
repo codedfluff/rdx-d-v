@@ -264,9 +264,12 @@ static void minimize(int slot) {
     touch_taskbar();
 }
 
+static void forget_popup_window(int slot);
+
 static void remove_window(int slot) {
     Window *w = &windows[slot];
     if (!w->used) return;
+    forget_popup_window(slot);
     touch_window(w);
     shm_close(w->content.pixels);
     shm_unlink(w->shm);
@@ -743,6 +746,150 @@ static void menu_choose(int item) {
     else quit = 1 + (item - APP_COUNT); /* log out, restart, shut down */
 }
 
+/* ---------------------------------------------------------------- right-click menus */
+
+/* What a popup item does: start an app (ACT_APP + its index), or one of these. */
+enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_APP = 100 };
+
+#define POPUP_MAX 10
+#define POPUP_W 200
+#define POPUP_ITEM_H 26
+#define POPUP_SEPARATOR_H 9
+
+static int popup_open, popup_x, popup_y, popup_count, popup_hover = -1;
+static int popup_window = -1; /* the window the menu is about */
+static const char *popup_label[POPUP_MAX];
+static int popup_action[POPUP_MAX]; /* ACT_NONE with no label: a separator */
+
+static int popup_item_h(int i) { return popup_label[i] ? POPUP_ITEM_H : POPUP_SEPARATOR_H; }
+
+static void popup_rect(int *x, int *y, int *w, int *h) {
+    *w = POPUP_W;
+    *h = 8;
+    for (int i = 0; i < popup_count; i++) *h += popup_item_h(i);
+    *x = popup_x;
+    *y = popup_y;
+}
+
+static int popup_item_at(int px, int py) {
+    int x, y, w, h;
+    popup_rect(&x, &y, &w, &h);
+    if (!inside(px, py, x, y, w, h)) return -1;
+    int iy = y + 4;
+    for (int i = 0; i < popup_count; i++) {
+        if (py >= iy && py < iy + popup_item_h(i)) return popup_label[i] ? i : -1;
+        iy += popup_item_h(i);
+    }
+    return -1;
+}
+
+static void touch_popup(void) {
+    int x, y, w, h;
+    popup_rect(&x, &y, &w, &h);
+    touched(x, y, w, h);
+}
+
+static void popup_add(const char *label, int action) {
+    if (popup_count >= POPUP_MAX) return;
+    popup_label[popup_count] = label;
+    popup_action[popup_count++] = action;
+}
+
+static void close_popup(void) {
+    if (!popup_open) return;
+    touch_popup();
+    popup_open = 0;
+    popup_hover = -1;
+}
+
+/* Open the menu at (x, y), kept on the screen (the items are added first). */
+static void show_popup(int x, int y) {
+    popup_x = x;
+    popup_y = y;
+    int px, py, pw, ph;
+    popup_rect(&px, &py, &pw, &ph);
+    if (popup_x + pw > screen.width) popup_x = screen.width - pw;
+    if (popup_y + ph > work_height()) popup_y = y - ph; /* (above the pointer, e.g. over the taskbar) */
+    if (popup_y < 0) popup_y = 0;
+    popup_open = 1;
+    popup_hover = -1;
+    touch_popup();
+}
+
+static void popup_for_desktop(int x, int y) {
+    popup_count = 0;
+    popup_window = -1;
+    for (int i = 0; i < APP_COUNT && i < 4; i++) popup_add(APPS[i].label, ACT_APP + i); /* terminal, files, browser, editor */
+    popup_add(NULL, ACT_NONE);
+    popup_add("Next wallpaper", ACT_WALLPAPER);
+    popup_add("Show the desktop", ACT_SHOW_DESKTOP);
+    for (int i = 0; i < APP_COUNT; i++)
+        if (strcmp(APPS[i].command, "settings") == 0) popup_add("Settings", ACT_APP + i);
+    show_popup(x, y);
+}
+
+static void popup_for_window(int slot, int x, int y) {
+    const Window *w = &windows[slot];
+    popup_count = 0;
+    popup_window = slot;
+    if (w->minimized) popup_add("Restore", ACT_RESTORE);
+    else popup_add("Minimize", ACT_MINIMIZE);
+    if (w->resizable) popup_add(w->maximized ? "Restore size" : "Maximize", ACT_MAXIMIZE);
+    popup_add(NULL, ACT_NONE);
+    popup_add("Close", ACT_CLOSE);
+    show_popup(x, y);
+}
+
+/* (a window going away takes its menu with it) */
+static void forget_popup_window(int slot) {
+    if (popup_open && popup_window == slot) close_popup();
+}
+
+static void popup_choose(int item) {
+    int action = item >= 0 ? popup_action[item] : ACT_NONE, slot = popup_window;
+    close_popup();
+    if (action >= ACT_APP) {
+        launch(APPS[action - ACT_APP].command);
+    } else if (action == ACT_WALLPAPER) {
+        background = (background + 1) % DESKTOP_BACKGROUNDS;
+        char text[32];
+        snprintf(text, sizeof(text), "background=%d\n", background);
+        file_write(DESKTOP_SETTINGS, text, strlen(text));
+        make_wallpaper();
+        touched(0, 0, screen.width, screen.height);
+    } else if (action == ACT_SHOW_DESKTOP) {
+        for (int i = 0; i < window_count; i++)
+            if (!windows[order[i]].minimized) minimize(order[i]);
+    } else if (slot >= 0 && windows[slot].used) {
+        if (action == ACT_RESTORE) raise_window(slot);
+        else if (action == ACT_MINIMIZE) minimize(slot);
+        else if (action == ACT_MAXIMIZE) {
+            raise_window(slot);
+            toggle_maximize(slot);
+        } else if (action == ACT_CLOSE) send_to(windows[slot].client, MSG_CLOSE, windows[slot].id, 0, 0, 0, NULL);
+    }
+}
+
+static void draw_popup(canvas *v, int ox, int oy) {
+    int x, y, w, h;
+    popup_rect(&x, &y, &w, &h);
+    fill_rect(v, x + 3 + ox, y + 3 + oy, w, h, 0x05070B); /* a shadow */
+    fill_rect(v, x + ox, y + oy, w, h, 0x0E1118);
+    fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, h - 2, COLOR_MENU);
+    int iy = y + 4;
+    for (int i = 0; i < popup_count; i++) {
+        int ih = popup_item_h(i);
+        if (!popup_label[i]) {
+            fill_rect(v, x + 8 + ox, iy + ih / 2 + oy, w - 16, 1, 0x343C50);
+        } else {
+            if (i == popup_hover) fill_rect(v, x + 4 + ox, iy + oy, w - 8, ih, COLOR_MENU_HOVER);
+            unsigned color = popup_action[i] == ACT_CLOSE ? 0xF0C8C8 : COLOR_TEXT;
+            draw_text(v, x + 14 + ox, iy + (ih - CHAR_HEIGHT) / 2 + oy, popup_label[i], color);
+        }
+        iy += ih;
+    }
+}
+
 /* Recompose the dirty part of the screen and copy it out. */
 static void redraw(void) {
     if (!dirty_any) return;
@@ -767,6 +914,7 @@ static void redraw(void) {
     }
     draw_taskbar(&v, -x0, -y0);
     if (menu_open) draw_menu(&v, -x0, -y0);
+    if (popup_open) draw_popup(&v, -x0, -y0);
     present(&screen, &frame, x0, y0, x1 - x0, y1 - y0);
 }
 
@@ -869,6 +1017,13 @@ static void mouse_event(const input_event *e) {
             touch_menu();
         }
     }
+    if (popup_open) {
+        int item = popup_item_at(x, y);
+        if (item != popup_hover) {
+            popup_hover = item;
+            touch_popup();
+        }
+    }
 
     if (dragging >= 0) {
         Window *w = &windows[dragging];
@@ -894,6 +1049,32 @@ static void mouse_event(const input_event *e) {
             resize_window(slot, w->x, w->y, size_w, size_h);
         }
     } else if (pressed) {
+        if (popup_open) { /* a click on the menu chooses; anywhere else closes it */
+            int px, py, pw, ph;
+            popup_rect(&px, &py, &pw, &ph);
+            if (inside(x, y, px, py, pw, ph)) {
+                if (popup_item_at(x, y) >= 0) popup_choose(popup_item_at(x, y));
+                buttons = now;
+                return;
+            }
+            close_popup();
+        }
+        if (pressed & MOUSE_RIGHT) { /* menus: the background, a taskbar button, a title bar */
+            int start, slot = y >= work_height() ? taskbar_hit(x, &start) : window_at(x, y);
+            if (y < work_height() && slot < 0) {
+                set_menu(0);
+                set_focus(-1);
+                popup_for_desktop(x, y);
+                buttons = now;
+                return;
+            }
+            if (slot >= 0 && (y >= work_height() || y < windows[slot].y)) {
+                set_menu(0);
+                popup_for_window(slot, x, y);
+                buttons = now;
+                return;
+            }
+        }
         if (menu_open) {
             int mx, my, mw, mh;
             menu_rect(&mx, &my, &mw, &mh);
@@ -935,6 +1116,10 @@ static void wheel_event(const input_event *e) {
 }
 
 static void key_event(int key) {
+    if (popup_open && key == 27) {
+        close_popup();
+        return;
+    }
     if (menu_open && key == 27) {
         set_menu(0);
         return;

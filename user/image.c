@@ -837,15 +837,93 @@ done:
 
 /* ================================================================ common */
 
+/* ---------------------------------------------------------------- PPM and BMP */
+
+/* PPM ("P6"): a text header - width, height, the largest value - then the
+   pixels as bytes, red green blue. (What paint saves.) */
+static int ppm_decode(const u8 *d, size_t len, image *out, char *error) {
+    size_t at = 2;
+    int numbers[3];
+    for (int k = 0; k < 3; k++) {
+        for (;;) { /* blanks and # comments */
+            while (at < len && (d[at] == ' ' || d[at] == '\t' || d[at] == '\r' || d[at] == '\n')) at++;
+            if (at < len && d[at] == '#') {
+                while (at < len && d[at] != '\n') at++;
+                continue;
+            }
+            break;
+        }
+        int v = 0, digits = 0;
+        while (at < len && d[at] >= '0' && d[at] <= '9' && v < 100000) v = v * 10 + (d[at++] - '0'), digits++;
+        if (!digits) {
+            say(error, "the PPM header is damaged");
+            return -1;
+        }
+        numbers[k] = v;
+    }
+    at++; /* the one blank after the header */
+    int w = numbers[0], h = numbers[1], most = numbers[2];
+    if (most < 1 || most > 255) {
+        say(error, "only PPM pictures with 8-bit colours are supported");
+        return -1;
+    }
+    if (at > len || (len - at) / 3 / (size_t)(w ? w : 1) < (size_t)h) {
+        say(error, "the PPM file is cut short");
+        return -1;
+    }
+    if (allocate(out, w, h, error) != 0) return -1;
+    const u8 *p = d + at;
+    for (size_t i = 0; i < (size_t)w * (size_t)h; i++, p += 3)
+        out->pixels[i] = 0xFF000000u | (u32)(p[0] * 255 / most) << 16 | (u32)(p[1] * 255 / most) << 8 | (u32)(p[2] * 255 / most);
+    return 0;
+}
+
+static u32 le32(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
+
+/* BMP: uncompressed 24- and 32-bit pictures (rows bottom-up unless the
+   height is negative, each row padded to 4 bytes). */
+static int bmp_decode(const u8 *d, size_t len, image *out, char *error) {
+    if (len < 54) {
+        say(error, "the BMP file is cut short");
+        return -1;
+    }
+    u32 offset = le32(d + 10), compression = le32(d + 30);
+    int w = (int)le32(d + 18), h = (int)le32(d + 22), bpp = d[28] | d[29] << 8;
+    int top_down = h < 0;
+    if (top_down) h = -h;
+    if ((bpp != 24 && bpp != 32) || (compression != 0 && !(compression == 3 && bpp == 32))) {
+        say(error, "only uncompressed 24- and 32-bit BMP pictures are supported");
+        return -1;
+    }
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384) {
+        say(error, "the BMP picture's size is impossible");
+        return -1;
+    }
+    size_t row = ((size_t)w * (size_t)(bpp / 8) + 3) & ~(size_t)3;
+    if (offset > len || (len - offset) / row < (size_t)h) {
+        say(error, "the BMP file is cut short");
+        return -1;
+    }
+    if (allocate(out, w, h, error) != 0) return -1;
+    for (int y = 0; y < h; y++) {
+        const u8 *p = d + offset + (size_t)(top_down ? y : h - 1 - y) * row;
+        unsigned *o = out->pixels + (size_t)y * (size_t)w;
+        for (int x = 0; x < w; x++, p += bpp / 8) o[x] = 0xFF000000u | (u32)p[2] << 16 | (u32)p[1] << 8 | p[0];
+    }
+    return 0;
+}
+
 int image_decode(const u8 *data, size_t len, image *out, char *error) {
     memset(out, 0, sizeof(*out));
     error[0] = 0;
+    if (len >= 3 && data[0] == 'P' && data[1] == '6') return ppm_decode(data, len, out, error);
+    if (len >= 2 && data[0] == 'B' && data[1] == 'M') return bmp_decode(data, len, out, error);
     if (len >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') return png_decode(data, len, out, error);
     if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8) return jpeg_decode(data, len, out, error);
     if (len >= 6 && memcmp(data, "GIF8", 4) == 0) return gif_decode(data, len, out, error);
     if (len >= 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0) say(error, "WebP pictures are not supported yet");
     else if (len >= 5 && (memcmp(data, "<svg", 4) == 0 || memcmp(data, "<?xml", 5) == 0)) say(error, "SVG pictures are not supported yet");
-    else say(error, "not a picture this system can read (PNG, JPEG and GIF are)");
+    else say(error, "not a picture this system can read (PNG, JPEG, GIF, BMP and PPM are)");
     return -1;
 }
 
