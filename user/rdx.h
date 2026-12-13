@@ -290,6 +290,14 @@ typedef struct {
 void mutex_lock(mutex_t *m);
 void mutex_unlock(mutex_t *m);
 
+/* ---- sound: streams of 16-bit stereo samples, which the system mixes ---- */
+int sound_open(int rate);                       /* a new stream's number, or -1 (no sound card) */
+int sound_write(int id, const short *stereo, int frames); /* how many it took (it does not wait), or -1 */
+int sound_waiting(int id);                      /* samples written but not heard yet */
+int sound_pause(int id, int on);
+int sound_clear(int id);                        /* forget what is waiting */
+int sound_close(int id);
+
 /* ---- keys: getchar() returns ASCII, or one of these ---- */
 #define KEY_UP 0x80
 #define KEY_DOWN 0x81
@@ -335,7 +343,9 @@ void *memmove(void *dst, const void *src, size_t n);
 void *memset(void *dst, int value, size_t n);
 int memcmp(const void *a, const void *b, size_t n);
 int atoi(const char *s);
+void *memchr(const void *data, int value, size_t n);  /* first such byte, or NULL */
 void *malloc(size_t size);
+void *calloc(size_t count, size_t size);        /* (all zeros) */
 void *realloc(void *ptr, size_t size);
 void free(void *ptr);
 

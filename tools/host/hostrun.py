@@ -33,9 +33,9 @@ CFLAGS = ("--target=x86_64-pc-windows-msvc -ffreestanding -fno-builtin -fno-stac
 
 def build():
     os.makedirs(FILES, exist_ok=True)
-    sources = glob.glob(os.path.join(ROOT, "user", "*.c")) + [os.path.join(ROOT, "user", "programs", "browser.c"),
+    sources = glob.glob(os.path.join(ROOT, "user", "*.c")) + glob.glob(os.path.join(ROOT, "user", "media", "*.c")) + [os.path.join(ROOT, "user", "programs", "browser.c"),
                                                               os.path.join(ROOT, "tools", "host", "hostsys.c")]
-    headers = glob.glob(os.path.join(ROOT, "user", "*.h"))
+    headers = glob.glob(os.path.join(ROOT, "user", "*.h")) + glob.glob(os.path.join(ROOT, "user", "media", "*.h"))
     web = glob.glob(os.path.join(ROOT, "user", "web", "*.c"))
     newest_header = max(os.path.getmtime(h) for h in headers)
     objects, rebuilt = [], False
@@ -105,7 +105,7 @@ p.add_argument("--shots", default=os.path.join(OUT, "shot-"))
 p.add_argument("--steps", default="wait 5000;shot end")
 p.add_argument("--width", type=int, default=1008)
 p.add_argument("--height", type=int, default=720)
-p.add_argument("--heap", type=int, default=500)
+p.add_argument("--heap", type=int, default=1200)
 p.add_argument("--set", action="append", default=[])
 p.add_argument("--timeout", type=float, default=120)
 p.add_argument("--nobuild", action="store_true")

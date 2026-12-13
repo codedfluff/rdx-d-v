@@ -375,6 +375,7 @@ static void remove_attribute(Node *n, const char *name) {
 }
 
 static void image_wanted(Node *n); /* (net.c) */
+static void media_wanted(Node *n); /* (video.c) */
 static int page_loaded;
 
 static void set_attribute(Node *n, const char *name, const char *value) {
@@ -398,6 +399,7 @@ static void set_attribute(Node *n, const char *name, const char *value) {
         /* (one in the page whose layout matters - srcset, loading=lazy - waits for load_images) */
         if (!in_page || (page_loaded && is(name, "src") && !has_attr(n, "srcset") && !attr(n, "loading", lazy, sizeof(lazy)))) image_wanted(n);
     }
+    if (is(name, "src") && (is(n->tag, "video") || is(n->tag, "audio"))) media_wanted(n);
     dom_dirty = 1;
     if (watched) attribute_changed(n, name, old);
 }
@@ -2939,6 +2941,12 @@ NATIVE(clear_timer) {
 
 static int render_wanted(void);
 static int net_next(void); /* (net.c) */
+static int media_next(void); /* (video.c) */
+static void media_run(void);
+static void media_mark(void);
+static void media_wanted(Node *n);
+static void media_page_start(JsObj *w);
+static void media_page_end(void);
 static void net_mark(void);
 static void net_page_start(JsObj *w);
 static void net_page_end(void);
@@ -2955,7 +2963,8 @@ static int js_fire(Node *target, const char *type, int bubbles, int cancelable);
 /* Milliseconds until the next timer (-1: none). */
 static int js_next_timer(void) {
     if (images_due || render_wanted() || page_scrolled || elements_scrolled || (load_wanted && !waiting_scripts_n)) return 0;
-    int net = net_next();
+    int net = net_next(), media = media_next();
+    if (media >= 0 && (net < 0 || media < net)) net = media;
     if (!timer_count && !refresh_due) return net;
     u64 now = uptime_ms(), soonest = refresh_due ? refresh_due : timers[0].due;
     for (int i = 0; i < timer_count; i++) {
@@ -2968,6 +2977,7 @@ static int js_next_timer(void) {
 /* Run the timers that are due. Returns how many ran. */
 static int js_run_timers(void) {
     net_deliver();
+    media_run();
     if (images_due) image_events();
     if (load_wanted && !waiting_scripts_n) page_finish();
     if (page_scrolled || elements_scrolled) scroll_events();
@@ -3696,15 +3706,13 @@ static int memory_low; /* a script was skipped: not enough memory to run it */
 static void memory_report(const char *when) {
     size_t objects = 0, strings = 0, envs = 0, n_obj = 0, props = 0, arrays = 0;
     for (Gc *g = heap_list; g; g = g->next) {
-        size_t sz = (size_t)1 << 5;
-        while (sz < g->size + 16) sz <<= 1; /* (the allocator's block) */
+        size_t sz = (g->size + 8 + 15) & ~15u; /* (the allocator's piece) */
         if (g->kind == K_OBJ) {
             JsObj *o = (JsObj *)g;
             objects += sz;
             n_obj++;
             if (o->pcap) {
-                size_t p = 32;
-                while (p < sizeof(Prop) * (size_t)o->pcap + 16) p <<= 1;
+                size_t p = (sizeof(Prop) * (size_t)o->pcap + 8 + 15) & ~(size_t)15;
                 props += p;
             }
             if (o->arr) arrays += sizeof(Value) * (size_t)o->alen;
@@ -3971,6 +3979,7 @@ static void gc_mark_roots(void) {
         if (TypedProtos[i]) gc_push(&TypedProtos[i]->gc);
     frames_js_mark();
     net_mark();
+    media_mark();
     JsObj *dom_roots[] = {ElementProto, HTMLElementProto, SVGElementProto, CharacterDataProto, TextProto, CommentProto, FragmentProto,
                           ShadowRootProto, EventTargetProto};
     for (size_t i = 0; i < sizeof(dom_roots) / sizeof(dom_roots[0]); i++)
@@ -4435,6 +4444,7 @@ static void js_page_start(void) {
     define_method(url_c, "createObjectURL", object_url, 1, 0);
     define_method(url_c, "revokeObjectURL", object_url, 1, 1);
     net_page_start(w);
+    media_page_start(w);
     define_method(w, "__rdxBytes", rdx_bytes, 1, 0);
     define_method(w, "__rdxBuffer", rdx_bytes, 1, 1);
     define_method(w, "__rdxZip", rdx_zip, 3, 0);
@@ -4468,10 +4478,9 @@ static void js_page_start(void) {
         dom_interface(IFACE_TAGS[i][1], tag_protos[i]);
     }
     static const struct { const char *tag, *name; Native fn; int magic; } own_methods[] = {
-        {"input", "select", dom_focus, 3}, {"textarea", "select", dom_focus, 3}, {"form", "submit", noop, 0}, {"form", "reset", noop, 0},
-        {"video", "play", noop, 0}, {"video", "pause", noop, 0}, {"audio", "play", noop, 0}, {"audio", "pause", noop, 0}};
+        {"input", "select", dom_focus, 3}, {"textarea", "select", dom_focus, 3}, {"form", "submit", noop, 0}, {"form", "reset", noop, 0}};
     for (int i = 0; i < IFACE_COUNT; i++)
-        for (int k = 0; k < 8; k++)
+        for (int k = 0; k < 4; k++)
             if (!strcmp(IFACE_TAGS[i][0], own_methods[k].tag)) define_method(tag_protos[i], own_methods[k].name, own_methods[k].fn, 0, own_methods[k].magic);
     dom_interface("Document", DocumentProto);
     dom_interface("HTMLDocument", DocumentProto);
@@ -4521,6 +4530,7 @@ static void js_page_end(void) {
     location_obj = NULL;
     elements_end();
     net_page_end();
+    media_page_end();
     load_wanted = dom_interactive = 0;
     render_hook = v_undef();
     html_all = NULL;

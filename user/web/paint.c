@@ -24,8 +24,31 @@ static int control_text(canvas *v, Node *n, int x, int y, int h, const char *s, 
     return text_w(&n->style, s, len);
 }
 
+static void video_draw(canvas *v, const Node *n, int x, int y, int w, int h); /* (video.c) */
+
+/* Where a picture of iw x ih goes in the box x, y, w x h: object-fit. */
+static void fit_box(int fit, int iw, int ih, int *x, int *y, int *w, int *h) {
+    if (fit <= FIT_FILL || iw <= 0 || ih <= 0 || *w <= 0 || *h <= 0) return;
+    int pw = iw, ph = ih;
+    if (fit == FIT_CONTAIN || fit == FIT_COVER || (fit == FIT_SCALE_DOWN && (iw > *w || ih > *h))) {
+        int wide = (long long)*w * ih > (long long)*h * iw; /* the box is wider than the picture */
+        pw = *w;
+        ph = *h;
+        if (wide == (fit != FIT_COVER)) pw = (int)((long long)*h * iw / ih);
+        else ph = (int)((long long)*w * ih / iw);
+    }
+    *x += (*w - pw) / 2;
+    *y += (*h - ph) / 2;
+    *w = pw < 1 ? 1 : pw;
+    *h = ph < 1 ? 1 : ph;
+}
+
 static void draw_control(canvas *v, Item *it, int x, int y) {
     Node *n = it->node;
+    if (is(n->tag, "video") || is(n->tag, "audio")) {
+        video_draw(v, n, x, y, it->w, it->h);
+        return;
+    }
     char type[16] = "text";
     attr(n, "type", type, sizeof(type));
     unsigned color = n->style.color;
@@ -924,6 +947,21 @@ static void paint_shadow(canvas *v, int x, int y, int w, int h, const Style *s, 
 }
 
 /* Draw the page, `scroll` pixels down, into `v` (the visible part). */
+/* A picture in its box, as object-fit says. */
+static void paint_fitted(canvas *v, const Node *n, int x, int y, int w, int h) {
+    const image *img = n->img;
+    int fx = x, fy = y, fw = w, fh = h;
+    fit_box(n->style.object_fit, img->width, img->height, &fx, &fy, &fw, &fh);
+    if (fx >= x && fy >= y && fx + fw <= x + w && fy + fh <= y + h) {
+        paint_image(v, img, fx, fy, fw, fh);
+        return;
+    }
+    int l = x > 0 ? x : 0, t = y > 0 ? y : 0, r = x + w < v->width ? x + w : v->width, b = y + h < v->height ? y + h : v->height;
+    if (l >= r || t >= b) return;
+    canvas part = {v->pixels + (size_t)t * (size_t)v->stride + (size_t)l, r - l, b - t, v->stride};
+    paint_image(&part, img, fx - l, fy - t, fw, fh);
+}
+
 static void paint_page(canvas *v, int scroll, int top, int left) {
     fill_rect(v, 0, 0, v->width, v->height, page_bg & 0xFFFFFF);
     canvas whole = *v;
@@ -1009,7 +1047,7 @@ static void paint_page(canvas *v, int scroll, int top, int left) {
                         }
                     unsigned keep = paint_opacity;
                     paint_opacity = 255;
-                    paint_image(&aside, (image *)n->img, 0, 0, it->w, it->h);
+                    paint_fitted(&aside, n, 0, 0, it->w, it->h);
                     paint_opacity = keep;
                     for (int py = 0; py < it->h; py++) {
                         int vy = y + py;
@@ -1026,7 +1064,7 @@ static void paint_page(canvas *v, int scroll, int top, int left) {
                     image_draw(v, (image *)n->img, x, y, it->w, it->h);
                 }
             } else if (n->img_state == 1 && n->img) {
-                paint_image(v, (image *)n->img, x, y, it->w, it->h);
+                paint_fitted(v, n, x, y, it->w, it->h);
             } else if (it->w > 4 && it->h > 4) { /* not (yet) shown: its description, if it has one */
                 char alt[80];
                 if (attr(n, "alt", alt, sizeof(alt)) && alt[0] && it->h >= 14) {

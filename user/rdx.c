@@ -263,6 +263,12 @@ canvas screen_canvas(const display_info *screen) {
 
 int ping_send(const unsigned char ip[4], int sequence) { return (int)syscall(59, (i64)ip, sequence, 0); }
 i64 ping_reply(int sequence) { return syscall(60, sequence, 0, 0); }
+int sound_open(int rate) { return (int)syscall5(72, 0, rate, 0, 0, 0); }
+int sound_write(int id, const short *stereo, int frames) { return (int)syscall5(72, 1, id, (i64)stereo, frames, 0); }
+int sound_waiting(int id) { return (int)syscall5(72, 2, id, 0, 0, 0); }
+int sound_pause(int id, int on) { return (int)syscall5(72, 3, id, on, 0, 0); }
+int sound_clear(int id) { return (int)syscall5(72, 4, id, 0, 0, 0); }
+int sound_close(int id) { return (int)syscall5(72, 5, id, 0, 0, 0); }
 int kernel_debug(int what) { return (int)syscall(58, what, 0, 0); }
 
 void *shm_open(const char *name, size_t size) {
@@ -550,6 +556,13 @@ void *memset(void *dst, int value, size_t n) {
     return dst;
 }
 
+void *memchr(const void *data, int value, size_t n) {
+    const unsigned char *d = data;
+    for (; n; n--, d++)
+        if (*d == (unsigned char)value) return (void *)d;
+    return NULL;
+}
+
 int memcmp(const void *a, const void *b, size_t n) {
     const unsigned char *x = a, *y = b;
     for (size_t i = 0; i < n; i++) {
@@ -576,7 +589,13 @@ int atoi(const char *s) {
    freed block whose "buddy" (the other half of the block twice its size)
    is free too is joined with it, again and again: memory freed in small
    pieces can come back together for big requests, and big free blocks
-   are split for small ones. */
+   are split for small ones.
+
+   Small requests (up to 1008 bytes: most of them) do not each take a power
+   of two: they share blocks of 16 KiB, "slabs", cut into pieces of one
+   size, a multiple of 16. The 8 bytes before a piece say SLAB_PIECE; in
+   other blocks they are 0 while in use. A slab with no piece in use goes
+   back to the buddies. */
 
 #define BLOCK_FREE ((size_t)1 << 63) /* (in Block.class: on a free list) */
 
@@ -634,10 +653,8 @@ static Block *heap_grow(size_t class) {
     return b;
 }
 
-void *malloc(size_t size) {
-    size_t class = class_for(size);
-    if (class >= 40) return NULL;
-    mutex_lock(&heap_lock);
+/* A block of 1 << class bytes. The lock is held. */
+static Block *block_take(size_t class) {
     Block *b = NULL;
     size_t c = class;
     while (c < 48 && !free_lists[c]) c++;
@@ -652,8 +669,95 @@ void *malloc(size_t size) {
     } else {
         b = heap_grow(class);
     }
+    if (b) b->next_free = NULL;
+    return b;
+}
+
+#define SLAB_CLASS 14
+#define SLAB_MOST 1008                /* the biggest request that shares */
+#define SLAB_PIECE 0x5244580000000000ull /* | the piece's size */
+
+typedef struct Slab {
+    Block head;
+    struct Slab *next, *prev;         /* the slabs of this size with room */
+    size_t free_list;                 /* pieces freed: where the first is (0: none; each holds the next) */
+    unsigned size, used, cut, most;   /* pieces: their size, in use, handed out at least once, how many fit */
+} Slab;                               /* (56 bytes: pieces start 8 further on, so what they hold is at multiples of 16) */
+
+static Slab *slabs[SLAB_MOST / 16 + 2];
+
+static void slab_link(Slab *s) {
+    Slab **first = &slabs[s->size / 16];
+    s->prev = NULL;
+    s->next = *first;
+    if (*first) (*first)->prev = s;
+    *first = s;
+}
+
+static void slab_unlink(Slab *s) {
+    if (s->prev) s->prev->next = s->next;
+    else slabs[s->size / 16] = s->next;
+    if (s->next) s->next->prev = s->prev;
+}
+
+static void *slab_take(size_t size) {
+    size_t piece = (size + 8 + 15) & ~(size_t)15;
+    if (piece < 32) piece = 32;
+    Slab *s = slabs[piece / 16];
+    if (!s) {
+        s = (Slab *)block_take(SLAB_CLASS);
+        if (!s) return NULL;
+        s->free_list = 0;
+        s->size = (unsigned)piece;
+        s->used = s->cut = 0;
+        s->most = (unsigned)((((size_t)1 << SLAB_CLASS) - sizeof(Slab)) / piece);
+        slab_link(s);
+    }
+    size_t at = s->free_list;
+    if (at) {
+        s->free_list = *(size_t *)(at + 8);
+    } else {
+        at = (size_t)(s + 1) + (size_t)s->cut++ * piece;
+        *(size_t *)at = SLAB_PIECE | piece;
+    }
+    if (++s->used == s->most) slab_unlink(s);
+    return (void *)(at + 8);
+}
+
+static void buddy_free(Block *b);
+
+static void slab_free(void *ptr) {
+    size_t at = (size_t)ptr - 8;
+    Slab *s = (Slab *)(heap_start + ((at - (size_t)heap_start) & ~(((size_t)1 << SLAB_CLASS) - 1)));
+    *(size_t *)ptr = s->free_list;
+    s->free_list = at;
+    if (s->used-- == s->most) slab_link(s);
+    if (!s->used && (s->next || s->prev)) { /* (the last one of its size is kept) */
+        slab_unlink(s);
+        buddy_free(&s->head);
+    }
+}
+
+/* How much fits in what malloc returned. */
+static size_t room_of(void *ptr) {
+    size_t tag = ((size_t *)ptr)[-1];
+    if (tag) return (tag & 0xFFFF) - 8;
+    return ((size_t)1 << ((Block *)ptr - 1)->class) - sizeof(Block);
+}
+
+void *malloc(size_t size) {
+    size_t class = class_for(size);
+    if (class >= 40) return NULL;
+    mutex_lock(&heap_lock);
+    void *p;
+    if (size <= SLAB_MOST) {
+        p = slab_take(size);
+    } else {
+        Block *b = block_take(class);
+        p = b ? b + 1 : NULL;
+    }
     mutex_unlock(&heap_lock);
-    return b ? b + 1 : NULL;
+    return p;
 }
 
 size_t heap_free_bytes(void) {
@@ -662,14 +766,14 @@ size_t heap_free_bytes(void) {
     for (int c = 0; c < 48; c++) {
         for (Block *b = free_lists[c]; b; b = b->next_free) total += (size_t)1 << c;
     }
+    for (size_t i = 0; i < sizeof(slabs) / sizeof(slabs[0]); i++) {
+        for (Slab *s = slabs[i]; s; s = s->next) total += (size_t)(s->most - s->used) * s->size;
+    }
     mutex_unlock(&heap_lock);
     return total;
 }
 
-void free(void *ptr) {
-    if (!ptr) return;
-    Block *b = (Block *)ptr - 1;
-    mutex_lock(&heap_lock);
+static void buddy_free(Block *b) {
     size_t class = b->class & ~BLOCK_FREE;
     /* join with the buddy while it is free and whole */
     while (class < 39) {
@@ -681,13 +785,26 @@ void free(void *ptr) {
         class++;
     }
     list_push(b, class);
+}
+
+void free(void *ptr) {
+    if (!ptr) return;
+    mutex_lock(&heap_lock);
+    if (((size_t *)ptr)[-1]) slab_free(ptr);
+    else buddy_free((Block *)ptr - 1);
     mutex_unlock(&heap_lock);
+}
+
+void *calloc(size_t count, size_t size) {
+    if (size && count > (size_t)-1 / size) return NULL;
+    void *p = malloc(count * size);
+    if (p) memset(p, 0, count * size);
+    return p;
 }
 
 void *realloc(void *ptr, size_t size) {
     if (!ptr) return malloc(size);
-    Block *b = (Block *)ptr - 1;
-    size_t have = ((size_t)1 << (b->class & ~BLOCK_FREE)) - sizeof(Block);
+    size_t have = room_of(ptr);
     if (size <= have) return ptr;
     void *fresh = malloc(size);
     if (!fresh) return NULL;

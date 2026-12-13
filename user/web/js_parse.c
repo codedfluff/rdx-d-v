@@ -1227,7 +1227,7 @@ static Ast *parse_block_body(void) {
     return b;
 }
 
-#define LAZY_MIN_BYTES 256
+#define LAZY_MIN_BYTES 40
 static int lazy_bodies;       /* parse_script set this: bodies may be left for later */
 static int stat_lazy_made, stat_lazy_small, stat_lazy_parsed;
 static JsStr *S_arguments_word;

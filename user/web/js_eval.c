@@ -144,8 +144,10 @@ static JsObj *make_error(JsObj *proto, const char *msg) {
 static void describe_exception(char *out, int max);
 static int js_trace_throws; /* BROWSER_TRACE=1: print every error when it is thrown */
 
+static void trace_throw(const char *msg);
+
 static int throw_error(JsObj *proto, const char *msg) {
-    if (js_trace_throws) printf("[throw] %s\n", msg);
+    if (js_trace_throws) trace_throw(msg);
     js_exception = v_obj(make_error(proto, msg));
     return C_THROW;
 }
@@ -937,6 +939,30 @@ static void run_reactions(void);
 /* `this` as a constructor left it: super() may have made another object. */
 static Value ctor_this;
 
+static void trace_stack(void) { /* the functions running, innermost first */
+    printf("[stack] functions running (where each starts):");
+    int top = js_frame_depth < JS_FRAMES ? js_frame_depth : JS_FRAMES;
+    for (int i = top - 1; i >= 0 && i >= top - 12; i--) {
+        Ast *fn = js_frames[i];
+        printf(" %d", fn && fn->cache_len > 0 ? fn->cache_len - 1 : -1);
+    }
+    printf("\n");
+}
+
+static void trace_throw(const char *msg) {
+    static char last[200];
+    static int again;
+    if (!strncmp(msg, last, sizeof(last) - 1)) {
+        if (++again > 3) return;
+    } else {
+        if (again > 3) printf("[throw] (the same %d times)\n", again);
+        again = 0;
+        strncpy(last, msg, sizeof(last) - 1);
+    }
+    printf("[throw] %s (last call at character %d)\n", msg, js_call_pos);
+    trace_stack();
+}
+
 static int check_limits(void) {
     if (js_abort) return C_THROW;
     if (js_oom) {
@@ -954,15 +980,7 @@ static int check_limits(void) {
         number_to_text(js_call_pos, t);
         strncat_safe(text, t, 12);
         strncat_safe(text, ")", 2);
-        if (getenv("BROWSER_TRACE")) { /* the functions it was in, innermost first */
-            printf("[stack] functions running (where each starts):");
-            int top = js_frame_depth < JS_FRAMES ? js_frame_depth : JS_FRAMES;
-            for (int i = top - 1; i >= 0 && i >= top - 12; i--) {
-                Ast *fn = js_frames[i];
-                printf(" %d", fn && fn->cache_len > 0 ? fn->cache_len - 1 : -1);
-            }
-            printf("\n");
-        }
+        if (getenv("BROWSER_TRACE")) trace_stack();
         js_exception = v_str(str_c(text));
         return C_THROW;
     }

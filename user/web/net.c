@@ -222,7 +222,10 @@ static int net_perform(NetJob *j) {
 
 static void net_thread(void *arg) {
     NetJob *j = arg;
+    u64 began = uptime_ms();
     int r = net_perform(j);
+    if (getenv("BROWSER_NET"))
+        printf("[net] %s %s: %d, %d bytes of %s, %d ms%s%s\n", j->method, j->url, j->f.status, (int)j->f.len, j->f.type, (int)(uptime_ms() - began), r ? " FAILED: " : "", r ? j->error : "");
     j->state = r == 0 ? NET_DONE : NET_FAILED;
     thread_exit();
 }

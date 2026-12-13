@@ -1030,6 +1030,9 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
             if (k && name[8] != '-') s->overflow[0] = (unsigned char)way[0], s->overflow[1] = (unsigned char)way[1];
             else if (k) s->overflow[name[9] == 'y'] = (unsigned char)way[0];
             s->overflow_hidden = s->overflow[0] || s->overflow[1];
+        } else if (!strcmp(name, "object-fit")) {
+            s->object_fit = word_is(v, "fill") ? FIT_FILL : word_is(v, "contain") ? FIT_CONTAIN : word_is(v, "cover") ? FIT_COVER
+                            : word_is(v, "none") ? FIT_NONE : word_is(v, "scale-down") ? FIT_SCALE_DOWN : FIT_AUTO;
         } else if (!strcmp(name, "opacity")) {
             int used, n = number100(v, &used);
             if (used && v[used] == '%') n /= 100;
@@ -2382,6 +2385,7 @@ static const char DEFAULT_CSS[] =
     "background-color:#e9e9ed;color:#000000;padding:2px 8px;cursor:pointer}"
     "input[type=checkbox],input[type=radio]{border:0;padding:0;background-color:transparent}"
     "textarea{white-space:pre}"
+    "audio{display:none}audio[controls]{display:inline-block}"
     "noscript{display:none}"; /* scripts run here, so <noscript> content is not shown */
 
 static char *default_css;

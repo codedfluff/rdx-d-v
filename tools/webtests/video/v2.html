@@ -1,0 +1,32 @@
+<!DOCTYPE html><title>v2</title><h3>MediaSource, seeks</h3><video id=v width=480></video><pre id=p>-</pre>
+<script>
+var v=document.getElementById('v'), log=[], t0=performance.now(), ok=0, bad=0;
+function say(s){log.push(s);console.log(s);document.getElementById('p').textContent=log.join("\n");}
+function check(n,c,x){ if(c) ok++; else {bad++; say("BAD "+n+" "+(x===undefined?"":x));} }
+function ev(t,n,ms){return new Promise((y,f)=>{var k=setTimeout(()=>f(new Error("no "+n)),ms||8000);t.addEventListener(n,()=>{clearTimeout(k);y()},{once:true})})}
+var sleep=ms=>new Promise(y=>setTimeout(y,ms));
+(async()=>{ try {
+  check("types", MediaSource.isTypeSupported('video/mp4; codecs="avc1.64001F"')&&MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"')&&!MediaSource.isTypeSupported('video/webm; codecs="vp9"')&&!MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"'));
+  check("canPlayType", v.canPlayType("video/mp4")==="maybe"&&v.canPlayType('video/webm')===""&&v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"')==="probably");
+  var ms=new MediaSource(); check("closed",ms.readyState==="closed"); v.src=URL.createObjectURL(ms); await ev(ms,"sourceopen"); check("open",ms.readyState==="open");
+  var sb=ms.addSourceBuffer('video/mp4; codecs="avc1.64001E, mp4a.40.2"');
+  var data=await (await fetch("frag.mp4")).arrayBuffer();
+  ms.duration=6; check("duration",v.duration===6||isNaN(v.duration),v.duration);
+  var at=0, piece=100000; // the first 400 kB, in pieces that end anywhere
+  while(at<400000){ sb.appendBuffer(data.slice(at,at+piece)); check("updating",sb.updating); var threw=false; try{sb.appendBuffer(new ArrayBuffer(1))}catch(e){threw=e.name==="InvalidStateError"} check("throws",threw); await ev(sb,"updateend"); at+=piece; }
+  say("buffered "+Array.from({length:v.buffered.length},(_,i)=>v.buffered.start(i).toFixed(2)+"-"+v.buffered.end(i).toFixed(2)).join());
+  if(v.readyState<3) await ev(v,"canplay"); await v.play(); await sleep(1000); check("plays",v.currentTime>0.5&&v.currentTime<1.6,v.currentTime);
+  var w=ev(v,"waiting",9000); await w; say("waits at "+v.currentTime.toFixed(2)); check("rs",v.readyState<3);
+  var pl=ev(v,"playing"); while(at<data.byteLength){ sb.appendBuffer(new Uint8Array(data,at,Math.min(piece,data.byteLength-at))); await ev(sb,"updateend"); at+=piece; } ms.endOfStream(); check("ended state",ms.readyState==="ended"); await pl; say("goes on at "+v.currentTime.toFixed(2));
+  await ev(v,"ended"); say("ended at "+v.currentTime.toFixed(2)); check("paused",v.paused&&v.ended);
+  v.currentTime=1.5; check("seeking",v.seeking); await ev(v,"seeked"); check("seek",Math.abs(v.currentTime-1.5)<.02,v.currentTime); check("paused2",v.paused);
+  await v.play(); await sleep(500); v.currentTime=4; await ev(v,"seeked"); await sleep(500); check("seek2",v.currentTime>4.2&&v.currentTime<4.9,v.currentTime); v.pause(); var t=v.currentTime; await sleep(300); check("pause",Math.abs(v.currentTime-t)<.05,v.currentTime-t);
+  sb.remove(0,2); await ev(sb,"updateend"); say("after remove "+v.buffered.start(0).toFixed(2)+"-"+v.buffered.end(0).toFixed(2));
+  // whole files
+  v.src="tail.mp4"; await ev(v,"loadedmetadata"); check("size",v.videoWidth===640&&v.videoHeight===360); check("d",Math.abs(v.duration-6)<.1,v.duration); v.currentTime=3; await ev(v,"seeked"); check("seek3",Math.abs(v.currentTime-3)<.01);
+  v.playbackRate=2; await v.play(); await sleep(1000); check("rate",v.currentTime>4.5&&v.currentTime<5.4,v.currentTime); 
+  v.src="nothere.mp4"; await ev(v,"error"); check("error",v.error&&v.error.code===4); var r=await v.play().catch(e=>e.name); check("rejects",r==="NotSupportedError",r);
+  var a=new Audio("w.mp4"); await a.play(); check("audio",!a.paused); await sleep(400); check("audio t",a.currentTime>.2,a.currentTime); a.pause();
+  say((bad?"video FAILED ":"video ok ")+ok+" of "+(ok+bad));
+ } catch(e){ say("video FAILED: "+e+" "+(e.stack||"")); } })();
+</script>

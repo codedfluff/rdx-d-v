@@ -45,12 +45,13 @@ rem A plain PE image at the address the RDX loader expects, importing nothing.
 set LDFLAGS=/subsystem:native /entry:_start /nodefaultlib /fixed /base:0x10000400000 /nologo /opt:ref
 
 rem The libraries every program can use: each user\*.c file (the C
-rem runtime rdx.c, the desktop's gui.c, https in tls.c, and so on). The
+rem runtime rdx.c, the desktop's gui.c, https in tls.c, and so on), and the
+rem video and sound decoders (user\media). The
 rem linker takes from them only what a program actually uses.
 if not exist "build\lib" mkdir "build\lib"
 del /q "build\lib\*.obj" 2>nul
 set "LIBS="
-for %%Q in (user\*.c) do (
+for %%Q in (user\*.c user\media\*.c) do (
     "%LLVM%\clang.exe" %CFLAGS% -c "%%Q" -o "build\lib\%%~nQ.obj"
     if errorlevel 1 (
         echo ERROR: %%Q failed to compile.

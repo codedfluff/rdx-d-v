@@ -39,7 +39,7 @@ API void GetSystemTimeAsFileTime(u64 *);
 API unsigned GetEnvironmentVariableA(const char *, char *, unsigned);
 API int SetEnvironmentVariableA(const char *, const char *);
 API char *GetCommandLineA(void);
-API void *SetUnhandledExceptionFilter(int (*)(void **));
+API void *AddVectoredExceptionHandler(unsigned, int (*)(void **));
 API HANDLE OpenProcess(unsigned, int, unsigned);
 API int CreateDirectoryA(const char *, void *);
 API unsigned char SystemFunction036(void *, unsigned); /* RtlGenRandom */
@@ -337,6 +337,64 @@ static int host_poll(pollfd *p, int count, i64 timeout) {
     }
 }
 
+/* ---------------------------------------------------------------- a sound card
+   that plays nothing, but takes as long as one would. HOST_SOUND=file keeps
+   the samples (raw, 16-bit stereo). */
+
+static struct { int used, rate, paused; i64 queued, since; } card[8]; /* queued: at time `since` */
+static void *card_file;
+
+static i64 card_queue(int i) {
+    i64 now = (i64)now_us();
+    if (!card[i].paused) {
+        i64 gone = (now - card[i].since) * card[i].rate / 1000000;
+        if (gone >= card[i].queued) card[i].queued = 0, card[i].since = now;
+        else card[i].queued -= gone, card[i].since += gone * 1000000 / card[i].rate;
+    } else {
+        card[i].since = now;
+    }
+    return card[i].queued;
+}
+
+static i64 host_sound_locked(i64 op, i64 id, i64 c, i64 d) {
+    if (op == 0) {
+        char path[300];
+        for (int i = 0; i < 8; i++) {
+            if (card[i].used) continue;
+            card[i].used = 1, card[i].rate = (int)id, card[i].paused = 0, card[i].queued = 0, card[i].since = (i64)now_us();
+            if (!card_file && GetEnvironmentVariableA("HOST_SOUND", path, sizeof(path)))
+                card_file = CreateFileA(path, 0x40000000, 1, 0, 2, 0x80, 0);
+            return i;
+        }
+        return -1;
+    }
+    if (id < 0 || id > 7 || !card[id].used) return -1;
+    i64 waits = card_queue((int)id), room = card[id].rate / 5 - waits;
+    switch (op) {
+    case 1:
+        if (d > room) d = room < 0 ? 0 : room;
+        if (card_file && d) {
+            unsigned n;
+            WriteFile(card_file, (void *)c, (unsigned)d * 4, &n, 0);
+        }
+        card[id].queued += d;
+        return d;
+    case 2: return waits;
+    case 3: card[id].paused = (int)c; return 0;
+    case 4: card[id].queued = 0; return 0;
+    case 5: card[id].used = 0; return 0;
+    }
+    return -1;
+}
+
+static i64 host_sound(i64 op, i64 id, i64 c, i64 d) {
+    static volatile int lock;
+    while (__atomic_exchange_n(&lock, 1, __ATOMIC_ACQUIRE)) SwitchToThread();
+    i64 r = host_sound_locked(op, id, c, d);
+    __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
+    return r;
+}
+
 /* ---------------------------------------------------------------- the calls */
 
 i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e);
@@ -344,7 +402,6 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e);
 i64 syscall(i64 number, i64 a, i64 b, i64 c) { return syscall5(number, a, b, c, 0, 0); }
 
 i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
-    (void)d;
     (void)e;
     unsigned done;
     switch (number) {
@@ -478,6 +535,7 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
     case 61: return host_poll((pollfd *)a, (int)b, c);
     case 67: return fd_new(FD_GUI, 0);
     case 69: return 0;
+    case 72: return host_sound(a, b, c, d);
     case 71: return SystemFunction036((void *)a, (unsigned)b) ? 0 : -1;
     }
     printf("[host] system call %d is not here\n", (int)number);
@@ -557,7 +615,7 @@ static void profile_save(void) {
 void host_start(void) {
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&started);
-    SetUnhandledExceptionFilter(crashed);
+    AddVectoredExceptionHandler(1, crashed); /* (also when the stack is one of a coroutine) */
     static char wsa[512];
     WSAStartup(0x202, wsa);
     if (env("RDX_ROOT", root_dir, sizeof(root_dir)) < 0) root_dir[0] = '.';

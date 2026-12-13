@@ -33,10 +33,10 @@ use crate::sync::IrqLock;
 const STACK_SIZE: usize = 64 * 1024;
 
 /// Thread stacks sit below this address, 1 MiB apart, 256 KiB each.
-const THREAD_STACK_TOP: u64 = USER_BASE + 0x7000_0000;
+const THREAD_STACK_TOP: u64 = USER_BASE + 0x3000_0000;
 const THREAD_STACK_SPACING: u64 = 0x10_0000;
 const THREAD_STACK_PAGES: u64 = 64;
-const MAX_THREADS: u64 = 256;
+const MAX_THREADS: usize = 256; // at the same time, in one process
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum State {
@@ -122,7 +122,14 @@ pub struct Process {
     pub signal_handler: AtomicU64,
     /// Why the process's last failed system call failed, for error messages.
     pub last_error: IrqLock<&'static str>,
-    threads_created: AtomicU64,
+    threads: IrqLock<ThreadStacks>,
+}
+
+/// The places for threads' stacks: a finished thread's is used again.
+struct ThreadStacks {
+    used: [bool; MAX_THREADS],
+    /// The physical address of each stack's top page, once it is mapped.
+    top_page: Vec<u64>,
 }
 
 impl Drop for Process {
@@ -157,6 +164,8 @@ struct Task {
     started: u64,
     /// None for kernel threads, which all share the kernel's address space.
     process: Option<Arc<Process>>,
+    /// Which of its process's thread stacks it runs on.
+    stack_place: Option<usize>,
     /// The CPU this task is on right now, if any.
     on_cpu: Option<usize>,
     /// Per-CPU idle tasks run only when nothing else can.
@@ -296,6 +305,7 @@ fn idle_task(id: u32, cpu: usize) -> Task {
         cpu_ticks: 0,
         started: arch::ticks(),
         process: None,
+        stack_place: None,
         on_cpu: Some(cpu),
         idle: true,
         kstack_top: 0, // runs on its boot stack and never enters ring 3
@@ -333,7 +343,7 @@ extern "sysv64" fn task_entry(entry: usize) -> ! {
 /// Allocate a kernel stack and lay out an initial saved frame on it, so the
 /// first "return" into this task starts it running at `template.rip`.
 /// `pid` 0 means "a new process whose ID is this task's ID".
-fn create(name: &str, pid: u32, process: Option<Arc<Process>>, template: Frame) -> u32 {
+fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Option<usize>, template: Frame) -> u32 {
     let mut stack = vec![0u8; STACK_SIZE];
     let top = (stack.as_mut_ptr() as usize + STACK_SIZE) & !0xF;
     let frame = (top - core::mem::size_of::<Frame>()) as *mut Frame;
@@ -369,6 +379,7 @@ fn create(name: &str, pid: u32, process: Option<Arc<Process>>, template: Frame) 
         cpu_ticks: 0,
         started: arch::ticks(),
         process,
+        stack_place,
         on_cpu: None,
         idle: false,
         kstack_top: top as u64,
@@ -387,7 +398,7 @@ pub fn spawn(name: &str, entry: fn()) -> u32 {
         ss: KERNEL_DS,
         ..Frame::default()
     };
-    create(name, 0, None, frame)
+    create(name, 0, None, None, frame)
 }
 
 fn user_frame(entry: u64, stack: u64, arg1: u64, arg2: u64) -> Frame {
@@ -427,9 +438,9 @@ pub fn spawn_process(
         env: IrqLock::new(env),
         signal_handler: AtomicU64::new(0),
         last_error: IrqLock::new(""),
-        threads_created: AtomicU64::new(0),
+        threads: IrqLock::new(ThreadStacks { used: [false; MAX_THREADS], top_page: Vec::new() }),
     });
-    create(name, 0, Some(process), user_frame(entry, stack, arg, 0))
+    create(name, 0, Some(process), None, user_frame(entry, stack, arg, 0))
 }
 
 /// Start another thread in the calling process, running `entry(arg1, arg2)`
@@ -440,14 +451,29 @@ pub fn spawn_thread(entry: u64, arg1: u64, arg2: u64) -> Option<u32> {
         let t = guard.as_mut()?.current();
         (t.process.clone()?, t.pid, t.name.clone())
     };
-    let n = process.threads_created.fetch_add(1, Ordering::Relaxed);
-    if n >= MAX_THREADS {
-        return None;
+    if process.threads.lock().used.iter().all(|used| *used) {
+        reap(); // (finished threads keep theirs until this)
     }
-    let top = THREAD_STACK_TOP - n * THREAD_STACK_SPACING;
-    let mut top_page = 0;
-    for i in 0..THREAD_STACK_PAGES {
-        top_page = memory::map_user_page(process.space, top - (THREAD_STACK_PAGES - i) * PAGE, true)?;
+    // A stack no living thread has, the lowest number first. A
+    // place used before still has its pages.
+    let (place, known) = {
+        let mut stacks = process.threads.lock();
+        let place = stacks.used.iter().position(|used| !used)?;
+        stacks.used[place] = true;
+        (place, stacks.top_page.get(place).copied().unwrap_or(0))
+    };
+    let top = THREAD_STACK_TOP - place as u64 * THREAD_STACK_SPACING;
+    let mut top_page = known;
+    if known == 0 {
+        for i in 0..THREAD_STACK_PAGES {
+            // (Out of memory half way: the place stays taken.)
+            top_page = memory::map_user_page(process.space, top - (THREAD_STACK_PAGES - i) * PAGE, true)?;
+        }
+        let mut stacks = process.threads.lock();
+        if stacks.top_page.len() <= place {
+            stacks.top_page.resize(place + 1, 0);
+        }
+        stacks.top_page[place] = top_page;
     }
     // Enter like a called function. The arguments go in registers for code
     // built with clang and also on the stack for code built with c-comp,
@@ -457,7 +483,7 @@ pub fn spawn_thread(entry: u64, arg1: u64, arg2: u64) -> Option<u32> {
         ((top_page + PAGE - 64) as *mut u64).write(arg1);
         ((top_page + PAGE - 56) as *mut u64).write(arg2);
     }
-    Some(create(&name, pid, Some(process), user_frame(entry, stack, arg1, arg2)))
+    Some(create(&name, pid, Some(process), Some(place), user_frame(entry, stack, arg1, arg2)))
 }
 
 /// Called from the interrupt dispatcher. Saves the interrupted task's frame
@@ -934,6 +960,11 @@ pub fn reap() {
                     i += 1;
                 }
             }
+        }
+    }
+    for task in &dead {
+        if let (Some(process), Some(place)) = (&task.process, task.stack_place) {
+            process.threads.lock().used[place] = false;
         }
     }
     drop(dead);

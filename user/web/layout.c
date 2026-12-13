@@ -125,7 +125,7 @@ static int margin(Node *n, int i, int cw) {
 
 static int is_replaced(Node *n) {
     return n->type == NODE_ELEMENT && (is(n->tag, "img") || is(n->tag, "input") || is(n->tag, "select") ||
-                                       is(n->tag, "textarea") || is(n->tag, "video") || is(n->tag, "canvas") ||
+                                       is(n->tag, "textarea") || is(n->tag, "video") || is(n->tag, "audio") || is(n->tag, "canvas") ||
                                        is(n->tag, "iframe") || is(n->tag, "svg") || is(n->tag, "object") ||
                                        is(n->tag, "embed") || is(n->tag, "progress") || is(n->tag, "meter"));
 }
@@ -250,6 +250,16 @@ static void natural_size(Node *n, int *w, int *h) {
         } else {
             svg_natural_size(n, w, h);
         }
+        return;
+    }
+    if (is(n->tag, "video") && n->img_w > 0 && n->img_h > 0) {
+        *w = n->img_w;
+        *h = n->img_h;
+        return;
+    }
+    if (is(n->tag, "audio")) { /* (its controls) */
+        *w = 300;
+        *h = 54;
         return;
     }
     *w = 300; /* video, canvas, iframe: the default object size */

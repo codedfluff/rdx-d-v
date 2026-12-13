@@ -20,6 +20,7 @@
 #include "inflate.h"
 #include "brotli.h"
 #include "tls.h"
+#include "media/player.h"
 
 /* The page code keeps its statics in the realm sections (web/realm.c):
    every frame and worker has its own copy. The networking is shared. */
@@ -51,6 +52,9 @@ static int my_realm_id(void); /* (realm.c) */
 #include "web/realm.c"
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 #include "web/js_frames.c"
+#pragma clang section bss="" data=""
+#include "web/video.c"
+#pragma clang section bss=".rlmb$m" data=".rlmd$m"
 
 static int win_w = 820, win_h = 580; /* the window's size (it can be resized) */
 #define W win_w
@@ -547,6 +551,9 @@ static void init_controls(void) { init_controls_mode(0); }
 
 static u64 cascade_ms, layout_ms;
 
+static void media_look(void); /* (video.c) */
+static int media_click(Node *n, int px, int py);
+static Node *media_picture_due(int *several);
 static void relayout(void) {
     render_due = 1; /* (the page's observers look again) */
     u64 t0 = uptime_ms();
@@ -558,6 +565,7 @@ static void relayout(void) {
         indexed_count = -1;
         load_stylesheets();
     }
+    media_look();
     compute_styles();
     u64 t1 = uptime_ms();
     layout_page(layout_viewport_w ? layout_viewport_w : PAGE_W);
@@ -1398,6 +1406,24 @@ static void draw(void) {
     gui_update(win, 0, 0, W, H);
 }
 
+/* A video has a new picture: draw that part of the page again. */
+static void draw_videos(void) {
+    int several;
+    Node *n = media_picture_due(&several);
+    if (!n) return;
+    int x = n->x, y = n->y - scroll + seen_moved(n, scroll), r = x + n->w, b = y + n->h;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (r > PAGE_W) r = PAGE_W;
+    if (b > view_height()) b = view_height();
+    if (several) x = y = 0, r = PAGE_W, b = view_height();
+    if (x >= r || y >= b) return;
+    canvas *c = &win->pixels;
+    canvas part = {c->pixels + (size_t)(BAR + y) * (size_t)c->stride + (size_t)x, r - x, b - y, c->stride};
+    paint_page(&part, scroll, y, -x);
+    gui_update(win, x, BAR + y, r - x, b - y);
+}
+
 static void set_window_title(void) {
     char title[40] = "Browser";
     if (page_title[0]) {
@@ -1958,6 +1984,11 @@ static int click_page(int x, int vy) {
     /* Form controls and labels. */
     for (Node *n = target; n && n != document; n = n->parent) {
         if (n->type != NODE_ELEMENT) continue;
+        if (media_click(n, x - n->x - n->style.border[3], vy + scroll - n->y - seen_moved(n, scroll) - n->style.border[0])) {
+            after_js();
+            draw();
+            return 1;
+        }
         if (is(n->tag, "input") || is(n->tag, "select") || is(n->tag, "textarea") || is(n->tag, "button")) {
             focused_node = n;
             if (!is_text_control(n) && activate(n)) {
@@ -2094,6 +2125,8 @@ int main(int argc, char **argv) {
         if (frames_changed) {
             frames_changed = 0;
             draw();
+        } else {
+            draw_videos();
         }
     }
     cookies_save();

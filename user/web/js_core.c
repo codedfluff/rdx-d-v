@@ -105,8 +105,13 @@ enum { K_STR = 1, K_OBJ, K_ENV };
 static Gc *heap_list;
 static size_t heap_since_gc, heap_live;
 static int js_oom; /* out of memory: scripts are stopped */
+static void memory_report(const char *when);
+static size_t oom_size; /* what was asked for */
 static void js_oom_where(int line) {
-    if (!js_oom && getenv("BROWSER_TRACE")) printf("[oom] at js_core.c line %d\n", line);
+    if (!js_oom && getenv("BROWSER_TRACE")) {
+        printf("[oom] at js_core.c line %d (%d KiB wanted)\n", line, (int)(oom_size / 1024));
+        memory_report("out of memory");
+    }
     js_oom = 1;
 }
 static unsigned char oom_scratch[65536];
@@ -151,6 +156,7 @@ static void *js_alloc(size_t size, int kind) {
     if (heap_since_gc > GC_TRIGGER_BYTES) js_gc_during();
     Gc *g = js_oom ? NULL : malloc(size);
     if (!g) {
+        oom_size = size;
         js_oom_where(__LINE__);
         if (size > sizeof(oom_scratch)) size = sizeof(oom_scratch);
         memset(oom_scratch, 0, sizeof(oom_scratch));

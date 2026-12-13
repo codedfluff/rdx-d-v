@@ -5,7 +5,7 @@ browser runs before each page's scripts). Run after changing them:
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-NAMES = ("prelude.js", "prelude_dom.js", "prelude_net.js", "prelude_intl.js")
+NAMES = ("prelude.js", "prelude_dom.js", "prelude_net.js", "prelude_media.js", "prelude_intl.js")
 srcs = [os.path.join(ROOT, "user", "web", name) for name in NAMES]
 out = os.path.join(ROOT, "user", "web", "js_prelude.c")
 

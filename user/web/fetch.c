@@ -2,7 +2,7 @@
    over HTTP and HTTPS, following redirects and unpacking compressed
    replies. Part of the browser. */
 
-#define MAX_PAGE (8 * 1024 * 1024)
+#define MAX_PAGE (32 * 1024 * 1024) /* (YouTube has a script of 11 MB) */
 
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 static char current_url[1024];
@@ -326,7 +326,7 @@ static int chunked_complete(const char *b, size_t len, size_t *at) {
             int d = hex_digit(b[i]);
             if (d < 0) break; /* (a chunk extension follows) */
             size = size * 16 + (size_t)d;
-            if (size > (size_t)MAX_PAGE * 4) return 1; /* nonsense: stop here */
+            if (size > (size_t)MAX_PAGE * 2) return 1; /* nonsense: stop here */
         }
         size_t data = e + 2;
         if (size == 0) { /* the last chunk: then trailer lines, up to an empty one */
@@ -348,14 +348,14 @@ static int chunked_complete(const char *b, size_t len, size_t *at) {
 /* Read one reply. Returns 0 with the reply (malloc'd, NUL-terminated) and
    where its body starts; *keep says whether the connection can be used
    again. -1: the connection was closed before anything came (a kept
-   connection the server had given up on), -2: a bad or incomplete reply,
-   -3: out of memory. */
-static int read_reply(Conn *c, int head_only, char **out, size_t *out_len, size_t *out_header_end, int *keep) {
+   connection the server had given up on), -2: a bad reply, -3: out of
+   memory. *cut: not all of it came. */
+static int read_reply(Conn *c, int head_only, char **out, size_t *out_len, size_t *out_header_end, int *keep, int *cut) {
     size_t len = 0, cap = 65536, header_end = 0, chunk_at = 0;
     char *reply = malloc(cap + 1);
     i64 expected = -1;
     int chunked = 0, until_close = 0, done = 0, closed = 0;
-    *keep = 0;
+    *keep = *cut = 0;
     if (!reply) return -3;
     while (!done) {
         if (len + 16384 > cap) {
@@ -399,6 +399,16 @@ static int read_reply(Conn *c, int head_only, char **out, size_t *out_len, size_
             else until_close = 1;
             reply[header_end - 2] = saved;
             if (until_close) *keep = 0;
+            if (expected > MAX_PAGE) expected = MAX_PAGE, *keep = 0, *cut = 1; /* too big: what fits */
+            if (expected > 0 && header_end + (size_t)expected + 16384 > cap) { /* all the room it needs, at once */
+                cap = header_end + (size_t)expected + 16384;
+                char *bigger = realloc(reply, cap + 1);
+                if (!bigger) {
+                    free(reply);
+                    return -3;
+                }
+                reply = bigger;
+            }
         }
         if (header_end) {
             if (expected >= 0) done = len >= header_end + (size_t)expected;
@@ -410,6 +420,7 @@ static int read_reply(Conn *c, int head_only, char **out, size_t *out_len, size_
         return len == 0 && closed ? -1 : -2;
     }
     if (!done) *keep = 0; /* (cut short, or read until the server closed it) */
+    if (!done && (!until_close || !closed)) *cut = 1;
     if (expected >= 0 && len > header_end + (size_t)expected) len = header_end + (size_t)expected;
     reply[len] = 0;
     *out = reply;
@@ -685,7 +696,8 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
         }
         strcat(request, "\r\nUser-Agent: Mozilla/5.0 (RDX; x86_64) RDX-Browser/0.4\r\n"
                         "Accept: text/html,application/xhtml+xml,text/css,image/png,image/jpeg,image/gif,image/svg+xml,text/plain;q=0.9,*/*;q=0.5\r\n"
-                        "Accept-Encoding: gzip, deflate\r\nAccept-Language: en\r\nConnection: keep-alive\r\n");
+                        "Accept-Language: en\r\nConnection: keep-alive\r\n");
+        strcat(request, https ? "Accept-Encoding: gzip, deflate, br\r\n" : "Accept-Encoding: gzip, deflate\r\n");
         referrer_for(from, url, referrer, 1100);
         if (referrer[0]) {
             strcat(request, "Referer: ");
@@ -736,7 +748,7 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
         Conn c;
         char *reply = NULL;
         size_t len = 0, header_end = 0;
-        int keep = 0, got = -2;
+        int keep = 0, cut = 0, got = -2;
         for (int attempt = 0; attempt < 2; attempt++) {
             int reused = conn_take(&c, host, port, https, attempt > 0);
             mutex_unlock(&fetch_lock); /* (the network part: other threads may go on meanwhile) */
@@ -744,7 +756,7 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
             u64 wait_t0 = uptime_ms();
             if (opened) {
                 int sent = conn_write(&c, request, strlen(request)) == 0 && (!body_len || conn_write(&c, body, body_len) == 0);
-                got = sent ? read_reply(&c, !strcmp(method, "HEAD"), &reply, &len, &header_end, &keep) : -1;
+                got = sent ? read_reply(&c, !strcmp(method, "HEAD"), &reply, &len, &header_end, &keep, &cut) : -1;
                 if (got != 0 && reused && got != -3) conn_close(&c); /* (stale: try a new connection) */
             }
             mutex_lock(&fetch_lock);
@@ -755,6 +767,12 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
         if (got != 0) {
             if (c.fd >= 0) conn_close(&c);
             strcpy(error, got == -3 ? "Not enough memory for that page." : got == -1 ? "The connection was lost before the server answered." : "The server did not send a proper answer.");
+            return -1;
+        }
+        if (cut && !rq->navigation) { /* half a script or style sheet is worse than none */
+            conn_close(&c);
+            free(reply);
+            strcpy(error, "The connection was lost before everything had arrived.");
             return -1;
         }
         strcpy(f->security, c.security);
@@ -811,7 +829,7 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
         size_t unpacked_len = 0;
         u64 unpack_t0 = uptime_ms();
         if (!strncasecmp(content_encoding, "gzip", 4) || !strncasecmp(content_encoding, "x-gzip", 6)) {
-            if (gzip_decompress((unsigned char *)content, content_len, &unpacked, &unpacked_len, MAX_PAGE * 4) != 0) {
+            if (gzip_decompress((unsigned char *)content, content_len, &unpacked, &unpacked_len, MAX_PAGE * 2) != 0) {
                 free(reply);
                 free(f->head);
                 f->head = NULL;
@@ -819,14 +837,29 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
                 return -1;
             }
         } else if (!strncasecmp(content_encoding, "deflate", 7)) {
-            if (zlib_decompress((unsigned char *)content, content_len, &unpacked, &unpacked_len, MAX_PAGE * 4) != 0 &&
-                inflate_raw((unsigned char *)content, content_len, &unpacked, &unpacked_len, MAX_PAGE * 4) != 0) {
+            if (zlib_decompress((unsigned char *)content, content_len, &unpacked, &unpacked_len, MAX_PAGE * 2) != 0 &&
+                inflate_raw((unsigned char *)content, content_len, &unpacked, &unpacked_len, MAX_PAGE * 2) != 0) {
                 free(reply);
                 free(f->head);
                 f->head = NULL;
                 strcpy(error, "The page arrived compressed and could not be unpacked.");
                 return -1;
             }
+        } else if (!strcasecmp_word(content_encoding, "br")) {
+            char *ended = NULL;
+            if (brotli_decompress((unsigned char *)content, content_len, &unpacked, &unpacked_len, MAX_PAGE * 2) == 0) {
+                ended = realloc(unpacked, unpacked_len + 1);
+                if (!ended) free(unpacked);
+            }
+            if (!ended) {
+                free(reply);
+                free(f->head);
+                f->head = NULL;
+                strcpy(error, "The page arrived compressed and could not be unpacked.");
+                return -1;
+            }
+            unpacked = (unsigned char *)ended;
+            unpacked[unpacked_len] = 0;
         } else if (content_encoding[0] && strncasecmp(content_encoding, "identity", 8)) {
             free(reply);
             free(f->head);

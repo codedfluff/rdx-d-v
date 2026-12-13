@@ -83,6 +83,8 @@ enum { NODE_ELEMENT = 1, NODE_TEXT = 3, NODE_COMMENT = 8 };
 typedef struct Node Node;
 #define IMG_LOADING 4 /* (3 is SCRIPT_DONE) */
 
+enum { FIT_AUTO, FIT_FILL, FIT_CONTAIN, FIT_COVER, FIT_NONE, FIT_SCALE_DOWN }; /* object-fit (auto: fill; video: contain) */
+
 /* Lengths in CSS can be absolute, relative to the containing block, or
    "auto"; they are resolved during layout. */
 typedef struct {
@@ -108,6 +110,7 @@ typedef struct {
     short border_spacing;           /* border-spacing in px + 1 (0: not set) */
     /* not inherited */
     unsigned char display, position, floating, clear, box_sizing, overflow_hidden, clip_rect;
+    unsigned char object_fit;       /* FIT_... */
     unsigned char overflow[2];      /* across, down: OV_... */
     unsigned char flow_root; /* display: flow-root (a block that contains its floats) */
     unsigned char masked; /* a mask-image we cannot apply: its background stays unpainted */
