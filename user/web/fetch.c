@@ -425,6 +425,7 @@ typedef struct {
     char security[256];   /* how it travelled */
     char refresh[512];    /* a Refresh header: "5; url=..." */
     int status;
+    char *head;           /* the reply's status line and headers (only for rq->script; malloc'd) */
 } Fetched;
 
 /* What to ask for. */
@@ -435,6 +436,10 @@ typedef struct {
     const char *content_type; /* of the body */
     const char *headers;      /* more request headers, each ending \r\n (from scripts) */
     int navigation;           /* opening a page (rather than something a page uses) */
+    const char *from;         /* the page that asks (NULL: the running one; threads must say) */
+    int script;               /* from a script (web/net.c): cookies only to its own site, the reply's head is kept */
+    int cookies_everywhere;   /* (with script) cookies to other sites too */
+    size_t url_max;           /* room for the address after redirects (0: 1024) */
 } Request;
 
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
@@ -474,16 +479,36 @@ static void add_number(char *s, size_t v) {
    reason in `error`. */
 static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *error, char *request, char *cookie, char *referrer, char *path);
 
+#define REQUEST_MAX 32768
+
+/* "https://host[:port]" of an address ("null" for files and the like) */
+static void origin_of(const char *url, char *out, size_t max) {
+    if (!strncasecmp(url, "blob:", 5)) url += 5;
+    const char *p = strstr(url, "://");
+    if (!p || (strncasecmp(url, "http://", 7) && strncasecmp(url, "https://", 8))) {
+        strcpy(out, "null");
+        return;
+    }
+    p += 3;
+    while (*p && *p != '/' && *p != '?' && *p != '#') p++;
+    size_t n = (size_t)(p - url);
+    if (n >= max) n = max - 1;
+    memcpy(out, url, n);
+    out[n] = 0;
+    for (size_t i = 0; i < n; i++)
+        if (out[i] >= 'A' && out[i] <= 'Z') out[i] += 32;
+}
+
 static int fetch_request(char *url, const Request *rq, Fetched *f, char *error) {
     /* (big buffers on the heap: threads have small stacks) */
-    char *request = malloc(16384 + 8192 + 1100 + 2048);
+    char *request = malloc(REQUEST_MAX + 8192 + 1100 + 2048);
     if (!request) {
         memset(f, 0, sizeof(*f));
         strcpy(error, "Not enough memory for that page.");
         return -1;
     }
     mutex_lock(&fetch_lock);
-    int r = fetch_request_locked(url, rq, f, error, request, request + 16384, request + 16384 + 8192, request + 16384 + 8192 + 1100);
+    int r = fetch_request_locked(url, rq, f, error, request, request + REQUEST_MAX, request + REQUEST_MAX + 8192, request + REQUEST_MAX + 8192 + 1100);
     mutex_unlock(&fetch_lock);
     request_buffers_free(request);
     return r;
@@ -584,6 +609,7 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
     char *fragment = strchr(url, '#'); /* (a place in the page: not part of the request) */
     if (fragment && strncasecmp(url, "javascript:", 11)) *fragment = 0;
     const char *method = rq->method ? rq->method : rq->body ? "POST" : "GET";
+    const char *from = rq->from ? rq->from : current_url;
     const char *body = rq->body;
     size_t body_len = rq->body ? rq->body_len : 0;
     for (int hops = 0; hops < 12; hops++) {
@@ -660,14 +686,18 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
         strcat(request, "\r\nUser-Agent: Mozilla/5.0 (RDX; x86_64) RDX-Browser/0.4\r\n"
                         "Accept: text/html,application/xhtml+xml,text/css,image/png,image/jpeg,image/gif,image/svg+xml,text/plain;q=0.9,*/*;q=0.5\r\n"
                         "Accept-Encoding: gzip, deflate\r\nAccept-Language: en\r\nConnection: keep-alive\r\n");
-        referrer_for(current_url, url, referrer, 1100);
+        referrer_for(from, url, referrer, 1100);
         if (referrer[0]) {
             strcat(request, "Referer: ");
             strcat(request, referrer);
             strcat(request, "\r\n");
         }
-        if (unsafe) { /* where the request comes from: sites check this against forged forms */
-            const char *o = current_url;
+        char mine[300], theirs[300];
+        origin_of(from, mine, sizeof(mine));
+        origin_of(url, theirs, sizeof(theirs));
+        int cross = rq->script && strcmp(mine, theirs);
+        if (unsafe || cross) { /* where the request comes from: sites check this against forged forms */
+            const char *o = from;
             int on = 0;
             if (!strncasecmp(o, "http://", 7) || !strncasecmp(o, "https://", 8)) {
                 const char *q = strstr(o, "://") + 3;
@@ -679,8 +709,10 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
             else strcat(request, "null");
             strcat(request, "\r\n");
         }
-        int context = cookie_context(url, current_url, rq->navigation, unsafe);
-        cookie_header(url, context, 0, cookie, 8192);
+        int context = cookie_context(url, from, rq->navigation, unsafe);
+        int cookies = !cross || rq->cookies_everywhere;
+        cookie[0] = 0;
+        if (cookies) cookie_header(url, context, 0, cookie, 8192);
         if (cookie[0]) {
             strcat(request, "Cookie: ");
             strcat(request, cookie);
@@ -696,7 +728,7 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
             add_number(request, body_len);
             strcat(request, "\r\n");
         }
-        if (rq->headers && strlen(request) + strlen(rq->headers) < 16384 - 8) strcat(request, rq->headers);
+        if (rq->headers && strlen(request) + strlen(rq->headers) < REQUEST_MAX - 8) strcat(request, rq->headers);
         strcat(request, "\r\n");
 
         /* send it, and read the reply: on a kept connection the server may
@@ -741,16 +773,16 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
                 char *v = line + 11, *e = strstr(v, "\r\n");
                 char saved = e ? *e : 0;
                 if (e) *e = 0;
-                cookie_set(url, v, 0);
+                if (cookies) cookie_set(url, v, 0);
                 if (e) *e = saved;
             }
             line = strchr(line, '\n');
             if (line) line++;
         }
-        char location[1024];
+        char location[2048];
         if (f->status >= 300 && f->status < 400 && f->status != 304 && header_value(reply, "Location", location, sizeof(location))) {
-            char next[1024];
-            resolve_url(url, location, next, sizeof(next));
+            char next[2048];
+            resolve_url(url, location, next, rq->url_max && rq->url_max < sizeof(next) ? rq->url_max : rq->url_max ? sizeof(next) : 1024);
             /* the fragment of the original address carries over when the new one has none */
             strcpy(url, next);
             free(reply);
@@ -768,6 +800,10 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
         header_value(reply, "Transfer-Encoding", encoding, sizeof(encoding));
         header_value(reply, "Content-Encoding", content_encoding, sizeof(content_encoding));
         header_value(reply, "Refresh", f->refresh, sizeof(f->refresh));
+        if (rq->script) {
+            f->head = malloc(strlen(reply) + 1);
+            if (f->head) strcpy(f->head, reply);
+        }
         char *content = reply + header_end;
         size_t content_len = len - header_end;
         if (!strncasecmp(encoding, "chunked", 7)) content_len = unchunk(content, content_len);
@@ -777,6 +813,8 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
         if (!strncasecmp(content_encoding, "gzip", 4) || !strncasecmp(content_encoding, "x-gzip", 6)) {
             if (gzip_decompress((unsigned char *)content, content_len, &unpacked, &unpacked_len, MAX_PAGE * 4) != 0) {
                 free(reply);
+                free(f->head);
+                f->head = NULL;
                 strcpy(error, "The page arrived compressed and could not be unpacked.");
                 return -1;
             }
@@ -784,11 +822,15 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
             if (zlib_decompress((unsigned char *)content, content_len, &unpacked, &unpacked_len, MAX_PAGE * 4) != 0 &&
                 inflate_raw((unsigned char *)content, content_len, &unpacked, &unpacked_len, MAX_PAGE * 4) != 0) {
                 free(reply);
+                free(f->head);
+                f->head = NULL;
                 strcpy(error, "The page arrived compressed and could not be unpacked.");
                 return -1;
             }
         } else if (content_encoding[0] && strncasecmp(content_encoding, "identity", 8)) {
             free(reply);
+            free(f->head);
+            f->head = NULL;
             strcpy(error, "The page arrived in a compressed form this browser cannot unpack (");
             strncat_safe(error, content_encoding, 30);
             strncat_safe(error, ").", 3);
@@ -804,6 +846,8 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
         f->body = malloc(content_len + 1);
         if (!f->body) {
             free(reply);
+            free(f->head);
+            f->head = NULL;
             strcpy(error, "Not enough memory for that page.");
             return -1;
         }
@@ -855,6 +899,7 @@ typedef struct {
     size_t ready_bytes; /* fetched, not taken yet */
     mutex_t lock;
     int tids[PREFETCH_THREADS], threads;
+    char from[1024];    /* the page */
 } PrefetchSet;
 
 static PrefetchSet *prefetch_begin(int capacity) {
@@ -867,6 +912,7 @@ static PrefetchSet *prefetch_begin(int capacity) {
         return NULL;
     }
     s->cap = capacity;
+    strncpy(s->from, current_url, sizeof(s->from) - 1);
     return s;
 }
 
@@ -902,6 +948,7 @@ static void prefetch_worker(void *arg) {
             strcpy(url, s->items[i].url);
             Request rq;
             memset(&rq, 0, sizeof(rq));
+            rq.from = s->from;
             ok = fetch_request(url, &rq, &got, url + 2048) == 0;
             if (!ok && prefetch_trace) printf("[fetch] in the background, %s failed: %s\n", s->items[i].url, url + 2048);
         }

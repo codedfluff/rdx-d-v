@@ -332,8 +332,6 @@ NATIVE(object_define_properties) {
     return C_NORMAL;
 }
 
-static int dom_accessor_prepare(JsObj *o, JsStr *key); /* (js_dom.c) */
-
 NATIVE(object_get_own_property_descriptor) {
     UNUSED;
     Value o = ARG(0);
@@ -343,7 +341,6 @@ NATIVE(object_get_own_property_descriptor) {
     TRY(to_key(ARG(1), &key));
     function_own_props(o.u.o);
     Prop *p = own_prop(o.u.o, key);
-    if (!p && dom_accessor_prepare(o.u.o, key)) p = own_prop(o.u.o, key);
     if (!p) {
         int arrayish = o.u.o->cls == CL_ARRAY || o.u.o->cls == CL_ARGUMENTS;
         if ((arrayish || (o.u.o->cls == CL_STRING && o.u.o->this_val.t == V_STR)) && key == S_length) {
@@ -357,7 +354,7 @@ NATIVE(object_get_own_property_descriptor) {
             *ret = v_obj(d);
             return C_NORMAL;
         }
-        if ((o.u.o->cls == CL_ARRAY) && key->index >= 0 && key->index < o.u.o->alen) {
+        if ((o.u.o->cls == CL_ARRAY) && key->index >= 0 && key->index < o.u.o->alen && !is_hole(o.u.o->arr[key->index])) {
             JsObj *d = new_object();
             prop_set_raw(d, S_value, o.u.o->arr[key->index], 0);
             prop_set_raw(d, S_writable, v_bool(1), 0);
@@ -461,7 +458,7 @@ NATIVE(object_has_own) {
         JsObj *obj = o.u.o;
         function_own_props(obj);
         has = own_prop(obj, key) != NULL;
-        if (!has && (obj->cls == CL_ARRAY || obj->cls == CL_ARGUMENTS)) has = key == S_length || (key->index >= 0 && key->index < obj->alen);
+        if (!has && (obj->cls == CL_ARRAY || obj->cls == CL_ARGUMENTS)) has = key == S_length || (key->index >= 0 && key->index < obj->alen && !is_hole(obj->arr[key->index]));
         if (!has && obj->cls == CL_FUNCTION && (key == S_prototype || key == S_name || key == S_length) && obj->fn) has = 1;
     } else if (o.t == V_STR) {
         has = key == S_length || (key->index >= 0 && key->index < o.u.s->len);
@@ -487,7 +484,7 @@ NATIVE(object_property_is_enumerable) {
     TRY(to_key(ARG(0), &key));
     Prop *p = this_v.t == V_OBJ ? own_prop(this_v.u.o, key) : NULL;
     *ret = v_bool(p && !(p->flags & P_HIDDEN));
-    if (!p && this_v.t == V_OBJ && this_v.u.o->cls == CL_ARRAY && key->index >= 0 && key->index < this_v.u.o->alen) *ret = v_bool(1);
+    if (!p && this_v.t == V_OBJ && this_v.u.o->cls == CL_ARRAY && key->index >= 0 && key->index < this_v.u.o->alen && !is_hole(this_v.u.o->arr[key->index])) *ret = v_bool(1);
     return C_NORMAL;
 }
 
@@ -759,7 +756,7 @@ NATIVE(array_pop) {
     if (this_v.t == V_OBJ && this_v.u.o->cls != CL_ARRAY) return generic_push_pop(this_v, args, argc, 1, ret);
     if (this_v.t != V_OBJ) return throw_type("pop called on a non-array", NULL, NULL);
     JsObj *a = this_v.u.o;
-    *ret = a->alen ? a->arr[--a->alen] : v_undef();
+    *ret = a->alen ? real(a->arr[--a->alen]) : v_undef();
     return C_NORMAL;
 }
 
@@ -771,7 +768,7 @@ NATIVE(array_shift) {
         *ret = v_undef();
         return C_NORMAL;
     }
-    *ret = a->arr[0];
+    *ret = real(a->arr[0]);
     memmove(a->arr, a->arr + 1, sizeof(Value) * (size_t)(a->alen - 1));
     a->alen--;
     return C_NORMAL;
@@ -799,7 +796,7 @@ NATIVE(array_slice) {
     TRY(arg_int(args, argc, 1, a->alen, &e));
     int from = rel_index(s, a->alen), to = rel_index(e, a->alen);
     JsObj *out = new_array(to > from ? to - from : 0);
-    for (int i = from; i < to; i++) arr_push(out, a->arr[i]);
+    for (int i = from; i < to; i++) arr_push_slot(out, a->arr[i]);
     *ret = v_obj(out);
     return C_NORMAL;
 }
@@ -816,7 +813,7 @@ NATIVE(array_splice) {
     if (argc == 0) count = 0;
     if (count > a->alen - start) count = a->alen - start;
     JsObj *removed = new_array(count);
-    for (int i = 0; i < count; i++) arr_push(removed, a->arr[start + i]);
+    for (int i = 0; i < count; i++) arr_push_slot(removed, a->arr[start + i]);
     int add = argc > 2 ? argc - 2 : 0;
     int new_len = a->alen - count + add;
     arr_reserve(a, new_len);
@@ -833,11 +830,11 @@ NATIVE(array_concat) {
     JsObj *a;
     TRY(this_array(this_v, &a));
     JsObj *out = new_array(a->alen);
-    for (int i = 0; i < a->alen; i++) arr_push(out, a->arr[i]);
+    for (int i = 0; i < a->alen; i++) arr_push_slot(out, a->arr[i]);
     for (int k = 0; k < argc; k++) {
         if (args[k].t == V_OBJ && args[k].u.o->cls == CL_ARRAY) {
             JsObj *b = args[k].u.o;
-            for (int i = 0; i < b->alen; i++) arr_push(out, b->arr[i]);
+            for (int i = 0; i < b->alen; i++) arr_push_slot(out, b->arr[i]);
         } else {
             arr_push(out, args[k]);
         }
@@ -905,7 +902,7 @@ NATIVE(array_index_of) {
     if (mode == 1) {
         int i = from < 0 ? (int)(a->alen + from) : (int)(from >= a->alen ? a->alen - 1 : from);
         for (; i >= 0; i--) {
-            if (strict_equals(a->arr[i], want)) {
+            if (!is_hole(a->arr[i]) && strict_equals(a->arr[i], want)) {
                 *ret = v_num(i);
                 return C_NORMAL;
             }
@@ -914,7 +911,7 @@ NATIVE(array_index_of) {
         return C_NORMAL;
     }
     for (int i = rel_index(from, a->alen); i < a->alen; i++) {
-        if (mode == 2 ? same_value_zero(a->arr[i], want) : strict_equals(a->arr[i], want)) {
+        if (mode == 2 ? same_value_zero(a->arr[i], want) : !is_hole(a->arr[i]) && strict_equals(a->arr[i], want)) {
             *ret = mode == 2 ? v_bool(1) : v_num(i);
             return C_NORMAL;
         }
@@ -938,7 +935,11 @@ NATIVE(array_iterate) {
     for (int k = 0; k < n && k < a->alen; k++) {
         int i = backwards ? n - 1 - k : k;
         if (i >= a->alen) continue;
-        Value item = a->arr[i], cb_args[3] = {item, v_num(i), v_obj(a)}, r;
+        if (is_hole(a->arr[i]) && !(mode == 3 || mode == 4 || mode == 7 || mode == 8)) { /* (only the find methods see empty slots) */
+            if (mode == 1) arr_push_slot(out, v_hole());
+            continue;
+        }
+        Value item = real(a->arr[i]), cb_args[3] = {item, v_num(i), v_obj(a)}, r;
         TRY(call_function(fn.u.o, this_arg, cb_args, 3, &r));
         switch (mode) {
         case 1: arr_push(out, r); break;
@@ -978,13 +979,14 @@ NATIVE(array_reduce) {
     if (argc >= 2) {
         acc = args[1];
     } else {
-        if (!n) return throw_type("Reduce of empty array with no initial value", NULL, NULL);
-        acc = a->arr[right ? n - 1 : 0];
-        k = 1;
+        while (k < n && is_hole(a->arr[right ? n - 1 - k : k])) k++;
+        if (k == n) return throw_type("Reduce of empty array with no initial value", NULL, NULL);
+        acc = a->arr[right ? n - 1 - k : k];
+        k++;
     }
     for (; k < n; k++) {
         int i = right ? n - 1 - k : k;
-        if (i >= a->alen) continue;
+        if (i >= a->alen || is_hole(a->arr[i])) continue;
         Value cb_args[4] = {acc, a->arr[i], v_num(i), v_obj(a)};
         TRY(call_function(fn.u.o, v_undef(), cb_args, 4, &acc));
     }
@@ -1059,6 +1061,7 @@ NATIVE(array_sort) {
 static void flatten(JsObj *src, JsObj *out, int depth) {
     for (int i = 0; i < src->alen; i++) {
         Value v = src->arr[i];
+        if (is_hole(v)) continue;
         if (depth > 0 && v.t == V_OBJ && v.u.o->cls == CL_ARRAY) flatten(v.u.o, out, depth - 1);
         else arr_push(out, v);
     }
@@ -1105,7 +1108,7 @@ NATIVE(iterator_next) {
     JsObj *it = this_v.u.o, *items = it->target;
     JsObj *r = new_object();
     if (it->magic < items->alen) {
-        prop_set_raw(r, S_value, items->arr[it->magic++], 0);
+        prop_set_raw(r, S_value, real(items->arr[it->magic++]), 0);
         prop_set_raw(r, S_done, v_bool(0), 0);
     } else {
         it->magic = 0x7FFFFFFF;
@@ -1182,7 +1185,7 @@ NATIVE(array_at) {
     double i;
     TRY(arg_int(args, argc, 0, 0, &i));
     if (i < 0) i += a->alen;
-    *ret = i >= 0 && i < a->alen ? a->arr[(int)i] : v_undef();
+    *ret = i >= 0 && i < a->alen ? real(a->arr[(int)i]) : v_undef();
     return C_NORMAL;
 }
 
@@ -3603,10 +3606,15 @@ static JsObj *promise_new(void) {
     return p;
 }
 
+/* Promises rejected with nothing listening (yet): reported once the jobs
+   are done, unless someone listens by then (p->fn_kind: listened to). */
+static JsObj *rejected;
+
 static void promise_settle(JsObj *p, int state, Value v) {
     if (p->magic) return;
     p->magic = state;
     p->this_val = v;
+    if (state == 2 && !p->fn_kind && rejected && rejected->alen < 1000) arr_push(rejected, v_obj(p));
     JsObj *reactions = p->target;
     for (int i = 0; reactions && i < reactions->alen; i++) {
         JsObj *r = reactions->arr[i].u.o;
@@ -3672,6 +3680,10 @@ static void make_resolver_pair(JsObj *p, JsObj **res, JsObj **rej) {
 }
 
 /* Run the queued promise jobs (after every script, event and timer). */
+static void mutation_deliver(void); /* (js_elements.c) */
+
+static void window_error(Value e, JsObj *promise); /* (js_dom.c) */
+
 static void run_microtasks(void) {
     /* only with no script running (a script that ran inside another one
        leaves them for when the outer one is done, as browsers do) */
@@ -3686,7 +3698,7 @@ static void run_microtasks(void) {
         char here;
         js_set_stack_base(&here);
         JsRun run;
-        js_run_begin(&run, 500);
+        js_run_begin(&run, SCRIPT_MS);
         if (kind == 1) { /* a reaction: handler a, value b, child promise c (state in the reaction) */
             JsObj *child = c.t == V_OBJ ? c.u.o : NULL;
             Value r;
@@ -3720,12 +3732,20 @@ static void run_microtasks(void) {
                 Value ignored;
                 call_function(rej, v_undef(), &e, 1, &ignored);
             }
+        } else if (kind == 5) { /* MutationObserver */
+            mutation_deliver();
         } else if (kind == 4) { /* queueMicrotask(fn) */
             if (js_call_toplevel(a, v_undef(), NULL, 0, NULL) != 0) {
             }
         }
         js_run_end(&run);
     }
+    if (!rejected || !rejected->alen) return;
+    JsObj *list = rejected;
+    rejected = new_array(0);
+    for (int i = 0; i < list->alen; i++)
+        if (!list->arr[i].u.o->fn_kind) window_error(list->arr[i].u.o->this_val, list->arr[i].u.o);
+    if (microtasks->alen) run_microtasks();
 }
 
 NATIVE(promise_ctor) {
@@ -3750,6 +3770,7 @@ NATIVE(promise_ctor) {
 
 /* p.then(onFulfilled, onRejected) */
 static JsObj *promise_then(JsObj *p, Value on_ful, Value on_rej) {
+    p->fn_kind = 1;
     JsObj *child = promise_new();
     /* without a handler, the outcome passes through: use pass-through jobs */
     if (p->magic == 0) {
@@ -4619,7 +4640,8 @@ NATIVE(reflect_method) {
     }
     case 2: {
         JsObj *keys = new_array(0);
-        for (int i = 0; i < t.u.o->alen && (t.u.o->cls == CL_ARRAY || t.u.o->cls == CL_ARGUMENTS); i++) arr_push(keys, v_str(number_str(i)));
+        for (int i = 0; i < t.u.o->alen && (t.u.o->cls == CL_ARRAY || t.u.o->cls == CL_ARGUMENTS); i++)
+            if (!is_hole(t.u.o->arr[i])) arr_push(keys, v_str(number_str(i)));
         function_own_props(t.u.o);
         for (int i = 0; i < t.u.o->nprops; i++) {
             JsStr *k = t.u.o->props[i].key;
@@ -4774,6 +4796,7 @@ static void js_init_builtins(void) {
     global_env->object = global_obj;
     global_lex = env_new(global_env);
     microtasks = new_array(0);
+    rejected = new_array(0);
 
     /* Object */
     JsObj *O = make_ctor("Object", object_ctor, 1, 0, ObjectProto);

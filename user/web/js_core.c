@@ -40,6 +40,16 @@ static Value v_undef(void) {
     v.u.n = 0;
     return v;
 }
+/* An empty slot of an array ([,1], new Array(3)): undefined with a mark that
+   only array code looks at; real() is what scripts read from it. */
+#define HOLE_MARK 0x401E
+static Value v_hole(void) {
+    Value v = v_undef();
+    v.u.b = HOLE_MARK;
+    return v;
+}
+static inline int is_hole(Value v) { return v.t == V_UNDEF && v.u.b == HOLE_MARK; }
+static inline Value real(Value v) { return v.t == V_UNDEF ? v_undef() : v; }
 static Value v_null(void) {
     Value v;
     v.t = V_NULL;
@@ -469,15 +479,17 @@ static void arr_set_len(JsObj *a, int n) {
     if (n > a->alen + SPARSE_GAP) return; /* a huge, empty length: not representable here, ignored */
     arr_reserve(a, n);
     if (js_oom) return;
-    for (int i = a->alen; i < n; i++) a->arr[i] = v_undef();
+    for (int i = a->alen; i < n; i++) a->arr[i] = v_hole();
     a->alen = n;
 }
 
-static void arr_push(JsObj *a, Value v) {
+/* a value, or an empty slot copied as one (arr_push makes it undefined) */
+static void arr_push_slot(JsObj *a, Value v) {
     arr_reserve(a, a->alen + 1);
     if (js_oom) return;
     a->arr[a->alen++] = v;
 }
+static void arr_push(JsObj *a, Value v) { arr_push_slot(a, real(v)); }
 
 /* ---------------------------------------------------------------- environments */
 

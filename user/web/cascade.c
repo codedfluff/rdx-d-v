@@ -601,7 +601,7 @@ static int font_size64(const char *v, int parent) {
         long long r = -1;
         if (!strncasecmp(u, "px", 2)) r = n * 64 / 100;
         else if (*u == '%') r = n * parent / 10000;
-        else if (!strncasecmp(u, "rem", 3)) r = n * 16 * 64 / 100;
+        else if (!strncasecmp(u, "rem", 3)) r = n * root_font64 / 100;
         else if (!strncasecmp(u, "em", 2)) r = n * parent / 100;
         else if (!strncasecmp(u, "pt", 2)) r = n * 64 * 4 / 300;
         if (r > 0) return (int)(r > 1000 * 64 ? 1000 * 64 : r);
@@ -831,10 +831,12 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
             s->floating = word_is(v, "left") ? 1 : word_is(v, "right") ? 2 : 0;
         } else if (!strcmp(name, "flex-direction")) {
             s->flex_dir = word_is(v, "column") || word_is(v, "column-reverse");
+            s->flex_reverse = word_is(v, "row-reverse") || word_is(v, "column-reverse");
         } else if (!strcmp(name, "flex-wrap")) {
             s->flex_wrap = word_is(v, "wrap") || word_is(v, "wrap-reverse");
         } else if (!strcmp(name, "flex-flow")) {
             s->flex_dir = strstr(v, "column") != NULL;
+            s->flex_reverse = strstr(v, "column-reverse") || strstr(v, "row-reverse");
             s->flex_wrap = strstr(v, "wrap") && !strstr(v, "nowrap");
         } else if (!strcmp(name, "flex-grow")) {
             int used;
@@ -937,6 +939,7 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
         if (!strcmp(name, "height")) s->height = parse_len(v, font, &ok);
         return;
     case 'i':
+        if (!strcmp(name, "isolation")) s->isolate = word_is(v, "isolate");
         if (!strcmp(name, "inset")) { /* top right bottom left, written as margins are */
             char parts[4][64];
             int n = split_value(v, parts, 4);
@@ -1015,7 +1018,18 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
             int used;
             s->order = number100(v, &used) / 100;
         } else if (!strcmp(name, "overflow") || !strcmp(name, "overflow-x") || !strcmp(name, "overflow-y")) {
-            s->overflow_hidden = word_is(v, "hidden") || word_is(v, "clip") || word_is(v, "auto") || word_is(v, "scroll");
+            int way[2], k = 0;
+            for (const char *p = v; *p && k < 2;) { /* one for both directions, or across then down */
+                while (is_space(*p)) p++;
+                if (!*p) break;
+                way[k++] = word_is(p, "hidden") ? OV_HIDDEN : word_is(p, "clip") ? OV_CLIP
+                           : word_is(p, "auto") || word_is(p, "scroll") || word_is(p, "overlay") ? OV_SCROLL : OV_VISIBLE;
+                while (*p && !is_space(*p)) p++;
+            }
+            if (k == 1) way[1] = way[0];
+            if (k && name[8] != '-') s->overflow[0] = (unsigned char)way[0], s->overflow[1] = (unsigned char)way[1];
+            else if (k) s->overflow[name[9] == 'y'] = (unsigned char)way[0];
+            s->overflow_hidden = s->overflow[0] || s->overflow[1];
         } else if (!strcmp(name, "opacity")) {
             int used, n = number100(v, &used);
             if (used && v[used] == '%') n /= 100;
@@ -1065,6 +1079,10 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
                           : word_is(v, "fixed") ? P_FIXED
                           : (word_is(v, "relative") || word_is(v, "sticky")) ? P_RELATIVE
                                                                              : P_STATIC;
+            s->sticky = word_is(v, "sticky") || word_is(v, "-webkit-sticky");
+            if (s->sticky) s->position = P_RELATIVE;
+        } else if (!strcmp(name, "pointer-events")) {
+            s->no_pointer = word_is(v, "none");
         }
         return;
     case 'r':
@@ -1125,6 +1143,7 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
         if (!strcmp(name, "z-index")) {
             int used;
             s->z_index = number100(v, &used) / 100;
+            s->z_set = used > 0 && !word_is(v, "auto");
         }
         return;
     }
@@ -1319,34 +1338,43 @@ static void apply_all(Style *s, Borders *b, const char *decls, int pass, int par
 
 /* ================================================================ selectors */
 
-#define MAX_PARTS 5
+#define MAX_PARTS 8
 enum {
     PS_FIRST = 1, PS_LAST = 2, PS_ROOT = 4, PS_EMPTY = 8, PS_CHECKED = 16, PS_DISABLED = 32, PS_NTH = 64,
-    PS_ONLY = 128, PS_FOCUS = 256, PS_NTH_LAST = 512, PS_FIRST_TYPE = 1024, PS_LAST_TYPE = 2048
+    PS_ONLY = 128, PS_FOCUS = 256, PS_NTH_LAST = 512, PS_FIRST_TYPE = 1024, PS_LAST_TYPE = 2048,
+    PS_NTH_TYPE = 4096, PS_NTH_LAST_TYPE = 8192, PS_ENABLED = 16384, PS_FOCUS_WITHIN = 32768, PS_LINK = 65536,
+    PS_DEFINED = 1 << 17,
+    PS_NEVER = 1 << 18 /* :hover and the like: not true of anything here */
 };
 
 typedef struct {
-    char name[24];
+    const char *name, *value; /* (kept with the rules) */
     char op;           /* 0 present, '=' equal, '^' starts, '$' ends, '*' contains, '~' word, '|' prefix */
-    char value[48];
+    char no_case;      /* [x="y" i] */
 } AttrTest;
 
+struct Rule;
+/* :not(a, b), :is(a, b), :where(a, b), :has(a, b) */
+typedef struct SubSel {
+    struct SubSel *next;
+    char kind;         /* 'n' not, 'i' is / where, 'h' has */
+    int count;
+    struct Rule **alts;
+    char *relative;    /* 'h': how each is joined to the element: ' ' '>' '+' '~' */
+} SubSel;
+
 typedef struct {
-    char tag[16];
-    char id[48];
-    char classes[6][64];
+    unsigned tag_key, id_key, class_keys[8];
     int class_count;
-    unsigned tag_key, id_key, class_keys[6], not_key;
-    AttrTest attrs[2];
+    AttrTest attrs[4];
     int attr_count;
-    unsigned short pseudo;
+    unsigned pseudo;
     int nth_a, nth_b;
-    char not_kind;     /* :not(): '.' class, '#' id, 't' tag, 0 none */
-    char not_name[40];
+    SubSel *subs;
     char combinator;   /* how this part relates to the one on its right: ' ' '>' '+' '~' */
 } Compound;
 
-typedef struct {
+typedef struct Rule {
     int part_count;
     unsigned need[MAX_PARTS]; /* keys the subject's ancestors must have */
     int need_count;
@@ -1370,22 +1398,40 @@ typedef struct RuleChunk {
 } RuleChunk;
 static RuleChunk *rule_chunks;
 
-static Rule *rule_store(const Rule *r) {
-    size_t size = (__builtin_offsetof(Rule, parts) + sizeof(Compound) * (size_t)r->part_count + 15) & ~(size_t)15;
+static void *rule_alloc(size_t size) {
+    size = (size + 15) & ~(size_t)15;
     if (!rule_chunks || rule_chunks->used + size > sizeof(rule_chunks->data)) {
+        if (size > sizeof(rule_chunks->data)) return NULL;
         RuleChunk *c = malloc(sizeof(RuleChunk));
         if (!c) return NULL;
         c->next = rule_chunks;
         c->used = 0;
         rule_chunks = c;
     }
-    Rule *out = (Rule *)(rule_chunks->data + rule_chunks->used);
+    void *out = rule_chunks->data + rule_chunks->used;
     rule_chunks->used += size;
-    memcpy(out, r, size);
     return out;
 }
 
+static const char *rule_text(const char *s, int n) {
+    char *t = rule_alloc((size_t)n + 1);
+    if (!t) return "";
+    memcpy(t, s, (size_t)n);
+    t[n] = 0;
+    return t;
+}
+
+static Rule *rule_store(const Rule *r) {
+    size_t size = __builtin_offsetof(Rule, parts) + sizeof(Compound) * (size_t)r->part_count;
+    Rule *out = rule_alloc(size);
+    if (out) memcpy(out, r, size);
+    return out;
+}
+
+static void query_cache_clear(void);
+
 static void free_rules(void) {
+    query_cache_clear();
     while (rule_chunks) {
         RuleChunk *next = rule_chunks->next;
         free(rule_chunks);
@@ -1441,112 +1487,168 @@ static void parse_nth(const char *s, int *a, int *b) {
     }
 }
 
-/* Parse one compound selector. Returns 0 if it cannot match anything we
-   lay out (pseudo-elements, :hover...). */
+static int build_rule(const char *selector, int n, Rule *out);
+static int build_any(const char *selector, int n, Rule *out);
+
+/* The selectors in "a, b, c" (the argument of :not and the like), stored.
+   Returns the highest specificity among them, or -1 if it has none. */
+static int parse_sub(const char *s, int n, SubSel *sub) {
+    int most = -1, start = 0, depth = 0, count = 1;
+    for (int i = 0; i < n; i++) {
+        if (s[i] == '(' || s[i] == '[') depth++;
+        if (s[i] == ')' || s[i] == ']') depth--;
+        count += s[i] == ',' && !depth;
+    }
+    sub->alts = rule_alloc(sizeof(Rule *) * (size_t)count);
+    sub->relative = rule_alloc((size_t)count);
+    if (!sub->alts || !sub->relative) return -1;
+    depth = 0;
+    for (int i = 0; i <= n; i++) {
+        char c = i < n ? s[i] : ',';
+        if (c == '(' || c == '[') depth++;
+        if (c == ')' || c == ']') depth--;
+        if (c != ',' || depth > 0) continue;
+        int from = start, len = i - start;
+        start = i + 1;
+        while (len > 0 && is_space(s[from])) from++, len--;
+        char rel = ' ';
+        if (sub->kind == 'h' && len > 0 && (s[from] == '>' || s[from] == '+' || s[from] == '~')) {
+            rel = s[from++];
+            len--;
+        }
+        Rule *r = malloc(sizeof(Rule)); /* (big: these nest) */
+        if (!r) return most;
+        if (build_any(s + from, len, r) && !r->pseudo_el) {
+            Rule *kept = rule_store(r);
+            if (kept) {
+                sub->relative[sub->count] = rel;
+                sub->alts[sub->count++] = kept;
+            }
+            if (r->specificity > most) most = r->specificity;
+        }
+        free(r);
+    }
+    return most;
+}
+
+/* Parse one compound selector. Returns 0 if it makes no sense. */
 static int parse_compound(const char *s, int n, Compound *c, int *spec) {
     memset(c, 0, sizeof(*c));
     int i = 0;
     while (i < n) {
         char ch = s[i];
-        if (ch == '*') {
+        if (ch == '*' || ch == '|') {
             i++;
             continue;
         }
         if (ch == '[') {
             int end = i;
-            while (end < n && s[end] != ']') end++;
-            if (c->attr_count == 2) return 0;
+            char quote = 0;
+            while (end < n && (quote || s[end] != ']')) {
+                if (quote) {
+                    if (s[end] == quote) quote = 0;
+                } else if (s[end] == '"' || s[end] == '\'') quote = s[end];
+                end++;
+            }
+            if (c->attr_count == 4) return 0;
             AttrTest *t = &c->attrs[c->attr_count++];
-            int k = 0, j = i + 1;
+            int j = i + 1;
             while (j < end && is_space(s[j])) j++;
-            while (j < end && (is_alpha(s[j]) || s[j] == '-' || s[j] == '_' || (s[j] >= '0' && s[j] <= '9'))) {
-                if (k < 23) t->name[k++] = (char)tolower((unsigned char)s[j]);
+            char name[96];
+            int k = 0;
+            while (j < end && !is_space(s[j]) && !strchr("=~|^$*]", s[j])) {
+                if (s[j] == '\\' && j + 1 < end) j++;
+                if (k < 95) name[k++] = (char)tolower((unsigned char)s[j]);
                 j++;
             }
-            t->name[k] = 0;
+            if (!k) return 0;
+            t->name = rule_text(name, k);
+            t->value = "";
             while (j < end && is_space(s[j])) j++;
             if (j < end) {
                 t->op = s[j] == '=' ? '=' : s[j];
                 j += s[j] == '=' ? 1 : 2;
                 while (j < end && is_space(s[j])) j++;
-                char q = s[j] == '"' || s[j] == '\'' ? s[j++] : 0;
-                k = 0;
-                while (j < end && (q ? s[j] != q : !is_space(s[j]))) {
-                    if (k < 47) t->value[k++] = s[j];
-                    j++;
-                }
-                t->value[k] = 0;
+                char q = j < end && (s[j] == '"' || s[j] == '\'') ? s[j++] : 0;
+                int from = j;
+                while (j < end && (q ? s[j] != q : !is_space(s[j]))) j++;
+                t->value = rule_text(s + from, j - from);
+                if (q) j++;
+                while (j < end && is_space(s[j])) j++;
+                if (j < end && (s[j] == 'i' || s[j] == 'I')) t->no_case = 1;
             }
             *spec += 100;
             i = end + 1;
             continue;
         }
         if (ch == ':') {
-            if (i + 1 < n && s[i + 1] == ':') return 0; /* ::before, ::after, ::placeholder... */
+            if (i + 1 < n && s[i + 1] == ':') { /* ::placeholder, ::slotted... (::before and ::after were taken off) */
+                c->pseudo |= PS_NEVER;
+                return 1;
+            }
             int j = i + 1;
-            char pseudo[24];
+            char pseudo[32];
             int k = 0;
-            while (j < n && k < 23 && (is_alpha(s[j]) || s[j] == '-')) pseudo[k++] = (char)tolower((unsigned char)s[j++]);
+            while (j < n && k < 31 && (is_alpha(s[j]) || s[j] == '-')) pseudo[k++] = (char)tolower((unsigned char)s[j++]);
             pseudo[k] = 0;
-            char arg[64] = "";
+            int arg_from = 0, arg_len = 0;
             if (j < n && s[j] == '(') {
-                int depth = 0, a = 0;
+                int depth = 0;
                 j++;
+                arg_from = j;
                 while (j < n && (depth || s[j] != ')')) {
                     if (s[j] == '(') depth++;
                     if (s[j] == ')') depth--;
-                    if (a < 63) arg[a++] = s[j];
                     j++;
                 }
-                arg[a] = 0;
+                arg_len = j - arg_from;
                 j++;
             }
             i = j;
+            char arg[64];
+            k = arg_len < 63 ? arg_len : 63;
+            memcpy(arg, s + arg_from, (size_t)k);
+            arg[k] = 0;
+            if (!strcmp(pseudo, "not") || !strcmp(pseudo, "is") || !strcmp(pseudo, "where") || !strcmp(pseudo, "matches") ||
+                !strcmp(pseudo, "-webkit-any") || !strcmp(pseudo, "has")) {
+                SubSel *sub = rule_alloc(sizeof(SubSel));
+                if (!sub) return 0;
+                memset(sub, 0, sizeof(*sub));
+                sub->kind = pseudo[0] == 'n' ? 'n' : pseudo[0] == 'h' ? 'h' : 'i';
+                int most = parse_sub(s + arg_from, arg_len, sub);
+                if (most > 0 && pseudo[0] != 'w') *spec += most;
+                sub->next = c->subs;
+                c->subs = sub;
+                continue;
+            }
             *spec += 100;
-            if (!strcmp(pseudo, "link") || !strcmp(pseudo, "any-link")) {
-                strcpy(c->tag, c->tag[0] ? c->tag : "a");
-            } else if (!strcmp(pseudo, "root")) c->pseudo |= PS_ROOT;
+            if (!strcmp(pseudo, "link") || !strcmp(pseudo, "any-link")) c->pseudo |= PS_LINK;
+            else if (!strcmp(pseudo, "root")) c->pseudo |= PS_ROOT;
             else if (!strcmp(pseudo, "first-child")) c->pseudo |= PS_FIRST;
             else if (!strcmp(pseudo, "last-child")) c->pseudo |= PS_LAST;
             else if (!strcmp(pseudo, "only-child")) c->pseudo |= PS_ONLY;
             else if (!strcmp(pseudo, "first-of-type")) c->pseudo |= PS_FIRST_TYPE;
             else if (!strcmp(pseudo, "last-of-type")) c->pseudo |= PS_LAST_TYPE;
+            else if (!strcmp(pseudo, "only-of-type")) c->pseudo |= PS_FIRST_TYPE | PS_LAST_TYPE;
             else if (!strcmp(pseudo, "empty")) c->pseudo |= PS_EMPTY;
             else if (!strcmp(pseudo, "checked")) c->pseudo |= PS_CHECKED;
             else if (!strcmp(pseudo, "disabled")) c->pseudo |= PS_DISABLED;
-            else if (!strcmp(pseudo, "focus") || !strcmp(pseudo, "focus-within") || !strcmp(pseudo, "focus-visible")) c->pseudo |= PS_FOCUS;
-            else if (!strcmp(pseudo, "enabled") || !strcmp(pseudo, "is") || !strcmp(pseudo, "where")) {
-                if (!strcmp(pseudo, "is") || !strcmp(pseudo, "where")) {
-                    if (!arg[0]) return 0; /* :is() with nothing in it matches nothing */
-                }
-                if (arg[0] && strchr(arg, ',')) return 0; /* :is(a, b): not handled */
-                if (arg[0]) { /* :is(x) / :where(x) with one simple selector */
-                    Compound inner;
-                    int spec2 = 0;
-                    if (!parse_compound(arg, (int)strlen(arg), &inner, &spec2)) return 0;
-                    if (inner.tag[0]) strcpy(c->tag, inner.tag);
-                    if (inner.class_count && c->class_count < 6) strcpy(c->classes[c->class_count++], inner.classes[0]);
-                }
-            } else if (!strcmp(pseudo, "nth-child") || !strcmp(pseudo, "nth-last-child")) {
-                c->pseudo |= pseudo[4] == 'l' ? PS_NTH_LAST : PS_NTH;
+            else if (!strcmp(pseudo, "enabled")) c->pseudo |= PS_ENABLED;
+            else if (!strcmp(pseudo, "focus") || !strcmp(pseudo, "focus-visible")) c->pseudo |= PS_FOCUS;
+            else if (!strcmp(pseudo, "focus-within")) c->pseudo |= PS_FOCUS_WITHIN;
+            else if (!strcmp(pseudo, "defined")) c->pseudo |= PS_DEFINED;
+            else if (!strcmp(pseudo, "scope")) { /* (the element a query starts at: taken as any) */
+            } else if (!strcmp(pseudo, "dir")) {
+                if (strncasecmp(arg, "ltr", 3)) c->pseudo |= PS_NEVER;
+            } else if (!strcmp(pseudo, "lang")) {
+                if (strncasecmp(arg, "en", 2)) c->pseudo |= PS_NEVER;
+            } else if (!strcmp(pseudo, "nth-child") || !strcmp(pseudo, "nth-last-child") || !strcmp(pseudo, "nth-of-type") ||
+                       !strcmp(pseudo, "nth-last-of-type")) {
+                int last = pseudo[4] == 'l', type = strstr(pseudo, "type") != NULL;
+                c->pseudo |= type ? (last ? PS_NTH_LAST_TYPE : PS_NTH_TYPE) : last ? PS_NTH_LAST : PS_NTH;
                 parse_nth(arg, &c->nth_a, &c->nth_b);
-            } else if (!strcmp(pseudo, "not")) {
-                const char *a = arg;
-                while (is_space(*a)) a++;
-                if (*a == '.' || *a == '#') {
-                    c->not_kind = *a;
-                    a++;
-                } else if (is_alpha(*a)) {
-                    c->not_kind = 't';
-                } else {
-                    continue; /* :not(:something): ignored */
-                }
-                int m = 0;
-                while (*a && m < 39 && (is_alpha(*a) || *a == '-' || *a == '_' || (*a >= '0' && *a <= '9'))) c->not_name[m++] = *a++;
-                c->not_name[m] = 0;
-                if (*a && !is_space(*a)) c->not_kind = 0; /* more complex: ignore the :not */
             } else {
-                return 0; /* :hover, :active, :visited, :placeholder-shown... */
+                c->pseudo |= PS_NEVER; /* :hover, :active, :visited, :placeholder-shown... */
             }
             continue;
         }
@@ -1555,35 +1657,35 @@ static int parse_compound(const char *s, int n, Compound *c, int *spec) {
             kind = ch;
             i++;
         }
-        char name[64];
-        int k = 0, too_long = 0;
+        char name[256];
+        int k = 0;
         while (i < n && s[i] != '.' && s[i] != '#' && s[i] != ':' && s[i] != '[') {
             if (s[i] == '\\' && i + 1 < n) i++; /* escaped characters in class names */
-            if (k < 63) name[k++] = kind ? s[i] : (char)tolower((unsigned char)s[i]);
-            else too_long = 1;
+            if (k < 255) name[k++] = kind ? s[i] : (char)tolower((unsigned char)s[i]);
             i++;
         }
         name[k] = 0;
-        if (!k || too_long) return 0;
-        if ((kind == '#' && k > 47) || (!kind && k > 15)) return 0; /* (longer than the fields hold) */
+        if (!k) return 0;
         if (kind == '#') {
-            strcpy(c->id, name);
+            c->id_key = fingerprint('#', name);
             *spec += 10000;
         } else if (kind == '.') {
-            if (c->class_count == 6 || k > 63) return 0;
-            strcpy(c->classes[c->class_count++], name);
+            if (c->class_count == 8) return 0;
+            c->class_keys[c->class_count++] = fingerprint('.', name);
             *spec += 100;
         } else {
-            if (k > 15) return 0;
-            strcpy(c->tag, name);
+            for (const char *p = name; *p; p++)
+                if (!is_alpha(*p) && !(*p >= '0' && *p <= '9') && *p != '-' && *p != '_' && !((unsigned char)*p & 0x80)) return 0;
+            if (name[0] >= '0' && name[0] <= '9') return 0;
+            c->tag_key = fingerprint('t', name);
             *spec += 1;
         }
     }
     return 1;
 }
 
-/* Parse one selector (no commas) into r. 0 if it cannot match anything. */
-static int build_rule(const char *selector, int n, Rule *out) {
+/* Parse one selector (no commas) into r. 0 if it makes no sense. */
+static int build_any(const char *selector, int n, Rule *out) {
     while (n > 0 && is_space(*selector)) selector++, n--;
     while (n > 0 && is_space(selector[n - 1])) n--;
     if (n <= 0) return 0;
@@ -1597,28 +1699,24 @@ static int build_rule(const char *selector, int n, Rule *out) {
             n -= l;
         }
     }
-    if (pseudo_el && (n == 0 || is_space(selector[n - 1]) || selector[n - 1] == '>' || selector[n - 1] == '+' || selector[n - 1] == '~')) {
-        static const char any[] = "*"; /* "::before" alone, or "a > ::before" */
-        if (n == 0) {
-            selector = any;
-            n = 1;
-        } else return 0;
-    }
-    Compound parts[16];
-    int count = 0, spec = 0, i = 0;
+    Rule r;
+    memset(&r, 0, sizeof(r));
+    int count = 0, spec = 0, i = 0, dropped = 0;
     char next_combinator = ' ';
     while (i < n) {
-        int saw_space = 0;
-        while (i < n && is_space(selector[i])) i++, saw_space = 1;
+        while (i < n && is_space(selector[i])) i++;
         if (i < n && (selector[i] == '>' || selector[i] == '+' || selector[i] == '~')) {
             next_combinator = selector[i++];
             continue;
         }
-        (void)saw_space;
         if (i >= n) break;
         int start = i, depth = 0;
         char quote = 0;
         while (i < n && (depth || quote || (!is_space(selector[i]) && selector[i] != '>' && selector[i] != '+' && selector[i] != '~'))) {
+            if (selector[i] == '\\' && i + 1 < n) {
+                i += 2;
+                continue;
+            }
             if (quote) {
                 if (selector[i] == quote) quote = 0;
             } else if (selector[i] == '"' || selector[i] == '\'') {
@@ -1630,41 +1728,49 @@ static int build_rule(const char *selector, int n, Rule *out) {
             }
             i++;
         }
-        if (count == 16 || !parse_compound(selector + start, i - start, &parts[count], &spec)) return 0;
-        Compound *c = &parts[count];
-        c->tag_key = c->tag[0] ? fingerprint('t', c->tag) : 0;
-        c->id_key = c->id[0] ? fingerprint('#', c->id) : 0;
-        for (int k = 0; k < c->class_count; k++) c->class_keys[k] = fingerprint('.', c->classes[k]);
-        c->not_key = c->not_kind ? fingerprint(c->not_kind, c->not_name) : 0;
-        parts[count].combinator = count ? next_combinator : ' ';
+        /* Only the rightmost few are kept: a long selector then matches a
+           little more widely than it should, never less. */
+        if (count == MAX_PARTS) {
+            memmove(&r.parts[0], &r.parts[1], sizeof(Compound) * (MAX_PARTS - 1));
+            count--;
+            dropped = 1;
+        }
+        if (!parse_compound(selector + start, i - start, &r.parts[count], &spec)) return 0;
+        r.parts[count].combinator = count ? next_combinator : ' ';
         next_combinator = ' ';
         count++;
     }
+    if (pseudo_el && (count == 0 || next_combinator != ' ' || (n > 0 && is_space(selector[n - 1])))) { /* "::before" alone, or "a > ::before" */
+        if (count == MAX_PARTS) return 0;
+        memset(&r.parts[count], 0, sizeof(Compound));
+        r.parts[count].combinator = count ? next_combinator : ' ';
+        count++;
+    }
     if (!count) return 0;
-    Rule r;
-    memset(&r, 0, sizeof(r));
-    /* Keep the rightmost few: a long selector then matches a little more
-       widely than it should, never less. */
-    int first = count > MAX_PARTS ? count - MAX_PARTS : 0;
-    for (int k = first; k < count; k++) r.parts[r.part_count++] = parts[k];
-    if (first) r.parts[0].combinator = ' ';
-    const Compound *last = &r.parts[r.part_count - 1];
-    r.key = last->id[0] ? fingerprint('#', last->id)
-            : last->class_count ? fingerprint('.', last->classes[0])
-            : last->tag[0] ? fingerprint('t', last->tag)
-                           : 0;
+    if (dropped) r.parts[0].combinator = ' ';
+    r.part_count = count;
+    const Compound *last = &r.parts[count - 1];
+    r.key = last->id_key ? last->id_key : last->class_count ? last->class_keys[0] : last->tag_key;
     /* Parts joined to the subject by descendant and child combinators only
        are its ancestors: their keys must be among the subject's ancestors'. */
-    for (int k = r.part_count - 1; k > 0; k--) {
+    for (int k = count - 1; k > 0; k--) {
         char comb = r.parts[k].combinator;
         if (comb != ' ' && comb != '>') break;
         const Compound *a = &r.parts[k - 1];
-        unsigned key = a->id[0] ? fingerprint('#', a->id) : a->class_count ? fingerprint('.', a->classes[0]) : a->tag[0] ? fingerprint('t', a->tag) : 0;
+        unsigned key = a->id_key ? a->id_key : a->class_count ? a->class_keys[0] : a->tag_key;
         if (key) r.need[r.need_count++] = key;
     }
     r.specificity = spec + (pseudo_el ? 1 : 0);
     r.pseudo_el = (unsigned char)pseudo_el;
     *out = r;
+    return 1;
+}
+
+/* The same, for a style sheet or a query: 0 too if nothing can match it. */
+static int build_rule(const char *selector, int n, Rule *out) {
+    if (!build_any(selector, n, out)) return 0;
+    for (int i = 0; i < out->part_count; i++)
+        if (out->parts[i].pseudo & PS_NEVER) return 0;
     return 1;
 }
 
@@ -1679,19 +1785,6 @@ static void add_rule(const char *selector, int n, const char *decls, int origin)
     if (!grow((void **)&rules, &rule_cap, rule_count + 1, sizeof(Rule *))) return;
     Rule *stored = rule_store(&r);
     if (stored) rules[rule_count++] = stored;
-}
-
-static int has_class(const Node *n, const char *name) {
-    static char classes[4096];
-    if (!attr(n, "class", classes, sizeof(classes))) return 0;
-    size_t len = strlen(name);
-    for (const char *p = classes; *p;) {
-        while (is_space(*p)) p++;
-        const char *start = p;
-        while (*p && !is_space(*p)) p++;
-        if ((size_t)(p - start) == len && memcmp(start, name, len) == 0) return 1;
-    }
-    return 0;
 }
 
 static Node *prev_element(const Node *n) {
@@ -1710,23 +1803,32 @@ static Node *next_element(const Node *n) {
 
 static Node *focused_node; /* the form control with the keyboard (for :focus) */
 
+/* (strcmp / strncmp, perhaps ignoring case) */
+static int same_text(const char *a, const char *b, size_t n, int no_case) {
+    return no_case ? !strncasecmp(a, b, n) : !strncmp(a, b, n);
+}
+
 static int attr_test(const Node *n, const AttrTest *t) {
-    char value[256];
+    static char value[4096];
+    if (t->op == 0) return has_attr(n, t->name);
     if (!attr(n, t->name, value, sizeof(value))) return 0;
     size_t vl = strlen(value), tl = strlen(t->value);
     switch (t->op) {
-    case 0: return 1;
-    case '=': return !strcasecmp_word(value, t->value) && vl == tl;
-    case '^': return tl && strncmp(value, t->value, tl) == 0;
-    case '$': return tl && vl >= tl && strcmp(value + vl - tl, t->value) == 0;
-    case '*': return tl && strstr(value, t->value) != NULL;
-    case '|': return !strncmp(value, t->value, tl) && (value[tl] == 0 || value[tl] == '-');
+    case '=': return vl == tl && same_text(value, t->value, tl, t->no_case || !strcmp(t->name, "type"));
+    case '^': return tl && same_text(value, t->value, tl, t->no_case);
+    case '$': return tl && vl >= tl && same_text(value + vl - tl, t->value, tl, t->no_case);
+    case '*':
+        if (!tl) return 0;
+        for (size_t i = 0; i + tl <= vl; i++)
+            if (same_text(value + i, t->value, tl, t->no_case)) return 1;
+        return 0;
+    case '|': return same_text(value, t->value, tl, t->no_case) && (value[tl] == 0 || value[tl] == '-');
     case '~': {
         for (const char *p = value; *p;) {
             while (is_space(*p)) p++;
             const char *start = p;
             while (*p && !is_space(*p)) p++;
-            if ((size_t)(p - start) == tl && memcmp(start, t->value, tl) == 0) return 1;
+            if ((size_t)(p - start) == tl && tl && same_text(start, t->value, tl, t->no_case)) return 1;
         }
         return 0;
     }
@@ -1738,37 +1840,84 @@ static int node_has_key(const Node *n, unsigned key) {
     for (int i = 0; i < n->class_count; i++) {
         if (n->class_keys[i] == key) return 1;
     }
+    if (n->class_count < 8) return 0;
+    /* perhaps more than 8 classes: look through all of them */
+    static char text[4096];
+    if (!attr(n, "class", text, sizeof(text))) return 0;
+    for (char *c = text; *c;) {
+        while (is_space(*c)) c++;
+        char *start = c;
+        while (*c && !is_space(*c)) c++;
+        char save = *c;
+        *c = 0;
+        unsigned k = *start ? fingerprint('.', start) : 0;
+        *c = save;
+        if (k == key) return 1;
+    }
+    return 0;
+}
+
+static void node_keys(Node *n);
+static int matches_from(const Rule *r, int p, const Node *n);
+
+/* Does an element near n fit one of :has()'s selectors? */
+static int has_matches(const SubSel *sub, const Node *n) {
+    for (int i = 0; i < sub->count; i++) {
+        const Rule *r = sub->alts[i];
+        char rel = sub->relative[i];
+        if (rel == '+' || rel == '~') {
+            for (Node *s = next_element(n); s; s = rel == '~' ? next_element(s) : NULL)
+                if (matches_from(r, r->part_count - 1, s)) return 1;
+            continue;
+        }
+        for (Node *d = n->first; d; d = rel == '>' ? d->next : next_in_tree(d, (Node *)n))
+            if (d->type == NODE_ELEMENT && matches_from(r, r->part_count - 1, d)) return 1;
+    }
     return 0;
 }
 
 static int compound_matches(const Compound *c, const Node *n) {
-    if (n->type != NODE_ELEMENT) return 0;
+    if (n->type != NODE_ELEMENT || n->tag[0] == '#') return 0;
+    if (!n->keys_ok) node_keys((Node *)n);
     if (c->tag_key && c->tag_key != n->tag_key) return 0;
     if (c->id_key && c->id_key != n->id_key) return 0;
     for (int i = 0; i < c->class_count; i++) {
-        if (!node_has_key(n, c->class_keys[i]) && (n->class_count < 8 || !has_class(n, c->classes[i]))) return 0;
+        if (!node_has_key(n, c->class_keys[i])) return 0;
     }
     for (int i = 0; i < c->attr_count; i++) {
         if (!attr_test(n, &c->attrs[i])) return 0;
     }
     if (c->pseudo) {
+        if (c->pseudo & PS_NEVER) return 0;
         if ((c->pseudo & PS_ROOT) && n != html_element) return 0;
+        if ((c->pseudo & PS_LINK) && !((is(n->tag, "a") || is(n->tag, "area")) && has_attr(n, "href"))) return 0;
         if ((c->pseudo & (PS_FIRST | PS_ONLY)) && prev_element(n)) return 0;
         if ((c->pseudo & (PS_LAST | PS_ONLY)) && next_element(n)) return 0;
-        if (c->pseudo & (PS_FIRST_TYPE | PS_LAST_TYPE)) {
-            for (Node *p = (c->pseudo & PS_FIRST_TYPE) ? n->prev : n->next; p; p = (c->pseudo & PS_FIRST_TYPE) ? p->prev : p->next) {
+        for (int way = 0; way < 2; way++) { /* first / last of its type */
+            if (!(c->pseudo & (way ? PS_LAST_TYPE : PS_FIRST_TYPE))) continue;
+            for (Node *p = way ? n->next : n->prev; p; p = way ? p->next : p->prev) {
                 if (p->type == NODE_ELEMENT && is(p->tag, n->tag)) return 0;
             }
         }
-        if ((c->pseudo & PS_EMPTY) && n->first) return 0;
+        if (c->pseudo & PS_EMPTY) {
+            for (Node *k = n->first; k; k = k->next)
+                if (k->type == NODE_ELEMENT || (k->type == NODE_TEXT && k->text_len)) return 0;
+        }
         if ((c->pseudo & PS_CHECKED) && !n->checked) return 0;
         if ((c->pseudo & PS_DISABLED) && !has_attr(n, "disabled")) return 0;
+        if ((c->pseudo & PS_ENABLED) && (has_attr(n, "disabled") || !(is(n->tag, "input") || is(n->tag, "button") || is(n->tag, "select") ||
+                                                                       is(n->tag, "textarea") || is(n->tag, "option")))) return 0;
         if ((c->pseudo & PS_FOCUS) && n != focused_node) return 0;
-        if (c->pseudo & (PS_NTH | PS_NTH_LAST)) {
-            int index = 1;
-            for (Node *p = (c->pseudo & PS_NTH) ? prev_element(n) : next_element(n); p;
-                 p = (c->pseudo & PS_NTH) ? prev_element(p) : next_element(p))
-                index++;
+        if (c->pseudo & PS_FOCUS_WITHIN) {
+            const Node *f = focused_node;
+            while (f && f != n) f = f->parent;
+            if (!f) return 0;
+        }
+        if ((c->pseudo & PS_DEFINED) && n->dashed && n->ce_state != 2) return 0;
+        if (c->pseudo & (PS_NTH | PS_NTH_LAST | PS_NTH_TYPE | PS_NTH_LAST_TYPE)) {
+            int index = 1, back = (c->pseudo & (PS_NTH | PS_NTH_TYPE)) != 0, typed = (c->pseudo & (PS_NTH_TYPE | PS_NTH_LAST_TYPE)) != 0;
+            for (Node *p = back ? prev_element(n) : next_element(n); p; p = back ? prev_element(p) : next_element(p))
+                index += !typed || is(p->tag, n->tag);
             if (c->nth_a == 0) {
                 if (index != c->nth_b) return 0;
             } else {
@@ -1777,10 +1926,12 @@ static int compound_matches(const Compound *c, const Node *n) {
             }
         }
     }
-    if (c->not_kind) {
-        if (c->not_kind == 't' && is(n->tag, c->not_name)) return 0;
-        if (c->not_kind == '.' && (node_has_key(n, c->not_key) || (n->class_count >= 8 && has_class(n, c->not_name)))) return 0;
-        if (c->not_kind == '#' && n->id_key == c->not_key) return 0;
+    for (const SubSel *sub = c->subs; sub; sub = sub->next) {
+        int any = 0;
+        if (sub->kind == 'h') any = has_matches(sub, n);
+        else
+            for (int i = 0; i < sub->count && !any; i++) any = matches_from(sub->alts[i], sub->alts[i]->part_count - 1, n);
+        if (sub->kind == 'n' ? any : !any) return 0;
     }
     return 1;
 }
@@ -1824,6 +1975,59 @@ static int matches_from(const Rule *r, int p, const Node *n) {
     for (Node *a = n->parent; a && a != document; a = a->parent) {
         if (matches_from(r, p - 1, a)) return 1;
     }
+    return 0;
+}
+
+/* Selector lists scripts ask for (querySelector, matches...), parsed once. */
+typedef struct Query {
+    struct Query *next;
+    int valid, count, len;
+    Rule **alts;
+    const char *text;
+} Query;
+static Query *query_table[256];
+
+static void query_cache_clear(void) { memset(query_table, 0, sizeof(query_table)); }
+
+static Query *query_for(const char *s, int len) {
+    unsigned h = 2166136261u;
+    for (int i = 0; i < len; i++) h = (h ^ (unsigned char)s[i]) * 16777619u;
+    Query **at = &query_table[h & 255];
+    for (Query *q = *at; q; q = q->next)
+        if (q->len == len && !memcmp(q->text, s, (size_t)len)) return q;
+    Query *q = rule_alloc(sizeof(Query));
+    if (!q) return NULL;
+    memset(q, 0, sizeof(*q));
+    q->text = rule_text(s, len);
+    q->len = len;
+    q->valid = 1;
+    int most = 1, start = 0, depth = 0;
+    for (int i = 0; i < len; i++) most += s[i] == ',';
+    q->alts = rule_alloc(sizeof(Rule *) * (size_t)most);
+    if (!q->alts) return NULL;
+    for (int i = 0; i <= len; i++) {
+        char c = i < len ? s[i] : ',';
+        if (c == '(' || c == '[') depth++;
+        if (c == ')' || c == ']') depth--;
+        if (i == len || (c == ',' && depth <= 0)) {
+            Rule r;
+            if (build_any(q->text + start, i - start, &r)) {
+                Rule *kept = rule_store(&r);
+                if (kept) q->alts[q->count++] = kept;
+            } else {
+                q->valid = 0;
+            }
+            start = i + 1;
+        }
+    }
+    q->next = *at;
+    *at = q;
+    return q;
+}
+
+static int query_matches(const Query *q, const Node *n) {
+    for (int i = 0; i < q->count; i++)
+        if (!q->alts[i]->pseudo_el && matches_from(q->alts[i], q->alts[i]->part_count - 1, n)) return 1;
     return 0;
 }
 
@@ -2200,6 +2404,7 @@ static char *default_css;
         (s)->upper = (p)->upper;       \
         (s)->hidden = (p)->hidden;     \
         (s)->cursor_pointer = (p)->cursor_pointer; \
+        (s)->no_pointer = (p)->no_pointer; \
         (s)->indent = (p)->indent;     \
         (s)->face = (p)->face;         \
         (s)->alpha = (p)->alpha;       \
@@ -2304,7 +2509,7 @@ static void index_rules(void) {
     indexed_count = rule_count;
 }
 
-static char css_debug_tag[16];
+static char css_debug_tag[TAG_MAX];
 
 static void compute_style(Node *e) {
     Style *s = &e->style;
@@ -2501,7 +2706,8 @@ static void compute_style(Node *e) {
 /* Work out the style of every node in the tree. */
 /* Hash an element's tag, id and classes for selector matching. */
 static void node_keys(Node *n) {
-    static char text[1024];
+    static char text[4096];
+    n->keys_ok = 1;
     n->tag_key = fingerprint('t', n->tag);
     n->id_key = attr(n, "id", text, sizeof(text)) && text[0] ? fingerprint('#', text) : 0;
     n->class_count = 0;
@@ -2656,13 +2862,13 @@ static void compute_styles(void) {
     css_debug_tag[0] = 0;
     if (dbg) {
         int k = 0;
-        for (; dbg[k] && k < 15; k++) css_debug_tag[k] = dbg[k];
+        for (; dbg[k] && k < TAG_MAX - 1; k++) css_debug_tag[k] = dbg[k];
         css_debug_tag[k] = 0;
     }
     index_rules();
     for (Node *n = document; n; n = next_in_tree(n, document)) {
         if (n->type != NODE_ELEMENT) continue;
-        node_keys(n);
+        if (!n->keys_ok) node_keys(n);
         Node *p = n->parent;
         memset(n->ancestors, 0, sizeof(n->ancestors));
         if (p && p->type == NODE_ELEMENT) {
@@ -2688,13 +2894,15 @@ static void compute_styles(void) {
     for (Node *n = document; n; n = next_in_tree(n, document)) {
         n->styled = 0;
     }
+    root_font64 = 16 * 64; /* (until <html>'s own is known) */
     for (Node *n = document; n; n = next_in_tree(n, document)) {
-        if (n->type == NODE_TEXT) {
+        if (n->type != NODE_ELEMENT) {
             n->style = n->parent->style;
-            n->style.display = D_INLINE;
+            n->style.display = n->type == NODE_TEXT ? D_INLINE : D_NONE; /* (comments show nothing) */
             n->styled = 1;
         } else {
             compute_style(n);
+            if (n == html_element && n->style.size64 > 0) root_font64 = n->style.size64;
             if (n->tag[0] == ':') generated_text(n); /* (a box just made: now its text) */
             else if (n->pseudo_flags && n->style.display != D_NONE) {
                 if (n->pseudo_flags & 1) make_generated(n, 1);

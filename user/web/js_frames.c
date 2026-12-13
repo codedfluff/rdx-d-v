@@ -4,7 +4,7 @@
    global scope, and the structured clone that copies messages from one
    realm to another (also structuredClone()). Part of the browser. */
 
-static JsObj *WindowProxyProto, *WorkerProto;
+static JsObj *WindowProxyProto, *ProxyLocationProto, *WorkerProto;
 static int proxy_realm[MAX_REALMS];
 static JsObj *proxy_obj[MAX_REALMS];
 static int proxy_n;
@@ -12,7 +12,7 @@ static int worker_realm[MAX_REALMS]; /* Worker objects this realm made, by their
 static JsObj *worker_obj[MAX_REALMS];
 static int worker_n;
 
-static int my_realm_id(void) { return realm_list[realm_now].id; }
+
 
 /* scripts' view of realm `id`: this window itself, or a proxy for another */
 static JsObj *proxy_for(int id) {
@@ -31,26 +31,9 @@ static JsObj *proxy_for(int id) {
 static void frames_js_mark(void) {
     if (WindowProxyProto) gc_push(&WindowProxyProto->gc);
     if (WorkerProto) gc_push(&WorkerProto->gc);
+    if (ProxyLocationProto) gc_push(&ProxyLocationProto->gc);
     for (int i = 0; i < proxy_n; i++) gc_push(&proxy_obj[i]->gc);
     for (int i = 0; i < worker_n; i++) gc_push(&worker_obj[i]->gc);
-}
-
-/* "https://host[:port]" of an address ("null" for files and the like) */
-static void origin_of(const char *url, char *out, size_t max) {
-    if (!strncasecmp(url, "blob:", 5)) url += 5;
-    const char *p = strstr(url, "://");
-    if (!p || (strncasecmp(url, "http://", 7) && strncasecmp(url, "https://", 8))) {
-        strcpy(out, "null");
-        return;
-    }
-    p += 3;
-    while (*p && *p != '/' && *p != '?' && *p != '#') p++;
-    size_t n = (size_t)(p - url);
-    if (n >= max) n = max - 1;
-    memcpy(out, url, n);
-    out[n] = 0;
-    for (size_t i = 0; i < n && out[i] != ':'; i++)
-        if (out[i] >= 'A' && out[i] <= 'Z') out[i] += 32;
 }
 
 /* ---------------------------------------------------------------- the structured clone */
@@ -479,6 +462,42 @@ NATIVE(window_post_message) {
 }
 
 /* proxy: window, self, frames (0); parent (1); top (2); closed (3); length (4) */
+/* proxy.location: for a page of this origin its address, for others only a
+   place to go to (reading it throws, as browsers do). magic 0 the location,
+   1 location.href, 2 replace/assign (and setting either) */
+
+NATIVE(proxy_location) {
+    UNUSED;
+    if (this_v.t != V_OBJ) return throw_type("Illegal invocation", NULL, NULL);
+    int mode = self->magic & 0xFFFF, r = realm_index(this_v.u.o->magic);
+    *ret = v_undef();
+    if (argc && mode < 2) mode = 2; /* (a setter) */
+    if (mode == 0) {
+        JsObj *l = obj_new_raw(CL_OBJECT, ProxyLocationProto);
+        l->magic = this_v.u.o->magic;
+        *ret = v_obj(l);
+        return C_NORMAL;
+    }
+    if (mode == 1) {
+        char mine[256], theirs[256];
+        const char *url = r >= 0 ? realm_list[r].url : "about:blank";
+        origin_of(current_url, mine, sizeof(mine));
+        origin_of(url, theirs, sizeof(theirs));
+        if (strcmp(mine, theirs)) return throw_error(ErrorProto, "SecurityError: Blocked a frame from accessing a cross-origin frame");
+        *ret = v_str(str_c(url));
+        return C_NORMAL;
+    }
+    JsStr *s;
+    TRY(arg_string(args, argc, 0, &s));
+    if (r >= 0 && realm_list[r].kind == REALM_FRAME && realm_list[r].parent == my_realm_id() && realm_list[r].owner) {
+        char url[1024];
+        resolve_url(base_url, s->s, url, sizeof(url));
+        set_attr(realm_list[r].owner, "src", url);
+        dom_dirty = 1;
+    }
+    return C_NORMAL;
+}
+
 NATIVE(proxy_info) {
     UNUSED;
     int id = this_v.t == V_OBJ && this_v.u.o->proto == WindowProxyProto ? this_v.u.o->magic : my_realm_id();
@@ -632,7 +651,7 @@ static void dispatch_on(JsObj *target, JsObj *event) {
     char here;
     js_set_stack_base(&here);
     JsRun run;
-    js_run_begin(&run, 3000);
+    js_run_begin(&run, SCRIPT_MS);
     if (dispatch_event(target, event) < 0) {
         describe_exception(js_last_error, sizeof(js_last_error));
         js_report(js_last_error);
@@ -681,6 +700,11 @@ static void frames_js_init(JsObj *w) {
     define_getter(WindowProxyProto, "top", proxy_info, NULL, 2);
     define_getter(WindowProxyProto, "closed", proxy_info, NULL, 3);
     define_getter(WindowProxyProto, "length", proxy_info, NULL, 4);
+    ProxyLocationProto = obj_new_raw(CL_OBJECT, ObjectProto);
+    define_getter(ProxyLocationProto, "href", proxy_location, proxy_location, 1);
+    define_method(ProxyLocationProto, "replace", proxy_location, 1, 2);
+    define_method(ProxyLocationProto, "assign", proxy_location, 1, 2);
+    define_getter(WindowProxyProto, "location", proxy_location, proxy_location, 0);
     define_method(WindowProxyProto, "focus", noop, 0, 0);
     define_method(WindowProxyProto, "blur", noop, 0, 0);
     define_method(WindowProxyProto, "close", noop, 0, 0);

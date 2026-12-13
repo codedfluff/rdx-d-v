@@ -175,44 +175,6 @@
     })(v);
   });
 
-  function AbortSignal() { this.aborted = false; this.reason = undefined; this.onabort = null; this._l = []; }
-  AbortSignal.prototype.addEventListener = function (t, f) { if (t === "abort") this._l.push(f); };
-  AbortSignal.prototype.removeEventListener = function (t, f) { this._l = this._l.filter(function (g) { return g !== f; }); };
-  AbortSignal.prototype.throwIfAborted = function () { if (this.aborted) throw this.reason; };
-  AbortSignal.abort = function (reason) { var c = new AbortController(); c.abort(reason); return c.signal; };
-  AbortSignal.timeout = function () { return new AbortSignal(); };
-  function AbortController() { this.signal = new AbortSignal(); }
-  AbortController.prototype.abort = function (reason) {
-    var s = this.signal;
-    if (s.aborted) return;
-    s.aborted = true;
-    s.reason = reason === undefined ? new Error("The operation was aborted.") : reason;
-    var e = { type: "abort", target: s };
-    if (typeof s.onabort === "function") s.onabort(e);
-    s._l.forEach(function (f) { f.call(s, e); });
-  };
-  define(win, "AbortController", AbortController);
-  define(win, "AbortSignal", AbortSignal);
-
-  function Headers(init) {
-    this._h = {};
-    var self = this;
-    if (init instanceof Headers) init.forEach(function (v, k) { self.append(k, v); });
-    else if (Array.isArray(init)) init.forEach(function (p) { self.append(p[0], p[1]); });
-    else if (init) Object.keys(init).forEach(function (k) { self.append(k, init[k]); });
-  }
-  Headers.prototype.append = function (k, v) { k = String(k).toLowerCase(); this._h[k] = k in this._h ? this._h[k] + ", " + v : String(v); };
-  Headers.prototype.set = function (k, v) { this._h[String(k).toLowerCase()] = String(v); };
-  Headers.prototype.get = function (k) { k = String(k).toLowerCase(); return k in this._h ? this._h[k] : null; };
-  Headers.prototype.has = function (k) { return String(k).toLowerCase() in this._h; };
-  Headers.prototype["delete"] = function (k) { delete this._h[String(k).toLowerCase()]; };
-  Headers.prototype.forEach = function (f, t) { for (var k in this._h) f.call(t, this._h[k], k, this); };
-  Headers.prototype.entries = function () { var h = this._h; return Object.keys(h).map(function (k) { return [k, h[k]]; })[Symbol.iterator](); };
-  Headers.prototype.keys = function () { return Object.keys(this._h)[Symbol.iterator](); };
-  Headers.prototype.values = function () { var h = this._h; return Object.keys(h).map(function (k) { return h[k]; })[Symbol.iterator](); };
-  Headers.prototype[Symbol.iterator] = Headers.prototype.entries;
-  define(win, "Headers", Headers);
-
   function FormData(form) {
     this._e = [];
     if (form && form.elements) {
@@ -242,8 +204,6 @@
   define(win, "FormData", FormData);
 
   var rawBytes = win.__rdxBytes, rawBuffer = win.__rdxBuffer;
-  delete win.__rdxBytes;
-  delete win.__rdxBuffer;
   function Blob(parts, options) { // (the bytes are kept as a string of them)
     var text = "";
     (parts || []).forEach(function (p) {
@@ -578,7 +538,7 @@
     define(win, "NodeIterator", NodeIterator);
     define(win, "TreeWalker", TreeWalker);
     if (typeof HTMLScriptElement === "function") {
-      ["async", "defer", "noModule"].forEach(function (name) {
+      ["defer", "noModule"].forEach(function (name) {
         var attr = name.toLowerCase();
         Object.defineProperty(HTMLScriptElement.prototype, name, {
           get: function () { return this.hasAttribute(attr); },

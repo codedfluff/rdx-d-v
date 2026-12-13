@@ -258,8 +258,8 @@ static void natural_size(Node *n, int *w, int *h) {
 
 /* Heights known before layout: a fixed one, a percentage of one, the
    viewport's for the root, or one an absolutely placed box was given. */
-static Node *forced_node; /* (its border-box height is forced_h) */
-static int forced_h, abs_base_h = -1;
+static int abs_base_h = -1;
+static int measuring; /* laying something out only to see how tall it gets */
 
 static int definite_height(Node *n);
 
@@ -275,7 +275,7 @@ static int height_base(Node *n) {
 static int definite_height(Node *n) {
     Style *s = &n->style;
     int h = -1;
-    if (n == forced_node) return forced_h - frame_v(n, 0) > 0 ? forced_h - frame_v(n, 0) : 0;
+    if (n->forced) return n->forced - 1 - frame_v(n, 0) > 0 ? n->forced - 1 - frame_v(n, 0) : 0; /* (a height its container gave it) */
     if (s->height.unit == 'p') h = s->height.value;
     else if (s->height.unit == '%' || s->height.unit == 'c') {
         int base = height_base(n);
@@ -298,7 +298,7 @@ static void replaced_size(Node *n, int cw, int *bw, int *bh) {
         int base = height_base(n);
         h = base >= 0 ? resolve(s->height, base, -1) : -1;
     }
-    if (n == forced_node) h = forced_h - (s->box_sizing ? 0 : fv);
+    if (n->forced) h = n->forced - 1 - (s->box_sizing ? 0 : fv);
     if (w >= 0 && s->box_sizing) w -= fw;
     if (h >= 0 && s->box_sizing) h -= fv;
     if (w < 0 && h < 0) {
@@ -528,16 +528,28 @@ typedef struct {
 } Float;
 
 static void layout_box(Node *n, int x, int y, int width);
+static int cuts_off(Node *n); /* (layers.c) */
+static void scroll_content(Node *n, int from, int content_h);
+static int cut_around(Node *n, int c[4]);
+static void cut_items(int from, int to, const int c[4]);
+static void layers_build(void);
 static int used_width(Node *n, int cw, int shrink);
 
 /* Absolutely positioned boxes wait until the page is laid out, so that
    their containing blocks have their final sizes. */
 typedef struct {
     Node *node;
-    int static_x, static_y;
-} Pending;
+} Pending; /* (its x and y are where it would be if it were not taken out, and move with its parent) */
 static Pending *pending;
 static int pending_count, pending_cap;
+
+static void place_later(Node *n, int x, int y) {
+    if (!grow((void **)&pending, &pending_cap, pending_count + 1, sizeof(Pending))) return;
+    n->x = x;
+    n->y = y;
+    n->w = n->h = 0;
+    pending[pending_count++] = (Pending){n};
+}
 
 /* ---------------------------------------------------------------- lines */
 
@@ -900,9 +912,12 @@ static int layout_lines(Node *parent, Node *from, Node *to, int left, int right,
             if (a->kind != AT_BOX || a->node->type != NODE_ELEMENT) continue;
             Node *f = a->node;
             if (out_of_flow(f)) {
-                if (grow((void **)&pending, &pending_cap, pending_count + 1, sizeof(Pending)))
-                    pending[pending_count++] = (Pending){f, l, f->style.display == D_BLOCK || f->style.display == D_FLEX ||
-                                                                  f->style.display == D_GRID || f->style.display == D_TABLE ? y + lh : y};
+                int after = 0; /* (a block goes below what is before it in the line) */
+                for (int m = line_start; m < k && !after; m++)
+                    after = atoms[m].kind == AT_WORD || (atoms[m].kind == AT_BOX && !(atoms[m].node->type == NODE_ELEMENT &&
+                                                                                      (atoms[m].node->style.floating || out_of_flow(atoms[m].node))));
+                int block = f->style.display == D_BLOCK || f->style.display == D_FLEX || f->style.display == D_GRID || f->style.display == D_TABLE;
+                place_later(f, l, after && block ? y + lh : y);
                 continue;
             }
             if (!f->style.floating) continue;
@@ -1169,8 +1184,7 @@ static int layout_flow(Node *n, int left, int top, int width) {
         if (!c) break;
         if (c->type != NODE_ELEMENT || c->style.display == D_NONE) continue;
         if (out_of_flow(c)) {
-            if (grow((void **)&pending, &pending_cap, pending_count + 1, sizeof(Pending)))
-                pending[pending_count++] = (Pending){c, left, y + prev_margin};
+            place_later(c, left, y + prev_margin);
             continue;
         }
         if (c->style.floating) {
@@ -1245,28 +1259,264 @@ static int layout_flow(Node *n, int left, int top, int width) {
 
 typedef struct {
     Node *node;
-    int basis, size, min, max_c, grow, shrink;
+    int basis, size;     /* along the container's direction, margins included */
+    int min, max;        /* (max -1: none) */
+    int grow, shrink;
+    int cross;           /* its width in a column, its height (as measured) in a row */
+    unsigned char frozen;
 } FlexItem;
 
 static int flex_order_cmp(const FlexItem *a, const FlexItem *b) { return a->node->style.order - b->node->style.order; }
 
+/* Share out `room` among the items of a line: those that grow take what is
+   left over, those that shrink give up what is missing, each within its
+   limits (what one cannot take or give goes to the others). */
+static void flex_sizes(FlexItem *f, int count, int room) {
+    long long sum = 0, factors = 0;
+    for (int i = 0; i < count; i++) {
+        int s = f[i].basis;
+        if (f[i].max >= 0 && s > f[i].max) s = f[i].max;
+        if (s < f[i].min) s = f[i].min;
+        f[i].size = s;
+        sum += s;
+    }
+    if (sum == room) return;
+    int growing = sum < room;
+    for (int i = 0; i < count; i++) { /* those that cannot move are settled already */
+        int factor = growing ? f[i].grow : f[i].shrink;
+        f[i].frozen = !factor || (growing ? f[i].basis > f[i].size : f[i].basis < f[i].size);
+        if (!f[i].frozen) f[i].size = f[i].basis;
+    }
+    for (int round = 0; round <= count; round++) {
+        long long left = room, share = 0;
+        int open = 0;
+        factors = 0;
+        for (int i = 0; i < count; i++) {
+            left -= f[i].frozen ? f[i].size : f[i].basis;
+            if (f[i].frozen) continue;
+            open++;
+            factors += growing ? f[i].grow : f[i].shrink;
+            share += growing ? f[i].grow : (long long)f[i].shrink * f[i].basis;
+        }
+        if (!open) return;
+        if ((growing && left < 0) || (!growing && left > 0)) left = 0;
+        if (factors < 100) left = left * factors / 100; /* (factors under 1 take only that part) */
+        long long over = 0, given = 0, part = 0;
+        for (int i = 0; i < count; i++) {
+            if (f[i].frozen) continue;
+            part += growing ? f[i].grow : (long long)f[i].shrink * f[i].basis;
+            long long upto = share ? left * part / share : 0; /* (so that the parts add up exactly) */
+            int want = f[i].basis + (int)(upto - given), got = want;
+            given = upto;
+            if (f[i].max >= 0 && got > f[i].max) got = f[i].max;
+            if (got < f[i].min) got = f[i].min;
+            f[i].size = got;
+            over += got - want;
+        }
+        for (int i = 0; i < count; i++) { /* settle those that met a limit (all, if none did) */
+            if (f[i].frozen) continue;
+            if (!over) f[i].frozen = 1;
+            else if (over > 0 && f[i].size == f[i].min) f[i].frozen = 1;
+            else if (over < 0 && f[i].size == f[i].max) f[i].frozen = 1;
+        }
+        if (!over) return;
+    }
+}
+
+static int is_flexible(int d) { return d == D_FLEX || d == D_INLINE_FLEX || d == D_GRID || d == D_INLINE_GRID; }
+
+/* Does the content of c depend on how tall c is made? */
+static int height_matters(Node *c) {
+    if (c->type != NODE_ELEMENT) return 0;
+    if (is_flexible(c->style.display) || cuts_off(c) || is_replaced(c)) return 1;
+    for (Node *k = c->first; k; k = k->next)
+        if (k->type == NODE_ELEMENT && (k->style.height.unit == '%' || k->style.height.unit == 'c' || k->style.min_height.unit == '%' ||
+                                        k->style.max_height.unit == '%'))
+            return 1;
+    return 0;
+}
+
+/* How tall c gets, w wide, when nothing says how tall it has to be. The
+   answer is kept for the rest of the layout. */
+static int measured_height(Node *c, int w) {
+    Style *s = &c->style;
+    int percent = s->height.unit == '%' || s->height.unit == 'c' || s->min_height.unit == '%' || s->max_height.unit == '%';
+    int base = percent ? height_base(c) : 0;
+    if (c->measured_pass == layout_pass && c->measured_w == w && c->measured_base == base) return c->measured_h;
+    int items_were = item_count, pending_was = pending_count, pool_was = pool_len, floats_were = floats_count_now, forced = c->forced;
+    c->forced = 0;
+    measuring++;
+    layout_box(c, 0, 0, w);
+    measuring--;
+    c->forced = forced;
+    item_count = items_were;
+    pending_count = pending_was;
+    pool_len = pool_was;
+    floats_count_now = floats_were;
+    c->measured_pass = layout_pass;
+    c->measured_w = w;
+    c->measured_base = base;
+    return c->measured_h = c->h;
+}
+
+/* Lay c out h high (its border box). */
+static void layout_forced(Node *c, int x, int y, int w, int h) {
+    c->forced = (h > 0 ? h : 0) + 1;
+    layout_box(c, x, y, w);
+    c->forced = 0;
+}
+
+/* A height of c's as its border box's: px, or -1. */
+static int border_height(Node *c, Len l, int base, int cw) {
+    if (l.unit != 'p' && !((l.unit == '%' || l.unit == 'c') && base >= 0)) return -1;
+    int h = resolve(l, base, -1);
+    if (h < 0) return -1;
+    int frame = frame_v(c, cw);
+    return c->style.box_sizing ? (h > frame ? h : frame) : h + frame;
+}
+
+/* c's height kept between its min-height and max-height. */
+static int limit_height(Node *c, int h, int base, int cw) {
+    int most = border_height(c, c->style.max_height, base, cw), least = border_height(c, c->style.min_height, base, cw);
+    if (most >= 0 && h > most) h = most;
+    return h < least ? least : h;
+}
+
+/* Where the items of a line start, and how far apart they are, when `spare` is left over. */
+static void justify_line(int justify, int reversed, int spare, int count, int *start, int *gap) {
+    if (justify == J_START && reversed) justify = J_END;
+    else if (justify == J_END && reversed) justify = J_START;
+    if (justify == J_CENTER) *start += spare / 2;
+    else if (justify == J_END) *start += spare;
+    else if (spare <= 0 || count < 1) return;
+    else if (justify == J_BETWEEN) *gap += count > 1 ? spare / (count - 1) : 0;
+    else if (justify == J_AROUND) {
+        *gap += spare / count;
+        *start += spare / count / 2;
+    } else if (justify == J_EVENLY) {
+        *gap += spare / (count + 1);
+        *start += spare / (count + 1);
+    }
+}
+
+static int flex_align(Node *c, Style *s) { return c->style.align_self != AL_AUTO ? c->style.align_self : s->align_items; }
+
+/* The items one under another. */
+static int layout_flex_column(Node *n, FlexItem *list, int count, int left, int top, int width) {
+    Style *s = &n->style;
+    int known = definite_height(n);
+    int frame = frame_v(n, 0), base = known >= 0 ? known : -1;
+    int room = known;
+    for (int i = 0; i < count; i++) {
+        FlexItem *f = &list[i];
+        Node *c = f->node;
+        if (c->type == NODE_TEXT) continue;
+        int align = flex_align(c, s);
+        f->cross = used_width(c, width, align != AL_STRETCH || is_replaced(c) || c->style.margin_len[3].unit == 'a' || c->style.margin_len[1].unit == 'a');
+    }
+    if (room < 0) { /* as tall as it needs, within its limits */
+        int least = s->min_height.unit == 'p' ? s->min_height.value - (s->box_sizing ? frame : 0) : -1;
+        int most = s->max_height.unit == 'p' ? s->max_height.value - (s->box_sizing ? frame : 0) : -1;
+        if (least > 0 || most >= 0) {
+            int sum = (count - 1) * s->gap_row;
+            for (int i = 0; i < count; i++) {
+                Node *c = list[i].node;
+                if (c->type == NODE_TEXT) {
+                    least = most = -1;
+                    break;
+                }
+                sum += measured_height(c, list[i].cross) + margin(c, 0, width) + margin(c, 2, width);
+            }
+            if (most >= 0 && sum > most) room = most;
+            if (least > 0 && sum < least) room = least;
+        }
+    }
+    int y = top, gap = s->gap_row, autos = 0;
+    if (room >= 0) {
+        int sum = (count - 1) * gap;
+        for (int i = 0; i < count; i++) {
+            FlexItem *f = &list[i];
+            Node *c = f->node;
+            if (c->type == NODE_TEXT) {
+                int items_were = item_count, pool_was = pool_len;
+                f->basis = layout_lines(n, c, c->next, left, left + width, y) - y;
+                item_count = items_were;
+                pool_len = pool_was;
+                f->min = f->basis;
+                f->max = -1;
+                f->grow = f->shrink = 0;
+                continue;
+            }
+            Style *cs = &c->style;
+            int margins = margin(c, 0, width) + margin(c, 2, width);
+            int b = cs->basis.unit == 'a' || cs->basis.unit == 'n' ? -1 : border_height(c, cs->basis, base, width);
+            int set = border_height(c, cs->height, base, width), content = -1;
+            if (b < 0) b = set;
+            if (b < 0) b = content = measured_height(c, f->cross);
+            f->min = border_height(c, cs->min_height, base, width);
+            if (f->min < 0 && !cuts_off(c) && cs->shrink) { /* by itself: no smaller than its content */
+                if (content < 0) content = is_replaced(c) ? b : measured_height(c, f->cross);
+                f->min = set >= 0 && set < content ? set : content;
+            }
+            f->max = border_height(c, cs->max_height, base, width);
+            f->basis = b + margins;
+            f->min = (f->min < 0 ? 0 : f->min) + margins;
+            if (f->max >= 0) f->max += margins;
+            f->grow = cs->grow;
+            f->shrink = cs->shrink;
+            autos += (cs->margin_len[0].unit == 'a') + (cs->margin_len[2].unit == 'a');
+        }
+        flex_sizes(list, count, room - sum);
+        for (int i = 0; i < count; i++) sum += list[i].size;
+        if (room > sum && autos) autos = (room - sum) / autos;
+        else {
+            autos = 0;
+            justify_line(s->justify, s->flex_reverse, room - sum, count, &y, &gap);
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        FlexItem *f = &list[i];
+        Node *c = f->node;
+        if (c->type == NODE_TEXT) {
+            y = layout_lines(n, c, c->next, left, left + width, y) + (i < count - 1 ? gap : 0);
+            continue;
+        }
+        int align = flex_align(c, s), w = f->cross;
+        int x = left + margin(c, 3, width);
+        int spare = width - w - margin(c, 3, width) - margin(c, 1, width);
+        int la = c->style.margin_len[3].unit == 'a', ra = c->style.margin_len[1].unit == 'a';
+        if (la && ra) x += spare > 0 ? spare / 2 : 0;
+        else if (la) x += spare > 0 ? spare : 0;
+        else if (!ra && align == AL_CENTER) x += spare / 2;
+        else if (!ra && align == AL_END) x += spare;
+        y += margin(c, 0, width) + (c->style.margin_len[0].unit == 'a' ? autos : 0);
+        if (room >= 0) layout_forced(c, x, y, w, f->size - margin(c, 0, width) - margin(c, 2, width));
+        else layout_box(c, x, y, w);
+        y += c->h + margin(c, 2, width) + (c->style.margin_len[2].unit == 'a' ? autos : 0) + (i < count - 1 ? gap : 0);
+    }
+    return room > y - top ? room : y - top;
+}
+
 static int layout_flex(Node *n, int left, int top, int width) {
     Style *s = &n->style;
-    FlexItem list[256];
     int count = 0;
-    for (Node *c = n->first; c && count < 256; c = c->next) {
+    for (Node *c = n->first; c; c = c->next) count++;
+    FlexItem few[16], *list = count <= 16 ? few : malloc((size_t)count * sizeof(FlexItem));
+    if (!list) return 0;
+    count = 0;
+    for (Node *c = n->first; c; c = c->next) {
         if (c->type == NODE_TEXT) {
             int blank = 1;
             for (int i = 0; i < c->text_len && blank; i++) blank = is_space(c->text[i]);
             if (blank) continue;
-        } else if (c->style.display == D_NONE) {
+        } else if (c->type != NODE_ELEMENT || c->style.display == D_NONE) {
             continue;
         } else if (out_of_flow(c)) {
-            if (grow((void **)&pending, &pending_cap, pending_count + 1, sizeof(Pending))) pending[pending_count++] = (Pending){c, left, top};
+            place_later(c, left, top);
             continue;
         }
-        FlexItem it = {c, 0, 0, 0, 0, 0, 0};
-        list[count++] = it;
+        memset(&list[count], 0, sizeof(FlexItem));
+        list[count++].node = c;
     }
     /* order: a stable sort */
     for (int i = 1; i < count; i++) {
@@ -1278,62 +1528,16 @@ static int layout_flex(Node *n, int left, int top, int width) {
         }
         list[j] = t;
     }
-    if (s->flex_dir) { /* column: one under another */
-        int y = top;
-        for (int i = 0; i < count; i++) {
-            Node *c = list[i].node;
-            if (c->type == NODE_TEXT) {
-                y = layout_lines(n, c, c->next, left, left + width, y);
-                continue;
-            }
-            int align = c->style.align_self != AL_AUTO ? c->style.align_self : s->align_items;
-            int shrink = align != AL_STRETCH || is_replaced(c);
-            int w = used_width(c, width, shrink);
-            int x = left + margin(c, 3, width);
-            int spare = width - w - margin(c, 3, width) - margin(c, 1, width);
-            if (spare > 0) {
-                if (c->style.margin_len[3].unit == 'a' && c->style.margin_len[1].unit == 'a') x += spare / 2;
-                else if (c->style.margin_len[3].unit == 'a') x += spare;
-                else if (align == AL_CENTER) x += spare / 2;
-                else if (align == AL_END) x += spare;
-            }
-            y += margin(c, 0, width);
-            layout_box(c, x, y, w);
-            y += c->h + margin(c, 2, width) + (i < count - 1 ? s->gap_row : 0);
+    if (s->flex_reverse)
+        for (int i = 0; i < count / 2; i++) {
+            FlexItem t = list[i];
+            list[i] = list[count - 1 - i];
+            list[count - 1 - i] = t;
         }
-        int known = definite_height(n);
-        if (known < 0 && s->min_height.unit == 'p') known = s->min_height.value - (s->box_sizing ? frame_v(n, 0) : 0);
-        int spare = known - (y - top);
-        if (spare > 0) { /* room left: items that grow take it, else justify-content places them */
-            int grow_total = 0;
-            for (int i = 0; i < count; i++)
-                if (list[i].node->type == NODE_ELEMENT) grow_total += list[i].node->style.grow;
-            int moved = 0;
-            if (grow_total > 0) {
-                for (int i = 0; i < count; i++) {
-                    Node *c = list[i].node;
-                    if (c->type != NODE_ELEMENT) continue;
-                    if (moved) shift_subtree(c, 0, moved);
-                    if (c->style.grow > 0) {
-                        int add = (int)((long long)spare * c->style.grow / grow_total);
-                        stretch_to(c, c->h + add);
-                        moved += add;
-                    }
-                }
-                y += moved;
-            } else if (s->justify == J_CENTER || s->justify == J_END) {
-                int dy = s->justify == J_CENTER ? spare / 2 : spare;
-                for (int i = 0; i < count; i++)
-                    if (list[i].node->type == NODE_ELEMENT) shift_subtree(list[i].node, 0, dy);
-            } else if ((s->justify == J_BETWEEN || s->justify == J_AROUND || s->justify == J_EVENLY) && count > 0) {
-                int slots = s->justify == J_BETWEEN ? count - 1 : s->justify == J_AROUND ? count : count + 1;
-                int each = slots > 0 ? spare / slots : 0, first = s->justify == J_AROUND ? each / 2 : s->justify == J_EVENLY ? each : 0;
-                if (s->justify == J_BETWEEN && count == 1) first = 0;
-                for (int i = 0; i < count; i++)
-                    if (list[i].node->type == NODE_ELEMENT) shift_subtree(list[i].node, 0, first + each * i);
-            }
-        }
-        return y - top;
+    if (s->flex_dir) {
+        int h = count ? layout_flex_column(n, list, count, left, top, width) : 0;
+        if (list != few) free(list);
+        return h;
     }
     /* row: the main event */
     for (int i = 0; i < count; i++) {
@@ -1341,6 +1545,7 @@ static int layout_flex(Node *n, int left, int top, int width) {
         Node *c = f->node;
         int mn, mx;
         intrinsic(c, &mn, &mx);
+        f->max = -1;
         if (c->type == NODE_TEXT) {
             f->basis = mx;
             f->min = mn;
@@ -1349,48 +1554,42 @@ static int layout_flex(Node *n, int left, int top, int width) {
             continue;
         }
         Style *cs = &c->style;
-        int margins = margin(c, 1, width) + margin(c, 3, width);
+        int margins = margin(c, 1, width) + margin(c, 3, width), frame = frame_h(c, width), extra = cs->box_sizing ? 0 : frame;
+        int set = cs->width.unit != 'a' && cs->width.unit != 'n' ? used_width(c, width, 0) : -1;
         int basis = resolve(cs->basis, width, -1);
-        if (basis >= 0 && !cs->box_sizing && cs->basis.unit != 'a') basis += frame_h(c, width);
-        if (basis < 0) basis = cs->width.unit != 'a' && cs->width.unit != 'n' ? used_width(c, width, 0) : (mx < width ? mx : width);
-        if (is_replaced(c)) basis = used_width(c, width, 1);
-        int maxw = resolve(cs->max_width, width, -1);
-        if (maxw >= 0 && basis > maxw + (cs->box_sizing ? 0 : frame_h(c, width))) basis = maxw + (cs->box_sizing ? 0 : frame_h(c, width));
-        int minw = resolve(cs->min_width, width, -1);
-        f->min = cs->min_width.unit == 'p' || cs->min_width.unit == '%' ? minw + (cs->box_sizing ? 0 : frame_h(c, width)) : mn;
-        if (cs->min_width.unit == 'n' && cs->overflow_hidden) f->min = 0;
-        if (f->min > basis && cs->basis.unit != 'a') f->min = basis < mn ? basis : f->min;
+        if (basis >= 0 && cs->basis.unit != 'a') basis = basis + extra > frame ? basis + extra : frame;
+        if (basis < 0) basis = set >= 0 ? set : mx;
+        if (is_replaced(c) && resolve(cs->basis, width, -1) < 0) basis = used_width(c, width, 1);
+        int most = resolve(cs->max_width, width, -1);
+        if (most >= 0) most = most + extra > frame ? most + extra : frame;
+        int least = cs->min_width.unit == 'p' || cs->min_width.unit == '%' || cs->min_width.unit == 'c' ? resolve(cs->min_width, width, 0) + extra : -1;
+        if (least < 0) { /* by itself: no smaller than its content (or its width, if that is less) */
+            least = cuts_off(c) ? 0 : mn;
+            if (set >= 0 && set < least) least = set;
+            if (most >= 0 && most < least) least = most;
+        }
+        f->min = (least > frame ? least : frame) + margins;
+        f->max = most >= 0 ? most + margins : -1;
         f->basis = basis + margins;
-        f->min += margins;
         f->grow = cs->grow;
         f->shrink = cs->shrink;
     }
-    int y = top;
+    int y = top, known = definite_height(n);
     int i = 0;
     while (i < count) {
         /* One line of items. */
         int j = i, sum = 0;
         while (j < count) {
-            int add = list[j].basis + (j > i ? s->gap_col : 0);
+            int size = list[j].basis;
+            if (list[j].max >= 0 && size > list[j].max) size = list[j].max;
+            if (size < list[j].min) size = list[j].min;
+            int add = size + (j > i ? s->gap_col : 0);
             if (s->flex_wrap && j > i && sum + add > width) break;
             sum += add;
             j++;
         }
-        int free = width - sum;
-        int grow_total = 0;
-        long long shrink_total = 0;
-        for (int k = i; k < j; k++) {
-            grow_total += list[k].grow;
-            shrink_total += (long long)list[k].shrink * list[k].basis;
-        }
-        for (int k = i; k < j; k++) {
-            FlexItem *f = &list[k];
-            f->size = f->basis;
-            if (free > 0 && grow_total > 0) f->size += (int)((long long)free * f->grow / grow_total);
-            else if (free < 0 && shrink_total > 0) f->size += (int)((long long)free * f->shrink * f->basis / shrink_total);
-            if (f->size < f->min) f->size = f->min;
-        }
         int used = (j - i - 1) * s->gap_col;
+        flex_sizes(list + i, j - i, width - used);
         for (int k = i; k < j; k++) used += list[k].size;
         int left_over = width - used;
         /* Auto margins soak up free space first. */
@@ -1400,25 +1599,31 @@ static int layout_flex(Node *n, int left, int top, int width) {
             if (c->type == NODE_ELEMENT) auto_margins += (c->style.margin_len[3].unit == 'a') + (c->style.margin_len[1].unit == 'a');
         }
         int x = left, gap = s->gap_col;
-        if (left_over > 0 && !auto_margins) {
-            int items_here = j - i;
-            switch (s->justify) {
-            case J_CENTER: x += left_over / 2; break;
-            case J_END: x += left_over; break;
-            case J_BETWEEN: if (items_here > 1) gap += left_over / (items_here - 1); break;
-            case J_AROUND: gap += left_over / items_here; x += left_over / items_here / 2; break;
-            case J_EVENLY: gap += left_over / (items_here + 1); x += left_over / (items_here + 1); break;
+        if (!auto_margins || left_over <= 0) justify_line(s->justify, s->flex_reverse, left_over, j - i, &x, &gap);
+        /* How tall the line is: as the container if it has one line and a height, else as its tallest item. */
+        int line_h = 0, fixed = known >= 0 && !s->flex_wrap, matters = 0;
+        for (int k = i; k < j && !matters; k++)
+            matters = flex_align(list[k].node, s) == AL_STRETCH && height_matters(list[k].node);
+        if (fixed) line_h = known;
+        else if (matters && !measuring) {
+            for (int k = i; k < j; k++) {
+                Node *c = list[k].node;
+                if (c->type == NODE_TEXT) continue;
+                int outer = measured_height(c, list[k].size - margin(c, 1, width) - margin(c, 3, width)) + margin(c, 0, width) + margin(c, 2, width);
+                if (outer > line_h) line_h = outer;
+            }
+            if (!s->flex_wrap && s->min_height.unit == 'p') { /* (or at least its min-height) */
+                int least = s->min_height.value - (s->box_sizing ? frame_v(n, 0) : 0);
+                if (least > line_h) line_h = least;
             }
         }
-        int line_h = 0;
+        int stretched_to = fixed || (matters && !measuring) ? line_h : -1;
         for (int k = i; k < j; k++) {
             FlexItem *f = &list[k];
             Node *c = f->node;
             if (c->type == NODE_TEXT) {
-                int start_items = item_count;
                 int h = layout_lines(n, c, c->next, x, x + f->size, y) - y;
-                (void)start_items;
-                if (h > line_h) line_h = h;
+                if (h > line_h && !fixed) line_h = h;
                 x += f->size + gap;
                 continue;
             }
@@ -1429,25 +1634,28 @@ static int layout_flex(Node *n, int left, int top, int width) {
             }
             int w = f->size - margin(c, 3, width) - margin(c, 1, width);
             if (w < 0) w = 0;
-            layout_box(c, x + ml, y + margin(c, 0, width), w);
-            int outer = c->h + margin(c, 0, width) + margin(c, 2, width);
-            if (outer > line_h) line_h = outer;
+            int mv = margin(c, 0, width) + margin(c, 2, width);
+            int auto_h = c->style.height.unit != 'p' && border_height(c, c->style.height, known, width) < 0;
+            int stretch = flex_align(c, s) == AL_STRETCH && auto_h && !is_replaced(c) && c->style.margin_len[0].unit != 'a' && c->style.margin_len[2].unit != 'a';
+            if (stretch && stretched_to >= 0)
+                layout_forced(c, x + ml, y + margin(c, 0, width), w, limit_height(c, stretched_to - mv, known, width));
+            else layout_box(c, x + ml, y + margin(c, 0, width), w);
+            if (c->h + mv > line_h && !fixed) line_h = c->h + mv;
             x += ml + w + mr + gap;
         }
-        if (!s->flex_wrap) { /* one line: as tall as the container, if that is known */
-            int known = definite_height(n);
-            if (known < 0 && s->min_height.unit == 'p') /* (or at least its min-height) */
-                known = s->min_height.value - (s->box_sizing ? frame_v(n, 0) : 0);
-            if (known > line_h) line_h = known;
+        if (!s->flex_wrap && !fixed && s->min_height.unit == 'p') {
+            int least = s->min_height.value - (s->box_sizing ? frame_v(n, 0) : 0);
+            if (least > line_h) line_h = least;
         }
         /* Cross-axis alignment within the line. */
         for (int k = i; k < j; k++) {
             Node *c = list[k].node;
             if (c->type == NODE_TEXT) continue;
-            int align = c->style.align_self != AL_AUTO ? c->style.align_self : s->align_items;
-            int outer = c->h + margin(c, 0, width) + margin(c, 2, width);
-            if (align == AL_STRETCH && (c->style.height.unit == 'a' || c->style.height.unit == 'n') && !is_replaced(c))
-                stretch_to(c, line_h - margin(c, 0, width) - margin(c, 2, width));
+            int align = flex_align(c, s), outer = c->h + margin(c, 0, width) + margin(c, 2, width);
+            int ta = c->style.margin_len[0].unit == 'a', ba = c->style.margin_len[2].unit == 'a';
+            if (ta || ba) shift_subtree(c, 0, ta && line_h > outer ? (line_h - outer) / (ba ? 2 : 1) : 0);
+            else if (align == AL_STRETCH && stretched_to < 0 && (c->style.height.unit == 'a' || c->style.height.unit == 'n') && !is_replaced(c))
+                stretch_to(c, limit_height(c, line_h - margin(c, 0, width) - margin(c, 2, width), known, width));
             else if (align == AL_CENTER) shift_subtree(c, 0, (line_h - outer) / 2);
             else if (align == AL_END) shift_subtree(c, 0, line_h - outer);
         }
@@ -1455,6 +1663,7 @@ static int layout_flex(Node *n, int left, int top, int width) {
         i = j;
         if (i < count) y += s->gap_row;
     }
+    if (list != few) free(list);
     return y - top;
 }
 
@@ -2056,9 +2265,7 @@ static void grid_intrinsic(Node *n, int *mn, int *mx) {
 static int layout_grid(Node *n, int left, int top, int width) {
     Style *s = &n->style;
     for (Node *c = n->first; c; c = c->next) /* absolutely placed children wait */
-        if (c->type == NODE_ELEMENT && c->style.display != D_NONE && out_of_flow(c) &&
-            grow((void **)&pending, &pending_cap, pending_count + 1, sizeof(Pending)))
-            pending[pending_count++] = (Pending){c, left, top};
+        if (c->type == NODE_ELEMENT && c->style.display != D_NONE && out_of_flow(c)) place_later(c, left, top);
     Grid g;
     if (!grid_setup(n, width, &g) || !g.nitems) {
         grid_free_all(&g);
@@ -2574,6 +2781,7 @@ static void layout_box(Node *n, int x, int y, int width) {
         }
         if (n->bg_item < 0) n->bg_item = border_item;
     }
+    int content_from = item_count;
     int cw = width; /* percentages of padding are of the containing block; this is close */
     int content_x = x + bord(n, 3) + pad(n, 3, cw);
     int content_y = y + bord(n, 0) + pad(n, 0, cw);
@@ -2606,12 +2814,13 @@ static void layout_box(Node *n, int x, int y, int width) {
     }
     int h = definite_height(n);
     if (h < 0) h = content_h;
-    int minh = s->min_height.unit == 'p' ? s->min_height.value : -1;
+    int base = s->min_height.unit == '%' || s->min_height.unit == 'c' || s->max_height.unit == '%' || s->max_height.unit == 'c' ? height_base(n) : -1;
+    int maxh = s->max_height.unit == 'p' || base >= 0 ? resolve(s->max_height, base, -1) : -1;
+    if (maxh >= 0 && s->box_sizing) maxh = maxh > frame_v(n, cw) ? maxh - frame_v(n, cw) : 0;
+    if (maxh >= 0 && h > maxh && !n->forced) h = maxh;
+    int minh = s->min_height.unit == 'p' || base >= 0 ? resolve(s->min_height, base, -1) : -1;
     if (minh >= 0 && s->box_sizing) minh -= frame_v(n, cw);
-    if (minh > h) h = minh;
-    int maxh = s->max_height.unit == 'p' ? s->max_height.value : -1;
-    if (maxh >= 0 && s->box_sizing) maxh -= frame_v(n, cw);
-    if (maxh >= 0 && h > maxh && s->overflow_hidden) h = maxh;
+    if (minh > h && !n->forced) h = minh;
     n->h = h + frame_v(n, cw);
     if (n->bg_item >= 0) {
         items[n->bg_item].x = x;
@@ -2626,9 +2835,10 @@ static void layout_box(Node *n, int x, int y, int width) {
         items[border_item].h = n->h;
     }
     n->items_to = item_count;
+    if (cuts_off(n) && !measuring && !is_replaced(n)) scroll_content(n, content_from, content_h);
     /* overflow: hidden cuts its content off at its padding box; the
        "visually hidden" clip cuts all of it. */
-    if (s->overflow_hidden || (s->clip_rect && out_of_flow(n))) {
+    if (cuts_off(n) || (s->clip_rect && out_of_flow(n))) {
         int c[4] = {x + s->border[3], y + s->border[0], x + width - s->border[1], y + n->h - s->border[2]};
         if (s->clip_rect) c[2] = c[0], c[3] = c[1];
         for (int i = n->items_from; i < item_count; i++) {
@@ -2653,7 +2863,7 @@ static void layout_box(Node *n, int x, int y, int width) {
         if (dx || dy) shift_subtree(n, dx, dy);
     }
     /* Relative positioning: the box moves, the space it took stays. */
-    if (s->position == P_RELATIVE) {
+    if (s->position == P_RELATIVE && !s->sticky) {
         int dx = resolve(s->offset[3], cw, AUTO), dy = resolve(s->offset[0], 0, AUTO);
         if (dx == AUTO) dx = resolve(s->offset[1], cw, AUTO) == AUTO ? 0 : -resolve(s->offset[1], cw, 0);
         if (dy == AUTO) dy = resolve(s->offset[2], 0, AUTO) == AUTO ? 0 : -resolve(s->offset[2], 0, 0);
@@ -2661,6 +2871,8 @@ static void layout_box(Node *n, int x, int y, int width) {
         shift_subtree(n, dx, dy);
     }
 }
+
+#include "layers.c"
 
 /* ---------------------------------------------------------------- the page */
 
@@ -2672,9 +2884,9 @@ static void place_pending(void) {
         int cbx = 0, cby = 0, cbw = page_width, cbh = VIEW_H;
         if (s->position == P_ABSOLUTE) {
             for (Node *a = n->parent; a && a != document; a = a->parent) {
-                if (a->type == NODE_ELEMENT && a->style.position != P_STATIC && (a->w || a->h)) {
-                    cbx = a->x + a->style.border[3];
-                    cby = a->y + a->style.border[0];
+                if (a->type == NODE_ELEMENT && (a->style.position != P_STATIC || a->style.translated) && (a->w || a->h || a->style.display != D_INLINE)) {
+                    cbx = a->x + a->style.border[3] - a->scroll_left;
+                    cby = a->y + a->style.border[0] - a->scroll_top;
                     cbw = a->w - a->style.border[1] - a->style.border[3];
                     cbh = a->h - a->style.border[0] - a->style.border[2];
                     break;
@@ -2690,19 +2902,19 @@ static void place_pending(void) {
         } else {
             w = used_width(n, cbw, 1);
         }
-        int x = l != AUTO ? cbx + l + margin(n, 3, cbw) : r != AUTO ? cbx + cbw - r - w - margin(n, 1, cbw) : pending[i].static_x;
-        int y = t != AUTO ? cby + t + margin(n, 0, cbw) : pending[i].static_y;
+        int x = l != AUTO ? cbx + l + margin(n, 3, cbw) : r != AUTO ? cbx + cbw - r - w - margin(n, 1, cbw) : n->x;
+        int y = t != AUTO ? cby + t + margin(n, 0, cbw) : n->y;
         abs_base_h = cbh;
         if (t != AUTO && b != AUTO && (s->height.unit == 'a' || s->height.unit == 'n')) { /* stretched between top and bottom */
-            forced_node = n;
-            forced_h = cbh - t - b - margin(n, 0, cbw) - margin(n, 2, cbw);
-            if (forced_h < 0) forced_h = 0;
+            int h = cbh - t - b - margin(n, 0, cbw) - margin(n, 2, cbw);
+            n->forced = (h > 0 ? h : 0) + 1;
         }
         layout_box(n, x, y, w);
-        forced_node = NULL;
+        n->forced = 0;
         abs_base_h = -1;
         if (t == AUTO && b != AUTO) shift_subtree(n, 0, cby + cbh - b - n->h - y);
-        if (n->y + n->h > page_height) page_height = n->y + n->h;
+        int c[4];
+        if (cut_around(n, c)) cut_items(n->items_from, n->items_to, c);
     }
     pending_count = 0;
 }
@@ -2750,8 +2962,12 @@ static void layout_page(int width) {
     body_element->style.has_background = (unsigned char)body_bg;
     page_height = html_element->h;
     place_pending();
-    for (int i = 0; i < item_count; i++) {
-        if (items[i].y + items[i].h > page_height) page_height = items[i].y + items[i].h;
+    layers_build();
+    for (int i = 0; i < item_count; i++) { /* (what is cut off or fixed does not make the page longer) */
+        Layer *l = &layers[node_layer(items[i].node)];
+        int b = items[i].y + items[i].h;
+        if (items[i].clipped && b > items[i].clip[3]) b = items[i].clip[3];
+        if (b > page_height && !l->pinned) page_height = b;
     }
-    page_height += 8;
+    if (page_height > VIEW_H) page_height += 8;
 }

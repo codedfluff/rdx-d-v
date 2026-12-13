@@ -4,20 +4,26 @@
 
 static void relayout(void);
 
-#define PAGE_VIEW_W (layout_viewport_w ? layout_viewport_w : 808) /* the page's part of the browser window (or a frame) */
-#define PAGE_VIEW_H (layout_viewport_h ? layout_viewport_h : 526)
+#define PAGE_VIEW_W VIEW_W /* the page's part of the browser window (or a frame) */
+#define PAGE_VIEW_H VIEW_H
 
 static int dom_dirty;              /* scripts changed the page: lay it out again */
 static char *js_navigate;          /* a script asked to go to this address */
 static char js_alert[200];         /* a message from alert() for the status bar */
 static int js_scroll_to = -1;      /* a script asked to scroll here */
 static int page_scroll_y;          /* the browser's scroll position, for scripts */
+static int script_laid_out; /* a script had the changed page laid out: it is not drawn yet */
+static int page_scrolled, elements_scrolled; /* scroll events are due */
+static void ensure_layout(void);
+static void page_scroll_to(int y);
+static int scroll_element(Node *n, int x, int y);
 static int js_enabled = 1;
 static int js_errors;              /* how many errors this page's scripts had */
 static Node *current_script;       /* the <script> running (document.write, currentScript) */
 static int page_loaded;            /* the load event has fired */
+static int dom_interactive;        /* the page's own scripts have run (DOMContentLoaded) */
 
-static JsObj *DocumentProto, *StyleProto, *ClassListProto, *DatasetProto, *StorageProto, *XhrProto;
+static JsObj *DocumentProto, *StyleProto, *ClassListProto, *DatasetProto, *StorageProto;
 static JsObj *local_storage, *session_storage;
 
 /* Nodes taken out of the page (or made by scripts and not yet put in):
@@ -25,7 +31,24 @@ static JsObj *local_storage, *session_storage;
 static Node **orphans;
 static int orphan_count, orphan_cap;
 
+/* (js_elements.c: told about changes, for custom elements and MutationObserver) */
+static void attach_node(Node *parent, Node *c, Node *before);
+static void detach_node(Node *c);
+static int attribute_watched(Node *n);
+static void attribute_changed(Node *n, const char *name, Value old);
+static void text_changed(Node *n, Value old);
+static void ce_upgrade_tree(Node *root);
+static void elements_mark(void);
+static int watches_mark(void);
+static void watches_sweep(void);
+static void elements_start(JsObj *w);
+static void elements_end(void);
+static int ce_create(const char *name, Value *out);
+static int contains_node(Node *outer, Node *inner);
+
 static void orphan_add(Node *n) {
+    if (n->orphan) return;
+    n->orphan = 1;
     if (grow((void **)&orphans, &orphan_cap, orphan_count + 1, sizeof(Node *))) orphans[orphan_count++] = n;
 }
 
@@ -43,38 +66,50 @@ static void orphan_add(Node *n) {
     X(htmlFor) X(name) X(alt) X(placeholder) X(rel) X(target) X(action) X(method) X(lang) X(dir) X(role) X(tabIndex)   \
     X(width) X(height) X(content) X(selected) X(text) X(label) X(colSpan) X(rowSpan) X(naturalWidth)                  \
     X(naturalHeight) X(complete) X(defaultValue) X(defaultChecked) X(readOnly) X(required) X(multiple) X(maxLength)   \
-    X(baseURI) X(compatMode) X(contentType) X(fullscreenElement) X(hasFocus) X(attributes) \
+    X(baseURI) X(namespaceURI) X(prefix) X(outerText) X(wholeText) X(clientTop) X(clientLeft) X(charset) X(inputEncoding) X(webkitHidden) X(webkitVisibilityState) X(htmlContent) X(compatMode) X(contentType) X(fullscreenElement) X(hasFocus) X(attributes) \
     X(protocol) X(host) X(hostname) X(port) X(pathname) X(search) X(hash) X(origin) X(contentWindow) X(contentDocument)
 
 #define DECLARE_NAME(n) static JsStr *K_##n;
 DOM_NAMES(DECLARE_NAME)
-static JsStr *K_listeners, *K_stop, *K_stop_now, *K_defaultPrevented, *K_target, *K_currentTarget, *K_bubbles,
-    *K_cancelable, *K_type, *K_length, *K_status, *K_responseText, *K_readyState, *K_onload, *K_onerror,
+static JsStr *K_NodeList, *K_HTMLCollection;
+static JsStr *K_listeners, *E_stop, *E_stop_now, *E_prevented, *E_target, *E_currentTarget, *E_bubbles, *E_path,
+    *E_cancelable, *E_type, *E_phase, *E_time, *E_composed, *E_passive, *K_length, *K_error, *K_status, *K_responseText, *K_readyState, *K_onload, *K_onerror,
     *K_onreadystatechange, *K_response, *K_statusText, *K_responseURL;
 
 static void init_dom_names(void) {
 #define INIT_NAME(n) K_##n = intern_c(#n);
     DOM_NAMES(INIT_NAME)
+    K_NodeList = intern_c("NodeList");
+    K_HTMLCollection = intern_c("HTMLCollection");
     K_listeners = intern_c("__listeners");
-    K_stop = intern_c("__stop");
-    K_stop_now = intern_c("__stopNow");
-    K_defaultPrevented = intern_c("defaultPrevented");
-    K_target = intern_c("target");
-    K_currentTarget = intern_c("currentTarget");
-    K_bubbles = intern_c("bubbles");
-    K_cancelable = intern_c("cancelable");
-    K_type = intern_c("type");
+    E_stop = intern_c("__stop");
+    E_stop_now = intern_c("__stopNow");
+    E_prevented = intern_c("__prevented");
+    E_target = intern_c("__target");
+    E_currentTarget = intern_c("__currentTarget");
+    E_bubbles = intern_c("__bubbles");
+    E_cancelable = intern_c("__cancelable");
+    E_composed = intern_c("__composed");
+    E_passive = intern_c("__passive");
+    E_path = intern_c("__path");
+    E_type = intern_c("__type");
+    E_phase = intern_c("__phase");
+    E_time = intern_c("__time");
     K_length = intern_c("length");
     K_status = intern_c("status");
     K_responseText = intern_c("responseText");
     K_readyState = intern_c("readyState");
     K_onload = intern_c("onload");
+    K_error = intern_c("error");
     K_onerror = intern_c("onerror");
     K_onreadystatechange = intern_c("onreadystatechange");
     K_response = intern_c("response");
     K_statusText = intern_c("statusText");
     K_responseURL = intern_c("responseURL");
 }
+
+static int html_element_ctor(JsObj *self, Value this_v, Value *args, int argc, Value *ret);
+static int ce_names(Node *n, JsStr **names, int max);
 
 /* ---------------------------------------------------------------- wrappers */
 
@@ -96,6 +131,12 @@ static const char *const IFACE_TAGS[][2] = {
     {"template", "HTMLTemplateElement"}, {"pre", "HTMLPreElement"}, {"source", "HTMLSourceElement"}, {"nav", "HTMLElement"},
     {"slot", "HTMLSlotElement"}, {"dialog", "HTMLDialogElement"}, {"progress", "HTMLProgressElement"}, {"object", "HTMLObjectElement"},
     {"embed", "HTMLEmbedElement"}, {"picture", "HTMLPictureElement"}, {"fieldset", "HTMLFieldSetElement"}, {"legend", "HTMLLegendElement"},
+    {"area", "HTMLAreaElement"}, {"base", "HTMLBaseElement"}, {"optgroup", "HTMLOptGroupElement"}, {"meter", "HTMLMeterElement"},
+    {"output", "HTMLOutputElement"}, {"track", "HTMLTrackElement"}, {"map", "HTMLMapElement"}, {"param", "HTMLParamElement"},
+    {"data", "HTMLDataElement"}, {"time", "HTMLTimeElement"}, {"col", "HTMLTableColElement"}, {"colgroup", "HTMLTableColElement"},
+    {"thead", "HTMLTableSectionElement"}, {"tbody", "HTMLTableSectionElement"}, {"tfoot", "HTMLTableSectionElement"},
+    {"caption", "HTMLTableCaptionElement"}, {"details", "HTMLDetailsElement"}, {"menu", "HTMLMenuElement"}, {"dl", "HTMLDListElement"},
+    {"ins", "HTMLModElement"}, {"del", "HTMLModElement"}, {"q", "HTMLQuoteElement"}, {"blockquote", "HTMLQuoteElement"},
     {"noscript", "HTMLElement"}};
 #define IFACE_COUNT ((int)(sizeof(IFACE_TAGS) / sizeof(IFACE_TAGS[0])))
 static JsObj *ElementProto, *HTMLElementProto, *SVGElementProto, *CharacterDataProto, *TextProto, *CommentProto, *FragmentProto,
@@ -105,6 +146,8 @@ static JsObj *proto_for_node(Node *n) {
     if (n == document) return DocumentProto;
     if (!ElementProto) return NodeProto;
     if (n->type == NODE_TEXT) return TextProto;
+    if (n->type == NODE_COMMENT) return CommentProto;
+    if (n->dashed) return HTMLElementProto;
     if (!strcmp(n->tag, "#shadow-root")) return ShadowRootProto;
     if (n->tag[0] == '#') return FragmentProto;
     for (Node *a = n; a; a = a->parent)
@@ -171,7 +214,7 @@ static Node *text_node(const char *s, int len) {
 
 static int subtree_has_wrapper(Node *n) {
     for (Node *d = n; d; d = next_in_tree(d, n)) {
-        if (d->js) return 1;
+        if (d->js || d->orphan || (d->content && subtree_has_wrapper(d->content))) return 1;
     }
     return 0;
 }
@@ -181,7 +224,7 @@ static unsigned dom_epoch; /* changes whenever nodes may have been freed */
 /* Take a node out of the page for good. */
 static void drop_node(Node *n) {
     dom_epoch++;
-    remove_child(n);
+    detach_node(n);
     for (Node *d = n; d; d = next_in_tree(d, n)) {
         if (d == focused_node) focused_node = NULL;
         if (d == current_script) current_script = NULL;
@@ -200,6 +243,7 @@ static void text_of(Node *n, Buf *b, int inner_text) {
         buf_add(b, n->text, n->text_len);
         return;
     }
+    if (n->type != NODE_ELEMENT) return;
     if (inner_text && (is(n->tag, "script") || is(n->tag, "style") || is(n->tag, "noscript") || n->style.display == D_NONE)) return;
     if (inner_text && is(n->tag, "br")) buf_ch(b, '\n');
     for (Node *c = n->first; c; c = c->next) text_of(c, b, inner_text);
@@ -228,15 +272,21 @@ static void serialize(Node *n, Buf *b, int raw) {
             }
             continue;
         }
+        if (c->type == NODE_COMMENT) {
+            buf_c(b, "<!--");
+            buf_add(b, c->text, c->text_len);
+            buf_c(b, "-->");
+            continue;
+        }
         buf_ch(b, '<');
         buf_c(b, c->tag);
         if (c->attrs && c->attrs[0]) {
             buf_ch(b, ' ');
-            buf_c(b, c->attrs);
+            buf_c(b, c->attrs + (c->attrs[0] == ' '));
         }
         buf_ch(b, '>');
         if (is_void_tag(c->tag)) continue;
-        serialize(c, b, is(c->tag, "script") || is(c->tag, "style"));
+        serialize(c->content ? c->content : c, b, is(c->tag, "script") || is(c->tag, "style"));
         buf_c(b, "</");
         buf_c(b, c->tag);
         buf_ch(b, '>');
@@ -248,19 +298,12 @@ static Node *parse_fragment(const char *html, int len) {
     Node *saved_doc = document, *saved_html = html_element, *saved_head = head_element, *saved_body = body_element;
     int plen;
     char *text = page_text(html, len, &plen);
+    parsing_fragment = 1;
     parse_html(text ? text : "", text ? plen : 0);
+    parsing_fragment = 0;
     free(text);
     Node *frag = new_node(NODE_ELEMENT, "#fragment");
     Node *temp_doc = document;
-    /* <style>, <script>, <link>, <meta> may land in the head */
-    for (Node *c = head_element->first; c;) {
-        Node *next = c->next;
-        if (!is(c->tag, "title")) {
-            remove_child(c);
-            append_child(frag, c);
-        }
-        c = next;
-    }
     for (Node *c = body_element->first; c;) {
         Node *next = c->next;
         remove_child(c);
@@ -282,7 +325,7 @@ static void insert_fragment(Node *parent, Node *frag, Node *before) {
     while (frag->first) {
         Node *c = frag->first;
         remove_child(c);
-        insert_before(parent, c, before);
+        attach_node(parent, c, before);
     }
     free_tree(frag);
     dom_dirty = 1;
@@ -292,13 +335,17 @@ static void set_text_children(Node *n, const char *s, int len) {
     remove_all_children(n);
     if (len) {
         Node *t = text_node(s, len);
-        if (t) append_child(n, t);
+        if (t) attach_node(n, t, NULL);
     }
     dom_dirty = 1;
 }
 
+static Value attr_value(Node *n, const char *name);
+
 static void remove_attribute(Node *n, const char *name) {
-    if (!n->attrs) return;
+    if (!n->attrs || !has_attr(n, name)) return;
+    int watched = attribute_watched(n);
+    Value old = watched ? attr_value(n, name) : v_undef();
     char *a = n->attrs;
     size_t nl = strlen(name), k = 0, len = strlen(a);
     char *fresh = malloc(len + 1);
@@ -322,15 +369,22 @@ static void remove_attribute(Node *n, const char *name) {
     fresh[k] = 0;
     free(n->attrs);
     n->attrs = fresh;
+    n->keys_ok = 0;
     dom_dirty = 1;
+    if (watched) attribute_changed(n, name, old);
 }
+
+static void image_wanted(Node *n); /* (net.c) */
+static int page_loaded;
 
 static void set_attribute(Node *n, const char *name, const char *value) {
     int len;
+    int watched = attribute_watched(n);
+    Value old = watched ? attr_value(n, name) : v_undef();
     char *v = page_text(value, (int)strlen(value), &len);
     set_attr(n, name, v ? v : "");
     free(v);
-    if (is(name, "src") && is(n->tag, "img")) {
+    if ((is(name, "src") || is(name, "srcset")) && is(n->tag, "img")) {
         if (n->img) {
             scaled_forget((image *)n->img);
             image_free((image *)n->img);
@@ -338,12 +392,18 @@ static void set_attribute(Node *n, const char *name, const char *value) {
             n->img = NULL;
         }
         n->img_state = 0;
+        n->img_event = 0;
+        char lazy[8];
+        int in_page = contains_node(document, n);
+        /* (one in the page whose layout matters - srcset, loading=lazy - waits for load_images) */
+        if (!in_page || (page_loaded && is(name, "src") && !has_attr(n, "srcset") && !attr(n, "loading", lazy, sizeof(lazy)))) image_wanted(n);
     }
     dom_dirty = 1;
+    if (watched) attribute_changed(n, name, old);
 }
 
 static Value attr_value(Node *n, const char *name) {
-    static char buf[4096];
+    static char buf[65536];
     if (!attr(n, name, buf, sizeof(buf))) return v_null();
     return v_str(str_c(buf));
 }
@@ -353,74 +413,40 @@ static Value attr_or_empty(Node *n, const char *name) {
     return v.t == V_NULL ? v_str(S_empty) : v;
 }
 
+static JsObj *new_list(int collection);
+
 /* ---------------------------------------------------------------- selectors */
+
+static int bad_selector(JsStr *s) {
+    Buf m = {0};
+    buf_c(&m, "SyntaxError: '");
+    buf_add(&m, s->s, s->len < 200 ? s->len : 200);
+    buf_c(&m, "' is not a valid selector");
+    int r = throw_error(SyntaxErrorProto, m.p);
+    free(m.p);
+    return r;
+}
 
 /* Match a selector list against elements under root (not root itself). */
 static int select_nodes(Node *root, JsStr *selector, int all, JsObj *out, Node **first) {
-    /* Keys for matching (classes may have changed since the last layout). */
-    for (Node *d = document; d; d = next_in_tree(d, document)) {
-        if (d->type == NODE_ELEMENT) node_keys(d);
-    }
-    if (root != document && !root->parent) {
-        for (Node *d = root; d; d = next_in_tree(d, root)) {
-            if (d->type == NODE_ELEMENT) node_keys(d);
-        }
-    }
-    Rule list[16];
-    int count = 0, start = 0, depth = 0;
-    const char *s = selector->s;
-    for (int i = 0; i <= selector->len; i++) {
-        char c = i < selector->len ? s[i] : ',';
-        if (c == '(' || c == '[') depth++;
-        if (c == ')' || c == ']') depth--;
-        if (c == ',' && depth == 0) {
-            if (count < 16 && build_rule(s + start, i - start, &list[count])) count++;
-            start = i + 1;
-        }
-    }
     if (first) *first = NULL;
-    if (!count) {
-        int blank = 1;
-        for (int i = 0; i < selector->len && blank; i++) blank = is_space(s[i]);
-        if (blank || strchr(selector->s, ':') == NULL) return throw_error(SyntaxErrorProto, "is not a valid selector");
-        return C_NORMAL; /* pseudo-classes we cannot match (:hover...): nothing */
-    }
-    for (Node *d = root->first ? root->first : NULL; d; d = next_in_tree(d, root)) {
-        if (d->type != NODE_ELEMENT) continue;
-        for (int r = 0; r < count; r++) {
-            if (matches_from(&list[r], list[r].part_count - 1, d)) {
-                if (!all) {
-                    if (first) *first = d;
-                    return C_NORMAL;
-                }
-                arr_push(out, wrap_v(d));
-                break;
-            }
+    const Query *q = query_for(selector->s, selector->len);
+    if (!q || !q->valid) return bad_selector(selector);
+    for (Node *d = root->first; d; d = next_in_tree(d, root)) {
+        if (d->type != NODE_ELEMENT || !query_matches(q, d)) continue;
+        if (!all) {
+            if (first) *first = d;
+            return C_NORMAL;
         }
+        arr_push(out, wrap_v(d));
     }
     return C_NORMAL;
 }
 
 static int node_matches(Node *n, JsStr *selector, int *result) {
-    for (Node *d = document; d; d = next_in_tree(d, document)) {
-        if (d->type == NODE_ELEMENT) node_keys(d);
-    }
-    node_keys(n);
-    *result = 0;
-    int start = 0, depth = 0;
-    for (int i = 0; i <= selector->len; i++) {
-        char c = i < selector->len ? selector->s[i] : ',';
-        if (c == '(' || c == '[') depth++;
-        if (c == ')' || c == ']') depth--;
-        if (c == ',' && depth == 0) {
-            Rule r;
-            if (build_rule(selector->s + start, i - start, &r) && matches_from(&r, r.part_count - 1, n)) {
-                *result = 1;
-                return C_NORMAL;
-            }
-            start = i + 1;
-        }
-    }
+    const Query *q = query_for(selector->s, selector->len);
+    if (!q || !q->valid) return bad_selector(selector);
+    *result = query_matches(q, n);
     return C_NORMAL;
 }
 
@@ -439,14 +465,20 @@ NATIVE(dom_get_element_by_id) {
     UNUSED;
     JsStr *id;
     TRY(arg_string(args, argc, 0, &id));
+    Node *root = node_of(this_v);
+    if (!root) root = document;
+    *ret = v_null();
+    if (!id->len) return C_NORMAL;
+    unsigned key = fingerprint('#', id->s);
     char buf[256];
-    for (Node *d = document; d; d = next_in_tree(d, document)) {
-        if (d->type == NODE_ELEMENT && attr(d, "id", buf, sizeof(buf)) && (int)strlen(buf) == id->len && memcmp(buf, id->s, (size_t)id->len) == 0) {
+    for (Node *d = root; d; d = next_in_tree(d, root)) {
+        if (d->type != NODE_ELEMENT) continue;
+        if (!d->keys_ok) node_keys(d);
+        if (d->id_key == key && attr(d, "id", buf, sizeof(buf)) && !strncmp(buf, id->s, 255)) {
             *ret = wrap_v(d);
             return C_NORMAL;
         }
     }
-    *ret = v_null();
     return C_NORMAL;
 }
 
@@ -458,7 +490,7 @@ NATIVE(dom_query) {
     JsStr *sel;
     TRY(arg_string(args, argc, 0, &sel));
     if ((self->magic & 0xFFFF) == 1) {
-        JsObj *out = new_array(0);
+        JsObj *out = new_list(0);
         TRY(select_nodes(root, sel, 1, out, NULL));
         *ret = v_obj(out);
     } else {
@@ -476,8 +508,8 @@ NATIVE(dom_get_elements) {
     TRY(this_node(this_v, &root));
     JsStr *name;
     TRY(arg_string(args, argc, 0, &name));
-    JsObj *out = new_array(0);
     int mode = self->magic & 0xFFFF;
+    JsObj *out = new_list(mode != 2);
     char want[64];
     int wl = name->len < 63 ? name->len : 63;
     for (int i = 0; i < wl; i++) want[i] = mode == 0 ? (char)tolower((unsigned char)name->s[i]) : name->s[i];
@@ -519,6 +551,24 @@ NATIVE(dom_get_elements) {
     return C_NORMAL;
 }
 
+static int strpbrk_space(const char *s) {
+    for (; *s; s++)
+        if (is_space(*s) || *s == '<' || *s == '>' || *s == '/' || *s == '"' || *s == '\'' || *s == '=') return 1;
+    return 0;
+}
+
+/* The fragment a <template> keeps its children in. */
+static Node *template_content(Node *n) {
+    if (!n->content) {
+        Node *f = new_node(NODE_ELEMENT, "#fragment");
+        if (!f) return NULL;
+        f->inert = 1;
+        f->host = n;
+        n->content = f;
+    }
+    return n->content;
+}
+
 NATIVE(dom_create_element) {
     UNUSED;
     JsStr *tag;
@@ -531,13 +581,23 @@ NATIVE(dom_create_element) {
     }
     Node *n;
     if (text || comment) {
-        n = text_node(comment ? "" : tag->s, comment ? 0 : tag->len);
+        if (comment && argc == 0) tag = S_empty;
+        n = text_node(tag->s, tag->len);
+        if (n && comment) n->type = NODE_COMMENT;
     } else {
-        char name[16];
+        char name[TAG_MAX];
         int k = 0;
-        for (; k < tag->len && k < 15; k++) name[k] = (char)tolower((unsigned char)tag->s[k]);
+        for (; k < tag->len && k < TAG_MAX - 1; k++) name[k] = (char)tolower((unsigned char)tag->s[k]);
         name[k] = 0;
+        if (!frag) {
+            if (!k || !(is_alpha(name[0]) || name[0] == '_' || (name[0] & 0x80)) || strpbrk_space(name))
+                return throw_error(ErrorProto, "InvalidCharacterError: Failed to execute 'createElement' on 'Document': The tag name provided is not a valid name");
+            int made = ce_create(name, ret);
+            if (made < 0) return C_THROW;
+            if (made) return C_NORMAL;
+        }
         n = new_node(NODE_ELEMENT, frag ? "#fragment" : name);
+        if (n && is(n->tag, "template") && !template_content(n)) return throw_error(RangeErrorProto, "out of memory");
     }
     if (!n) return throw_error(RangeErrorProto, "out of memory");
     orphan_add(n);
@@ -584,16 +644,17 @@ static int insert_node(Node *parent, Node *child, Node *before) {
     if (contains_node(child, parent)) return throw_error(ErrorProto, "HierarchyRequestError: the new child contains the parent");
     if (before && before->parent != parent) return throw_error(ErrorProto, "NotFoundError: the node before which to insert is not a child");
     if (child == before) return C_NORMAL;
-    if (child->parent) remove_child(child);
+    if (child->parent) detach_node(child);
     if (is(child->tag, "#fragment")) {
         while (child->first) {
             Node *c = child->first;
             remove_child(c);
-            insert_before(parent, c, before);
+            attach_node(parent, c, before);
             run_inserted_scripts(c);
+            if (before && before->parent != parent) before = NULL; /* (a script moved it) */
         }
     } else {
-        insert_before(parent, child, before);
+        attach_node(parent, child, before);
         run_inserted_scripts(child);
     }
     dom_dirty = 1;
@@ -607,20 +668,32 @@ NATIVE(dom_child_op) {
     TRY(this_node(this_v, &parent));
     Node *a = node_of(ARG(0)), *b = node_of(ARG(1));
     int mode = self->magic & 0xFFFF;
-    if (!a) return throw_type("parameter 1 is not of type 'Node'", NULL, NULL);
+    if (!a) {
+        if (getenv("BROWSER_TRACE") && ARG(0).t == V_OBJ) { /* what it was given instead */
+            printf("[not a node] class %d, its properties:", ARG(0).u.o->cls);
+            for (int i = 0; i < ARG(0).u.o->nprops && i < 12; i++) printf(" %s", ARG(0).u.o->props[i].key->s);
+            printf("\n");
+        }
+        static const char *const what[] = {"appendChild", "insertBefore", "removeChild", "replaceChild"};
+        char msg[120] = "Failed to execute '";
+        strncat_safe(msg, what[mode], 20);
+        strncat_safe(msg, "' on 'Node': parameter 1 is not of type 'Node'", 60);
+        return throw_type(msg, NULL, NULL);
+    }
     switch (mode) {
     case 0: TRY(insert_node(parent, a, NULL)); break;
     case 1: TRY(insert_node(parent, a, ARG(1).t == V_NULL || ARG(1).t == V_UNDEF ? NULL : b)); break;
     case 2:
         if (a->parent != parent) return throw_error(ErrorProto, "NotFoundError: the node to be removed is not a child of this node");
-        remove_child(a);
+        detach_node(a);
         orphan_add(a);
         dom_dirty = 1;
         break;
     case 3:
         if (!b || b->parent != parent) return throw_error(ErrorProto, "NotFoundError: the node to be replaced is not a child");
+        if (a == b) break;
         TRY(insert_node(parent, a, b));
-        remove_child(b);
+        if (b->parent) detach_node(b);
         orphan_add(b);
         *ret = wrap_v(b);
         return C_NORMAL;
@@ -657,7 +730,7 @@ NATIVE(dom_insert_many) {
         TRY(insert_node(parent, c, before));
     }
     if (mode == 4) {
-        remove_child(n);
+        if (n->parent) detach_node(n);
         orphan_add(n);
     }
     dom_dirty = 1;
@@ -670,7 +743,7 @@ NATIVE(dom_remove) {
     Node *n;
     TRY(this_node(this_v, &n));
     if (n->parent) {
-        remove_child(n);
+        detach_node(n);
         orphan_add(n);
         dom_dirty = 1;
     }
@@ -694,6 +767,13 @@ static Node *clone_node(Node *n, int deep) {
             Node *kc = clone_node(k, 1);
             if (kc) append_child(c, kc);
         }
+        if (n->content) {
+            Node *f = template_content(c);
+            for (Node *k = n->content->first; f && k; k = k->next) {
+                Node *kc = clone_node(k, 1);
+                if (kc) append_child(f, kc);
+            }
+        }
     }
     return c;
 }
@@ -702,9 +782,17 @@ NATIVE(dom_clone) {
     UNUSED;
     Node *n;
     TRY(this_node(this_v, &n));
-    Node *c = clone_node(n, to_boolean(ARG(0)));
+    int import = (self->magic & 0xFFFF) == 1; /* document.importNode(node, deep) */
+    if (import) {
+        n = node_of(ARG(0));
+        if (!n) return throw_type("Failed to execute 'importNode' on 'Document': parameter 1 is not of type 'Node'", NULL, NULL);
+    }
+    Node *c = clone_node(n, to_boolean(ARG(import ? 1 : 0)));
     if (!c) return throw_error(RangeErrorProto, "out of memory");
     orphan_add(c);
+    Node *top = n;
+    while (top->parent) top = top->parent;
+    if (import || !top->inert) ce_upgrade_tree(c); /* (what is in a template waits until it is imported) */
     *ret = wrap_v(c);
     return C_NORMAL;
 }
@@ -786,6 +874,33 @@ NATIVE(dom_matches) {
     return C_NORMAL;
 }
 
+/* The names of an element's attributes, in order. */
+static int ce_names(Node *n, JsStr **names, int max) {
+    int count = 0;
+    const char *a = n->attrs ? n->attrs : "";
+    while (*a && count < max) {
+        while (is_space(*a) || *a == '/') a++;
+        const char *st = a;
+        while (*a && !is_space(*a) && *a != '=') a++;
+        if (a > st && a - st < 120) {
+            char name[128];
+            int k = 0;
+            for (; st + k < a; k++) name[k] = (char)tolower((unsigned char)st[k]);
+            name[k] = 0;
+            names[count++] = intern_c(name);
+        }
+        while (is_space(*a)) a++;
+        if (*a == '=') {
+            a++;
+            while (is_space(*a)) a++;
+            char q = (*a == '"' || *a == '\'') ? *a++ : 0;
+            while (*a && (q ? *a != q : !is_space(*a))) a++;
+            if (q && *a) a++;
+        } else if (a == st) a++; /* (something odd: skip it) */
+    }
+    return count;
+}
+
 /* magic: 0 getAttribute, 1 setAttribute, 2 removeAttribute, 3 hasAttribute, 4 toggleAttribute, 5 getAttributeNames */
 NATIVE(dom_attribute) {
     UNUSED;
@@ -794,27 +909,17 @@ NATIVE(dom_attribute) {
     int mode = self->magic & 0xFFFF;
     if (mode == 5) {
         JsObj *out = new_array(0);
-        const char *a = n->attrs ? n->attrs : "";
-        while (*a) {
-            while (is_space(*a)) a++;
-            const char *st = a;
-            while (*a && !is_space(*a) && *a != '=') a++;
-            if (a > st) arr_push(out, v_str(str_new(st, (int)(a - st))));
-            if (*a == '=') {
-                a++;
-                char q = (*a == '"' || *a == '\'') ? *a++ : 0;
-                while (*a && (q ? *a != q : !is_space(*a))) a++;
-                if (q && *a) a++;
-            }
-        }
+        JsStr *names[256];
+        int count = ce_names(n, names, 256);
+        for (int i = 0; i < count; i++) arr_push(out, v_str(names[i]));
         *ret = v_obj(out);
         return C_NORMAL;
     }
     JsStr *name;
     TRY(arg_string(args, argc, 0, &name));
-    char lname[64];
+    char lname[128];
     int k = 0;
-    for (; k < name->len && k < 63; k++) lname[k] = (char)tolower((unsigned char)name->s[k]);
+    for (; k < name->len && k < 127; k++) lname[k] = (char)tolower((unsigned char)name->s[k]);
     lname[k] = 0;
     switch (mode) {
     case 0: *ret = attr_value(n, lname); return C_NORMAL;
@@ -872,7 +977,7 @@ NATIVE(dom_insert_adjacent) {
     TRY(arg_string(args, argc, 1, &html));
     if (mode == 2) {
         Node *t = text_node(html->s, html->len);
-        if (t) insert_before(parent, t, before);
+        if (t) attach_node(parent, t, before);
     } else {
         insert_fragment(parent, parse_fragment(html->s, html->len), before);
     }
@@ -898,10 +1003,38 @@ static void relayout_thunk(void *unused) {
     relayout();
 }
 
+/* A script scrolls the page: it is there at once, shown soon. */
+static void page_scroll_to(int y) {
+    ensure_layout();
+    int most = page_height - PAGE_VIEW_H;
+    if (y > most) y = most;
+    if (y < 0) y = 0;
+    if (y != page_scroll_y) page_scrolled = 1;
+    js_scroll_to = page_scroll_y = y;
+}
+
+/* Scroll the content of element n (laid out; more than it has: to the end). */
+static int scroll_element(Node *n, int x, int y) {
+    int most_x = n->scroll_w - (n->w - n->style.border[1] - n->style.border[3]), most_y = n->scroll_h - (n->h - n->style.border[0] - n->style.border[2]);
+    if (!cuts_off(n)) return 0;
+    if (x > most_x) x = most_x;
+    if (y > most_y) y = most_y;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x == n->scroll_left && y == n->scroll_top) return 0;
+    n->scroll_left = x;
+    n->scroll_top = y;
+    n->scrolled = 1;
+    elements_scrolled = 1;
+    dom_dirty = 1;
+    return 1;
+}
+
 static void ensure_layout(void) {
     if (dom_dirty) {
         coro_on_main_stack(relayout_thunk, NULL); /* (layout recurses deeply: never on a coroutine's stack) */
         dom_dirty = 0;
+        script_laid_out = 1;
     }
 }
 
@@ -911,7 +1044,7 @@ NATIVE(dom_rect) {
     TRY(this_node(this_v, &n));
     ensure_layout();
     JsObj *r = new_object();
-    make_rect(r, n->x, n->y - page_scroll_y, n->w, n->h);
+    make_rect(r, n->x, n->y + seen_moved(n, page_scroll_y) - page_scroll_y, n->w, n->h);
     if ((self->magic & 0xFFFF) == 1) { /* getClientRects */
         JsObj *list = new_array(1);
         arr_push(list, v_obj(r));
@@ -931,7 +1064,14 @@ NATIVE(dom_focus) {
     else if (mode == 1 && focused_node == n) focused_node = NULL;
     else if (mode == 2) {
         ensure_layout();
-        js_scroll_to = n->y > 20 ? n->y - 20 : 0;
+        for (Node *a = n->parent; a && a != document; a = a->parent) { /* the scrolling boxes around it first */
+            int in_h = a->h - a->style.border[0] - a->style.border[2], in_w = a->w - a->style.border[1] - a->style.border[3];
+            if (!cuts_off(a) || (a->scroll_h <= in_h && a->scroll_w <= in_w)) continue;
+            int y = n->y - a->y - a->style.border[0], x = n->x - a->x - a->style.border[3];
+            scroll_element(a, x < 0 || x + n->w > in_w ? a->scroll_left + x : a->scroll_left, y < 0 || y + n->h > in_h ? a->scroll_top + y : a->scroll_top);
+            ensure_layout();
+        }
+        if (!layers[node_layer(n)].pinned) page_scroll_to(n->y > 0 ? n->y : 0);
     }
     dom_dirty = 1;
     *ret = v_undef();
@@ -1132,7 +1272,7 @@ static int computed_value(Node *n, const char *prop, char *out) {
     out[0] = 0;
     if (!strcmp(prop, "display")) strcpy(out, display_name(s->display));
     else if (!strcmp(prop, "visibility")) strcpy(out, s->hidden ? "hidden" : "visible");
-    else if (!strcmp(prop, "position")) strcpy(out, s->position == P_ABSOLUTE ? "absolute" : s->position == P_FIXED ? "fixed" : s->position == P_RELATIVE ? "relative" : "static");
+    else if (!strcmp(prop, "position")) strcpy(out, s->position == P_ABSOLUTE ? "absolute" : s->position == P_FIXED ? "fixed" : s->sticky ? "sticky" : s->position == P_RELATIVE ? "relative" : "static");
     else if (!strcmp(prop, "width") || !strcmp(prop, "height")) {
         number_to_text(prop[0] == 'w' ? n->w : n->h, t);
         strcpy(out, t);
@@ -1159,7 +1299,17 @@ static int computed_value(Node *n, const char *prop, char *out) {
         }
     }
     else if (!strcmp(prop, "text-align")) strcpy(out, s->align == A_CENTER ? "center" : s->align == A_RIGHT ? "right" : "left");
-    else if (!strcmp(prop, "overflow")) strcpy(out, s->overflow_hidden ? "hidden" : "visible");
+    else if (!strcmp(prop, "overflow") || !strcmp(prop, "overflow-x") || !strcmp(prop, "overflow-y")) {
+        static const char *const ways[] = {"visible", "hidden", "clip", "auto"};
+        int a = s->overflow[0], b = s->overflow[1];
+        if (a == OV_VISIBLE && (b == OV_HIDDEN || b == OV_SCROLL)) a = OV_SCROLL; /* (visible one way only: it scrolls) */
+        if (b == OV_VISIBLE && (a == OV_HIDDEN || a == OV_SCROLL)) b = OV_SCROLL;
+        strcpy(out, ways[prop[8] == '-' && prop[9] == 'y' ? b : a]);
+        if (!prop[8] && a != b) {
+            strcat(out, " ");
+            strcat(out, ways[b]);
+        }
+    }
     else if (!strncmp(prop, "margin-", 7) || !strncmp(prop, "padding-", 8)) strcpy(out, "0px");
     else return 0;
     return 1;
@@ -1484,8 +1634,17 @@ static JsObj *storage_new(void) {
 
 /* ---------------------------------------------------------------- node properties */
 
-static int node_list(Node *n, int elements_only, Value *out) {
+/* a list of nodes: an array that says it is a NodeList or HTMLCollection */
+static JsObj *new_list(int collection) {
     JsObj *a = new_array(0);
+    Prop *c = own_prop(global_obj, collection ? K_HTMLCollection : K_NodeList);
+    Prop *p = c && c->v.t == V_OBJ ? own_prop(c->v.u.o, S_prototype) : NULL;
+    if (p && p->v.t == V_OBJ) a->proto = p->v.u.o;
+    return a;
+}
+
+static int node_list(Node *n, int elements_only, Value *out) {
+    JsObj *a = new_list(elements_only);
     for (Node *c = n->first; c; c = c->next) {
         if (!elements_only || c->type == NODE_ELEMENT) arr_push(a, wrap_v(c));
     }
@@ -1508,7 +1667,7 @@ static Node *element_child(Node *n, int last) {
 }
 
 static int collect_tag(const char *tag, Value *out) {
-    JsObj *a = new_array(0);
+    JsObj *a = new_list(1);
     for (Node *d = document; d; d = next_in_tree(d, document)) {
         if (d->type == NODE_ELEMENT && is(d->tag, tag)) arr_push(a, wrap_v(d));
     }
@@ -1587,23 +1746,20 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
     }
     int el = n->type == NODE_ELEMENT;
     int doc = n == document;
-    if (key->len == 0 || key->s[0] == '_') {
-        *handled = 0;
-        return C_NORMAL;
-    }
-    if (key == K_nodeType) *out = v_num(doc ? 9 : el ? (is(n->tag, "#fragment") ? 11 : 1) : 3);
+    if (key == K_nodeType) *out = v_num(doc ? 9 : el ? (n->tag[0] == '#' ? 11 : 1) : n->type);
     else if (key == K_nodeName || key == K_tagName || key == K_localName) {
-        if (!el) *out = key == K_nodeName ? v_str(intern_c("#text")) : v_undef();
-        else if (doc) *out = v_str(intern_c("#document"));
+        if (!el) *out = key == K_nodeName ? v_str(intern_c(n->type == NODE_COMMENT ? "#comment" : "#text")) : v_undef();
+        else if (doc) *out = key == K_nodeName ? v_str(intern_c("#document")) : v_undef();
+        else if (n->tag[0] == '#') *out = key == K_nodeName ? v_str(intern_c("#document-fragment")) : v_undef();
         else {
-            char up[16];
+            char up[TAG_MAX];
             int k = 0;
             for (; n->tag[k]; k++) up[k] = key == K_localName ? n->tag[k] : (char)toupper((unsigned char)n->tag[k]);
             up[k] = 0;
             *out = v_str(intern_c(up));
         }
     } else if (key == K_parentNode) *out = wrap_v(n->parent);
-    else if (key == K_parentElement) *out = n->parent && n->parent != document ? wrap_v(n->parent) : v_null();
+    else if (key == K_parentElement) *out = n->parent && n->parent != document && n->parent->tag[0] != '#' ? wrap_v(n->parent) : v_null();
     else if (key == K_childNodes) return node_list(n, 0, out);
     else if (key == K_children) return node_list(n, 1, out);
     else if (key == K_firstChild) *out = wrap_v(n->first);
@@ -1620,7 +1776,14 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
         *out = v_num(c);
     } else if (key == K_ownerDocument) *out = doc ? v_null() : wrap_v(document);
     else if (key == K_isConnected) *out = v_bool(contains_node(document, n));
-    else if (key == K_textContent || key == K_innerText || key == K_nodeValue || key == K_data || key == K_text) {
+    else if (key == K_namespaceURI) *out = el && n->tag[0] != '#' ? v_str(intern_c(proto_for_node(n) == SVGElementProto ? "http://www.w3.org/2000/svg" : "http://www.w3.org/1999/xhtml")) : v_null();
+    else if (key == K_prefix) *out = v_null();
+    else if (!el && (key == K_textContent || key == K_nodeValue || key == K_data || key == K_wholeText)) *out = v_str(str_new(n->text ? n->text : "", n->text_len));
+    else if (key == K_textContent || key == K_innerText || key == K_outerText || key == K_nodeValue || key == K_data || key == K_text) {
+        if (key == K_data && el) { /* (an <object>'s) */
+            *out = resolved_attr(n, "data");
+            return C_NORMAL;
+        }
         if (doc && key != K_text) {
             *out = v_null();
             return C_NORMAL;
@@ -1633,9 +1796,10 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
             *handled = 0;
             return C_NORMAL;
         }
-        if (key == K_innerText) ensure_layout();
+        int shown = key == K_innerText || key == K_outerText;
+        if (shown) ensure_layout();
         Buf b = {0};
-        text_of(n, &b, key == K_innerText);
+        text_of(n, &b, shown);
         *out = v_str(buf_done(&b));
     } else if (!el) {
         if (key == K_length) *out = v_num(n->text_len);
@@ -1644,7 +1808,7 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
         if (key == K_body) *out = wrap_v(body_element);
         else if (key == K_head) *out = wrap_v(head_element);
         else if (key == K_documentElement) *out = wrap_v(html_element);
-        else if (key == K_readyState) *out = v_str(intern_c(page_loaded ? "complete" : current_script ? "loading" : "interactive"));
+        else if (key == K_readyState) *out = v_str(intern_c(page_loaded ? "complete" : dom_interactive ? "interactive" : "loading"));
         else if (key == K_location) *out = location_obj ? v_obj(location_obj) : v_null();
         else if (key == K_cookie) {
             static char jar[8192];
@@ -1670,13 +1834,20 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
         else if (key == K_defaultView) *out = v_obj(global_obj);
         else if (key == K_visibilityState) *out = v_str(intern_c("visible"));
         else if (key == K_hidden) *out = v_bool(0);
-        else if (key == K_characterSet) *out = v_str(intern_c("UTF-8"));
+        else if (key == K_webkitVisibilityState) *out = v_str(intern_c("visible"));
+        else if (key == K_webkitHidden) *out = v_bool(0);
+        else if (key == K_characterSet || key == K_charset || key == K_inputEncoding) *out = v_str(intern_c("UTF-8"));
         else if (key == K_compatMode) *out = v_str(intern_c("CSS1Compat"));
         else if (key == K_contentType) *out = v_str(intern_c("text/html"));
         else if (key == K_currentScript) *out = wrap_v(current_script);
         else if (key == K_fullscreenElement) *out = v_null();
         else if (key == K_scrollTop || key == K_scrollLeft) *out = v_num(key == K_scrollTop ? page_scroll_y : 0);
         else *handled = 0;
+    } else if (key == K_baseURI) *out = v_str(str_c(base_url));
+    else if (key == K_content && is(n->tag, "template")) *out = wrap_v(template_content(n));
+    else if (key == K_clientTop || key == K_clientLeft) {
+        ensure_layout();
+        *out = v_num(0);
     } else if (key == K_id) *out = attr_or_empty(n, "id");
     else if (key == K_attributes && n->type == NODE_ELEMENT) return make_attributes(o, out);
     else if (key == K_className) *out = attr_or_empty(n, "class");
@@ -1714,7 +1885,7 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
             serialize(&holder, &b, 0);
             n->next = saved_next;
         } else {
-            serialize(n, &b, is(n->tag, "script") || is(n->tag, "style"));
+            serialize(is(n->tag, "template") ? template_content(n) : n, &b, is(n->tag, "script") || is(n->tag, "style"));
         }
         *out = v_str(buf_done(&b));
     } else if (key == K_value) {
@@ -1759,6 +1930,10 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
         *out = v_bool(is_sel);
     } else if (key == K_disabled || key == K_hidden || key == K_readOnly || key == K_required || key == K_multiple) {
         *out = v_bool(has_attr(n, key == K_readOnly ? "readonly" : key->s));
+    } else if (key == K_length) {
+        int count = 0;
+        for (Node *d = n; d; d = next_in_tree(d, n)) count += d->type == NODE_ELEMENT && is(d->tag, "option");
+        *out = v_num(count);
     } else if (key == K_selectedIndex) *out = v_num(n->selected_index);
     else if (key == K_options) {
         JsObj *a = new_array(0);
@@ -1790,17 +1965,36 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
         *out = v_obj(a);
     } else if (key == K_offsetWidth || key == K_clientWidth || key == K_scrollWidth) {
         ensure_layout();
-        *out = v_num(n->style.display == D_NONE ? 0 : n->w);
+        int inner = n->w - n->style.border[1] - n->style.border[3];
+        *out = v_num(n->style.display == D_NONE || (n->style.display == D_INLINE && key != K_offsetWidth) ? 0
+                     : key == K_offsetWidth ? n->w
+                     : n == html_element ? PAGE_VIEW_W
+                     : key == K_scrollWidth && cuts_off(n) && n->scroll_w > inner ? n->scroll_w : inner);
     } else if (key == K_offsetHeight || key == K_clientHeight || key == K_scrollHeight) {
         ensure_layout();
-        *out = v_num(n->style.display == D_NONE ? 0 : n == html_element || n == body_element ? (key == K_clientHeight ? 526 : page_height) : n->h);
-    } else if (key == K_offsetTop || key == K_offsetLeft) {
+        int inner = n->h - n->style.border[0] - n->style.border[2], page = n == html_element || n == body_element;
+        *out = v_num(n->style.display == D_NONE || (n->style.display == D_INLINE && key != K_offsetHeight) ? 0
+                     : key == K_offsetHeight ? n->h
+                     : page ? (key == K_scrollHeight ? (page_height > PAGE_VIEW_H ? page_height : PAGE_VIEW_H) : n == html_element ? PAGE_VIEW_H : inner)
+                     : key == K_scrollHeight && cuts_off(n) && n->scroll_h > inner ? n->scroll_h : inner);
+    } else if (key == K_offsetTop || key == K_offsetLeft || key == K_offsetParent) {
         ensure_layout();
-        *out = v_num(key == K_offsetTop ? n->y : n->x);
-    } else if (key == K_offsetParent) *out = wrap_v(body_element);
-    else if (key == K_scrollTop || key == K_scrollLeft) *out = v_num(key == K_scrollTop && (n == html_element || n == body_element) ? page_scroll_y : 0);
+        Node *p = NULL; /* the box its offsets are from */
+        if (n != body_element && n != html_element && n->style.position != P_FIXED && n->style.display != D_NONE && contains_node(document, n))
+            for (p = n->parent; p && p != document && p != body_element && p->style.position == P_STATIC && !p->style.translated &&
+                                !(n->style.position == P_STATIC && (is(p->tag, "td") || is(p->tag, "th") || is(p->tag, "table")));)
+                p = p->parent;
+        if (p == document) p = NULL;
+        if (key == K_offsetParent) *out = p ? wrap_v(p) : v_null();
+        else if (key == K_offsetTop) *out = v_num(n->y - (p && p != body_element ? p->y + p->style.border[0] : 0));
+        else *out = v_num(n->x - (p && p != body_element ? p->x + p->style.border[3] : 0));
+    } else if (key == K_scrollTop || key == K_scrollLeft) {
+        ensure_layout();
+        *out = v_num(n == html_element || n == body_element ? (key == K_scrollTop ? (js_scroll_to >= 0 ? js_scroll_to : page_scroll_y) : 0)
+                     : key == K_scrollTop ? n->scroll_top : n->scroll_left);
+    }
     else if (key == K_naturalWidth || key == K_naturalHeight) *out = v_num(n->img_state == 1 ? (key == K_naturalWidth ? n->img_w : n->img_h) : 0);
-    else if (key == K_complete) *out = v_bool(n->img_state != 0);
+    else if (key == K_complete) *out = v_bool(n->img_state == 1 || n->img_state == 2 || !has_attr(n, "src"));
     else if (key == K_width || key == K_height) {
         if (is(n->tag, "img") || is(n->tag, "canvas") || is(n->tag, "video")) {
             ensure_layout();
@@ -1841,10 +2035,6 @@ static int node_set(JsObj *o, Node *n, JsStr *key, Value v, int *handled) {
     (void)o;
     int el = n->type == NODE_ELEMENT;
     JsStr *s = NULL;
-    if (key->len == 0 || key->s[0] == '_' || (key->len > 2 && key->s[0] == 'o' && key->s[1] == 'n')) {
-        *handled = 0; /* event handler properties are ordinary properties */
-        return C_NORMAL;
-    }
     if (n == document) {
         if (key == K_title) {
             TRY(to_string(v, &s));
@@ -1854,6 +2044,10 @@ static int node_set(JsObj *o, Node *n, JsStr *key, Value v, int *handled) {
                 if (t) append_child(head_element, t);
             }
             if (t) set_text_children(t, s->s, s->len);
+        } else if (key == K_scrollTop) {
+            double d;
+            TRY(to_number(v, &d));
+            page_scroll_to(d > 0 ? (int)d : 0);
         } else if (key == K_cookie) {
             TRY(to_string(v, &s));
             cookie_set(current_url, s->s, 1);
@@ -1866,20 +2060,24 @@ static int node_set(JsObj *o, Node *n, JsStr *key, Value v, int *handled) {
         }
         return C_NORMAL;
     }
-    if (key == K_textContent || key == K_innerText || key == K_nodeValue || key == K_data) {
+    if (key == K_textContent || key == K_innerText || key == K_nodeValue || key == K_data || (key == K_text && el && !is(n->tag, "body"))) {
         if (is_nullish(v)) s = S_empty;
         else TRY(to_string(v, &s));
         if (!el) {
             int len;
             char *t = page_text(s->s, s->len, &len);
             if (t) {
+                Value old = v_str(str_new(n->text ? n->text : "", n->text_len));
                 free(n->text);
                 n->text = t;
                 n->text_len = len;
+                text_changed(n, old);
             }
-            dom_dirty = 1;
-        } else if (key == K_nodeValue || key == K_data) {
-            *handled = 0;
+            if (n->type == NODE_TEXT) dom_dirty = 1;
+        } else if (key == K_data) {
+            set_attribute(n, "data", s->s);
+        } else if (key == K_nodeValue) {
+            return C_NORMAL;
         } else {
             set_text_children(n, s->s, s->len);
         }
@@ -1892,6 +2090,13 @@ static int node_set(JsObj *o, Node *n, JsStr *key, Value v, int *handled) {
     if (key == K_innerHTML) {
         if (is_nullish(v)) s = S_empty;
         else TRY(to_string(v, &s));
+        if (is(n->tag, "template")) {
+            Node *f = template_content(n);
+            if (!f) return C_NORMAL;
+            remove_all_children(f);
+            insert_fragment(f, parse_fragment(s->s, s->len), NULL);
+            return C_NORMAL;
+        }
         remove_all_children(n);
         if (is(n->tag, "script") || is(n->tag, "style") || is(n->tag, "textarea")) {
             set_text_children(n, s->s, s->len);
@@ -1906,9 +2111,26 @@ static int node_set(JsObj *o, Node *n, JsStr *key, Value v, int *handled) {
         if (n->parent) {
             Node *parent = n->parent, *next = n->next;
             insert_fragment(parent, parse_fragment(s->s, s->len), next);
-            remove_child(n);
+            detach_node(n);
             orphan_add(n);
         }
+        return C_NORMAL;
+    }
+    if (key == K_scrollTop || key == K_scrollLeft) {
+        double d;
+        TRY(to_number(v, &d));
+        int to = d > 0 ? d > 1e8 ? 100000000 : (int)d : 0;
+        if (n == html_element || n == body_element) {
+            if (key == K_scrollTop) page_scroll_to(to);
+        } else {
+            ensure_layout();
+            scroll_element(n, key == K_scrollTop ? n->scroll_left : to, key == K_scrollTop ? to : n->scroll_top);
+        }
+        return C_NORMAL;
+    }
+    if (key == K_classList) {
+        TRY(to_string(v, &s));
+        set_attribute(n, "class", s->s);
         return C_NORMAL;
     }
     if (key == K_style) {
@@ -1955,7 +2177,13 @@ static int node_set(JsObj *o, Node *n, JsStr *key, Value v, int *handled) {
         dom_dirty = 1;
         return C_NORMAL;
     }
-    if (key == K_disabled || key == K_hidden || key == K_readOnly || key == K_required || key == K_multiple) {
+    if (key == K_defaultValue) {
+        TRY(to_string(v, &s));
+        set_attribute(n, "value", s->s);
+        return C_NORMAL;
+    }
+    if (key == K_disabled || key == K_hidden || key == K_readOnly || key == K_required || key == K_multiple || key == K_defaultChecked) {
+        if (key == K_defaultChecked) key = K_checked;
         const char *name = key == K_readOnly ? "readonly" : key->s;
         if (to_boolean(v)) set_attribute(n, name, "");
         else remove_attribute(n, name);
@@ -2061,36 +2289,87 @@ NATIVE(dom_accessor) {
     *ret = v_undef();
     if (this_v.t != V_OBJ) return C_NORMAL;
     int handled = 0;
-    if (self->magic & 0xFFFF) {
-        TRY(dom_set(this_v.u.o, key, ARG(0), &handled));
-        if (!handled) prop_set_raw(this_v.u.o, key, ARG(0), 0);
-        return C_NORMAL;
+    if (self->magic & 0xFFFF) return dom_set(this_v.u.o, key, ARG(0), &handled); /* (read-only ones: nothing) */
+    TRY(dom_get(this_v.u.o, key, ret, &handled));
+    if (!handled) *ret = v_undef();
+    return C_NORMAL;
+}
+
+/* Which interface has which property, as in browsers: scripts see them as
+   accessors on the prototypes (and classes under them may have their own
+   in front). */
+static const char *const DOM_PROPS[][2] = {
+    {"Node", "nodeType nodeName parentNode parentElement childNodes firstChild lastChild nextSibling previousSibling ownerDocument "
+             "isConnected nodeValue textContent baseURI"},
+    {"Element", "tagName localName namespaceURI prefix id className classList innerHTML outerHTML children firstElementChild "
+                "lastElementChild childElementCount nextElementSibling previousElementSibling attributes clientWidth clientHeight "
+                "clientTop clientLeft scrollTop scrollLeft scrollWidth scrollHeight role"},
+    {"HTMLElement", "style dataset innerText outerText title hidden lang dir tabIndex offsetWidth offsetHeight offsetTop offsetLeft offsetParent"},
+    {"SVGElement", "style dataset tabIndex"},
+    {"CharacterData", "data length nextElementSibling previousElementSibling"},
+    {"Text", "wholeText"},
+    {"DocumentFragment", "children firstElementChild lastElementChild childElementCount"},
+    {"ShadowRoot", "innerHTML activeElement"},
+    {"Document", "body head documentElement readyState location cookie URL documentURI domain referrer title forms images links scripts "
+                 "activeElement defaultView visibilityState hidden characterSet charset inputEncoding currentScript compatMode contentType "
+                 "fullscreenElement children firstElementChild lastElementChild childElementCount webkitHidden webkitVisibilityState dir"},
+    {"HTMLAnchorElement", "href target rel protocol host hostname port pathname search hash origin text type name"},
+    {"HTMLAreaElement", "href target rel protocol host hostname port pathname search hash origin alt"},
+    {"HTMLImageElement", "src alt width height naturalWidth naturalHeight complete name"},
+    {"HTMLInputElement", "value defaultValue checked defaultChecked disabled readOnly required multiple type name placeholder maxLength form src alt width height"},
+    {"HTMLTextAreaElement", "value defaultValue disabled readOnly required name placeholder maxLength form type"},
+    {"HTMLSelectElement", "value disabled required multiple name options selectedIndex form type length"},
+    {"HTMLOptionElement", "value disabled selected text label form"},
+    {"HTMLOptGroupElement", "disabled label"},
+    {"HTMLButtonElement", "value disabled name type form"},
+    {"HTMLFormElement", "name action method target elements rel"},
+    {"HTMLFieldSetElement", "disabled name form elements"},
+    {"HTMLLabelElement", "htmlFor form"},
+    {"HTMLOutputElement", "htmlFor form name"},
+    {"HTMLScriptElement", "src type text"},
+    {"HTMLStyleElement", "type disabled"},
+    {"HTMLLinkElement", "href rel type disabled"},
+    {"HTMLBaseElement", "href target"},
+    {"HTMLMetaElement", "content name"},
+    {"HTMLTitleElement", "text"},
+    {"HTMLTemplateElement", "content"},
+    {"HTMLIFrameElement", "src name width height contentWindow contentDocument"},
+    {"HTMLCanvasElement", "width height"},
+    {"HTMLVideoElement", "width height"},
+    {"HTMLSourceElement", "src type"},
+    {"HTMLEmbedElement", "src type width height"},
+    {"HTMLObjectElement", "data type name width height form"},
+    {"HTMLTrackElement", "src label"},
+    {"HTMLParamElement", "name value"},
+    {"HTMLDataElement", "value"},
+    {"HTMLLIElement", "value"},
+    {"HTMLMapElement", "name"},
+    {"HTMLSlotElement", "name"},
+    {"HTMLTableCellElement", "colSpan rowSpan"},
+};
+
+static void dom_accessors_make(void) {
+    for (size_t i = 0; i < sizeof(DOM_PROPS) / sizeof(DOM_PROPS[0]); i++) {
+        Prop *c = own_prop(global_obj, intern_c(DOM_PROPS[i][0]));
+        Prop *pp = c && c->v.t == V_OBJ ? own_prop(c->v.u.o, S_prototype) : NULL;
+        if (!pp || pp->v.t != V_OBJ) continue;
+        JsObj *proto = pp->v.u.o;
+        for (const char *s = DOM_PROPS[i][1]; *s;) {
+            char name[32];
+            int k = 0;
+            while (*s && *s != ' ') name[k++] = *s++;
+            while (*s == ' ') s++;
+            name[k] = 0;
+            JsStr *key = intern_c(name);
+            if (own_prop(proto, key)) continue;
+            JsObj *g = make_native(name, dom_accessor, 0, 0), *st = make_native(name, dom_accessor, 1, 1);
+            g->this_val = st->this_val = v_str(key);
+            Prop *p = prop_add(proto, key);
+            p->flags = P_ACCESSOR;
+            p->get = g;
+            p->set = st;
+        }
     }
-    return dom_get(this_v.u.o, key, ret, &handled);
-}
-
-static int is_dom_name(JsStr *k) {
-#define IS_DOM_NAME(n) if (k == K_##n) return 1;
-    DOM_NAMES(IS_DOM_NAME)
-    return 0;
-}
-
-/* DOM properties are worked out per node rather than stored, so the
-   prototypes have no properties for them. Code that asks for one's
-   descriptor (Object.getOwnPropertyDescriptor(HTMLElement.prototype,
-   "innerHTML").get, often to call the original getter) gets an accessor,
-   made the first time and kept. */
-static int dom_accessor_prepare(JsObj *o, JsStr *key) {
-    int dom_proto = o == NodeProto || o == DocumentProto || o == ElementProto || o == HTMLElementProto;
-    for (int i = 0; i < IFACE_COUNT && !dom_proto; i++) dom_proto = o == tag_protos[i];
-    if (!dom_proto || !is_dom_name(key)) return 0;
-    JsObj *g = make_native(key->s, dom_accessor, 0, 0), *s = make_native(key->s, dom_accessor, 1, 1);
-    g->this_val = s->this_val = v_str(key);
-    Prop *p = prop_add(o, key);
-    p->flags = P_ACCESSOR | P_HIDDEN;
-    p->get = g;
-    p->set = s;
-    return 1;
 }
 
 static int dom_set(JsObj *o, JsStr *key, Value v, int *handled) {
@@ -2115,15 +2394,146 @@ static int dom_set(JsObj *o, JsStr *key, Value v, int *handled) {
 
 /* ---------------------------------------------------------------- events */
 
+/* The kinds of event: name, what it is under, and its own fields with
+   what they start as ("0", "''", "null", "false"). What every event has
+   (type, target, bubbles...) is kept under hidden names and read through
+   accessors on Event.prototype. */
+static const struct { const char *name, *parent, *fields; } EVENT_KINDS[] = {
+    {"Event", NULL, ""},
+    {"CustomEvent", "Event", "detail=null"},
+    {"UIEvent", "Event", "view=null detail=0"},
+    {"MouseEvent", "UIEvent", "screenX=0 screenY=0 clientX=0 clientY=0 pageX=0 pageY=0 offsetX=0 offsetY=0 x=0 y=0 movementX=0 movementY=0 "
+                              "ctrlKey=false shiftKey=false altKey=false metaKey=false button=0 buttons=0 which=1 relatedTarget=null"},
+    {"PointerEvent", "MouseEvent", "pointerId=1 width=1 height=1 pressure=0 tiltX=0 tiltY=0 pointerType='mouse' isPrimary=true"},
+    {"WheelEvent", "MouseEvent", "deltaX=0 deltaY=0 deltaZ=0 deltaMode=0"},
+    {"DragEvent", "MouseEvent", "dataTransfer=null"},
+    {"KeyboardEvent", "UIEvent", "key='' code='' location=0 ctrlKey=false shiftKey=false altKey=false metaKey=false repeat=false "
+                                 "isComposing=false keyCode=0 charCode=0 which=0"},
+    {"FocusEvent", "UIEvent", "relatedTarget=null"},
+    {"InputEvent", "UIEvent", "data=null inputType='' isComposing=false"},
+    {"CompositionEvent", "UIEvent", "data=''"},
+    {"ProgressEvent", "Event", "lengthComputable=false loaded=0 total=0"},
+    {"ErrorEvent", "Event", "message='' filename='' lineno=0 colno=0 error=null"},
+    {"PopStateEvent", "Event", "state=null"},
+    {"HashChangeEvent", "Event", "oldURL='' newURL=''"},
+    {"TransitionEvent", "Event", "propertyName='' elapsedTime=0 pseudoElement=''"},
+    {"AnimationEvent", "Event", "animationName='' elapsedTime=0 pseudoElement=''"},
+    {"StorageEvent", "Event", "key=null oldValue=null newValue=null url='' storageArea=null"},
+    {"PageTransitionEvent", "Event", "persisted=false"},
+    {"SubmitEvent", "Event", "submitter=null"},
+    {"ClipboardEvent", "Event", "clipboardData=null"},
+    {"PromiseRejectionEvent", "Event", "promise=null reason=null"},
+    {"CloseEvent", "Event", "wasClean=false code=0 reason=''"},
+    {"MediaQueryListEvent", "Event", "media='' matches=false"},
+    {"MessageEvent", "Event", "data=null origin='' lastEventId='' source=null ports=null"},
+    {"BeforeUnloadEvent", "Event", ""},
+    {"SecurityPolicyViolationEvent", "Event", "blockedURI='' violatedDirective=''"},
+};
+#define EVENT_KIND_COUNT ((int)(sizeof(EVENT_KINDS) / sizeof(EVENT_KINDS[0])))
+static JsObj *event_protos[EVENT_KIND_COUNT];
+
+static int event_kind(const char *name) {
+    for (int i = 0; i < EVENT_KIND_COUNT; i++)
+        if (!strcmp(EVENT_KINDS[i].name, name)) return i;
+    return 0;
+}
+
+/* The kind the browser's own events of a type are. */
+static int event_kind_for(const char *type) {
+    static const struct { const char *types, *kind; } table[] = {
+        {" click auxclick contextmenu pointerdown pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel ", "PointerEvent"},
+        {" dblclick mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave ", "MouseEvent"},
+        {" keydown keyup keypress ", "KeyboardEvent"},
+        {" wheel ", "WheelEvent"},
+        {" focus blur focusin focusout ", "FocusEvent"},
+        {" input beforeinput ", "InputEvent"},
+        {" submit ", "SubmitEvent"},
+        {" popstate ", "PopStateEvent"},
+        {" hashchange ", "HashChangeEvent"},
+        {" pageshow pagehide ", "PageTransitionEvent"},
+        {" progress loadstart loadend ", "ProgressEvent"},
+        {" message messageerror ", "MessageEvent"},
+        {" beforeunload ", "BeforeUnloadEvent"},
+    };
+    char want[80] = " ";
+    strncat_safe(want, type, 70);
+    strncat_safe(want, " ", 2);
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++)
+        if (strstr(table[i].types, want)) return event_kind(table[i].kind);
+    return 0;
+}
+
+/* Give e the fields of its kind (and those under it), from opts or as they start. */
+static int event_fields(JsObj *e, int kind, Value opts) {
+    if (EVENT_KINDS[kind].parent) TRY(event_fields(e, event_kind(EVENT_KINDS[kind].parent), opts));
+    for (const char *s = EVENT_KINDS[kind].fields; *s;) {
+        char name[32], value[16];
+        int k = 0;
+        while (*s != '=') name[k++] = *s++;
+        name[k] = 0;
+        s++;
+        k = 0;
+        while (*s && *s != ' ') value[k++] = *s++;
+        value[k] = 0;
+        while (*s == ' ') s++;
+        Value v = v_undef();
+        JsStr *key = intern_c(name);
+        if (opts.t == V_OBJ) TRY(get_value(opts, key, &v));
+        if (v.t == V_UNDEF) {
+            if (value[0] == '\'') {
+                value[k - 1] = 0;
+                v = v_str(intern_c(value + 1));
+            } else v = value[0] == 'n' ? v_null() : value[0] == 'f' ? v_bool(0) : value[0] == 't' ? v_bool(1) : v_num(value[0] - '0');
+        }
+        prop_set_raw(e, key, v, 0);
+    }
+    return C_NORMAL;
+}
+
+static JsObj *event_make(int kind, JsStr *type, int bubbles, int cancelable) {
+    JsObj *e = obj_new_raw(CL_EVENT, event_protos[kind] ? event_protos[kind] : EventProto);
+    prop_set_raw(e, E_type, v_str(type), P_HIDDEN);
+    prop_set_raw(e, E_bubbles, v_bool(bubbles), P_HIDDEN);
+    prop_set_raw(e, E_cancelable, v_bool(cancelable), P_HIDDEN);
+    prop_set_raw(e, E_time, v_num((double)uptime_ms()), P_HIDDEN);
+    return e;
+}
+
+/* An event of the browser's own. */
 static JsObj *new_event(const char *type, int bubbles, int cancelable) {
-    JsObj *e = obj_new_raw(CL_EVENT, EventProto);
-    prop_set_raw(e, K_type, v_str(intern_c(type)), 0);
-    prop_set_raw(e, K_bubbles, v_bool(bubbles), 0);
-    prop_set_raw(e, K_cancelable, v_bool(cancelable), 0);
-    prop_set_raw(e, K_defaultPrevented, v_bool(0), 0);
-    prop_set_raw(e, intern_c("timeStamp"), v_num((double)uptime_ms()), 0);
+    int kind = event_kind_for(type);
+    JsObj *e = event_make(kind, intern_c(type), bubbles, cancelable);
+    event_fields(e, kind, v_undef());
+    prop_set_raw(e, E_composed, v_bool(1), P_HIDDEN);
     prop_set_raw(e, intern_c("isTrusted"), v_bool(1), 0);
     return e;
+}
+
+/* event.type, .target...: self->this_val is the hidden name (magic: what
+   it is when not set: 0 null, 1 false, 2 "", 3 zero) */
+NATIVE(event_get) {
+    UNUSED;
+    Prop *p = this_v.t == V_OBJ ? own_prop(this_v.u.o, self->this_val.u.s) : NULL;
+    int m = self->magic & 0xFFFF;
+    *ret = p ? p->v : m == 1 ? v_bool(0) : m == 2 ? v_str(S_empty) : m == 3 ? v_num(0) : v_null();
+    return C_NORMAL;
+}
+
+/* event.returnValue, event.cancelBubble (get, and set: magic | 4) */
+NATIVE(event_old_flag) {
+    UNUSED;
+    int m = self->magic & 0xFFFF;
+    *ret = v_undef();
+    if (this_v.t != V_OBJ) return C_NORMAL;
+    JsObj *e = this_v.u.o;
+    JsStr *key = (m & 3) ? E_stop : E_prevented;
+    if (!(m & 4)) {
+        Prop *p = own_prop(e, key);
+        *ret = v_bool((m & 3) ? p != NULL : !(p && to_boolean(p->v)));
+    } else if ((m & 3) ? to_boolean(ARG(0)) : !to_boolean(ARG(0))) {
+        prop_set_raw(e, key, v_bool(1), P_HIDDEN);
+    }
+    return C_NORMAL;
 }
 
 /* The listeners object of an event target (created on demand). */
@@ -2136,22 +2546,29 @@ static JsObj *listeners_of(JsObj *target, int create) {
     return l;
 }
 
-/* magic: 0 add, 1 remove */
+enum { L_ONCE = 1, L_CAPTURE = 2, L_PASSIVE = 4 };
+
+/* magic: 0 add, 1 remove. A listener is [function, flags, signal]. */
 NATIVE(event_listener) {
     UNUSED;
     JsObj *target = this_v.t == V_OBJ ? this_v.u.o : global_obj;
     JsStr *type;
     TRY(arg_string(args, argc, 0, &type));
     type = interned(type);
-    Value fn = ARG(1);
+    Value fn = ARG(1), signal = v_undef();
     *ret = v_undef();
     if (fn.t != V_OBJ) return C_NORMAL;
-    int once = 0;
+    int flags = 0;
     if (ARG(2).t == V_OBJ) {
         Value o;
         TRY(get_value(ARG(2), intern_c("once"), &o));
-        once = to_boolean(o);
-    }
+        if (to_boolean(o)) flags |= L_ONCE;
+        TRY(get_value(ARG(2), intern_c("capture"), &o));
+        if (to_boolean(o)) flags |= L_CAPTURE;
+        TRY(get_value(ARG(2), intern_c("passive"), &o));
+        if (to_boolean(o)) flags |= L_PASSIVE;
+        TRY(get_value(ARG(2), intern_c("signal"), &signal));
+    } else if (to_boolean(ARG(2))) flags |= L_CAPTURE;
     JsObj *l = listeners_of(target, (self->magic & 0xFFFF) == 0);
     if (!l) return C_NORMAL;
     Prop *p = own_prop(l, type);
@@ -2164,28 +2581,39 @@ NATIVE(event_listener) {
     }
     for (int i = 0; i < list->alen; i++) {
         JsObj *entry = list->arr[i].u.o;
-        if (strict_equals(entry->arr[0], fn)) {
+        if (strict_equals(entry->arr[0], fn) && !(((int)entry->arr[1].u.n ^ flags) & L_CAPTURE)) {
             if (self->magic & 0xFFFF) {
                 memmove(list->arr + i, list->arr + i + 1, sizeof(Value) * (size_t)(list->alen - i - 1));
                 list->alen--;
+                entry->arr[2] = v_bool(1); /* (taken off: not called by a dispatch going on) */
             }
             return C_NORMAL;
         }
     }
     if (self->magic & 0xFFFF) return C_NORMAL;
-    JsObj *entry = new_array(2);
+    JsObj *entry = new_array(3);
     arr_push(entry, fn);
-    arr_push(entry, v_bool(once));
+    arr_push(entry, v_num(flags));
+    arr_push(entry, signal.t == V_OBJ ? signal : v_undef());
     arr_push(list, v_obj(entry));
     return C_NORMAL;
 }
 
 /* Call one handler; errors are reported, not passed on (unless the script must stop). */
-static int call_handler(Value fn, Value this_v, JsObj *event) {
-    Value ev = v_obj(event), r;
+static int call_handler(Value fn, Value this_v, JsObj *event, int old_style) {
+    Value ev = v_obj(event), r = v_undef();
     int code;
     if (is_callable(fn)) {
-        code = call_function(fn.u.o, this_v, &ev, 1, &r);
+        Prop *what = old_style && this_v.t == V_OBJ && this_v.u.o == global_obj ? own_prop(event, K_error) : NULL;
+        if (what) { /* window.onerror(message, address, line, column, error); true: it has been dealt with */
+            Value five[5] = {v_undef(), v_undef(), v_undef(), v_undef(), what->v};
+            static const char *names[] = {"message", "filename", "lineno", "colno"};
+            for (int i = 0; i < 4; i++) TRY(get_value(ev, intern_c(names[i]), &five[i]));
+            code = call_function(fn.u.o, this_v, five, 5, &r);
+            if (code == C_NORMAL) r = v_bool(!(r.t == V_BOOL && r.u.b));
+        } else {
+            code = call_function(fn.u.o, this_v, &ev, 1, &r);
+        }
     } else if (fn.t == V_OBJ) { /* an object with handleEvent */
         Value h;
         code = get_value(fn, S_handleEvent, &h);
@@ -2196,15 +2624,12 @@ static int call_handler(Value fn, Value this_v, JsObj *event) {
     }
     if (code == C_THROW) {
         if (js_abort) return -1;
-        describe_exception(js_last_error, sizeof(js_last_error));
-        js_report(js_last_error);
+        window_error(js_exception, NULL);
         js_errors++;
         js_exception = v_undef();
         return 0;
     }
-    if (code == C_NORMAL && r.t == V_BOOL && !r.u.b) { /* "return false" from an onxxx handler */
-        prop_set_raw(event, K_defaultPrevented, v_bool(1), 0);
-    }
+    if (old_style && r.t == V_BOOL && !r.u.b) prop_set_raw(event, E_prevented, v_bool(1), P_HIDDEN); /* "return false" from an onxxx handler */
     return 0;
 }
 
@@ -2242,118 +2667,224 @@ static Value attribute_handler(JsObj *target, Node *n, JsStr *type) {
     return fn;
 }
 
-/* Dispatch an event at a target, bubbling up to document and window.
-   Returns 1 if a handler called preventDefault(), 0 if not, -1 if the
-   scripts must stop. */
+/* Call t's listeners for the event: capture 1 those asked for with capture, 0 the others. */
+static int call_listeners(JsObj *t, JsObj *event, JsStr *type, JsStr *on_key, int capture, int phase) {
+    prop_set_raw(event, E_currentTarget, v_obj(t), P_HIDDEN);
+    prop_set_raw(event, E_phase, v_num(phase), P_HIDDEN);
+    JsObj *l = listeners_of(t, 0);
+    Prop *p = l ? own_prop(l, type) : NULL;
+    if (p && p->v.t == V_OBJ && p->v.u.o->alen) {
+        JsObj *list = p->v.u.o;
+        /* a copy: handlers may add or remove listeners */
+        JsObj *copy = new_array(list->alen);
+        for (int k = 0; k < list->alen; k++) arr_push(copy, list->arr[k]);
+        for (int k = 0; k < copy->alen; k++) {
+            JsObj *entry = copy->arr[k].u.o;
+            int flags = (int)entry->arr[1].u.n;
+            if (((flags & L_CAPTURE) != 0) != capture || entry->arr[2].t == V_BOOL) continue;
+            if (entry->arr[2].t == V_OBJ) { /* its AbortSignal */
+                Value gone;
+                if (get_value(entry->arr[2], intern_c("aborted"), &gone) == C_NORMAL && to_boolean(gone)) continue;
+            }
+            if (flags & L_ONCE) { /* remove before calling */
+                for (int q = 0; q < list->alen; q++) {
+                    if (list->arr[q].u.o == entry) {
+                        memmove(list->arr + q, list->arr + q + 1, sizeof(Value) * (size_t)(list->alen - q - 1));
+                        list->alen--;
+                        break;
+                    }
+                }
+            }
+            if (flags & L_PASSIVE) prop_set_raw(event, E_passive, v_bool(1), P_HIDDEN);
+            int r = call_handler(entry->arr[0], v_obj(t), event, 0);
+            if (flags & L_PASSIVE) prop_set_raw(event, E_passive, v_bool(0), P_HIDDEN);
+            if (r < 0) return -1;
+            if (own_prop(event, E_stop_now)) break;
+        }
+    }
+    if (capture || own_prop(event, E_stop_now)) return 0;
+    /* on<type> property, or attribute */
+    Prop *handler = own_prop(t, on_key);
+    Value h = handler ? handler->v : v_undef();
+    if (!handler && t->cls != CL_NODE && t != global_obj && get_value(v_obj(t), on_key, &h) != C_NORMAL) h = v_undef();
+    if (!is_callable(h)) h = attribute_handler(t, t->cls == CL_NODE ? t->node : NULL, type);
+    return is_callable(h) ? call_handler(h, v_obj(t), event, 1) : 0;
+}
+
+/* Dispatch an event at a target: down to it (the listeners that capture),
+   then, if it bubbles, up to the document and window. Returns 1 if a
+   handler called preventDefault(), 0 if not, -1 if the scripts must stop. */
 static int dispatch_event(JsObj *target, JsObj *event) {
-    Value type_v;
+    Value type_v, bubbles;
     if (get_value(v_obj(event), K_type, &type_v) != C_NORMAL || type_v.t != V_STR) return 0;
     JsStr *type = interned(type_v.u.s);
-    Value bubbles;
-    get_value(v_obj(event), K_bubbles, &bubbles);
-    prop_set_raw(event, K_target, v_obj(target), 0);
-    JsObj *path[256];
-    int count = 0;
-    path[count++] = target;
-    if (target->cls == CL_NODE && target->node && to_boolean(bubbles)) {
-        for (Node *p = target->node->parent; p && count < 255; p = p->parent) path[count++] = wrap(p);
-        if (contains_node(document, target->node) && count < 256) path[count++] = global_obj;
+    if (get_value(v_obj(event), intern_c("bubbles"), &bubbles) != C_NORMAL) return 0;
+    prop_set_raw(event, E_target, v_obj(target), P_HIDDEN);
+    if (event->cls != CL_EVENT) prop_set_raw(event, K_target, v_obj(target), 0);
+    JsObj *path = new_array(16);
+    arr_push(path, v_obj(target));
+    if (target->cls == CL_NODE && target->node) {
+        for (Node *p = target->node->parent; p; p = p->parent) arr_push(path, v_obj(wrap(p)));
+        if (contains_node(document, target->node) && strcmp(type->s, "load")) arr_push(path, v_obj(global_obj));
     }
+    prop_set_raw(event, E_path, v_obj(path), P_HIDDEN);
     char on_name[64] = "on";
     strncat_safe(on_name, type->s, 60);
     JsStr *on_key = intern_c(on_name);
-    for (int i = 0; i < count; i++) {
-        JsObj *t = path[i];
-        prop_set_raw(event, K_currentTarget, v_obj(t), 0);
-        prop_set_raw(event, intern_c("eventPhase"), v_num(i == 0 ? 2 : 3), 0);
-        JsObj *l = listeners_of(t, 0);
-        Prop *p = l ? own_prop(l, type) : NULL;
-        if (p && p->v.t == V_OBJ) {
-            JsObj *list = p->v.u.o;
-            /* a copy: handlers may add or remove listeners */
-            JsObj *copy = new_array(list->alen);
-            for (int k = 0; k < list->alen; k++) arr_push(copy, list->arr[k]);
-            for (int k = 0; k < copy->alen; k++) {
-                JsObj *entry = copy->arr[k].u.o;
-                if (to_boolean(entry->arr[1])) { /* once: remove before calling */
-                    for (int q = 0; q < list->alen; q++) {
-                        if (list->arr[q].u.o == entry) {
-                            memmove(list->arr + q, list->arr + q + 1, sizeof(Value) * (size_t)(list->alen - q - 1));
-                            list->alen--;
-                            break;
-                        }
-                    }
-                }
-                if (call_handler(entry->arr[0], v_obj(t), event) < 0) return -1;
-                if (own_prop(event, K_stop_now)) break;
-            }
-        }
-        /* on<type> property, or attribute */
-        Prop *handler = own_prop(t, on_key);
-        Value h = handler ? handler->v : attribute_handler(t, t->cls == CL_NODE ? t->node : NULL, type);
-        if (is_callable(h) && call_handler(h, v_obj(t), event) < 0) return -1;
-        if (own_prop(event, K_stop)) break;
-    }
-    Value prevented;
-    get_value(v_obj(event), K_defaultPrevented, &prevented);
-    return to_boolean(prevented);
+    int bubble = to_boolean(bubbles), count = path->alen, r = 0;
+    for (int i = count - 1; i > 0 && !r && !own_prop(event, E_stop); i--) r = call_listeners(path->arr[i].u.o, event, type, on_key, 1, 1);
+    if (!r && !own_prop(event, E_stop)) r = call_listeners(target, event, type, on_key, 1, 2);
+    if (!r && !own_prop(event, E_stop_now) && !(count > 1 && own_prop(event, E_stop))) r = call_listeners(target, event, type, on_key, 0, 2);
+    for (int i = 1; bubble && i < count && !r && !own_prop(event, E_stop); i++) r = call_listeners(path->arr[i].u.o, event, type, on_key, 0, 3);
+    prop_set_raw(event, E_phase, v_num(0), P_HIDDEN);
+    prop_set_raw(event, E_currentTarget, v_null(), P_HIDDEN);
+    if (r < 0) return -1;
+    Prop *prevented = own_prop(event, E_prevented);
+    return prevented && to_boolean(prevented->v);
 }
 
-/* magic: 0 preventDefault, 1 stopPropagation, 2 stopImmediatePropagation */
+/* magic: 0 preventDefault, 1 stopPropagation, 2 stopImmediatePropagation, 3 composedPath */
 NATIVE(event_method) {
     UNUSED;
-    if (this_v.t != V_OBJ) {
-        *ret = v_undef();
-        return C_NORMAL;
-    }
+    *ret = v_undef();
+    if (this_v.t != V_OBJ) return C_NORMAL;
     JsObj *e = this_v.u.o;
     int mode = self->magic & 0xFFFF;
     if (mode == 0) {
-        Value c;
-        get_value(this_v, K_cancelable, &c);
-        if (to_boolean(c)) prop_set_raw(e, K_defaultPrevented, v_bool(1), 0);
+        Prop *c = own_prop(e, E_cancelable), *passive = own_prop(e, E_passive);
+        if (c && to_boolean(c->v) && !(passive && to_boolean(passive->v))) prop_set_raw(e, E_prevented, v_bool(1), P_HIDDEN);
+    } else if (mode == 3) {
+        Prop *p = own_prop(e, E_path), *now = own_prop(e, E_currentTarget);
+        JsObj *out = new_array(0);
+        if (p && now && now->v.t == V_OBJ)
+            for (int i = 0; i < p->v.u.o->alen; i++) arr_push(out, p->v.u.o->arr[i]);
+        *ret = v_obj(out);
     } else {
-        prop_set_raw(e, K_stop, v_bool(1), P_HIDDEN);
-        if (mode == 2) prop_set_raw(e, K_stop_now, v_bool(1), P_HIDDEN);
+        prop_set_raw(e, E_stop, v_bool(1), P_HIDDEN);
+        if (mode == 2) prop_set_raw(e, E_stop_now, v_bool(1), P_HIDDEN);
     }
-    *ret = v_undef();
     return C_NORMAL;
 }
 
-/* new Event(type, {bubbles, cancelable, detail}) / new CustomEvent(...) */
+/* new Event(type, {bubbles, cancelable...}) and the others (magic: which kind) */
 NATIVE(event_ctor) {
     UNUSED;
+    if (!native_new_target) return throw_type("Please use the 'new' operator, this DOM object constructor cannot be called as a function", NULL, NULL);
+    if (!argc) return throw_type("Failed to construct 'Event': 1 argument required, but only 0 present", NULL, NULL);
     JsStr *type;
     TRY(arg_string(args, argc, 0, &type));
-    Value opts = ARG(1), b = v_undef(), c = v_undef(), d = v_null();
+    Value opts = ARG(1), b = v_undef(), c = v_undef(), composed = v_undef();
     if (opts.t == V_OBJ) {
-        TRY(get_value(opts, K_bubbles, &b));
-        TRY(get_value(opts, K_cancelable, &c));
-        TRY(get_value(opts, intern_c("detail"), &d));
+        TRY(get_value(opts, intern_c("bubbles"), &b));
+        TRY(get_value(opts, intern_c("cancelable"), &c));
+        TRY(get_value(opts, intern_c("composed"), &composed));
     }
-    JsObj *e = new_event(type->s, to_boolean(b), to_boolean(c));
-    prop_set_raw(e, intern_c("detail"), d, 0);
+    int kind = self->magic & 0xFFFF;
+    JsObj *e = event_make(kind, interned(type), to_boolean(b), to_boolean(c));
+    TRY(event_fields(e, kind, opts));
+    if (to_boolean(composed)) prop_set_raw(e, E_composed, v_bool(1), P_HIDDEN);
     prop_set_raw(e, intern_c("isTrusted"), v_bool(0), 0);
-    if (opts.t == V_OBJ) { /* KeyboardEvent / MouseEvent fields */
-        static const char *extra[] = {"key", "code", "keyCode", "which", "clientX", "clientY", "button", "ctrlKey", "shiftKey", "altKey", "metaKey", NULL};
-        for (int i = 0; extra[i]; i++) {
-            Value v;
-            TRY(get_value(opts, intern_c(extra[i]), &v));
-            if (v.t != V_UNDEF) prop_set_raw(e, intern_c(extra[i]), v, 0);
-        }
-    }
     *ret = v_obj(e);
+    return C_NORMAL;
+}
+
+/* document.createEvent("MouseEvents") */
+NATIVE(create_event) {
+    UNUSED;
+    JsStr *name;
+    TRY(arg_string(args, argc, 0, &name));
+    char want[40];
+    int k = 0;
+    for (; k < name->len && k < 39; k++) want[k] = name->s[k];
+    if (k > 1 && (want[k - 1] == 's' || want[k - 1] == 'S')) k--; /* ("MouseEvents", "Events") */
+    want[k] = 0;
+    if (!strncasecmp(want, "HTMLEvent", 10)) strcpy(want, "Event");
+    int kind = -1;
+    for (int i = 0; i < EVENT_KIND_COUNT && kind < 0; i++)
+        if (!strncasecmp(EVENT_KINDS[i].name, want, 40)) kind = i;
+    if (kind < 0) return throw_error(ErrorProto, "NotSupportedError: Failed to execute 'createEvent' on 'Document': The provided event type is invalid");
+    JsObj *e = event_make(kind, S_empty, 0, 0);
+    TRY(event_fields(e, kind, v_undef()));
+    prop_set_raw(e, intern_c("isTrusted"), v_bool(0), 0);
+    *ret = v_obj(e);
+    return C_NORMAL;
+}
+
+/* The old way to fill an event in: initEvent(type, bubbles, cancelable),
+   and with more after that (magic: which) */
+NATIVE(init_event) {
+    UNUSED;
+    *ret = v_undef();
+    if (this_v.t != V_OBJ) return C_NORMAL;
+    JsObj *e = this_v.u.o;
+    JsStr *type;
+    TRY(arg_string(args, argc, 0, &type));
+    prop_set_raw(e, E_type, v_str(interned(type)), P_HIDDEN);
+    prop_set_raw(e, E_bubbles, v_bool(to_boolean(ARG(1))), P_HIDDEN);
+    prop_set_raw(e, E_cancelable, v_bool(to_boolean(ARG(2))), P_HIDDEN);
+    static const char *const more[] = {"", "detail", "view detail", "view detail screenX screenY clientX clientY ctrlKey altKey shiftKey metaKey button relatedTarget",
+                                       "view key location", "data origin lastEventId source"};
+    int at = 3;
+    for (const char *s = more[self->magic & 0xFFFF]; *s; at++) {
+        char name[24];
+        int k = 0;
+        while (*s && *s != ' ') name[k++] = *s++;
+        while (*s == ' ') s++;
+        name[k] = 0;
+        if (at < argc) prop_set_raw(e, intern_c(name), args[at], 0);
+    }
     return C_NORMAL;
 }
 
 NATIVE(dispatch_event_native) {
     UNUSED;
     JsObj *target = this_v.t == V_OBJ ? this_v.u.o : global_obj;
-    if (ARG(0).t != V_OBJ) return throw_type("parameter 1 is not of type 'Event'", NULL, NULL);
-    int r = dispatch_event(target, ARG(0).u.o);
+    if (ARG(0).t != V_OBJ) return throw_type("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'", NULL, NULL);
+    JsObj *e = ARG(0).u.o;
+    Prop *again = own_prop(e, E_stop);
+    if (again) { /* (dispatched before) */
+        prop_delete(e, E_stop);
+        prop_delete(e, E_stop_now);
+    }
+    int r = dispatch_event(target, e);
     if (r < 0) return C_THROW;
     *ret = v_bool(!r);
     return C_NORMAL;
+}
+
+static void events_start(JsObj *w) {
+    for (int i = 0; i < EVENT_KIND_COUNT; i++) {
+        event_protos[i] = i ? obj_new_raw(CL_OBJECT, event_protos[event_kind(EVENT_KINDS[i].parent)]) : EventProto;
+        JsObj *c = make_ctor(EVENT_KINDS[i].name, event_ctor, 1, i, event_protos[i]);
+        if (i) c->proto = own_prop(w, intern_c(EVENT_KINDS[event_kind(EVENT_KINDS[i].parent)].name))->v.u.o;
+    }
+    static const struct { const char *name; JsStr **key; int empty; } fields[] = {
+        {"type", &E_type, 2}, {"target", &E_target, 0}, {"srcElement", &E_target, 0}, {"currentTarget", &E_currentTarget, 0},
+        {"bubbles", &E_bubbles, 1}, {"cancelable", &E_cancelable, 1}, {"composed", &E_composed, 1}, {"defaultPrevented", &E_prevented, 1},
+        {"eventPhase", &E_phase, 3}, {"timeStamp", &E_time, 3}};
+    for (int i = 0; i < 10; i++) {
+        define_getter(EventProto, fields[i].name, event_get, NULL, fields[i].empty);
+        Prop *p = own_prop(EventProto, intern_c(fields[i].name));
+        p->get->this_val = v_str(*fields[i].key);
+        p->flags = P_ACCESSOR;
+    }
+    for (int i = 0; i < 2; i++) {
+        const char *name = i ? "cancelBubble" : "returnValue";
+        define_getter(EventProto, name, event_old_flag, event_old_flag, i);
+        own_prop(EventProto, intern_c(name))->set->magic = (i | 4) | 1 << 16;
+    }
+    define_method(EventProto, "preventDefault", event_method, 0, 0);
+    define_method(EventProto, "stopPropagation", event_method, 0, 1);
+    define_method(EventProto, "stopImmediatePropagation", event_method, 0, 2);
+    define_method(EventProto, "composedPath", event_method, 0, 3);
+    static const char *phases[] = {"NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE"};
+    for (int i = 0; i < 4; i++) {
+        define_hidden(EventProto, phases[i], v_num(i));
+        define_hidden(own_prop(w, intern_c("Event"))->v.u.o, phases[i], v_num(i));
+    }
+    static const struct { const char *kind, *name; } inits[] = {{"Event", "initEvent"}, {"CustomEvent", "initCustomEvent"}, {"UIEvent", "initUIEvent"},
+                                                                {"MouseEvent", "initMouseEvent"}, {"KeyboardEvent", "initKeyboardEvent"}};
+    for (int i = 0; i < 5; i++) define_method(event_protos[event_kind(inits[i].kind)], inits[i].name, init_event, 3, i);
 }
 
 /* ---------------------------------------------------------------- timers */
@@ -2406,18 +2937,41 @@ NATIVE(clear_timer) {
     return C_NORMAL;
 }
 
+static int render_wanted(void);
+static int net_next(void); /* (net.c) */
+static void net_mark(void);
+static void net_page_start(JsObj *w);
+static void net_page_end(void);
+static void net_deliver(void);
+static int waiting_scripts_n;
+static int images_due; /* pictures fetched with the page have load events due */
+static int load_wanted; /* the load event is due, once the scripts being fetched have run */
+static void page_finish(void);
+static void image_events(void);
+static void render_observers(void);
+static void scroll_events(void);
+static int js_fire(Node *target, const char *type, int bubbles, int cancelable);
+
 /* Milliseconds until the next timer (-1: none). */
 static int js_next_timer(void) {
-    if (!timer_count && !refresh_due) return -1;
+    if (images_due || render_wanted() || page_scrolled || elements_scrolled || (load_wanted && !waiting_scripts_n)) return 0;
+    int net = net_next();
+    if (!timer_count && !refresh_due) return net;
     u64 now = uptime_ms(), soonest = refresh_due ? refresh_due : timers[0].due;
     for (int i = 0; i < timer_count; i++) {
         if (timers[i].due < soonest) soonest = timers[i].due;
     }
-    return soonest <= now ? 0 : (int)(soonest - now > 60000 ? 60000 : soonest - now);
+    int wait = soonest <= now ? 0 : (int)(soonest - now > 60000 ? 60000 : soonest - now);
+    return net >= 0 && net < wait ? net : wait;
 }
 
 /* Run the timers that are due. Returns how many ran. */
 static int js_run_timers(void) {
+    net_deliver();
+    if (images_due) image_events();
+    if (load_wanted && !waiting_scripts_n) page_finish();
+    if (page_scrolled || elements_scrolled) scroll_events();
+    if (render_wanted()) render_observers();
     u64 now = uptime_ms();
     int ran = 0;
     if (refresh_due && now >= refresh_due && !js_navigate) { /* <meta http-equiv=refresh> */
@@ -2477,7 +3031,7 @@ NATIVE(window_scroll) {
         TRY(arg_number(args, argc, 1, &y));
     }
     if ((self->magic & 0xFFFF) == 1) y += page_scroll_y; /* scrollBy */
-    if (!is_nan(y)) js_scroll_to = y < 0 ? 0 : (int)y;
+    if (!is_nan(y)) page_scroll_to(y < 0 ? 0 : (int)y);
     *ret = v_undef();
     return C_NORMAL;
 }
@@ -2674,8 +3228,6 @@ static int fetch_allowed(const char *url) {
     return target_web || !page_web;
 }
 
-static JsObj *response_new(Fetched *f, const char *url, int failed);
-
 static int random_uuid(JsObj *self, Value this_v, Value *args, int argc, Value *ret);
 
 /* The bytes of an ArrayBuffer, typed array or DataView (or a string's). */
@@ -2817,61 +3369,6 @@ NATIVE(object_url) {
     return C_NORMAL;
 }
 
-NATIVE(response_body) {
-    UNUSED;
-    /* magic 0 text, 1 json, 2 arrayBuffer; this.__body has the text */
-    Value body;
-    TRY(get_value(this_v, intern_c("__body"), &body));
-    JsObj *p = promise_new();
-    if ((self->magic & 0xFFFF) == 2) {
-        JsStr *s = body.t == V_STR ? body.u.s : S_empty;
-        JsObj *b = buffer_new(s->len);
-        if (b->extra_len == s->len && s->len) memcpy(b->extra, s->s, (size_t)s->len);
-        promise_resolve(p, v_obj(b));
-    } else if ((self->magic & 0xFFFF) == 1) {
-        Value parsed;
-        int code = json_parse(self, v_undef(), &body, 1, &parsed);
-        if (code == C_NORMAL) promise_resolve(p, parsed);
-        else {
-            promise_settle(p, 2, js_exception);
-            js_exception = v_undef();
-        }
-    } else {
-        promise_resolve(p, body);
-    }
-    *ret = v_obj(p);
-    return C_NORMAL;
-}
-
-NATIVE(headers_get) {
-    UNUSED;
-    JsStr *name;
-    TRY(arg_string(args, argc, 0, &name));
-    Value t;
-    TRY(get_value(this_v, intern_c("__type"), &t));
-    *ret = !strncasecmp(name->s, "content-type", 12) ? t : v_null();
-    return C_NORMAL;
-}
-
-static JsObj *response_new(Fetched *f, const char *url, int failed) {
-    JsObj *r = new_object();
-    int status = failed ? 0 : f->status ? f->status : 200;
-    prop_set_raw(r, K_status, v_num(status), 0);
-    prop_set_raw(r, intern_c("ok"), v_bool(status >= 200 && status < 300), 0);
-    prop_set_raw(r, K_statusText, v_str(intern_c(status == 200 ? "OK" : "")), 0);
-    prop_set_raw(r, intern_c("url"), v_str(str_c(url)), 0);
-    prop_set_raw(r, intern_c("__body"), v_str(failed ? S_empty : str_new(f->body, (int)f->len)), P_HIDDEN);
-    JsObj *h = new_object();
-    prop_set_raw(h, intern_c("__type"), v_str(str_c(failed ? "" : f->type)), P_HIDDEN);
-    define_method(h, "get", headers_get, 1, 0);
-    define_method(h, "has", headers_get, 1, 0);
-    prop_set_raw(r, intern_c("headers"), v_obj(h), 0);
-    define_method(r, "text", response_body, 0, 0);
-    define_method(r, "json", response_body, 0, 1);
-    define_method(r, "arrayBuffer", response_body, 0, 2);
-    return r;
-}
-
 static JsObj *SearchParamsProto;
 
 /* A request header a script may set (not the ones the browser itself
@@ -2904,214 +3401,6 @@ static void add_request_header(char *headers, size_t max, char *type, size_t typ
     strcat(headers, ": ");
     strcat(headers, value->s);
     strcat(headers, "\r\n");
-}
-
-/* The headers of fetch(url, {headers}): an object, or a list of pairs. */
-static int collect_headers(Value h, char *headers, size_t max, char *type, size_t type_max) {
-    if (h.t != V_OBJ) return C_NORMAL;
-    JsObj *o = h.u.o;
-    if (o->cls == CL_ARRAY) {
-        for (int i = 0; i < o->alen; i++) {
-            Value pair = o->arr[i], k, v;
-            if (pair.t != V_OBJ) continue;
-            TRY(get_index(pair, v_num(0), &k));
-            TRY(get_index(pair, v_num(1), &v));
-            JsStr *ks, *vs;
-            TRY(to_string(k, &ks));
-            TRY(to_string(v, &vs));
-            add_request_header(headers, max, type, type_max, ks, vs);
-        }
-        return C_NORMAL;
-    }
-    for (int i = 0; i < o->nprops; i++) {
-        Prop *pr = &o->props[i];
-        if (pr->flags & (P_HIDDEN | P_ACCESSOR)) continue;
-        JsStr *vs;
-        TRY(to_string(pr->v, &vs));
-        add_request_header(headers, max, type, type_max, pr->key, vs);
-    }
-    return C_NORMAL;
-}
-
-/* The body a script sends, and its type: text, or a URLSearchParams form. */
-static int request_body(Value b, JsStr **body, char *type, size_t type_max) {
-    *body = NULL;
-    if (is_nullish(b)) return C_NORMAL;
-    if (b.t == V_OBJ && b.u.o->proto == SearchParamsProto) {
-        if (!type[0]) strcpy(type, "application/x-www-form-urlencoded;charset=UTF-8");
-    } else if (!type[0] && type_max > 30) {
-        strcpy(type, "text/plain;charset=UTF-8");
-    }
-    return to_string(b, body);
-}
-
-static void method_name(Value m, char *method) {
-    if (m.t != V_STR || m.u.s->len <= 0 || m.u.s->len >= 15) return;
-    for (int i = 0; i <= m.u.s->len; i++) method[i] = m.u.s->s[i] >= 'a' && m.u.s->s[i] <= 'z' ? (char)(m.u.s->s[i] - 32) : m.u.s->s[i];
-}
-
-/* fetch(url, {method, body, headers}): done at once (the page waits), as a promise. */
-NATIVE(window_fetch) {
-    UNUSED;
-    JsStr *u;
-    Value target = ARG(0);
-    if (target.t == V_OBJ) TRY(get_value(target, intern_c("url"), &target));
-    TRY(to_string(target, &u));
-    char url[2048];
-    resolve_url(base_url, u->s, url, sizeof(url));
-    JsObj *p = promise_new();
-    *ret = v_obj(p);
-    if (!fetch_allowed(url)) {
-        promise_settle(p, 2, v_obj(make_error(TypeErrorProto, "Failed to fetch (a web page may not read local files)")));
-        return C_NORMAL;
-    }
-    static char headers[4096];
-    char type[128] = "", method[16] = "GET";
-    headers[0] = 0;
-    JsStr *body = NULL;
-    if (ARG(1).t == V_OBJ) {
-        Value m, b, h;
-        TRY(get_value(ARG(1), intern_c("method"), &m));
-        TRY(get_value(ARG(1), intern_c("body"), &b));
-        TRY(get_value(ARG(1), intern_c("headers"), &h));
-        method_name(m, method);
-        TRY(collect_headers(h, headers, sizeof(headers), type, sizeof(type)));
-        if (strcmp(method, "GET") && strcmp(method, "HEAD")) TRY(request_body(b, &body, type, sizeof(type)));
-    }
-    Request rq;
-    memset(&rq, 0, sizeof(rq));
-    rq.method = method;
-    rq.body = body ? body->s : NULL;
-    rq.body_len = body ? (size_t)body->len : 0;
-    rq.content_type = type[0] ? type : NULL;
-    rq.headers = headers;
-    Fetched f;
-    char error[400];
-    if (fetch_request(url, &rq, &f, error) != 0) {
-        promise_settle(p, 2, v_obj(make_error(TypeErrorProto, "Failed to fetch")));
-        return C_NORMAL;
-    }
-    promise_resolve(p, v_obj(response_new(&f, url, 0)));
-    free(f.body);
-    return C_NORMAL;
-}
-
-/* XMLHttpRequest: open() then send(); the request is made in send, and
-   the handlers run from a timer, as if it had taken a moment. */
-NATIVE(xhr_ctor) {
-    UNUSED;
-    JsObj *x = obj_new_raw(CL_OBJECT, XhrProto);
-    prop_set_raw(x, K_readyState, v_num(0), 0);
-    prop_set_raw(x, K_status, v_num(0), 0);
-    prop_set_raw(x, K_responseText, v_str(S_empty), 0);
-    /* (pages test for these to see what requests can do: cross-site with
-       cookies, timeouts, typed responses) */
-    prop_set_raw(x, intern_c("withCredentials"), v_bool(0), 0);
-    prop_set_raw(x, intern_c("timeout"), v_num(0), 0);
-    prop_set_raw(x, intern_c("responseType"), v_str(S_empty), 0);
-    prop_set_raw(x, intern_c("upload"), v_obj(new_object()), 0);
-    *ret = v_obj(x);
-    return C_NORMAL;
-}
-
-NATIVE(xhr_fire) {
-    UNUSED;
-    /* self->target: the request */
-    JsObj *x = self->target;
-    /* (each runs both the on... handler and the listeners) */
-    static const char *events[] = {"readystatechange", "load", "loadend"};
-    for (int i = 0; i < 3; i++) {
-        JsObj *e = new_event(events[i], 0, 0);
-        if (dispatch_event(x, e) < 0) return C_THROW;
-    }
-    *ret = v_undef();
-    return C_NORMAL;
-}
-
-/* magic: 0 open, 1 send, 2 setRequestHeader / abort (nothing), 3 getResponseHeader, 4 getAllResponseHeaders */
-NATIVE(xhr_method) {
-    UNUSED;
-    if (this_v.t != V_OBJ) return throw_type("Illegal invocation", NULL, NULL);
-    JsObj *x = this_v.u.o;
-    int mode = self->magic & 0xFFFF;
-    *ret = v_undef();
-    if (mode == 2 && argc >= 2) { /* setRequestHeader(name, value) */
-        JsStr *name, *value;
-        TRY(to_string(ARG(0), &name));
-        TRY(to_string(ARG(1), &value));
-        Value list;
-        TRY(get_value(this_v, intern_c("__headers"), &list));
-        if (list.t != V_OBJ) {
-            list = v_obj(new_array(0));
-            prop_set_raw(x, intern_c("__headers"), list, P_HIDDEN);
-        }
-        JsObj *pair = new_array(0);
-        arr_push(pair, v_str(name));
-        arr_push(pair, v_str(value));
-        arr_push(list.u.o, v_obj(pair));
-        return C_NORMAL;
-    }
-    if (mode == 0) {
-        prop_set_raw(x, intern_c("__method"), ARG(0), P_HIDDEN);
-        prop_set_raw(x, intern_c("__url"), ARG(1), P_HIDDEN);
-        prop_set_raw(x, intern_c("__headers"), v_undef(), P_HIDDEN);
-        prop_set_raw(x, K_readyState, v_num(1), 0);
-        return C_NORMAL;
-    }
-    if (mode == 3 || mode == 4) {
-        *ret = mode == 3 ? v_null() : v_str(S_empty);
-        return C_NORMAL;
-    }
-    if (mode != 1) return C_NORMAL;
-    Value uv, mv;
-    TRY(get_value(this_v, intern_c("__url"), &uv));
-    TRY(get_value(this_v, intern_c("__method"), &mv));
-    JsStr *u;
-    TRY(to_string(uv, &u));
-    char url[2048];
-    resolve_url(base_url, u->s, url, sizeof(url));
-    static char headers[4096];
-    char type[128] = "", method[16] = "GET";
-    headers[0] = 0;
-    method_name(mv, method);
-    Value hv;
-    TRY(get_value(this_v, intern_c("__headers"), &hv));
-    TRY(collect_headers(hv, headers, sizeof(headers), type, sizeof(type)));
-    JsStr *body = NULL;
-    if (strcmp(method, "GET") && strcmp(method, "HEAD")) TRY(request_body(ARG(0), &body, type, sizeof(type)));
-    Request rq;
-    memset(&rq, 0, sizeof(rq));
-    rq.method = method;
-    rq.body = body ? body->s : NULL;
-    rq.body_len = body ? (size_t)body->len : 0;
-    rq.content_type = type[0] ? type : NULL;
-    rq.headers = headers;
-    Fetched f;
-    char error[400];
-    int failed = !fetch_allowed(url) || fetch_request(url, &rq, &f, error) != 0;
-    prop_set_raw(x, K_readyState, v_num(4), 0);
-    prop_set_raw(x, K_status, v_num(failed ? 0 : f.status), 0);
-    prop_set_raw(x, K_statusText, v_str(intern_c(failed ? "" : "OK")), 0);
-    prop_set_raw(x, K_responseURL, v_str(str_c(url)), 0);
-    Value text = v_str(failed ? S_empty : str_new(f.body, (int)f.len));
-    prop_set_raw(x, K_responseText, text, 0);
-    Value rt;
-    TRY(get_value(this_v, intern_c("responseType"), &rt));
-    if (rt.t == V_STR && rt.u.s->len == 4 && !memcmp(rt.u.s->s, "json", 4)) {
-        Value parsed;
-        if (json_parse(self, v_undef(), &text, 1, &parsed) == C_NORMAL) prop_set_raw(x, K_response, parsed, 0);
-        else prop_set_raw(x, K_response, v_null(), 0);
-        js_exception = v_undef();
-    } else {
-        prop_set_raw(x, K_response, text, 0);
-    }
-    if (!failed) free(f.body);
-    /* the handlers, a moment later */
-    JsObj *fire = make_native(NULL, xhr_fire, 0, 0);
-    fire->target = x;
-    Value timer_args[2] = {v_obj(fire), v_num(0)};
-    JsObj *st = make_native(NULL, set_timer, 2, 0);
-    return set_timer(st, v_undef(), timer_args, 2, ret);
 }
 
 /* URLSearchParams over a query string: get, has, getAll, set, append, delete, toString, forEach */
@@ -3277,43 +3566,83 @@ NATIVE(url_to_string) {
     return get_value(this_v, K_href, ret);
 }
 
-/* Observers: IntersectionObserver reports everything as visible at once
-   (pages use it to load pictures lazily); the others do nothing. */
-NATIVE(observer_ctor) {
+/* __rdxRenderSoon(f): f looks at what the page's ResizeObservers and
+   IntersectionObservers watch (prelude_dom.js); it is called after each
+   layout and scroll, and soon after a call with nothing. */
+static Value render_hook;
+static int render_due, render_scroll_seen;
+NATIVE(render_soon) {
     UNUSED;
-    JsObj *o = new_object();
-    if (native_new_target) { /* an instance of what `new` was given (so it has observe, disconnect ...) */
-        Value proto;
-        TRY(get_value(v_obj(native_new_target), S_prototype, &proto));
-        if (proto.t == V_OBJ) o->proto = proto.u.o;
-    }
-    prop_set_raw(o, intern_c("__callback"), ARG(0), P_HIDDEN);
-    prop_set_raw(o, intern_c("__kind"), v_num(self->magic & 0xFFFF), P_HIDDEN);
-    *ret = v_obj(o);
+    if (is_callable(ARG(0))) render_hook = ARG(0);
+    else render_due = 1;
+    *ret = v_undef();
     return C_NORMAL;
 }
 
-NATIVE(observer_observe) {
+/* __rdxAll(object): it is document.all */
+NATIVE(rdx_all) {
     UNUSED;
-    Value kind, cb;
-    TRY(get_value(this_v, intern_c("__kind"), &kind));
-    TRY(get_value(this_v, intern_c("__callback"), &cb));
+    html_all = ARG(0).t == V_OBJ ? ARG(0).u.o : NULL;
     *ret = v_undef();
-    if (kind.t != V_NUM || kind.u.n != 1 || !is_callable(cb) || !node_of(ARG(0))) return C_NORMAL;
-    /* one entry, "intersecting", delivered from a timer */
-    JsObj *entry = new_object();
-    prop_set_raw(entry, K_target, ARG(0), 0);
-    prop_set_raw(entry, intern_c("isIntersecting"), v_bool(1), 0);
-    prop_set_raw(entry, intern_c("intersectionRatio"), v_num(1), 0);
-    JsObj *rect = new_object();
-    make_rect(rect, 0, 0, 0, 0);
-    prop_set_raw(entry, intern_c("boundingClientRect"), v_obj(rect), 0);
-    JsObj *entries = new_array(1);
-    arr_push(entries, v_obj(entry));
-    Value targs[4] = {cb, v_num(0), v_obj(entries), this_v};
-    JsObj *st = make_native(NULL, set_timer, 2, 0);
-    Value id;
-    return set_timer(st, v_undef(), targs, 4, &id);
+    return C_NORMAL;
+}
+
+static int render_wanted(void) { return is_callable(render_hook) && (render_due || page_scroll_y != render_scroll_seen); }
+
+/* Tell scripts what has scrolled. */
+static void scroll_events(void) {
+    if (page_scrolled) {
+        page_scrolled = 0;
+        js_fire(document, "scroll", 1, 0);
+    }
+    while (elements_scrolled) {
+        elements_scrolled = 0;
+        for (Node *n = document; n; n = next_in_tree(n, document))
+            if (n->scrolled) {
+                n->scrolled = 0;
+                js_fire(n, "scroll", 0, 0);
+                elements_scrolled = 1; /* (look again: scripts may have changed the tree) */
+                break;
+            }
+    }
+}
+
+/* document.elementFromPoint */
+NATIVE(element_from_point) {
+    UNUSED;
+    double x, y;
+    TRY(arg_number(args, argc, 0, &x));
+    TRY(arg_number(args, argc, 1, &y));
+    *ret = v_null();
+    if (is_nan(x) || is_nan(y) || x < 0 || y < 0 || x >= PAGE_VIEW_W || y >= PAGE_VIEW_H) return C_NORMAL;
+    ensure_layout();
+    Node *n = node_at((int)x, (int)y + page_scroll_y, page_scroll_y);
+    *ret = wrap_v(n ? n : html_element);
+    return C_NORMAL;
+}
+
+static void render_observers(void) {
+    ensure_layout();
+    render_due = 0;
+    render_scroll_seen = page_scroll_y;
+    if (js_call_toplevel(render_hook, v_undef(), NULL, 0, NULL) != 0) js_errors++;
+    run_microtasks();
+}
+
+/* CSS.supports (the condition as in @supports) */
+NATIVE(css_supports) {
+    UNUSED;
+    JsStr *s;
+    TRY(arg_string(args, argc, 0, &s));
+    *ret = v_bool(supports_applies(s->s, s->len));
+    return C_NORMAL;
+}
+
+/* PerformanceObserver: nothing is reported. */
+NATIVE(observer_ctor) {
+    UNUSED;
+    *ret = this_v;
+    return C_NORMAL;
 }
 
 /* ---------------------------------------------------------------- scripts in the page */
@@ -3330,7 +3659,7 @@ static int script_runs(Node *n) {
 
 /* What a page's scripts may use while it loads; beyond it, the rest are skipped. */
 #define PAGE_SCRIPT_MS 25000
-#define PAGE_SCRIPT_BYTES (24 * 1024 * 1024)
+#define PAGE_SCRIPT_BYTES (64 * 1024 * 1024)
 #define SCRIPT_TREE_FACTOR 4             /* parsed (function bodies wait until called), script takes about this many times its size */
 #define MEMORY_RESERVE (48ull << 20)     /* kept free for laying out and drawing the page, and the stack */
 static u64 page_script_start;
@@ -3414,60 +3743,79 @@ static int memory_for_script(size_t len) {
     return 0;
 }
 
-static void run_script_element(Node *n) {
+static void script_arrived(Node *n, const char *url, Fetched *f, int ok, const char *error);
+static void script_wait(Node *n, const char *url); /* (net.c) */
+static int js_dispatch(Node *target, JsObj *event);
+
+/* Run a <script>. One put in by a script (inserted) is fetched in the
+   background and run later. */
+static void run_script_element(Node *n, int inserted) {
     if (!js_enabled || n->img_state == SCRIPT_DONE || !script_runs(n)) return;
     n->img_state = SCRIPT_DONE;
-    if (!script_budget_left()) {
+    if (!inserted && !script_budget_left()) {
         page_scripts_skipped++;
         return;
     }
-    Node *saved = current_script;
-    current_script = n;
     char src[2048];
     if (attr(n, "src", src, sizeof(src)) && src[0]) {
-        char url[2048], error[400];
+        char url[2048], error[400] = "";
         resolve_url(base_url, src, url, sizeof(url));
+        if (inserted && fetch_allowed(url)) {
+            script_wait(n, url);
+            return;
+        }
         Fetched f;
         u64 fetch_t0 = uptime_ms();
         int taken = prefetch_take(script_prefetch, url, &f);
         /* (fetched in the background, or now; one that failed there is tried again here) */
-        error[0] = 0;
-        int fetched_ok = taken == 1 || (taken != 1 && fetch_allowed(url) && fetch_url(url, NULL, &f, error) == 0);
+        int ok = taken == 1 || (fetch_allowed(url) && fetch_url(url, NULL, &f, error) == 0);
         page_script_fetch_ms += uptime_ms() - fetch_t0;
         page_script_fetches++;
-        int ran = 0;
-        if (fetched_ok) {
-            page_script_bytes += f.len;
-            if (f.status >= 400) {
-                char msg[600] = "could not load a script (HTTP error) from ";
-                strncat_safe(msg, url, 500);
-                js_report(msg);
-            } else if (!memory_for_script(f.len)) {
-                page_scripts_skipped++;
-            } else {
-                ran = 1;
-                if (js_run_script(f.body, (int)f.len, url) != 0) js_errors++;
-            }
-            free(f.body);
-        } else {
-            char msg[1000] = "could not load a script from ";
-            strncat_safe(msg, url, 500);
-            if (error[0]) {
-                strncat_safe(msg, ": ", 3);
-                strncat_safe(msg, error, 400);
-            }
-            js_report(msg);
-            js_errors++;
-        }
-        JsObj *e = new_event(ran ? "load" : "error", 0, 0);
-        dispatch_event(wrap(n), e);
-    } else if (n->first && n->first->type == NODE_TEXT) {
+        script_arrived(n, url, &f, ok, error);
+        return;
+    }
+    Node *saved = current_script;
+    current_script = n;
+    if (n->first && n->first->type == NODE_TEXT) {
         page_script_bytes += (size_t)n->first->text_len;
         if (!memory_for_script((size_t)n->first->text_len)) page_scripts_skipped++;
         else if (js_run_script(n->first->text, n->first->text_len, "inline") != 0) js_errors++;
     }
     current_script = saved;
     run_microtasks();
+}
+
+/* A <script src>'s text (or that it could not be had): run it, and tell the element. */
+static void script_arrived(Node *n, const char *url, Fetched *f, int ok, const char *error) {
+    Node *saved = current_script;
+    current_script = n;
+    int ran = 0;
+    if (ok) {
+        page_script_bytes += f->len;
+        if (f->status >= 400) {
+            char msg[600] = "could not load a script (HTTP error) from ";
+            strncat_safe(msg, url, 500);
+            js_report(msg);
+        } else if (page_script_bytes >= PAGE_SCRIPT_BYTES || !memory_for_script(f->len)) {
+            page_scripts_skipped++;
+        } else {
+            ran = 1;
+            if (js_run_script(f->body, (int)f->len, url) != 0) js_errors++;
+        }
+        free(f->body);
+    } else {
+        char msg[1000] = "could not load a script from ";
+        strncat_safe(msg, url, 500);
+        if (error[0]) {
+            strncat_safe(msg, ": ", 3);
+            strncat_safe(msg, error, 400);
+        }
+        js_report(msg);
+        js_errors++;
+    }
+    current_script = saved;
+    run_microtasks();
+    js_dispatch(n, new_event(ran ? "load" : "error", 0, 0));
 }
 
 /* Scripts put into the page by other scripts run when inserted. The
@@ -3488,7 +3836,7 @@ static void run_inserted_scripts(Node *root) {
         }
     }
     for (int i = 0; i < k; i++) {
-        if (contains_node(document, list[i])) run_script_element(list[i]);
+        if (contains_node(document, list[i])) run_script_element(list[i], 1);
     }
     free(list);
 }
@@ -3526,10 +3874,32 @@ static void coro_gc_mark(void *p);
 static int coro_any(void);
 static int gc_index_fresh; /* gc_index lists the heap as it is now (set while collecting) */
 
+/* A node a script can reach keeps the whole tree it is in: everything
+   there can be reached from it. */
+static unsigned gc_round;
+
+static void mark_tree(Node *root) {
+    root->gc_seen = gc_round;
+    for (Node *d = root; d; d = next_in_tree(d, root)) {
+        if (d->js) gc_push(&((JsObj *)d->js)->gc);
+        if (d->content) mark_tree(d->content);
+    }
+}
+
+static void mark_tree_of(Node *n) {
+    for (;;) {
+        if (n->parent) n = n->parent;
+        else if (n->host) n = n->host;
+        else break;
+    }
+    if (n->gc_seen != gc_round) mark_tree(n);
+}
+
 static void gc_children(Gc *g) {
     if (g->kind == K_OBJ) {
         JsObj *o = (JsObj *)g;
         if (o->proto) gc_push(&o->proto->gc);
+        if (o->node && o->cls >= CL_NODE) mark_tree_of(o->node);
         for (int i = 0; i < o->nprops; i++) {
             gc_value(o->props[i].v);
             if (o->props[i].get) gc_push(&o->props[i].get->gc);
@@ -3575,12 +3945,6 @@ static void gc_free(Gc *g) {
     free(g);
 }
 
-static void mark_nodes(Node *root) {
-    for (Node *d = root; d; d = next_in_tree(d, root)) {
-        if (d->js) gc_push(&((JsObj *)d->js)->gc);
-    }
-}
-
 /* Mark from the roots: the global scope, prototypes, timers, the page's nodes. */
 static void coro_gc_roots(int scan_stacks); /* (js_coro.c) */
 static void gc_scan_range(const char *lo, const char *hi);
@@ -3590,13 +3954,14 @@ static char *js_stack_top;
 static void gc_mark_roots(void) {
     gc_top = 0;
     gc_overflow = 0;
+    gc_round++;
     gc_push(&global_obj->gc);
     gc_push(&global_env->gc);
     gc_push(&global_lex->gc);
     JsObj *roots[] = {ObjectProto, FunctionProto, ArrayProto, StringProto, NumberProto, BooleanProto, ErrorProto, TypeErrorProto,
                       RangeErrorProto, SyntaxErrorProto, ReferenceErrorProto, DateProto, RegExpProto, MapProto, SetProto,
                       PromiseProto, NodeProto, EventProto, DocumentProto, StyleProto, ClassListProto, DatasetProto, StorageProto,
-                      XhrProto, microtasks, location_obj, local_storage, session_storage, SearchParamsProto, UrlProto,
+                      microtasks, rejected, location_obj, local_storage, session_storage, SearchParamsProto, UrlProto,
                       TypedArrayProto, IteratorProto, SymbolProto, ArrayBufferProto, BigIntProto, DataViewProto, TextEncoderProto, TextDecoderProto,
                       GeneratorProto, AsyncGeneratorProto};
     for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
@@ -3605,6 +3970,7 @@ static void gc_mark_roots(void) {
     for (int i = 0; i < 10; i++)
         if (TypedProtos[i]) gc_push(&TypedProtos[i]->gc);
     frames_js_mark();
+    net_mark();
     JsObj *dom_roots[] = {ElementProto, HTMLElementProto, SVGElementProto, CharacterDataProto, TextProto, CommentProto, FragmentProto,
                           ShadowRootProto, EventTargetProto};
     for (size_t i = 0; i < sizeof(dom_roots) / sizeof(dom_roots[0]); i++)
@@ -3612,18 +3978,27 @@ static void gc_mark_roots(void) {
     for (int i = 0; i < IFACE_COUNT; i++)
         if (tag_protos[i]) gc_push(&tag_protos[i]->gc);
     gc_value(js_exception);
+    gc_value(render_hook);
+    if (html_all) gc_push(&html_all->gc);
     for (int i = 0; i < timer_count; i++) {
         gc_value(timers[i].fn);
         if (timers[i].args) gc_push(&timers[i].args->gc);
     }
-    if (document) mark_nodes(document);
-    for (int i = 0; i < orphan_count; i++) mark_nodes(orphans[i]);
+    if (document) mark_tree(document);
+    if (current_script) mark_tree_of(current_script);
+    if (focused_node) mark_tree_of(focused_node);
+    for (int i = 0; i < EVENT_KIND_COUNT; i++)
+        if (event_protos[i]) gc_push(&event_protos[i]->gc);
+    elements_mark();
     if (native_new_target) gc_push(&native_new_target->gc);
 }
 
 /* Trace from what is marked, then free what is not. */
 static void gc_finish(void) {
-    while (gc_top > 0) gc_children(gc_stack[--gc_top]);
+    do {
+        while (gc_top > 0) gc_children(gc_stack[--gc_top]);
+    } while (watches_mark());
+    if (!gc_overflow) watches_sweep();
     if (buffers_made && !gc_overflow) { /* buffers forget their views that are dying */
         for (Gc *g = heap_list; g; g = g->next) {
             JsObj *b = (JsObj *)g;
@@ -3652,6 +4027,17 @@ static void gc_finish(void) {
     gc_index_fresh = 0;
 }
 
+/* (freed only after the list has been gone through: one may hold another) */
+static Node **doomed;
+static int doomed_n, doomed_cap;
+static void doomed_push(Node *n) {
+    if (grow((void **)&doomed, &doomed_cap, doomed_n + 1, sizeof(Node *))) doomed[doomed_n++] = n;
+}
+static void doomed_free(void) {
+    for (int i = 0; i < doomed_n; i++) free_tree(doomed[i]);
+    doomed_n = 0;
+}
+
 /* Collect garbage. Only call when no script is running. */
 static void js_gc(void) {
     if (!global_obj) return;
@@ -3661,6 +4047,28 @@ static void js_gc(void) {
     gc_mark_roots();
     coro_gc_roots(1);
     gc_finish();
+    if (gc_overflow) return;
+    /* trees out of the page that nothing can reach any more */
+    int k = 0, freed = 0;
+    for (int i = 0; i < orphan_count; i++) {
+        Node *n = orphans[i];
+        if (n->parent) {
+            n->orphan = 0;
+            continue;
+        }
+        if (n->gc_seen == gc_round || n == document) {
+            orphans[k++] = n;
+            continue;
+        }
+        n->gc_seen = 0;
+        doomed_push(n);
+        freed++;
+    }
+    orphan_count = k;
+    if (freed) {
+        dom_epoch++;
+        doomed_free();
+    }
 }
 
 /* ---- collecting while a script runs ----
@@ -3770,78 +4178,95 @@ static void js_maybe_gc(void) {
 
 /* ---------------------------------------------------------------- the page's life */
 
-static void define_dom_methods(void) {
-    define_method(NodeProto, "getElementById", dom_get_element_by_id, 1, 0);
-    define_method(NodeProto, "querySelector", dom_query, 1, 0);
-    define_method(NodeProto, "querySelectorAll", dom_query, 1, 1);
-    define_method(NodeProto, "getElementsByTagName", dom_get_elements, 1, 0);
-    define_method(NodeProto, "getElementsByClassName", dom_get_elements, 1, 1);
-    define_method(NodeProto, "getElementsByName", dom_get_elements, 1, 2);
-    define_method(NodeProto, "appendChild", dom_child_op, 1, 0);
-    define_method(NodeProto, "insertBefore", dom_child_op, 2, 1);
-    define_method(NodeProto, "removeChild", dom_child_op, 1, 2);
-    define_method(NodeProto, "replaceChild", dom_child_op, 2, 3);
-    define_method(NodeProto, "append", dom_insert_many, 1, 0);
-    define_method(NodeProto, "prepend", dom_insert_many, 1, 1);
-    define_method(NodeProto, "before", dom_insert_many, 1, 2);
-    define_method(NodeProto, "after", dom_insert_many, 1, 3);
-    define_method(NodeProto, "replaceWith", dom_insert_many, 1, 4);
-    define_method(NodeProto, "replaceChildren", dom_insert_many, 1, 5);
-    define_method(NodeProto, "remove", dom_remove, 0, 0);
-    define_method(NodeProto, "cloneNode", dom_clone, 1, 0);
-    define_method(NodeProto, "contains", dom_contains, 1, 0);
-    define_method(NodeProto, "compareDocumentPosition", dom_compare_position, 1, 0);
-    /* the window's event handler properties (pages test for them: "onsubmit" in window).
-       Not the touch ones: those would say this is a phone. */
-    static const char *window_events[] = {"onload", "onunload", "onbeforeunload", "onerror", "onresize", "onscroll", "onclick",
+static const char *window_events[] = {"onload", "onunload", "onbeforeunload", "onerror", "onresize", "onscroll", "onclick",
                                           "ondblclick", "onsubmit", "onreset", "onchange", "oninput", "onfocus", "onblur",
                                           "onkeydown", "onkeyup", "onkeypress", "onmousedown", "onmouseup", "onmousemove",
                                           "onmouseover", "onmouseout", "onmouseenter", "onmouseleave", "onwheel", "onhashchange",
                                           "onpopstate", "onmessage", "onstorage", "onpageshow", "onpagehide", "oncontextmenu",
                                           "onanimationend", "ontransitionend", "onselect", "onabort", "onpointerdown",
                                           "onpointerup", "onpointermove", NULL};
+
+static void define_dom_methods(void) {
+    define_method(NodeProto, "appendChild", dom_child_op, 1, 0);
+    define_method(NodeProto, "insertBefore", dom_child_op, 2, 1);
+    define_method(NodeProto, "removeChild", dom_child_op, 1, 2);
+    define_method(NodeProto, "replaceChild", dom_child_op, 2, 3);
+    define_method(NodeProto, "cloneNode", dom_clone, 1, 0);
+    define_method(NodeProto, "contains", dom_contains, 1, 0);
+    define_method(NodeProto, "compareDocumentPosition", dom_compare_position, 1, 0);
+    define_method(NodeProto, "hasChildNodes", dom_has_child_nodes, 0, 0);
+    define_method(ElementProto, "querySelector", dom_query, 1, 0);
+    define_method(DocumentProto, "querySelector", dom_query, 1, 0);
+    define_method(FragmentProto, "querySelector", dom_query, 1, 0);
+    define_method(ElementProto, "querySelectorAll", dom_query, 1, 1);
+    define_method(DocumentProto, "querySelectorAll", dom_query, 1, 1);
+    define_method(FragmentProto, "querySelectorAll", dom_query, 1, 1);
+    define_method(ElementProto, "append", dom_insert_many, 1, 0);
+    define_method(DocumentProto, "append", dom_insert_many, 1, 0);
+    define_method(FragmentProto, "append", dom_insert_many, 1, 0);
+    define_method(ElementProto, "prepend", dom_insert_many, 1, 1);
+    define_method(DocumentProto, "prepend", dom_insert_many, 1, 1);
+    define_method(FragmentProto, "prepend", dom_insert_many, 1, 1);
+    define_method(ElementProto, "replaceChildren", dom_insert_many, 1, 5);
+    define_method(DocumentProto, "replaceChildren", dom_insert_many, 1, 5);
+    define_method(FragmentProto, "replaceChildren", dom_insert_many, 1, 5);
+    define_method(ElementProto, "getElementsByTagName", dom_get_elements, 1, 0);
+    define_method(DocumentProto, "getElementsByTagName", dom_get_elements, 1, 0);
+    define_method(ElementProto, "getElementsByClassName", dom_get_elements, 1, 1);
+    define_method(DocumentProto, "getElementsByClassName", dom_get_elements, 1, 1);
+    define_method(ElementProto, "before", dom_insert_many, 1, 2);
+    define_method(CharacterDataProto, "before", dom_insert_many, 1, 2);
+    define_method(ElementProto, "after", dom_insert_many, 1, 3);
+    define_method(CharacterDataProto, "after", dom_insert_many, 1, 3);
+    define_method(ElementProto, "replaceWith", dom_insert_many, 1, 4);
+    define_method(CharacterDataProto, "replaceWith", dom_insert_many, 1, 4);
+    define_method(ElementProto, "remove", dom_remove, 0, 0);
+    define_method(CharacterDataProto, "remove", dom_remove, 0, 0);
+    define_method(DocumentProto, "getElementById", dom_get_element_by_id, 1, 0);
+    define_method(FragmentProto, "getElementById", dom_get_element_by_id, 1, 0);
+    define_method(DocumentProto, "getElementsByName", dom_get_elements, 1, 2);
+    define_method(DocumentProto, "createElement", dom_create_element, 1, 0);
+    define_method(DocumentProto, "createElementNS", dom_create_element, 2, 4);
+    define_method(DocumentProto, "createTextNode", dom_create_element, 1, 1);
+    define_method(DocumentProto, "createDocumentFragment", dom_create_element, 0, 2);
+    define_method(DocumentProto, "createComment", dom_create_element, 1, 3);
+    define_method(DocumentProto, "write", document_write, 1, 0);
+    define_method(DocumentProto, "writeln", document_write, 1, 1);
+    define_method(DocumentProto, "hasFocus", noop, 0, 0);
+    define_method(ElementProto, "matches", dom_matches, 1, 0);
+    define_method(ElementProto, "webkitMatchesSelector", dom_matches, 1, 0);
+    define_method(ElementProto, "closest", dom_matches, 1, 1);
+    define_method(ElementProto, "getAttribute", dom_attribute, 1, 0);
+    define_method(ElementProto, "setAttribute", dom_attribute, 2, 1);
+    define_method(ElementProto, "removeAttribute", dom_attribute, 1, 2);
+    define_method(ElementProto, "hasAttribute", dom_attribute, 1, 3);
+    define_method(ElementProto, "toggleAttribute", dom_attribute, 1, 4);
+    define_method(ElementProto, "getAttributeNames", dom_attribute, 0, 5);
+    define_method(ElementProto, "insertAdjacentHTML", dom_insert_adjacent, 2, 0);
+    define_method(ElementProto, "insertAdjacentElement", dom_insert_adjacent, 2, 1);
+    define_method(ElementProto, "insertAdjacentText", dom_insert_adjacent, 2, 2);
+    define_method(ElementProto, "getBoundingClientRect", dom_rect, 0, 0);
+    define_method(ElementProto, "getClientRects", dom_rect, 0, 1);
+    define_method(ElementProto, "scrollIntoView", dom_focus, 0, 2);
+    define_method(HTMLElementProto, "focus", dom_focus, 0, 0);
+    define_method(SVGElementProto, "focus", dom_focus, 0, 0);
+    define_method(HTMLElementProto, "blur", dom_focus, 0, 1);
+    define_method(SVGElementProto, "blur", dom_focus, 0, 1);
+    define_method(HTMLElementProto, "click", dom_click, 0, 0);
+    define_method(EventTargetProto, "addEventListener", event_listener, 2, 0);
+    define_method(EventTargetProto, "removeEventListener", event_listener, 2, 1);
+    define_method(EventTargetProto, "dispatchEvent", dispatch_event_native, 1, 0);
+    define_method(DocumentProto, "importNode", dom_clone, 2, 1);
+    define_method(DocumentProto, "createEvent", create_event, 1, 0);
+    /* the window's event handler properties (pages test for them: "onsubmit" in window).
+       Not the touch ones: those would say this is a phone. */
     for (int i = 0; window_events[i]; i++) {
         if (!own_prop(global_obj, intern_c(window_events[i]))) define_hidden(global_obj, window_events[i], v_null());
     }
+
     static const char *positions[] = {"DOCUMENT_POSITION_DISCONNECTED", "DOCUMENT_POSITION_PRECEDING", "DOCUMENT_POSITION_FOLLOWING",
                                       "DOCUMENT_POSITION_CONTAINS", "DOCUMENT_POSITION_CONTAINED_BY", "DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC"};
     for (int i = 0; i < 6; i++) define_hidden(NodeProto, positions[i], v_num(1 << i));
-    define_method(NodeProto, "matches", dom_matches, 1, 0);
-    define_method(NodeProto, "webkitMatchesSelector", dom_matches, 1, 0);
-    define_method(NodeProto, "closest", dom_matches, 1, 1);
-    define_method(NodeProto, "getAttribute", dom_attribute, 1, 0);
-    define_method(NodeProto, "setAttribute", dom_attribute, 2, 1);
-    define_method(NodeProto, "removeAttribute", dom_attribute, 1, 2);
-    define_method(NodeProto, "hasAttribute", dom_attribute, 1, 3);
-    define_method(NodeProto, "toggleAttribute", dom_attribute, 1, 4);
-    define_method(NodeProto, "getAttributeNames", dom_attribute, 0, 5);
-    define_method(NodeProto, "insertAdjacentHTML", dom_insert_adjacent, 2, 0);
-    define_method(NodeProto, "insertAdjacentElement", dom_insert_adjacent, 2, 1);
-    define_method(NodeProto, "insertAdjacentText", dom_insert_adjacent, 2, 2);
-    define_method(NodeProto, "getBoundingClientRect", dom_rect, 0, 0);
-    define_method(NodeProto, "getClientRects", dom_rect, 0, 1);
-    define_method(NodeProto, "focus", dom_focus, 0, 0);
-    define_method(NodeProto, "blur", dom_focus, 0, 1);
-    define_method(NodeProto, "scrollIntoView", dom_focus, 0, 2);
-    define_method(NodeProto, "select", dom_focus, 0, 3);
-    define_method(NodeProto, "click", dom_click, 0, 0);
-    define_method(NodeProto, "hasChildNodes", dom_has_child_nodes, 0, 0);
-    define_method(NodeProto, "addEventListener", event_listener, 2, 0);
-    define_method(NodeProto, "removeEventListener", event_listener, 2, 1);
-    define_method(NodeProto, "dispatchEvent", dispatch_event_native, 1, 0);
-    define_method(NodeProto, "createElement", dom_create_element, 1, 0);
-    define_method(NodeProto, "createElementNS", dom_create_element, 2, 4);
-    define_method(NodeProto, "createTextNode", dom_create_element, 1, 1);
-    define_method(NodeProto, "createDocumentFragment", dom_create_element, 0, 2);
-    define_method(NodeProto, "createComment", dom_create_element, 1, 3);
-    define_method(NodeProto, "write", document_write, 1, 0);
-    define_method(NodeProto, "writeln", document_write, 1, 1);
-    define_method(NodeProto, "submit", noop, 0, 0);
-    define_method(NodeProto, "reset", noop, 0, 0);
-    define_method(NodeProto, "attachShadow", noop, 1, 0);
-    define_method(NodeProto, "play", noop, 0, 0);
-    define_method(NodeProto, "pause", noop, 0, 0);
-    define_method(NodeProto, "hasFocus", noop, 0, 0);
     define_method(StyleProto, "setProperty", style_method, 2, 0);
     define_method(StyleProto, "getPropertyValue", style_method, 1, 1);
     define_method(StyleProto, "removeProperty", style_method, 1, 2);
@@ -3849,15 +4274,6 @@ static void define_dom_methods(void) {
     for (int i = 0; i < 7; i++) define_method(ClassListProto, cl[i], classlist_method, 1, i);
     static const char *st[] = {"getItem", "setItem", "removeItem", "clear", "key"};
     for (int i = 0; i < 5; i++) define_method(StorageProto, st[i], storage_method, 1, i);
-    define_method(EventProto, "preventDefault", event_method, 0, 0);
-    define_method(EventProto, "stopPropagation", event_method, 0, 1);
-    define_method(EventProto, "stopImmediatePropagation", event_method, 0, 2);
-    define_method(EventProto, "composedPath", noop, 0, 0);
-    static const char *xm[] = {"open", "send", "setRequestHeader", "getResponseHeader", "getAllResponseHeaders", "abort", "overrideMimeType"};
-    static const int xmagic[] = {0, 1, 2, 3, 4, 2, 2};
-    for (int i = 0; i < 7; i++) define_method(XhrProto, xm[i], xhr_method, 1, xmagic[i]);
-    define_method(XhrProto, "addEventListener", event_listener, 2, 0);
-    define_method(XhrProto, "removeEventListener", event_listener, 2, 1);
     static const char *sp[] = {"get", "has", "getAll", "set", "append", "delete", "toString", "forEach"};
     for (int i = 0; i < 8; i++) define_method(SearchParamsProto, sp[i], search_params_method, 1, i);
     define_method(UrlProto, "toString", url_to_string, 0, 0);
@@ -3866,7 +4282,8 @@ static void define_dom_methods(void) {
 
 /* A constructor-like function for instanceof checks (HTMLElement, Node...). */
 static void dom_interface(const char *name, JsObj *proto) {
-    JsObj *f = make_native(name, noop, 0, 0);
+    int html = !strncmp(name, "HTML", 4) && strstr(name, "Element");
+    JsObj *f = make_native(name, html ? html_element_ctor : noop, 0, 0);
     f->fn_kind = FN_NORMAL;
     prop_set_raw(f, S_prototype, v_obj(proto), P_HIDDEN);
     if (proto != global_obj && !own_prop(proto, S_constructor)) define_hidden(proto, "constructor", v_obj(f));
@@ -3904,9 +4321,18 @@ static void js_page_start(void) {
     ClassListProto = obj_new_raw(CL_OBJECT, ObjectProto);
     DatasetProto = obj_new_raw(CL_OBJECT, ObjectProto);
     StorageProto = obj_new_raw(CL_OBJECT, ObjectProto);
-    XhrProto = obj_new_raw(CL_OBJECT, ObjectProto);
     SearchParamsProto = obj_new_raw(CL_OBJECT, ObjectProto);
     UrlProto = obj_new_raw(CL_OBJECT, ObjectProto);
+    EventTargetProto = obj_new_raw(CL_OBJECT, ObjectProto);
+    NodeProto->proto = EventTargetProto;
+    ElementProto = obj_new_raw(CL_OBJECT, NodeProto);
+    HTMLElementProto = obj_new_raw(CL_OBJECT, ElementProto);
+    SVGElementProto = obj_new_raw(CL_OBJECT, ElementProto);
+    CharacterDataProto = obj_new_raw(CL_OBJECT, NodeProto);
+    TextProto = obj_new_raw(CL_OBJECT, CharacterDataProto);
+    CommentProto = obj_new_raw(CL_OBJECT, CharacterDataProto);
+    FragmentProto = obj_new_raw(CL_OBJECT, NodeProto);
+    ShadowRootProto = obj_new_raw(CL_OBJECT, FragmentProto);
     define_dom_methods();
     JsObj *w = global_obj;
     define_hidden(w, "window", v_obj(w));
@@ -3919,10 +4345,6 @@ static void js_page_start(void) {
     define_hidden(w, "closed", v_bool(0));
     define_hidden(w, "isSecureContext", v_bool(!strncasecmp(current_url, "https://", 8)));
     define_hidden(w, "origin", v_str(S_empty));
-    define_hidden(w, "innerWidth", v_num(PAGE_VIEW_W));
-    define_hidden(w, "innerHeight", v_num(PAGE_VIEW_H));
-    define_hidden(w, "outerWidth", v_num(PAGE_VIEW_W));
-    define_hidden(w, "outerHeight", v_num(PAGE_VIEW_H + 54));
     define_hidden(w, "devicePixelRatio", v_num(1));
     define_hidden(w, "scrollX", v_num(0));
     define_hidden(w, "pageXOffset", v_num(0));
@@ -3954,7 +4376,6 @@ static void js_page_start(void) {
     prop_set_raw(nav, intern_c("hardwareConcurrency"), v_num(1), 0);
     prop_set_raw(nav, intern_c("maxTouchPoints"), v_num(0), 0);
     prop_set_raw(nav, intern_c("webdriver"), v_bool(0), 0);
-    define_method(nav, "sendBeacon", noop, 2, 0);
     define_method(nav, "vibrate", noop, 1, 0);
     JsObj *screen = new_object();
     define_hidden(w, "screen", v_obj(screen));
@@ -4001,7 +4422,6 @@ static void js_page_start(void) {
     define_method(w, "scrollBy", window_scroll, 2, 1);
     define_method(w, "getComputedStyle", window_get_computed_style, 1, 0);
     define_method(w, "matchMedia", window_match_media, 1, 0);
-    define_method(w, "fetch", window_fetch, 2, 0);
     define_method(w, "btoa", base64, 1, 0);
     define_method(w, "atob", base64, 1, 1);
     define_method(w, "focus", noop, 0, 0);
@@ -4010,43 +4430,21 @@ static void js_page_start(void) {
     define_method(w, "close", noop, 0, 0);
     define_method(w, "print", noop, 0, 0);
     frames_js_init(w);
-    JsObj *xhr = make_ctor("XMLHttpRequest", xhr_ctor, 0, 0, XhrProto);
-    define_hidden(xhr, "DONE", v_num(4));
     make_ctor("URLSearchParams", search_params_ctor, 1, 0, SearchParamsProto);
     JsObj *url_c = make_ctor("URL", url_ctor, 2, 0, UrlProto);
     define_method(url_c, "createObjectURL", object_url, 1, 0);
     define_method(url_c, "revokeObjectURL", object_url, 1, 1);
+    net_page_start(w);
     define_method(w, "__rdxBytes", rdx_bytes, 1, 0);
     define_method(w, "__rdxBuffer", rdx_bytes, 1, 1);
     define_method(w, "__rdxZip", rdx_zip, 3, 0);
-    make_ctor("Event", event_ctor, 2, 0, EventProto);
-    make_ctor("CustomEvent", event_ctor, 2, 0, EventProto);
-    make_ctor("KeyboardEvent", event_ctor, 2, 0, EventProto);
-    make_ctor("MouseEvent", event_ctor, 2, 0, EventProto);
-    JsObj *ObsProto = new_object();
-    define_method(ObsProto, "observe", observer_observe, 1, 0);
-    define_method(ObsProto, "unobserve", noop, 1, 0);
+    events_start(w);
+    JsObj *po = make_ctor("PerformanceObserver", observer_ctor, 1, 0, NULL);
+    JsObj *ObsProto = own_prop(po, S_prototype)->v.u.o;
+    define_method(ObsProto, "observe", noop, 1, 0);
     define_method(ObsProto, "disconnect", noop, 0, 0);
     define_method(ObsProto, "takeRecords", array_of, 0, 0);
-    JsObj *io = make_ctor("IntersectionObserver", observer_ctor, 2, 1, NULL);
-    prop_set_raw(io, S_prototype, v_obj(ObsProto), P_HIDDEN);
-    JsObj *mo = make_ctor("MutationObserver", observer_ctor, 1, 0, NULL);
-    prop_set_raw(mo, S_prototype, v_obj(ObsProto), P_HIDDEN);
-    JsObj *ro = make_ctor("ResizeObserver", observer_ctor, 1, 0, NULL);
-    prop_set_raw(ro, S_prototype, v_obj(ObsProto), P_HIDDEN);
-    JsObj *po = make_ctor("PerformanceObserver", observer_ctor, 1, 0, NULL);
-    prop_set_raw(po, S_prototype, v_obj(ObsProto), P_HIDDEN);
     define_hidden(po, "supportedEntryTypes", v_obj(new_array(0)));
-    EventTargetProto = obj_new_raw(CL_OBJECT, ObjectProto);
-    NodeProto->proto = EventTargetProto;
-    ElementProto = obj_new_raw(CL_OBJECT, NodeProto);
-    HTMLElementProto = obj_new_raw(CL_OBJECT, ElementProto);
-    SVGElementProto = obj_new_raw(CL_OBJECT, ElementProto);
-    CharacterDataProto = obj_new_raw(CL_OBJECT, NodeProto);
-    TextProto = obj_new_raw(CL_OBJECT, CharacterDataProto);
-    CommentProto = obj_new_raw(CL_OBJECT, CharacterDataProto);
-    FragmentProto = obj_new_raw(CL_OBJECT, NodeProto);
-    ShadowRootProto = obj_new_raw(CL_OBJECT, FragmentProto);
     dom_interface("EventTarget", EventTargetProto);
     dom_interface("Node", NodeProto);
     dom_interface("Element", ElementProto);
@@ -4069,14 +4467,23 @@ static void js_page_start(void) {
         tag_protos[i] = obj_new_raw(CL_OBJECT, HTMLElementProto);
         dom_interface(IFACE_TAGS[i][1], tag_protos[i]);
     }
+    static const struct { const char *tag, *name; Native fn; int magic; } own_methods[] = {
+        {"input", "select", dom_focus, 3}, {"textarea", "select", dom_focus, 3}, {"form", "submit", noop, 0}, {"form", "reset", noop, 0},
+        {"video", "play", noop, 0}, {"video", "pause", noop, 0}, {"audio", "play", noop, 0}, {"audio", "pause", noop, 0}};
+    for (int i = 0; i < IFACE_COUNT; i++)
+        for (int k = 0; k < 8; k++)
+            if (!strcmp(IFACE_TAGS[i][0], own_methods[k].tag)) define_method(tag_protos[i], own_methods[k].name, own_methods[k].fn, 0, own_methods[k].magic);
     dom_interface("Document", DocumentProto);
     dom_interface("HTMLDocument", DocumentProto);
     dom_interface("Window", global_obj);
-    JsObj *ce = new_object();
-    define_hidden(w, "customElements", v_obj(ce));
-    define_method(ce, "define", noop, 2, 0);
-    define_method(ce, "get", noop, 1, 0);
-    define_method(ce, "whenDefined", promise_static_resolve, 1, 0);
+    dom_accessors_make();
+    elements_start(w);
+    define_method(w, "__rdxRenderSoon", render_soon, 1, 0);
+    define_method(w, "__rdxAll", rdx_all, 1, 0);
+    define_method(DocumentProto, "elementFromPoint", element_from_point, 2, 0);
+    define_method(w, "__rdxSupports", css_supports, 1, 0);
+    for (int i = 0; i < (int)(sizeof(window_events) / sizeof(window_events[0])) - 1; i++)
+        if (!own_prop(HTMLElementProto, intern_c(window_events[i]))) define_hidden(HTMLElementProto, window_events[i], v_null());
     JsObj *crypto = new_object();
     define_hidden(w, "crypto", v_obj(crypto));
     define_method(crypto, "randomUUID", random_uuid, 0, 0);
@@ -4112,22 +4519,23 @@ static void js_page_end(void) {
     local_storage = NULL; /* (kept per page only, since it lives in the heap) */
     global_obj = NULL;
     location_obj = NULL;
+    elements_end();
+    net_page_end();
+    load_wanted = dom_interactive = 0;
+    render_hook = v_undef();
+    html_all = NULL;
+    render_due = 0;
+    memset(event_protos, 0, sizeof(event_protos));
     ElementProto = NULL; /* (the next page makes its own) */
     timer_count = 0;
     arena_free_all();
     /* free the nodes scripts took out of the page */
     for (int i = 0; i < orphan_count; i++) {
-        Node *n = orphans[i];
-        if (!n || n->parent || n == document) continue;
-        int dup = 0;
-        for (int k = 0; k < i && !dup; k++) dup = orphans[k] == n;
-        if (dup) continue;
-        free_tree(n);
-        for (int k = i + 1; k < orphan_count; k++) {
-            if (orphans[k] == n) orphans[k] = NULL;
-        }
+        if (orphans[i]->parent || orphans[i] == document) orphans[i]->orphan = 0;
+        else doomed_push(orphans[i]);
     }
     orphan_count = 0;
+    doomed_free();
     js_oom = 0;
     console_text.len = 0;
     if (console_text.p) console_text.p[0] = 0;
@@ -4156,9 +4564,12 @@ static void js_run_page_scripts(void) {
         }
     }
     prefetch_scripts();
-    for (int i = 0; i < k; i++) {
-        if (contains_node(document, list[i])) run_script_element(list[i]);
-        if (js_navigate) break;
+    for (int later = 0; later < 2 && !js_navigate; later++) { /* those with async or defer after the others */
+        for (int i = 0; i < k && !js_navigate; i++) {
+            char t[8];
+            int defer = attr(list[i], "src", t, sizeof(t)) && (attr(list[i], "defer", t, sizeof(t)) || attr(list[i], "async", t, sizeof(t)));
+            if (defer == later && contains_node(document, list[i])) run_script_element(list[i], 0);
+        }
     }
     prefetch_end(script_prefetch);
     script_prefetch = NULL;
@@ -4180,6 +4591,42 @@ static void js_run_page_scripts(void) {
     }
 }
 
+static int js_dispatch(Node *target, JsObj *event);
+
+/* An error nothing caught (or, with a promise, a rejection nothing listened
+   to): the page hears of it, and the console unless it says not to. */
+static void window_error(Value e, JsObj *promise) {
+    static int busy;
+    Value before = js_exception;
+    js_exception = e;
+    char text[512];
+    strcpy(text, promise ? "in a promise: " : "");
+    describe_exception(text + strlen(text), sizeof(text) - 20);
+    js_exception = before;
+    strncpy(js_last_error, text, sizeof(js_last_error) - 1);
+    int dealt_with = 0;
+    if (!busy && !js_abort && !js_oom && document) {
+        busy = 1;
+        JsObj *ev = new_event(promise ? "unhandledrejection" : "error", 0, 1);
+        if (promise) {
+            prop_set_raw(ev, intern_c("promise"), v_obj(promise), 0);
+            prop_set_raw(ev, intern_c("reason"), e, 0);
+        } else {
+            Buf m = {0};
+            buf_c(&m, "Uncaught ");
+            buf_c(&m, text);
+            prop_set_raw(ev, intern_c("message"), v_str(buf_done(&m)), 0);
+            prop_set_raw(ev, intern_c("filename"), v_str(str_c(current_url)), 0);
+            prop_set_raw(ev, intern_c("lineno"), v_num(js_exec_line), 0);
+            prop_set_raw(ev, K_error, e, 0);
+        }
+        dealt_with = js_dispatch(NULL, ev);
+        busy = 0;
+    }
+    if (js_trace_throws && promise) printf("[rejected] %s\n", text);
+    if (!dealt_with) js_report(text);
+}
+
 /* Dispatch an event from the browser (a click, a key...): returns 1 if a
    script prevented the default action. */
 static int js_dispatch(Node *target, JsObj *event) {
@@ -4187,7 +4634,7 @@ static int js_dispatch(Node *target, JsObj *event) {
     char here;
     js_set_stack_base(&here);
     JsRun run;
-    js_run_begin(&run, 1000);
+    js_run_begin(&run, SCRIPT_MS);
     int r = dispatch_event(target ? wrap(target) : global_obj, event);
     if (r < 0) {
         describe_exception(js_last_error, sizeof(js_last_error));
@@ -4205,3 +4652,36 @@ static int js_fire(Node *target, const char *type, int bubbles, int cancelable) 
     if (!js_enabled || !global_obj) return 0;
     return js_dispatch(target, new_event(type, bubbles, cancelable));
 }
+
+/* The page's text is there and its own scripts have run. */
+static void page_interactive(void) {
+    dom_interactive = 1;
+    js_fire(document, "readystatechange", 0, 0);
+    js_fire(document, "DOMContentLoaded", 1, 0);
+}
+
+/* Pictures fetched with the page: tell their elements. */
+static void image_events(void) {
+    while (images_due) {
+        images_due = 0;
+        for (Node *n = document; n; n = next_in_tree(n, document))
+            if (n->img_event) {
+                n->img_event = 0;
+                js_fire(n, n->img_state == 1 ? "load" : "error", 0, 0);
+                images_due = 1; /* (look again: scripts may have changed the tree) */
+                break;
+            }
+    }
+}
+
+/* Everything the page came with is there: the load event (later, if
+   scripts it put in are still being fetched). */
+static void page_finish(void) {
+    if (images_due) image_events();
+    load_wanted = waiting_scripts_n > 0;
+    if (load_wanted || page_loaded) return;
+    page_loaded = 1;
+    js_fire(document, "readystatechange", 0, 0);
+    js_fire(NULL, "load", 0, 0);
+}
+

@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<title>Elements</title>
+<x-early-element-with-a-long-name foo="1">early</x-early-element-with-a-long-name>
+<template id="tpl"><p class="in">from <b>template</b></p><!-- note --></template>
+<ul id="list"><li class="a">1</li><li class="b c">2</li><li>3</li></ul>
+<div id="out"></div>
+<script>
+var lines = [], fails = 0;
+function check(name, got, want) {
+  if (String(got) !== String(want)) { fails++; lines.push("FAIL " + name + ": got " + got + ", want " + want); }
+}
+function run(name, f) { try { f(); } catch (e) { fails++; lines.push("FAIL " + name + " threw " + e); } }
+var $ = function (s) { return document.querySelector(s); };
+
+run("comments", function () {
+  var c = document.createComment("hi");
+  check("comment type", c.nodeType + c.nodeName + c.data, "8#commenthi");
+  var d = document.createElement("div");
+  d.innerHTML = "a<!--x-->b<br>";
+  check("comment html", d.innerHTML, "a<!--x-->b<br>");
+  check("comment text", d.textContent, "ab");
+  check("comment nodes", d.childNodes.length, 4);
+  check("instance", c instanceof Comment && c instanceof CharacterData && !(c instanceof Text), true);
+});
+run("template", function () {
+  var t = $("#tpl");
+  check("template children", t.childNodes.length, 0);
+  check("template content", t.content.childNodes.length, 2);
+  check("template html", t.innerHTML, '<p class="in">from <b>template</b></p><!-- note -->');
+  check("template hidden", document.querySelectorAll(".in").length, 0);
+  var copy = document.importNode(t.content, true);
+  check("import", copy.nodeType + ":" + copy.firstChild.textContent, "11:from template");
+  var t2 = document.createElement("template");
+  t2.innerHTML = "<tr><td>1</td></tr>  <x-a></x-a>";
+  check("template made", t2.content.lastChild.localName, "x-a");
+  check("content is kept", t.content === t.content, true);
+});
+var log = [];
+run("custom elements", function () {
+  class Early extends HTMLElement {
+    static get observedAttributes() { return ["foo"]; }
+    constructor() { super(); log.push("ctor:" + (this instanceof Early) + ":" + this.textContent); this.mark = 7; }
+    connectedCallback() { log.push("connected"); }
+    disconnectedCallback() { log.push("disconnected"); }
+    attributeChangedCallback(n, o, v) { log.push(n + ":" + o + ">" + v); }
+  }
+  customElements.define("x-early-element-with-a-long-name", Early);
+  check("upgrade", log.join(), "ctor:true:early,foo:null>1,connected");
+  var e = $("x-early-element-with-a-long-name");
+  check("upgraded", e.mark + e.tagName, "7X-EARLY-ELEMENT-WITH-A-LONG-NAME");
+  log = [];
+  e.setAttribute("foo", "2");
+  e.setAttribute("bar", "2");
+  e.removeAttribute("foo");
+  check("attributes", log.join(), "foo:1>2,foo:2>null");
+  log = [];
+  $("#out").appendChild(e);
+  check("moved", log.join(), "disconnected,connected");
+  e.remove();
+  log = [];
+  var n = new Early();
+  check("new", n.localName + n.mark, "x-early-element-with-a-long-name7");
+  var m = document.createElement("x-early-element-with-a-long-name");
+  check("created", m.mark + "" + (m.constructor === Early), "7true");
+  check("not connected", log.join().indexOf("connected"), -1);
+  log = [];
+  $("#out").innerHTML = "<div><x-early-element-with-a-long-name></x-early-element-with-a-long-name></div>";
+  check("by html", log.join(), "ctor:true:,connected");
+  $("#out").innerHTML = "";
+  // a class written the old way
+  function Old() { var self = Reflect.construct(HTMLElement, [], this.constructor); self.old = 1; return self; }
+  Old.prototype = Object.create(HTMLElement.prototype);
+  Old.prototype.constructor = Old;
+  Object.setPrototypeOf(Old, HTMLElement);
+  Object.defineProperty(Old.prototype, "title", { get: function () { return "mine"; }, set: function (v) { this.set_ = v; } });
+  customElements.define("x-old", Old);
+  var o = document.createElement("x-old");
+  o.title = "x";
+  check("old style", o.old + o.title + o.set_ + o.hasAttribute("title"), "1minexfalse");
+  o.data = { a: 1 };
+  o.value = 5;
+  check("plain properties", o.data.a + o.value, 6);
+  check("get", customElements.get("x-old") === Old, true);
+  var threw = "";
+  try { new HTMLElement(); } catch (e2) { threw = e2.name; }
+  check("illegal constructor", threw, "TypeError");
+});
+run("super", function () {
+  class A extends Array { constructor() { super(); this.z = 1; } sum() { return this.reduce((a, b) => a + b, 0); } }
+  var a = new A();
+  a.push(1, 2, 3);
+  check("array subclass", a.sum() + ":" + a.length + (a instanceof A) + Array.isArray(a), "6:3truetrue");
+  class E extends Error { constructor(m) { super(m); this.name = "E"; } }
+  var e = new E("boo");
+  check("error subclass", e.message + (e instanceof E) + (e instanceof Error) + e, "bootruetrueE: boo");
+  class B { constructor() { return { other: 1 }; } }
+  class C extends B { constructor() { super(); this.more = 2; } }
+  check("returned object", JSON.stringify(new C()), '{"other":1,"more":2}');
+  class M extends Map { get2(k) { return this.get(k) * 2; } }
+  check("map subclass", new M([["a", 4]]).get2("a"), 8);
+  class T extends EventTarget {}
+  var t = new T(), got = 0;
+  t.addEventListener("x", function () { got++; });
+  t.dispatchEvent(new Event("x"));
+  check("event target", got, 1);
+});
+run("selectors", function () {
+  check("not list", document.querySelectorAll("#list li:not(.a):not(.b)").length, 1);
+  check("not (a, b)", document.querySelectorAll("#list li:not(.a, .c)").length, 1);
+  check("is", document.querySelectorAll("#list li:is(.a, .c)").length, 2);
+  check("has", document.querySelectorAll("ul:has(> .b)").length, 1);
+  check("nth of type", $("#list li:nth-of-type(2)").textContent, 2);
+  check("attr", document.querySelectorAll("li[class~='c'],[id=tpl]").length, 2);
+  check("star not", document.querySelectorAll("#list *:not([class])").length, 1);
+  var bad = "";
+  try { $("a["); } catch (e) { bad = e.name; }
+  check("bad selector", bad, "SyntaxError");
+});
+run("events", function () {
+  var order = [], list = $("#list"), li = list.firstElementChild;
+  window.addEventListener("ping", function (e) { order.push("w" + e.eventPhase); }, true);
+  list.addEventListener("ping", function (e) { order.push("c" + e.eventPhase); }, { capture: true });
+  list.addEventListener("ping", function (e) { order.push("b" + e.eventPhase); });
+  li.addEventListener("ping", function (e) { order.push("t" + e.eventPhase + e.composedPath().length); }, { once: true });
+  li.dispatchEvent(new CustomEvent("ping", { bubbles: true, detail: 4 }));
+  check("order", order.join(), "w1,c1,t26,b3");
+  order = [];
+  li.dispatchEvent(new Event("ping"));
+  check("no bubbling", order.join(), "w1,c1");
+  var e = document.createEvent("CustomEvent");
+  e.initCustomEvent("old", true, true, { a: 3 });
+  check("createEvent", e.type + e.bubbles + e.detail.a + (e instanceof CustomEvent), "oldtrue3true");
+  list.addEventListener("old", function (ev) { ev.preventDefault(); });
+  check("cancelled", li.dispatchEvent(e) + "" + e.defaultPrevented, "falsetrue");
+  var k = new KeyboardEvent("keydown", { key: "a" });
+  check("keyboard", k.key + (k instanceof UIEvent) + k.ctrlKey, "atruefalse");
+});
+run("accessors", function () {
+  var d = Object.getOwnPropertyDescriptor(Node.prototype, "firstChild");
+  check("descriptor", typeof d.get + (d.get.call($("#list")) === $("#list").firstChild), "functiontrue");
+  check("in", ("innerHTML" in Element.prototype) + "" + ("value" in document.createElement("div")) + ("value" in document.createElement("input")), "truefalsetrue");
+  check("fragment", document.createDocumentFragment().nodeName, "#document-fragment");
+});
+var records = [];
+run("mutations", function () {
+  var out = $("#out");
+  var mo = new MutationObserver(function (list) { records = records.concat(list); });
+  mo.observe(out, { childList: true, attributes: true, characterData: true, subtree: true, attributeOldValue: true });
+  var p = document.createElement("p");
+  out.appendChild(p);
+  p.setAttribute("class", "q");
+  p.textContent = "x";
+  p.firstChild.data = "y";
+  out.removeChild(p);
+  p.id = "after";
+  check("not yet", records.length, 0);
+});
+setTimeout(function () {
+  check("records", records.map(function (r) { return r.type; }).join(), "childList,attributes,childList,characterData,childList");
+  lines.push(fails ? fails + " checks failed" : "all element checks passed");
+  var pre = document.createElement("pre");
+  pre.textContent = lines.join("\n");
+  document.body.appendChild(pre);
+}, 50);
+</script>

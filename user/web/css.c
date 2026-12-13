@@ -5,6 +5,7 @@
 enum { D_INLINE, D_BLOCK, D_LIST_ITEM, D_NONE, D_INLINE_BLOCK, D_FLEX, D_INLINE_FLEX, D_GRID, D_TABLE, D_TABLE_ROW,
        D_TABLE_CELL, D_TABLE_GROUP, D_TABLE_CAPTION, D_INLINE_GRID };
 enum { P_STATIC, P_RELATIVE, P_ABSOLUTE, P_FIXED };
+enum { OV_VISIBLE, OV_HIDDEN, OV_CLIP, OV_SCROLL };
 enum { A_LEFT, A_CENTER, A_RIGHT };
 enum { J_START, J_CENTER, J_END, J_BETWEEN, J_AROUND, J_EVENLY };
 enum { AL_STRETCH, AL_START, AL_CENTER, AL_END, AL_AUTO = 255 };
@@ -12,8 +13,13 @@ enum { AL_STRETCH, AL_START, AL_CENTER, AL_END, AL_AUTO = 255 };
 enum { VA_BASELINE, VA_MIDDLE, VA_TOP, VA_BOTTOM, VA_TEXT_TOP, VA_TEXT_BOTTOM, VA_SUB, VA_SUPER, VA_LENGTH, VA_INHERIT };
 #define AUTO (-30000)
 static int layout_viewport_w, layout_viewport_h; /* a frame's size (0 in the window: the usual) */
-#define VIEW_W (layout_viewport_w ? layout_viewport_w : 800) /* the page width, for vw units and @media */
-#define VIEW_H (layout_viewport_h ? layout_viewport_h : 560)
+#pragma clang section bss="" data=""
+static int window_view_w = 808, window_view_h = 526; /* the page's part of the browser window */
+#pragma clang section bss=".rlmb$m" data=".rlmd$m"
+#define VIEW_W (layout_viewport_w ? layout_viewport_w : window_view_w) /* the page width, for vw units and @media */
+#define VIEW_H (layout_viewport_h ? layout_viewport_h : window_view_h)
+
+static int root_font64 = 16 * 64; /* <html>'s font size, 1/64 px: what rem is */
 
 static int is_block_level(int d) {
     return d == D_BLOCK || d == D_LIST_ITEM || d == D_FLEX || d == D_GRID || d == D_TABLE || d == D_TABLE_ROW ||
@@ -236,7 +242,7 @@ static Len parse_len(const char *v, int font, int *ok) {
         l.unit = '%';
         l.value = n;
     } else if (!strncasecmp(u, "px", 2)) l.value = n / 100;
-    else if (!strncasecmp(u, "rem", 3)) l.value = n * 16 / 100;
+    else if (!strncasecmp(u, "rem", 3)) l.value = (int)((long long)n * root_font64 / 6400);
     else if (!strncasecmp(u, "em", 2) || !strncasecmp(u, "ch", 2)) l.value = n * font / 100;
     else if (!strncasecmp(u, "ex", 2)) l.value = n * font / 200;
     else if (!strncasecmp(u, "pt", 2)) l.value = n * 4 / 300;

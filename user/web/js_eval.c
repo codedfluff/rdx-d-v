@@ -6,7 +6,7 @@ enum { C_NORMAL, C_RETURN, C_BREAK, C_CONTINUE, C_THROW };
 
 static Value js_exception;      /* what was thrown */
 static int js_abort;            /* stop everything (time limit, out of memory): not catchable */
-static long js_steps, js_step_limit = 20000000;
+static long js_steps, js_step_limit = 1000000000;
 /* The functions running, innermost last (for messages about a script
    that ran too long: where it was). */
 #define JS_FRAMES 64
@@ -182,12 +182,16 @@ static int is_nullish(Value v) { return v.t == V_UNDEF || v.t == V_NULL; }
 static int call_function(JsObj *fo, Value this_v, Value *args, int argc, Value *ret);
 static int get_value(Value obj, JsStr *key, Value *out);
 
+/* document.all: an object that passes for undefined (typeof, ==, if), as
+   the web expects of it. */
+static JsObj *html_all;
+
 static int to_boolean(Value v) {
     switch (v.t) {
     case V_BOOL: return v.u.b;
     case V_NUM: return !(v.u.n == 0 || is_nan(v.u.n));
     case V_STR: return v.u.s->len > 0;
-    case V_OBJ: return 1;
+    case V_OBJ: return v.u.o != html_all;
     case V_SYM: return 1;
     case V_BIG: return !big_is_zero(v.u.s);
     }
@@ -284,7 +288,7 @@ static JsStr *type_of(Value v) {
     case V_SYM: return intern_c("symbol");
     case V_BIG: return intern_c("bigint");
     }
-    return v.u.o->cls == CL_FUNCTION ? S_function : S_object;
+    return v.u.o->cls == CL_FUNCTION ? S_function : v.u.o == html_all ? S_undefined : S_object;
 }
 
 static int strict_equals(Value a, Value b) {
@@ -317,7 +321,8 @@ static int loose_equals(Value a, Value b, int *result) {
             return C_NORMAL;
         }
         if (is_nullish(a) || is_nullish(b)) {
-            *result = 0;
+            Value o = is_nullish(a) ? b : a;
+            *result = html_all && o.t == V_OBJ && o.u.o == html_all;
             return C_NORMAL;
         }
         if (a.t == V_NUM && b.t == V_STR) {
@@ -547,7 +552,7 @@ static int get_from(JsObj *o, JsStr *key, Value receiver, Value *out) {
         return C_NORMAL;
     }
     for (JsObj *p = o; p; p = p->proto) {
-        if (p->cls >= CL_NODE) {
+        if (p->cls > CL_NODE) {
             int handled = 0;
             int r = dom_get(p, key, out, &handled);
             if (handled || r != C_NORMAL) return r;
@@ -559,7 +564,7 @@ static int get_from(JsObj *o, JsStr *key, Value receiver, Value *out) {
             }
             if (key->index >= 0) {
                 if (key->index < p->alen) {
-                    *out = p->arr[key->index];
+                    *out = real(p->arr[key->index]);
                     return C_NORMAL;
                 }
             }
@@ -630,7 +635,7 @@ static int get_index(Value obj, Value key, Value *out) {
     if (obj.t == V_OBJ && key.t == V_NUM && (obj.u.o->cls == CL_ARRAY || obj.u.o->cls == CL_ARGUMENTS)) {
         double d = key.u.n;
         if (d >= 0 && d < obj.u.o->alen && d == js_trunc(d)) {
-            *out = obj.u.o->arr[(int)d];
+            *out = real(obj.u.o->arr[(int)d]);
             return C_NORMAL;
         }
     }
@@ -688,12 +693,12 @@ static int put_value(Value obj, JsStr *key, Value v) {
         }
         if (key->index >= 0 && key->index < o->alen + SPARSE_GAP) {
             if (key->index >= o->alen) arr_set_len(o, key->index + 1);
-            if (!js_oom && key->index < o->alen) o->arr[key->index] = v;
+            if (!js_oom && key->index < o->alen) o->arr[key->index] = real(v);
             return C_NORMAL;
         }
     }
     for (JsObj *p = o; p; p = p->proto) {
-        if (p->cls >= CL_NODE) {
+        if (p->cls > CL_NODE) {
             int handled = 0;
             int r = dom_set(p, key, v, &handled);
             if (handled || r != C_NORMAL) return r;
@@ -727,7 +732,7 @@ static int put_index(Value obj, Value key, Value v) {
             JsObj *a = obj.u.o;
             int i = (int)d;
             if (i >= a->alen) arr_set_len(a, i + 1);
-            if (!js_oom && i < a->alen) a->arr[i] = v;
+            if (!js_oom && i < a->alen) a->arr[i] = real(v);
             return C_NORMAL;
         }
     }
@@ -741,9 +746,9 @@ static void function_own_props(JsObj *f);
 static int has_property(JsObj *o, JsStr *key) {
     if (o && o->cls == CL_FUNCTION && (key == S_prototype || key == S_name || key == S_length)) function_own_props(o);
     for (JsObj *p = o; p; p = p->proto) {
-        if ((p->cls == CL_ARRAY || p->cls == CL_ARGUMENTS) && (key == S_length || (key->index >= 0 && key->index < p->alen))) return 1;
+        if ((p->cls == CL_ARRAY || p->cls == CL_ARGUMENTS) && (key == S_length || (key->index >= 0 && key->index < p->alen && !is_hole(p->arr[key->index])))) return 1;
         if (own_prop(p, key)) return 1;
-        if (p->cls >= CL_NODE) {
+        if (p->cls > CL_NODE) {
             Value v;
             int handled = 0;
             dom_get(p, key, &v, &handled);
@@ -924,6 +929,14 @@ static int exec_list(Ast *first, Frame *f, Value *out);
 static int bind_pattern(Ast *t, Value v, Frame *f, int mode);
 static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value *out);
 
+/* What custom elements have to be told about changes a built-in made to
+   the page: done as it returns (js_elements.c). */
+static int reactions_n, reactions_base;
+static void run_reactions(void);
+
+/* `this` as a constructor left it: super() may have made another object. */
+static Value ctor_this;
+
 static int check_limits(void) {
     if (js_abort) return C_THROW;
     if (js_oom) {
@@ -1020,6 +1033,7 @@ static int run_function_body(JsObj *fo, Value this_v, Value *args, int argc, JsO
     if (fn->flags & F_EXPR_BODY) return eval(fn->a, &fr, ret);
     Value v = v_undef();
     int r = exec_list(fn->a ? fn->a->list : NULL, &fr, &v);
+    if (new_target) ctor_this = fr.this_v;
     if (r == C_THROW) return r;
     *ret = r == C_RETURN ? v : v_undef();
     return C_NORMAL;
@@ -1048,6 +1062,7 @@ static int call_function(JsObj *fo, Value this_v, Value *args, int argc, Value *
         TRY(check_limits());
         int r = fo->native(fo, this_v, args, argc, ret);
         native_new_target = saved;
+        if (reactions_n > reactions_base) run_reactions();
         return r;
     }
     if (fo->target && !fo->fn) { /* a bound function */
@@ -1225,7 +1240,8 @@ static int iterate_to_array(Value v, JsObj **out) {
 static void enumerable_keys(JsObj *o, JsObj *out, int own_only) {
     for (JsObj *p = o; p; p = p->proto) {
         if (p->cls == CL_ARRAY || p->cls == CL_ARGUMENTS) {
-            for (int i = 0; i < p->alen; i++) arr_push(out, v_str(number_str(i)));
+            for (int i = 0; i < p->alen; i++)
+                if (!is_hole(p->arr[i])) arr_push(out, v_str(number_str(i)));
         } else if (p->cls == CL_STRING && p->this_val.t == V_STR) {
             for (int i = 0; i < p->this_val.u.s->len; i++) arr_push(out, v_str(number_str(i)));
         }
@@ -1461,7 +1477,17 @@ static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value 
     if (!fo || fo->cls != CL_FUNCTION || fo->fn_kind == FN_ARROW || fo->fn_kind == FN_METHOD)
         return throw_type("not a constructor", NULL, NULL);
     if (stack_exhausted()) return throw_error(RangeErrorProto, "Maximum call stack size exceeded");
-    if (fo->target && !fo->fn && !fo->native) return construct(fo->target, args, argc, new_target, out);
+    if (fo->target && !fo->fn && !fo->native) { /* a bound function: what it is bound to, with its arguments first */
+        int total = fo->nbound + argc;
+        Value small[16], *all = total <= 16 ? small : malloc(sizeof(Value) * (size_t)total);
+        if (!all) return throw_error(RangeErrorProto, "out of memory");
+        for (int i = 0; i < fo->nbound; i++) all[i] = fo->bound[i];
+        for (int i = 0; i < argc; i++) all[fo->nbound + i] = args[i];
+        if (all != small) gc_extra_add(all, sizeof(Value) * (size_t)total);
+        int code = construct(fo->target, all, total, new_target == fo ? fo->target : new_target, out);
+        free_args(all, small);
+        return code;
+    }
     Value proto_v;
     TRY(get_value(v_obj(new_target), S_prototype, &proto_v));
     JsObj *proto = proto_v.t == V_OBJ ? proto_v.u.o : ObjectProto;
@@ -1470,8 +1496,14 @@ static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value 
         JsObj *saved = native_new_target;
         native_new_target = new_target;
         Value r;
+        r = v_undef();
         int code = fo->native(fo, v_obj(obj), args, argc, &r);
         native_new_target = saved;
+        if (reactions_n > reactions_base) {
+            Value hold = r;
+            run_reactions();
+            r = hold;
+        }
         if (code != C_NORMAL) return code;
         if (r.t == V_OBJ) {
             /* a built-in made its own object (Array, Date, Map...): give it the subclass's prototype */
@@ -1486,7 +1518,7 @@ static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value 
     if (fo->fn_kind == FN_CLASS) TRY(init_fields(fo, this_v));
     Value r;
     TRY(run_function(fo, this_v, args, argc, new_target, &r));
-    *out = r.t == V_OBJ ? r : this_v;
+    *out = r.t == V_OBJ ? r : ctor_this;
     return C_NORMAL;
 }
 
@@ -1498,30 +1530,19 @@ static int call_super(Frame *f, Value *args, int argc) {
     cls = f->func;
     JsObj *parent = cls->proto;
     if (!parent || parent->cls != CL_FUNCTION) return throw_type("Super constructor is not a constructor", NULL, NULL);
-    if (parent->native) {
-        JsObj *saved = native_new_target;
-        native_new_target = f->new_target ? f->new_target : cls;
+    if (parent->native || parent->target) {
+        /* a built-in that makes its own object (Array, Error, HTMLElement...): that is `this` */
         Value r;
-        int code = parent->native(parent, f->this_v, args, argc, &r);
-        native_new_target = saved;
-        if (code != C_NORMAL) return code;
-        /* a built-in that made its own object (Array, Error...): copy what it set up */
-        if (r.t == V_OBJ && f->this_v.t == V_OBJ && r.u.o != f->this_v.u.o) {
-            JsObj *made = r.u.o, *self = f->this_v.u.o;
-            self->cls = made->cls;
-            for (int i = 0; i < made->nprops; i++) prop_set_raw(self, made->props[i].key, made->props[i].v, made->props[i].flags);
-            self->this_val = made->this_val;
-            self->extra = made->extra;
-            self->extra_len = made->extra_len;
-            self->extra_cap = made->extra_cap;
-            made->extra = NULL;
-        }
+        TRY(construct(parent, args, argc, f->new_target ? f->new_target : cls, &r));
+        f->this_v = r;
     } else {
         if (parent->fn_kind == FN_CLASS) TRY(init_fields(parent, f->this_v));
-        Value ignored;
+        Value r;
         Frame saved = *f;
-        TRY(run_function(parent, f->this_v, args, argc, f->new_target, &ignored));
+        TRY(run_function(parent, f->this_v, args, argc, f->new_target ? f->new_target : cls, &r));
+        Value made = r.t == V_OBJ ? r : ctor_this;
         *f = saved;
+        f->this_v = made;
     }
     return init_fields(cls, f->this_v);
 }
@@ -1731,6 +1752,18 @@ static int less_than(Value a, Value b, int *result) {
 }
 
 static int instance_of(Value v, Value ctor, int *result) {
+    if (ctor.t == V_OBJ) { /* (a class may say itself what is an instance of it) */
+        static JsStr *key;
+        if (!key) key = intern_c("@@hasInstance");
+        Value own;
+        TRY(get_value(ctor, key, &own));
+        if (is_callable(own)) {
+            Value yes;
+            TRY(call_function(own.u.o, ctor, &v, 1, &yes));
+            *result = to_boolean(yes);
+            return C_NORMAL;
+        }
+    }
     if (!is_callable(ctor)) return throw_type("Right-hand side of 'instanceof' is not callable", NULL, NULL);
     *result = 0;
     if (v.t != V_OBJ) return C_NORMAL;
@@ -2050,7 +2083,7 @@ static int eval(Ast *n, Frame *f, Value *out) {
         for (Ast *e = n->list; e; e = e->next) {
             Value v;
             if (e->type == N_HOLE) {
-                arr_push(a, v_undef());
+                arr_push_slot(a, v_hole());
             } else if (e->type == N_SPREAD) {
                 TRY(eval(e->a, f, &v));
                 JsObj *items;
@@ -2179,7 +2212,7 @@ static int eval(Ast *n, Frame *f, Value *out) {
                 if (obj.t == V_OBJ) {
                     JsObj *o = obj.u.o;
                     if ((o->cls == CL_ARRAY || o->cls == CL_ARGUMENTS) && key->index >= 0 && key->index < o->alen)
-                        o->arr[key->index] = v_undef();
+                        o->arr[key->index] = v_hole();
                     else if (!o->frozen)
                         prop_delete(o, key);
                 }
@@ -2650,21 +2683,25 @@ static void describe_exception(char *out, int max) {
 
 /* Run a function from outside (an event, a timer). Errors are reported,
    not passed on. Returns 0, or -1 if it threw. */
+static size_t page_script_bytes;
+/* What runs longer without a pause is stopped (pages made of megabytes of script may start slowly). */
+#define SCRIPT_MS (page_script_bytes > 2000000 ? 30000 : 8000)
+
 static void js_report(const char *what);
+static void window_error(Value e, JsObj *promise); /* (js_dom.c) */
 
 static int js_call_toplevel(Value fn, Value this_v, Value *args, int argc, Value *ret) {
     if (!is_callable(fn)) return -1;
     char here;
     js_set_stack_base(&here);
     JsRun run;
-    js_run_begin(&run, 1000); /* an event handler or timer: a second at most */
+    js_run_begin(&run, SCRIPT_MS); /* an event handler or timer */
     optional_short = 0;
     Value r;
     int code = call_function(fn.u.o, this_v, args, argc, &r);
     if (ret) *ret = code == C_NORMAL ? r : v_undef();
     if (code == C_THROW) {
-        describe_exception(js_last_error, sizeof(js_last_error));
-        js_report(js_last_error);
+        window_error(js_exception, NULL);
         js_abort = 0;
     }
     js_run_end(&run);
@@ -2707,7 +2744,7 @@ static int js_run_script(const char *src, int len, const char *where) {
     char here;
     js_set_stack_base(&here);
     JsRun run;
-    js_run_begin(&run, 3000); /* a whole script: three seconds at most */
+    js_run_begin(&run, SCRIPT_MS); /* a whole script */
     js_frame_depth = 0;
     optional_short = 0;
     Value out = v_undef();
@@ -2715,11 +2752,10 @@ static int js_run_script(const char *src, int len, const char *where) {
     int code = C_NORMAL;
     for (Ast *s = program->list; s && code == C_NORMAL; s = s->next) code = exec(s, &f, &out);
     if (getenv("BROWSER_TIMING") && (len > 20000 || uptime_ms() - parse_t0 > 100))
-        printf("[script] %d KiB: parse %d ms, run %d ms, %d steps\n", len / 1024, (int)parse_ms, (int)(uptime_ms() - parse_t0 - parse_ms), (int)js_steps);
+        printf("[script] %d KiB: parse %d ms, run %d ms, %d steps: %s\n", len / 1024, (int)parse_ms, (int)(uptime_ms() - parse_t0 - parse_ms), (int)js_steps, where);
     if (code == C_THROW) {
-        describe_exception(js_last_error, sizeof(js_last_error));
         if (js_trace_throws) printf("[script] the error below is from %s (stopped at line %d, last call at character %d)\n", where, js_exec_line, js_call_pos);
-        js_report(js_last_error);
+        window_error(js_exception, NULL);
         js_abort = 0;
         js_run_end(&run);
         return -1;

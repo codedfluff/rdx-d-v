@@ -924,18 +924,20 @@ static void paint_shadow(canvas *v, int x, int y, int w, int h, const Style *s, 
 }
 
 /* Draw the page, `scroll` pixels down, into `v` (the visible part). */
-static void paint_page(canvas *v, int scroll, int left) {
+static void paint_page(canvas *v, int scroll, int top, int left) {
     fill_rect(v, 0, 0, v->width, v->height, page_bg & 0xFFFFFF);
     canvas whole = *v;
-    for (int i = 0; i < item_count; i++) {
+    for (int k = 0; k < paint_count; k++) {
+        int i = paint_order[k];
         Item *it = &items[i];
-        int x = it->x + left, y = it->y - scroll;
+        int up = scroll + top - seen_moved(it->node, scroll); /* from its place on the page to its place in v */
+        int x = it->x + left, y = it->y - up;
         if (y > whole.height || y + it->h < 0 || it->w <= 0) continue;
         v = &whole;
         canvas part;
         if (it->clipped) {
             /* Draw into the clip rectangle's part of the view. */
-            int x0 = it->clip[0] + left, y0 = it->clip[1] - scroll, x1 = it->clip[2] + left, y1 = it->clip[3] - scroll;
+            int x0 = it->clip[0] + left, y0 = it->clip[1] - up, x1 = it->clip[2] + left, y1 = it->clip[3] - up;
             if (x0 < 0) x0 = 0;
             if (y0 < 0) y0 = 0;
             if (x1 > whole.width) x1 = whole.width;
@@ -1042,31 +1044,4 @@ static void paint_page(canvas *v, int scroll, int left) {
             break;
         }
     }
-}
-
-/* The deepest element whose box holds page point (px, py). */
-static Node *node_at(int px, int py) {
-    Node *found = NULL;
-    for (Node *n = document; n; n = next_in_tree(n, document)) {
-        if (n->type != NODE_ELEMENT || n == document) continue;
-        if (n->style.display == D_NONE) continue;
-        if (n->w > 0 && n->h > 0 && px >= n->x && px < n->x + n->w && py >= n->y && py < n->y + n->h) found = n;
-    }
-    return found;
-}
-
-/* The item under page point (px, py): the topmost text, picture or
-   control; -1 if there is none. */
-static int item_at(int px, int py) {
-    for (int i = item_count - 1; i >= 0; i--) {
-        Item *it = &items[i];
-        if (it->kind == IT_BORDER || it->kind == IT_MARKER) continue;
-        if (it->clipped && (px < it->clip[0] || px >= it->clip[2] || py < it->clip[1] || py >= it->clip[3])) continue;
-        int slack = it->kind == IT_TEXT ? it->size / 512 + 1 : 0; /* half a space: the gaps between words */
-        if (px >= it->x - slack && px < it->x + it->w + slack && py >= it->y - slack && py < it->y + it->h + slack) {
-            if (it->kind == IT_RECT && !it->node) continue;
-            return i;
-        }
-    }
-    return -1;
 }

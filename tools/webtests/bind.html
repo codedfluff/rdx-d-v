@@ -1,0 +1,11 @@
+<p id=o></p><script>
+var out=[],T=function(n,f){try{if(!f())out.push(n)}catch(e){out.push(n+": "+e.message)}};
+function A(x){this.x=x} A.prototype.start=function(){return 5};
+T("new bound",function(){var B=A.bind(null,7),b=new B;return b.x===7&&b.start()===5&&b instanceof A&&b instanceof B});
+T("bind.apply",function(){var b=new (Function.prototype.bind.apply(A,[null].concat([3])));return b.start()===5&&b.x===3});
+class C{constructor(a,b){this.s=a+b}start(){return 1}} T("class",function(){var b=new (Function.prototype.bind.apply(C,[null,1,2]));return b.start()===1&&b.s===3});
+T("twice",function(){var b=new (A.bind(null,1).bind(null,2));return b.x===1&&b.start()===5});
+T("name",function(){return A.bind().name==="bound A"});
+document.getElementById("o").textContent=out.length?"FAIL "+out.join():"bind ok";
+</script>
+<script>class Even{static [Symbol.hasInstance](n){return n%2===0}} document.getElementById("o").textContent+=(2 instanceof Even)&&!(1 instanceof Even)?" hasInstance ok":" hasInstance FAIL";</script>

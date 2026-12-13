@@ -56,6 +56,8 @@ ul.plain { list-style: none }
 </body></html>
 """
 for name in os.listdir(os.path.join(ROOT, "tools", "webtests")):  # pages for the browser's layout and scripts
+    if not os.path.isfile(os.path.join(ROOT, "tools", "webtests", name)):
+        continue
     shutil.copyfile(os.path.join(ROOT, "tools", "webtests", name), os.path.join(TEST_ESP, "bin", name))
 with open(os.path.join(TEST_ESP, "bin", "csstest.html"), "w", newline="\n") as f:
     f.write(CSS_TEST)
@@ -156,6 +158,23 @@ def serve(server):
 
 WEB_PORT = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), WebHandler))
 
+
+
+class PagesHandler(http.server.SimpleHTTPRequestHandler):
+    """The pages in tools/webtests that check themselves."""
+
+    def __init__(self, *args):
+        super().__init__(*args, directory=os.path.join(os.path.dirname(os.path.abspath(__file__)), "webtests"))
+
+    def log_message(self, *args):
+        pass
+
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "webtests"))
+from netsrv import NetHandler
+PAGES_PORT = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), PagesHandler))
+NET_PORT = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), NetHandler))
+
 FORUM_CONNECTIONS = set()  # the client ports /forum/ka was asked for on
 
 
@@ -211,8 +230,8 @@ class ForumHandler(http.server.BaseHTTPRequestHandler):
             self.reply(200, b"ok")
         elif self.path == "/forum/t307":
             self.reply(200, self.page("t307", "", "fetch('/forum/r307', {method: 'POST', body: 'x=1'})"
-                                      ".then(function (r) { return r.text(); }).then(function (t) { document.title = t; });"
-                                      "for (var i = 0; i < 3; i++) { var x = new XMLHttpRequest(); x.open('GET', '/forum/ka'); x.send(); }"))
+                                      ".then(function (r) { return r.text(); }).then(function (t) { document.title = t; "
+                                      "for (var i = 0; i < 3; i++) { var x = new XMLHttpRequest(); x.open('GET', '/forum/ka', false); x.send(); } });"))
         else:
             self.reply(404, b"not here")
 
@@ -1132,6 +1151,22 @@ try:
     check("a 307 redirect repeats the POST; requests to one server share a kept-open connection",
           run(f"browser --dump {forum}/t307", "Connection:", 30) and wait_for("rdx> ", 10)
           and "Title: POST x=1" in log[mark:] and len(FORUM_CONNECTIONS) == 1)
+    pages = f"http://10.0.2.2:{PAGES_PORT}"
+
+    def page_says(name, what, before=""):
+        """Does a page that checks itself say all is well?"""
+        begin = len(log)
+        ok = (not before or run(f"set {before}", "rdx> ")) and run(f"browser --dump {pages}/{name}", "Connection:", 60) and wait_for("rdx> ", 20)
+        if before:
+            run("unset " + before.split("=")[0], "rdx> ")
+        return ok and what in log[begin:]
+
+    check("custom elements, shadow trees, templates, MutationObserver", page_says("elements.html", "all element checks passed"))
+    check("layers: z-index, fixed and sticky, scrolling boxes, flex columns, what is under a point",
+          page_says("layers.html", "all layer checks passed"))
+    check("array holes as in the standard; bound constructors", page_says("holes.html", "holes ok") and page_says("bind.html", "bind ok"))
+    check("fetch and XMLHttpRequest in the background: CORS, preflights, credentials, abort, streams, script order",
+          page_says(f"net.html?{NET_PORT}", "all network checks passed", "BROWSER_WAIT=30000"))
     if HTTPS_PORT:
         mark_tls = len(log)
         check("https: the browser fetches a page over TLS 1.3 (redirect included)",

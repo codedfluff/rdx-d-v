@@ -42,6 +42,9 @@
 #include "web/js_lib.c"
 #include "web/js_prelude.c"
 #include "web/js_dom.c"
+static int my_realm_id(void); /* (realm.c) */
+#include "web/js_elements.c"
+#include "web/net.c"
 #include "web/js_coro.c"
 #include "web/svg.c"
 #pragma clang section bss="" data=""
@@ -66,8 +69,8 @@ static int win_w = 820, win_h = 580; /* the window's size (it can be resized) */
 static char page_title[128];
 static char status_text[200];
 static char page_security[256];
-static char *css_buffers[64];
-static int css_buffer_count;
+static char **css_buffers;
+static int css_buffer_count, css_buffer_cap;
 static int scroll; /* (each frame scrolls on its own) */
 
 /* ================================================================ loading a page */
@@ -375,10 +378,12 @@ static int update_page_title(void) {
 
 /* Linked style sheets as fetched (unparsed), so the sheets can be read
    again when scripts add or change style elements. */
+#define SHEETS_MAX 40              /* linked stylesheets */
+#define SHEET_BYTES (16 * 1024 * 1024)
 static struct {
     char *url, *text;
     size_t len;
-} sheet_cache[16];
+} sheet_cache[SHEETS_MAX];
 static int sheet_cache_count;
 static unsigned sheets_seen; /* what the style elements were when the rules were made */
 
@@ -411,13 +416,14 @@ static unsigned sheets_signature(void) {
 }
 
 static void keep_css(char *text) {
-    if (css_buffer_count < 64) css_buffers[css_buffer_count++] = text;
-    else free(text);
+    if (grow((void **)&css_buffers, &css_buffer_cap, css_buffer_count + 1, sizeof(char *))) css_buffers[css_buffer_count++] = text;
+    /* (no memory for the list: it stays, as the rules point into it) */
 }
 
 /* The built-in stylesheet, then <style> blocks and linked stylesheets in
    document order. */
 static void load_stylesheets(void) {
+    root_font64 = 16 * 64; /* (in @media, rem is the browser's own font size) */
     char *defaults = copy_of(DEFAULT_CSS, (int)sizeof(DEFAULT_CSS) - 1);
     if (defaults) {
         parse_css(defaults, (int)sizeof(DEFAULT_CSS) - 1, 0);
@@ -434,7 +440,7 @@ static void load_stylesheets(void) {
     int fetched = 0;
     char value[1024], media[128];
     /* the linked ones, fetched all at once */
-    PrefetchSet *sheets = prefetch_begin(12);
+    PrefetchSet *sheets = prefetch_begin(SHEETS_MAX);
     for (Node *n = document; n && sheets; n = next_in_tree(n, document)) {
         if (n->type != NODE_ELEMENT || !is(n->tag, "link")) continue;
         media[0] = 0;
@@ -460,7 +466,7 @@ static void load_stylesheets(void) {
                 keep_css(css);
             }
         } else if (is(n->tag, "link") && attr(n, "rel", value, sizeof(value)) && strstr(value, "stylesheet") &&
-                   !strstr(value, "alternate") && media_applies(media, (int)strlen(media)) && fetched < 12 &&
+                   !strstr(value, "alternate") && media_applies(media, (int)strlen(media)) && fetched < SHEETS_MAX &&
                    attr(n, "href", value, sizeof(value)) && value[0]) {
             char url[1024], error[400];
             resolve_url(base_url, value, url, sizeof(url));
@@ -479,7 +485,7 @@ static void load_stylesheets(void) {
                 }
             } else if (taken == 1 || (taken == 0 && fetch_url(url, NULL, &f, error) == 0)) {
                 taken = 1;
-                if (sheet_cache_count < 16 && (sheet_cache[sheet_cache_count].text = malloc(f.len + 1)) != NULL) {
+                if (sheet_cache_count < SHEETS_MAX && (sheet_cache[sheet_cache_count].text = malloc(f.len + 1)) != NULL) {
                     memcpy(sheet_cache[sheet_cache_count].text, f.body, f.len);
                     sheet_cache[sheet_cache_count].text[f.len] = 0;
                     sheet_cache[sheet_cache_count].len = f.len;
@@ -487,7 +493,7 @@ static void load_stylesheets(void) {
                 }
             } else taken = 0;
             if (taken == 1) {
-                if (f.len > 1024 * 1024) f.len = 1024 * 1024;
+                if (f.len > SHEET_BYTES) f.len = SHEET_BYTES;
                 size_t abs_len;
                 char *abs = css_absolute_urls(f.body, f.len, url, &abs_len);
                 if (abs) {
@@ -542,6 +548,7 @@ static void init_controls(void) { init_controls_mode(0); }
 static u64 cascade_ms, layout_ms;
 
 static void relayout(void) {
+    render_due = 1; /* (the page's observers look again) */
     u64 t0 = uptime_ms();
     generated_clear(); /* (the last layout's ::before / ::after boxes) */
     if (document && sheets_signature() != sheets_seen) { /* scripts added or changed style sheets: read them all again */
@@ -557,6 +564,8 @@ static void relayout(void) {
     generated_detach();
     cascade_ms = t1 - t0;
     layout_ms = uptime_ms() - t1;
+    if (getenv("BROWSER_TIMING") && cascade_ms + layout_ms > 20)
+        printf("[layout] styles %d ms, layout %d ms, %d nodes, %d items\n", (int)cascade_ms, (int)layout_ms, node_count, item_count);
     frames_update();
 }
 
@@ -662,8 +671,7 @@ static void load(const char *address, const char *post) {
         js_page_start();
         dom_dirty = 1; /* the first question about layout lays the page out */
         js_run_page_scripts();
-        js_fire(document, "DOMContentLoaded", 1, 0);
-        js_fire(document, "readystatechange", 0, 0);
+        page_interactive();
         init_controls_mode(1);
         dom_dirty = 0;
         if (js_errors) {
@@ -693,11 +701,105 @@ static void load(const char *address, const char *post) {
    (to redraw); it returns nonzero to stop early. */
 static int load_images_from(int (*each)(void), PrefetchSet *pictures, unsigned page, unsigned dom, int *loaded_count);
 static u64 image_wait_ms, image_decode_ms;
+static int pictures_new; /* pictures came that change the layout */
+
+/* A picture type this browser can show, by its MIME type? */
+static int shows_type(const char *t) {
+    return !strncasecmp(t, "image/jpeg", 10) || !strncasecmp(t, "image/jpg", 9) || !strncasecmp(t, "image/png", 9) || !strncasecmp(t, "image/gif", 9) ||
+           !strncasecmp(t, "image/svg", 9);
+}
+
+/* The best of a srcset ("a.jpg 1x, b.jpg 2x" or "a.jpg 320w, ...") for a
+   box `want` pixels wide: the smallest that is wide enough, else the widest. */
+static int srcset_pick(const char *set, int want, char *out, size_t max) {
+    int best = -1;
+    for (const char *p = set; *p;) {
+        while (is_space(*p) || *p == ',') p++;
+        const char *u = p;
+        while (*p && !is_space(*p)) p++;
+        const char *end = p;
+        while (end > u && end[-1] == ',') end--; /* (an address alone: 1x) */
+        int size = want;
+        if (end == p) {
+            while (is_space(*p)) p++;
+            int used, n = number100(p, &used);
+            if (used) size = p[used] == 'w' ? n / 100 : (int)((long long)want * n / 100);
+            int depth = 0;
+            while (*p && (*p != ',' || depth)) depth += *p == '(' ? 1 : *p == ')' ? -1 : 0, p++;
+        }
+        int n = (int)(end - u);
+        if (!n || (size_t)n >= max) continue;
+        if (best < 0 || (size >= want ? best < want || size < best : size > best)) {
+            best = size;
+            memcpy(out, u, (size_t)n);
+            out[n] = 0;
+        }
+    }
+    return best >= 0;
+}
+
+/* The address of <img> n's picture: from its <picture>'s <source>s, its
+   srcset or src (data-src, for pages that fill it in later). 0: none. */
+static int image_address(Node *n, char *out, size_t max) {
+    static char set[8192], pick[2048], t[256];
+    int want = n->w > 0 ? n->w : VIEW_W;
+    pick[0] = 0;
+    if (n->parent && n->parent->type == NODE_ELEMENT && is(n->parent->tag, "picture"))
+        for (Node *s = n->parent->first; s && s != n && !pick[0]; s = s->next) {
+            if (s->type != NODE_ELEMENT || !is(s->tag, "source") || !attr(s, "srcset", set, sizeof(set))) continue;
+            if (attr(s, "type", t, sizeof(t)) && t[0] && !shows_type(t)) continue;
+            if (attr(s, "media", t, sizeof(t)) && t[0] && !media_applies(t, (int)strlen(t))) continue;
+            srcset_pick(set, want, pick, sizeof(pick));
+        }
+    if (!pick[0] && attr(n, "srcset", set, sizeof(set))) srcset_pick(set, want, pick, sizeof(pick));
+    if (!pick[0] && (!attr(n, "src", pick, sizeof(pick)) || !pick[0] || (!strncasecmp(pick, "data:", 5) && has_attr(n, "data-src")))) {
+        char later[2048];
+        if (attr(n, "data-src", later, sizeof(later)) && later[0]) strcpy(pick, later);
+    }
+    if (!pick[0] || !strncasecmp(pick, "data:", 5)) return 0;
+    resolve_url(base_url, pick, out, max);
+    return 1;
+}
+
+/* Picture n's data is there (or not: f NULL, or not a picture): show it. */
+static void image_arrived(Node *n, const char *url, Fetched *f, const char *error) {
+    n->img_state = 2;
+    u64 t0 = uptime_ms();
+    if (f) {
+        image *img = malloc(sizeof(image));
+        char why[96] = "not a picture RDX can show";
+        int nw = 0, nh = 0, cw = n->w - frame_h(n, 0), ch = n->h - frame_v(n, 0);
+        if (img && f->len <= MAX_IMAGE_BYTES && looks_like_svg(f->body, f->len, f->type) &&
+            svg_render_text(f->body, (int)f->len, cw > 0 ? cw : 0, ch > 0 ? ch : 0, n->style.color & 0xFFFFFF, img, &nw, &nh) == 0) {
+            n->img = img; /* drawn at its laid-out size (or its own), sized for layout by what it asks for */
+            n->img_w = nw;
+            n->img_h = nh;
+            n->img_state = 1;
+        } else if (img && f->len <= MAX_IMAGE_BYTES && image_decode((unsigned char *)f->body, f->len, img, why) == 0) {
+            n->img = img;
+            n->img_w = img->width;
+            n->img_h = img->height;
+            n->img_state = 1;
+        } else {
+            if (getenv("BROWSER_TIMING")) printf("[image] %s: %s\n", url, img ? why : "no memory");
+            free(img);
+        }
+    } else if (getenv("BROWSER_TIMING")) {
+        printf("[image] %s: %s\n", url, error);
+    }
+    image_decode_ms += uptime_ms() - t0;
+    dom_dirty = pictures_new = 1;
+}
 
 static int load_images(int (*each)(void)) {
     int loaded = 0;
     unsigned page = page_epoch, dom = dom_epoch;
-    static char src[1024], url[1024];
+    static char src[1024], url[2048];
+    if (page_loaded && js_enabled && global_obj && !each) /* a page already showing: its new pictures come in the background */
+        for (Node *n = document; n; n = next_in_tree(n, document)) {
+            if (n->type != NODE_ELEMENT || n->img_state || !is(n->tag, "img") || (n->style.display == D_NONE && has_attr(n, "loading"))) continue;
+            if (image_address(n, url, sizeof(url))) image_wanted(n);
+        }
     /* the pictures still to get, fetched several at once */
     int wanted = 0;
     for (Node *n = document; n; n = next_in_tree(n, document)) {
@@ -708,11 +810,7 @@ static int load_images(int (*each)(void)) {
     PrefetchSet *pictures = wanted > 1 ? prefetch_begin(wanted < MAX_IMAGES ? wanted : MAX_IMAGES) : NULL;
     for (Node *n = document; n && pictures; n = next_in_tree(n, document)) {
         if (n->type != NODE_ELEMENT || n->img_state || !is(n->tag, "img") || n->style.display == D_NONE) continue;
-        if ((!attr(n, "src", src, sizeof(src)) || !src[0] || !strncasecmp(src, "data:", 5)) &&
-            (!attr(n, "data-src", src, sizeof(src)) || !src[0]))
-            continue;
-        resolve_url(base_url, src, url, sizeof(url));
-        prefetch_add(pictures, url);
+        if (image_address(n, url, 1024)) prefetch_add(pictures, url);
     }
     for (Node *n = document; n && pictures; n = next_in_tree(n, document)) {
         if (n->type != NODE_ELEMENT || n->bg_state || !n->style.bg_image || n->style.display == D_NONE) continue;
@@ -732,7 +830,7 @@ static int load_images(int (*each)(void)) {
 
 static int load_images_from(int (*each)(void), PrefetchSet *pictures, unsigned page, unsigned dom, int *loaded_count) {
     int loaded = *loaded_count;
-    static char src[1024], url[1024], error[400];
+    static char src[1024], url[2048], error[400];
     for (Node *n = document; n && loaded < MAX_IMAGES; n = next_in_tree(n, document)) {
         if (n->type == NODE_ELEMENT && !n->bg_state && n->style.bg_image && n->style.display != D_NONE && strstr(n->style.bg_image, "url(")) {
             n->bg_state = 2; /* a CSS background picture */
@@ -793,7 +891,8 @@ static int load_images_from(int (*each)(void), PrefetchSet *pictures, unsigned p
         }
         if (!is(n->tag, "img")) continue;
         if (n->style.display == D_NONE) continue;
-        if (attr(n, "src", src, sizeof(src)) && !strncasecmp(src, "data:", 5) && (!attr(n, "data-src", url, sizeof(url)) || !url[0])) {
+        int other = image_address(n, url, 1024);
+        if (!other && attr(n, "src", src, sizeof(src)) && !strncasecmp(src, "data:", 5)) {
             static char data[65536]; /* a picture written into the page */
             n->img_state = 2;
             if (attr(n, "src", data, sizeof(data))) {
@@ -809,45 +908,24 @@ static int load_images_from(int (*each)(void), PrefetchSet *pictures, unsigned p
                     n->img_state = 1;
                 }
             }
+            n->img_event = 1;
+            images_due = pictures_new = 1;
             continue;
         }
-        if ((!attr(n, "src", src, sizeof(src)) || !src[0] || !strncasecmp(src, "data:", 5)) &&
-            (!attr(n, "data-src", src, sizeof(src)) || !src[0])) {
+        if (!other) { /* (no picture, and no events) */
             n->img_state = 2;
             continue;
         }
-        resolve_url(base_url, src, url, sizeof(url));
         Fetched f;
-        n->img_state = 2;
         u64 wait_t0 = uptime_ms();
         int taken = prefetch_take(pictures, url, &f);
         int got = taken == 1 || (taken == 0 && fetch_url(url, NULL, &f, error) == 0);
-        u64 decode_t0 = uptime_ms();
-        image_wait_ms += decode_t0 - wait_t0;
-        if (got) {
-            image *img = malloc(sizeof(image));
-            char why[96] = "not a picture RDX can show";
-            int nw = 0, nh = 0, cw = n->w - frame_h(n, 0), ch = n->h - frame_v(n, 0);
-            if (img && f.len <= MAX_IMAGE_BYTES && looks_like_svg(f.body, f.len, f.type) &&
-                svg_render_text(f.body, (int)f.len, cw > 0 ? cw : 0, ch > 0 ? ch : 0, n->style.color & 0xFFFFFF, img, &nw, &nh) == 0) {
-                n->img = img; /* drawn at its laid-out size (or its own), sized for layout by what it asks for */
-                n->img_w = nw;
-                n->img_h = nh;
-                n->img_state = 1;
-            } else if (img && f.len <= MAX_IMAGE_BYTES && image_decode((unsigned char *)f.body, f.len, img, why) == 0) {
-                n->img = img;
-                n->img_w = img->width;
-                n->img_h = img->height;
-                n->img_state = 1;
-            } else {
-                if (getenv("BROWSER_TIMING")) printf("[image] %s: %s\n", url, img ? why : "no memory");
-                free(img);
-            }
-            free(f.body);
-            image_decode_ms += uptime_ms() - decode_t0;
-        } else if (getenv("BROWSER_TIMING")) {
-            printf("[image] %s: %s\n", url, error);
-        }
+        image_wait_ms += uptime_ms() - wait_t0;
+        image_arrived(n, url, got ? &f : NULL, error);
+        dom_dirty = 0; /* (laid out by the caller) */
+        if (got) free(f.body);
+        n->img_event = 1;
+        images_due = 1;
         loaded++;
         if (each && each()) return 1;
         /* `each` handles the user's input, which may load another page or
@@ -1030,17 +1108,18 @@ static int dump(const char *address) {
     /* Let the page's timers run for a moment, and follow script redirects. */
     for (int hops = 0; hops < 4; hops++) {
         u64 start = uptime_ms();
+        page_finish();
         int wait = getenv("BROWSER_WAIT") ? atoi(getenv("BROWSER_WAIT")) : 4000;
         for (int i = 0; i < 4000 && !js_navigate; i++) {
             int t = realms_next_timer();
             if (t < 0 || uptime_ms() - start + (u64)t > (u64)wait) break;
             if (t > 0) sleep_ms((u64)t);
             js_run_timers();
-            if (dom_dirty) { /* (new frames start when the page is laid out) */
+            if (dom_dirty || script_laid_out) { /* (new frames start when the page is laid out) */
                 init_controls_mode(1);
                 collect_links();
                 relayout();
-                dom_dirty = 0;
+                dom_dirty = script_laid_out = 0;
             }
             realms_run_others();
             js_maybe_gc();
@@ -1053,8 +1132,7 @@ static int dump(const char *address) {
         load(next, NULL);
     }
     if (getenv("BROWSER_IMAGES")) load_images(NULL);
-    page_loaded = 1;
-    js_fire(NULL, "load", 0, 0);
+    page_finish();
     if (dom_dirty || getenv("BROWSER_IMAGES")) {
         init_controls_mode(1);
         collect_links();
@@ -1304,7 +1382,7 @@ static void draw(void) {
     if (editing && !selected_all) fill_rect(c, 78 + (n > fit ? fit : n) * CHAR_WIDTH, 9, 2, CHAR_HEIGHT, 0x3D7DFF);
 
     canvas view = {c->pixels + (size_t)BAR * (size_t)c->stride, PAGE_W, view_height(), c->stride};
-    paint_page(&view, scroll, 0);
+    paint_page(&view, scroll, 0, 0);
     canvas bar = {c->pixels + (size_t)BAR * (size_t)c->stride + PAGE_W, SCROLLBAR, view_height(), c->stride};
     int track = view_height();
     fill_rect(&bar, 0, 0, SCROLLBAR, track, 0xEEF0F4);
@@ -1405,8 +1483,7 @@ static void frame_go(const char *url, const char *post) {
     if (post) strncpy(body, post, sizeof(body) - 1);
     load(target, post ? body : NULL);
     load_images(NULL);
-    page_loaded = 1;
-    js_fire(NULL, "load", 0, 0);
+    page_finish();
     relayout();
     frames_changed = 1;
 }
@@ -1452,8 +1529,7 @@ static void go(const char *url, int remember, const char *post) {
     strcpy(saved_status, status_text);
     if (!load_images(image_progress)) {
         strcpy(status_text, saved_status);
-        page_loaded = 1;
-        js_fire(NULL, "load", 0, 0);
+        page_finish();
         relayout();
         /* pictures moved things down: the #place again, unless the user scrolled meanwhile */
         if (scroll == fragment_scroll) scroll_to_fragment(current_url);
@@ -1472,13 +1548,15 @@ static void frame_after_js(void) {
         free(url);
         return;
     }
-    if (dom_dirty && document) {
+    if ((dom_dirty || script_laid_out) && document) {
+        script_laid_out = 0;
         init_controls_mode(1);
         collect_links();
         relayout();
         dom_dirty = 0;
+        pictures_new = 0;
         load_images(NULL);
-        relayout();
+        if (pictures_new || dom_dirty) relayout();
         frames_changed = 1;
     }
     js_maybe_gc();
@@ -1504,14 +1582,16 @@ static void after_js(void) {
         js_alert[0] = 0;
         redraw = 1;
     }
-    if (dom_dirty) {
+    if (dom_dirty || script_laid_out) {
+        script_laid_out = 0;
         if (update_page_title()) set_window_title();
         init_controls_mode(1);
         collect_links();
         relayout();
         dom_dirty = 0;
+        pictures_new = 0;
         load_images(NULL);
-        relayout();
+        if (pictures_new || dom_dirty) relayout();
         redraw = 1;
     }
     if (js_scroll_to >= 0) {
@@ -1532,11 +1612,46 @@ static void back(void) {
     free(url);
 }
 
+static JsObj *mouse_event(const char *type, int bubbles, Node *t, int x, int vy, int buttons);
+
 static void scroll_by(int dy) {
+    int was = scroll;
     scroll += dy;
     if (scroll > max_scroll()) scroll = max_scroll();
     if (scroll < 0) scroll = 0;
+    if (scroll != was) {
+        page_scroll_y = scroll;
+        page_scrolled = 1; /* (the event comes from the event loop) */
+        render_due = 1;
+    }
     draw();
+}
+
+/* The wheel turned over (x, vy) of the page's view: scroll what is there. */
+static void wheel(int x, int vy, int dy) {
+    if (!document || vy < 0 || x >= PAGE_W) {
+        scroll_by(dy);
+        return;
+    }
+    Node *over = node_at(x, vy + scroll, scroll);
+    if (js_enabled && global_obj && over) {
+        JsObj *e = mouse_event("wheel", 1, over, x, vy, 0);
+        prop_set_raw(e, intern_c("deltaX"), v_num(0), 0);
+        prop_set_raw(e, intern_c("deltaY"), v_num(dy), 0);
+        prop_set_raw(e, intern_c("deltaMode"), v_num(0), 0);
+        int prevented = js_dispatch(over, e);
+        run_microtasks();
+        if (dom_dirty || js_navigate) after_js();
+        if (prevented || navigate_requested) return;
+    }
+    Node *n = scroller_at(x, vy + scroll, scroll, dy);
+    if (n && scroll_element(n, n->scroll_left, n->scroll_top + dy)) {
+        relayout();
+        dom_dirty = 0;
+        draw();
+        return;
+    }
+    scroll_by(dy);
 }
 
 /* Move the keyboard to the next (or previous) form field. */
@@ -1775,19 +1890,26 @@ static void click(int x, int y) {
 
 /* A click at (x, vy) in the page's view (in the running realm). */
 static int click_page(int x, int vy) {
-    for (Node *f = node_at(x, vy + scroll); f; f = f->parent) { /* in a frame: its page's */
-        if (f->type == NODE_ELEMENT && is(f->tag, "iframe") && frame_click(f, x, vy + scroll)) return 1;
+    for (Node *f = node_at(x, vy + scroll, scroll); f; f = f->parent) { /* in a frame: its page's */
+        if (f->type == NODE_ELEMENT && is(f->tag, "iframe") && frame_click(f, x, vy + scroll - seen_moved(f, scroll))) return 1;
     }
-    int i = item_at(x, vy + scroll);
+    int i = item_at(x, vy + scroll, scroll);
     Node *target = i >= 0 ? real_node(items[i].node) : NULL;
     if (i < 0 || items[i].kind == IT_RECT) { /* not on text: the innermost box there */
-        Node *box = node_at(x, vy + scroll);
+        Node *box = node_at(x, vy + scroll, scroll);
         if (box) target = box;
+    } else { /* (something see-through may be in front of the text) */
+        Node *box = node_at(x, vy + scroll, scroll);
+        if (box && layers[node_layer(box)].rank > layers[node_layer(items[i].node)].rank) {
+            target = box;
+            i = -1;
+        }
     }
     static char href[2048];
     href[0] = 0;
     Node *toggled = NULL;
-    if (i >= 0 && items[i].link >= 0) resolve_url(base_url, links[items[i].link], href, sizeof(href));
+    int link = i >= 0 ? items[i].link : target ? link_of(target) : -1;
+    if (link >= 0 && link < link_count) resolve_url(base_url, links[link], href, sizeof(href));
     /* Scripts first: they may handle the click themselves. */
     if (js_enabled && global_obj) {
         Node *t = target ? target : body_element;
@@ -1807,7 +1929,7 @@ static int click_page(int x, int vy) {
             prop_set_raw(e, intern_c("screenX"), v_num(x + 112), 0);
             prop_set_raw(e, intern_c("screenY"), v_num(vy + 146), 0);
             prop_set_raw(e, intern_c("offsetX"), v_num(t && t->w ? x - t->x : 0), 0);
-            prop_set_raw(e, intern_c("offsetY"), v_num(t && t->h ? vy + scroll - t->y : 0), 0);
+            prop_set_raw(e, intern_c("offsetY"), v_num(t && t->h ? vy + scroll - t->y - seen_moved(t, scroll) : 0), 0);
             prop_set_raw(e, intern_c("button"), v_num(0), 0);
             prop_set_raw(e, intern_c("buttons"), v_num(k >= 6 && k < 9 ? 1 : 0), 0);
             prop_set_raw(e, intern_c("which"), v_num(1), 0);
@@ -1900,7 +2022,7 @@ static JsObj *mouse_event(const char *type, int bubbles, Node *t, int x, int vy,
     prop_set_raw(e, intern_c("pageX"), v_num(x), 0);
     prop_set_raw(e, intern_c("pageY"), v_num(vy + scroll), 0);
     prop_set_raw(e, intern_c("offsetX"), v_num(t && t->w ? x - t->x : 0), 0);
-    prop_set_raw(e, intern_c("offsetY"), v_num(t && t->h ? vy + scroll - t->y : 0), 0);
+    prop_set_raw(e, intern_c("offsetY"), v_num(t && t->h ? vy + scroll - t->y - seen_moved(t, scroll) : 0), 0);
     prop_set_raw(e, intern_c("button"), v_num(0), 0);
     prop_set_raw(e, intern_c("buttons"), v_num(buttons), 0);
     prop_set_raw(e, intern_c("which"), v_num(1), 0);
@@ -1910,16 +2032,29 @@ static JsObj *mouse_event(const char *type, int bubbles, Node *t, int x, int vy,
 
 static int last_buttons;
 
+static void window_size(void) {
+    win_w = win->width;
+    win_h = win->height;
+    window_view_w = PAGE_W;
+    window_view_h = view_height();
+}
+
 static void handle(gui_message *m) {
     if (m->type == MSG_RESIZED && gui_resized(win, m) == 0) { /* lay the page out again at the new width */
-        win_w = win->width;
-        win_h = win->height;
-        if (document) relayout();
+        window_size();
+        if (document) {
+            sheets_seen ^= 1; /* (the style sheets' @media rules: read them again) */
+            relayout();
+            if (js_enabled && global_obj) {
+                js_fire(NULL, "resize", 0, 0);
+                after_js();
+            }
+        }
         if (scroll > max_scroll()) scroll = max_scroll();
         draw();
     }
     if (m->type == MSG_KEY) key(m->a);
-    if (m->type == MSG_WHEEL) scroll_by(m->c * 60);
+    if (m->type == MSG_WHEEL) wheel(m->a, m->b - BAR, m->c * 60);
     if (m->type == MSG_MOUSE) {
         int pressed = m->c & ~last_buttons;
         last_buttons = m->c;
@@ -1943,6 +2078,7 @@ int main(int argc, char **argv) {
     }
     win = gui_window_new_resizable(W, H, "Browser");
     if (!win) return 1;
+    window_size();
     go(argc > 1 ? argv[1] : HOME, 0, NULL);
     gui_message m;
     for (;;) {

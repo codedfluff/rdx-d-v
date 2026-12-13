@@ -8,6 +8,7 @@ int _fltused = 0;
 
 /* ---------------------------------------------------------------- syscalls */
 
+#ifndef RDX_HOST /* (tools/host/hostsys.c has its own) */
 i64 syscall(i64 number, i64 a, i64 b, i64 c) {
     i64 result;
     __asm__ volatile("int $0x80"
@@ -27,6 +28,7 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
                      : "memory", "cc");
     return result;
 }
+#endif
 
 static void flush_at_exit(void);
 

@@ -1,0 +1,6 @@
+<html style="font-size:10px"><body style="font-size:1.6rem"><img id=a src=pic/r1.png><img id=s srcset="pic/r1.png 1x, pic/g1.png 2x"><picture><source type="image/webp" srcset="none.webp"><source srcset="pic/b1.png"><img id=p src=pic/r1.png></picture><img id=bad src=none.png><p id=o></p><p id=r style="width:10rem;height:1rem"></p><script>
+var L=[],$=function(i){return document.getElementById(i)};["a","s","p","bad"].forEach(function(i){var e=$(i);e.onload=function(){L.push(i+e.naturalWidth)};e.onerror=function(){L.push(i+"!")}});
+addEventListener("load",function(){console.log("load",L.join());var d=L.slice().sort().join();var i=new Image();i.onload=function(){var l=document.createElement("img");l.onload=function(){console.log("l");l.src="pic/b1.png";l.onload=function(){
+$("o").textContent=(d=="a160,bad!,p320,s160"&&i.naturalWidth==160&&l.naturalWidth==320&&l.complete&&$("r").offsetWidth==100&&getComputedStyle(document.body).fontSize=="16px")?"pictures ok":"FAILED "+[d,i.naturalWidth,l.naturalWidth,$("r").offsetWidth,getComputedStyle(document.body).fontSize]}};
+l.src="pic/g1.png";console.log("i");document.body.appendChild(l)};i.src="pic/g1.png"});
+</script>

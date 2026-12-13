@@ -78,9 +78,10 @@ static void strncat_safe(char *dst, const char *src, size_t most) {
     dst[at] = 0;
 }
 
-enum { NODE_ELEMENT = 1, NODE_TEXT = 3 };
+enum { NODE_ELEMENT = 1, NODE_TEXT = 3, NODE_COMMENT = 8 };
 
 typedef struct Node Node;
+#define IMG_LOADING 4 /* (3 is SCRIPT_DONE) */
 
 /* Lengths in CSS can be absolute, relative to the containing block, or
    "auto"; they are resolved during layout. */
@@ -88,7 +89,7 @@ typedef struct {
     int value;      /* px, or percent * 100 */
     char unit;      /* 'p' px, '%' percent, 'c' percent + px (calc), 'a' auto, 'n' none / not set,
                        'x' max-content, 'm' min-content, 'f' fit-content */
-    int px;         /* 'c': the px part */
+    short px;       /* 'c': the px part */
 } Len;
 
 typedef struct {
@@ -98,6 +99,7 @@ typedef struct {
     int size64;                     /* font size in 1/64 px, for drawing and measuring text */
     unsigned char bold, italic, underline, strike, pre, nowrap, align, list_none, upper, hidden;
     unsigned char cursor_pointer;
+    unsigned char no_pointer;       /* pointer-events: none */
     unsigned char face;             /* FACE_SANS, FACE_SERIF or FACE_MONO */
     unsigned char alpha;            /* opacity, this element's and its ancestors' together (255 opaque) */
     int indent;                     /* text-indent, px */
@@ -106,6 +108,7 @@ typedef struct {
     short border_spacing;           /* border-spacing in px + 1 (0: not set) */
     /* not inherited */
     unsigned char display, position, floating, clear, box_sizing, overflow_hidden, clip_rect;
+    unsigned char overflow[2];      /* across, down: OV_... */
     unsigned char flow_root; /* display: flow-root (a block that contains its floats) */
     unsigned char masked; /* a mask-image we cannot apply: its background stays unpainted */
     unsigned char caption_bottom; /* caption-side: bottom */
@@ -119,7 +122,7 @@ typedef struct {
     Len width, height, min_width, max_width, min_height, max_height;
     Len offset[4];                  /* top right bottom left, for positioned elements */
     /* flexbox and grid */
-    unsigned char flex_dir, flex_wrap, justify, align_items, align_self;
+    unsigned char flex_dir, flex_reverse, flex_wrap, justify, align_items, align_self;
     int grow, shrink;               /* * 100 */
     Len basis;
     int order;
@@ -151,13 +154,17 @@ typedef struct {
     short radius[8];                /* corners (top-left, top-right, bottom-right, bottom-left), across then down:
                                        px, or -percent */
     int z_index;
+    unsigned char z_set;            /* z-index is a number, not auto */
+    unsigned char sticky;           /* position: sticky (and P_RELATIVE) */
+    unsigned char isolate;          /* isolation: isolate */
 } Style;
 
+#define TAG_MAX 80 /* (YouTube has element names of 64 letters) */
 struct Node {
     int type;
-    char tag[16];
+    const char *tag;         /* in lower case; one copy per name, see tag_name() */
     char *attrs;             /* the tag's attribute text (elements) */
-    char *text;              /* text nodes: the text, entities decoded */
+    char *text;              /* text nodes and comments: the text, entities decoded */
     int text_len;
     Node *parent, *first, *last, *next, *prev;
     Style style;
@@ -167,6 +174,12 @@ struct Node {
     int m[4];                /* used margins: top right bottom left */
     int items_from, items_to;/* its range in the display list */
     int bg_item;             /* its background item, or -1 */
+    int layer;               /* the layer it is painted in (layers.c) */
+    int scroll_left, scroll_top; /* how far its content is scrolled, and how big that is */
+    int scroll_w, scroll_h;
+    unsigned char scrolled;  /* a scroll event is due */
+    int forced;              /* a height its container gives it (its border box's + 1; 0: none) */
+    int measured_pass, measured_w, measured_base, measured_h; /* measured_height() */
     int min_content, max_content, intrinsic_done;
     int base_y, base_pass;   /* its last line's baseline (page y), and the layout pass that set it */
     int trail_margin;        /* its last child's bottom margin, when it collapses through this box's */
@@ -175,7 +188,8 @@ struct Node {
     int link;
     /* <img> */
     void *img;               /* an image once loaded */
-    int img_state;           /* 0 not tried, 1 loaded, 2 failed */
+    int img_state;           /* 0 not tried, 1 loaded, 2 failed, IMG_LOADING */
+    unsigned char img_event; /* its load (or error) event is due */
     int img_w, img_h;        /* natural size once loaded */
     void *bg_img;            /* its background picture (shared: the page's picture cache owns it) */
     signed char bg_state;    /* 0 not tried, 1 loaded, 2 failed */
@@ -195,11 +209,53 @@ struct Node {
     char *svg_css;           /* inside <svg>: paint properties from style sheets, "name\0value\0" pairs */
     int svg_css_len;
     unsigned char in_svg;
+    /* custom elements (js_elements.c) */
+    unsigned char dashed;    /* its tag has a "-": it may be a custom element */
+    unsigned char ce_state;  /* CE_... */
+    unsigned char inert;     /* a <template>'s content: what is in it is not upgraded or run */
+    unsigned char keys_ok;   /* tag_key, id_key and class_keys are up to date */
+    Node *content;           /* <template>: the fragment its children are kept in */
+    Node *host;              /* a content fragment: its <template> */
+    unsigned char orphan;    /* it is in the list of nodes taken out of the page */
+    unsigned gc_seen;        /* the collection that last reached this tree (on its root) */
 };
 
+_Static_assert(sizeof(Node) <= 1024 - 16, "a node fits in a block of 1 KiB");
 static Node *document;     /* the root (#document) */
 static Node *html_element, *body_element, *head_element;
 static int node_count;
+
+/* Tag names are kept once each and never freed: nodes only point at them
+   (so a node stays under 1 KiB). Shared by all realms. */
+#pragma clang section bss="" data=""
+typedef struct TagName {
+    struct TagName *next;
+    char name[];
+} TagName;
+static TagName *tag_names[1024];
+static int tag_names_n;
+#pragma clang section bss=".rlmb$m" data=".rlmd$m"
+
+static const char *tag_name(const char *name) {
+    char low[TAG_MAX];
+    unsigned h = 5381;
+    int k = 0;
+    for (; name[k] && k < TAG_MAX - 1; k++) {
+        low[k] = (char)tolower((unsigned char)name[k]);
+        h = h * 33 + (unsigned char)low[k];
+    }
+    low[k] = 0;
+    TagName **at = &tag_names[(h ^ h >> 10) & 1023];
+    for (TagName *t = *at; t; t = t->next)
+        if (!strcmp(t->name, low)) return t->name;
+    TagName *t = tag_names_n < 50000 ? malloc(sizeof(TagName) + (size_t)k + 1) : NULL; /* (a page making up names without end) */
+    if (!t) return "unknown";
+    memcpy(t->name, low, (size_t)k + 1);
+    t->next = *at;
+    *at = t;
+    tag_names_n++;
+    return t->name;
+}
 
 static Node *new_node(int type, const char *tag) {
     Node *n = malloc(sizeof(Node));
@@ -207,11 +263,8 @@ static Node *new_node(int type, const char *tag) {
     memset(n, 0, sizeof(*n));
     n->type = type;
     n->link = -1;
-    if (tag) {
-        size_t k = 0;
-        for (; tag[k] && k < 15; k++) n->tag[k] = (char)tolower((unsigned char)tag[k]);
-        n->tag[k] = 0;
-    }
+    n->tag = tag ? tag_name(tag) : "";
+    n->dashed = n->tag[0] && strchr(n->tag + 1, '-') != NULL;
     node_count++;
     return n;
 }
@@ -257,6 +310,7 @@ static void free_tree(Node *n) {
         free_tree(c);
         c = next;
     }
+    if (n->content) free_tree(n->content);
     free(n->attrs);
     free(n->text);
     free(n->value);
@@ -397,6 +451,7 @@ static void set_attr(Node *n, const char *name, const char *value) {
     fresh[k] = 0;
     free(n->attrs);
     n->attrs = fresh;
+    n->keys_ok = 0;
 }
 
 /* ---------------------------------------------------------------- characters */
@@ -597,6 +652,7 @@ static Node *open_element(Node *current, const char *name, const char *const *bo
     for (Node *n = current; n && n != document; n = n->parent) {
         if (n->type == NODE_ELEMENT && is(n->tag, name)) return n;
         if (boundary && in_list(n->tag, boundary)) return NULL;
+        if (is(n->tag, "template")) return NULL; /* (what is in a template closes nothing outside it) */
     }
     return NULL;
 }
@@ -612,6 +668,31 @@ static Node *make_text(const char *t, int len, int decode) {
     return n;
 }
 
+/* The children of every <template> under `root`, moved to the fragment
+   scripts see as its content: they are not part of the page. */
+static void split_templates(Node *root) {
+    for (Node *n = root; n;) {
+        Node *next = next_in_tree(n, root);
+        if (n->type == NODE_ELEMENT && is(n->tag, "template") && !n->content) {
+            Node *f = new_node(NODE_ELEMENT, "#fragment");
+            if (!f) return;
+            f->inert = 1;
+            f->host = n;
+            while (n->first) {
+                Node *c = n->first;
+                remove_child(c);
+                append_child(f, c);
+            }
+            n->content = f;
+            split_templates(f);
+            next = next_in_tree(n, root);
+        }
+        n = next;
+    }
+}
+
+static int parsing_fragment; /* innerHTML: everything goes in the body, as written */
+
 /* Parse a whole document. */
 static void parse_html(const char *html, int len) {
     document = new_node(NODE_ELEMENT, "#document");
@@ -621,8 +702,8 @@ static void parse_html(const char *html, int len) {
     append_child(document, html_element);
     append_child(html_element, head_element);
     append_child(html_element, body_element);
-    Node *current = head_element;
-    int in_body = 0;
+    Node *current = parsing_fragment ? body_element : head_element;
+    int in_body = parsing_fragment;
 
     int i = 0;
     while (i < len) {
@@ -643,16 +724,22 @@ static void parse_html(const char *html, int len) {
         }
         if (i + 3 < len && memcmp(html + i, "<!--", 4) == 0) {
             const char *end = strstr(html + i + 4, "-->");
-            i = end ? (int)(end - html) + 3 : len;
+            int to = end ? (int)(end - html) : len;
+            Node *c = make_text(html + i + 4, to - i - 4, 0);
+            if (c) {
+                c->type = NODE_COMMENT;
+                append_child(current, c);
+            }
+            i = end ? to + 3 : len;
             continue;
         }
         int j = i + 1;
         int closing = j < len && html[j] == '/';
         if (closing) j++;
-        char name[16];
+        char name[TAG_MAX];
         int n = 0;
-        while (j < len && (is_alpha(html[j]) || (html[j] >= '0' && html[j] <= '9') || html[j] == '-' || html[j] == ':')) {
-            if (n < 15) name[n++] = (char)tolower((unsigned char)html[j]);
+        while (j < len && (is_alpha(html[j]) || (html[j] >= '0' && html[j] <= '9') || html[j] == '-' || html[j] == ':' || (html[j] == '_' && n))) {
+            if (n < TAG_MAX - 1) name[n++] = (char)tolower((unsigned char)html[j]);
             j++;
         }
         name[n] = 0;
@@ -684,7 +771,7 @@ static void parse_html(const char *html, int len) {
 
         if (closing) {
             if (is(name, "head")) {
-                current = body_element;
+                if (!open_element(current, "template", NULL)) current = body_element;
                 continue;
             }
             if (is(name, "body") || is(name, "html")) continue; /* everything ends in the body anyway */
@@ -703,6 +790,7 @@ static void parse_html(const char *html, int len) {
 
         /* Where the element goes. */
         if (is(name, "html") || is(name, "body") || is(name, "head")) {
+            if (parsing_fragment) continue;
             /* Merge their attributes into the elements already made. */
             Node *target = is(name, "html") ? html_element : is(name, "body") ? body_element : head_element;
             if (attrs_len > 0 && !target->attrs) target->attrs = copy_of(html + attrs_start, attrs_len);
@@ -760,7 +848,7 @@ static void parse_html(const char *html, int len) {
         append_child(current, e);
         if (in_list(name, RAW_TAGS)) {
             /* Content up to the end tag, as text. */
-            char end_tag[24] = "</";
+            char end_tag[TAG_MAX + 2] = "</";
             strcpy(end_tag + 2, name);
             int k = i;
             size_t el = strlen(end_tag);
@@ -777,6 +865,7 @@ static void parse_html(const char *html, int len) {
         /* In SVG, <x/> is complete; in HTML the slash means nothing. */
         if (!in_list(name, VOID_TAGS) && !(self_closing && open_element(e, "svg", NULL))) current = e;
     }
+    split_templates(document);
 }
 
 /* All the text inside a node (as textContent does). */
@@ -785,7 +874,7 @@ static int text_content(const Node *n, char *out, int max) {
     for (const Node *c = n->first; c; c = c->next) {
         if (c->type == NODE_TEXT) {
             for (int i = 0; i < c->text_len && k < max - 1; i++) out[k++] = c->text[i];
-        } else {
+        } else if (c->type == NODE_ELEMENT) {
             k += text_content(c, out + k, max - k);
         }
     }

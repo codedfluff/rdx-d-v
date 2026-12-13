@@ -1,0 +1,48 @@
+<!DOCTYPE html><html><head><title>Layers</title><style>
+body{margin:0;font:14px sans-serif;height:3000px;position:relative}
+#bar{position:fixed;top:0;left:0;width:100%;height:40px;z-index:10}
+#bar .bg{position:absolute;inset:0;background:#dde;z-index:-1}
+#foot{position:fixed;bottom:0;right:0;width:100px;height:30px;background:#fc8}
+.b{position:absolute;width:60px;height:60px}
+#a{left:20px;top:60px;background:#f66;z-index:3}#b{left:50px;top:80px;background:#6c6;z-index:1}#c{left:80px;top:60px;background:#66f;z-index:2}
+#group{position:absolute;left:200px;top:60px;width:100px;height:60px;z-index:1;background:#eee}
+#inner{position:absolute;left:10px;top:10px;width:150px;height:20px;background:#a5a;z-index:999}
+#over{position:absolute;left:250px;top:60px;width:80px;height:60px;z-index:2;background:rgba(0,120,120,.6)}
+#sc{position:absolute;left:20px;top:200px;width:200px;height:100px;overflow:auto;border:2px solid #333;background:#fff}
+#sc p{margin:0;height:30px}#sc .stick{position:sticky;top:0;background:#ff9;height:20px}#sc .abs{position:absolute;left:100px;top:150px;width:40px;height:20px;background:#0aa}
+#clip{position:relative;left:300px;top:200px;width:100px;height:50px;overflow:hidden;background:#efe}
+#clip .far{position:absolute;left:60px;top:30px;width:100px;height:100px;background:#c33}
+#st{position:sticky;top:40px;height:20px;background:#9cf}
+#col{position:absolute;left:450px;top:200px;width:120px;height:120px;display:flex;flex-direction:column;border:1px solid #000}
+#col .grow{flex:1;min-height:0;overflow-y:auto}#col .grow div{height:400px;background:linear-gradient(#fff,#39f)}
+#ghost{position:absolute;left:20px;top:60px;width:300px;height:80px;z-index:50;pointer-events:none}
+</style></head><body>
+<div id=bar><div class=bg></div><span id=bartext>The bar's text is in front of its background</span></div><div id=foot>foot</div>
+<div style="height:600px"></div><div style="height:900px"><div id=st>sticky</div></div>
+<div class=b id=a></div><div class=b id=b></div><div class=b id=c></div>
+<div id=group><div id=inner></div></div><div id=over></div><div id=ghost></div>
+<div id=sc><div class=stick>head</div><p>one<p>two<p>three<p>four<p>five<p>six<div class=abs></div></div>
+<div id=clip style="position:absolute"><div class=far></div></div>
+<div id=col><b>top</b><div class=grow><div></div></div><b id=colend>end</b></div>
+<p id=out style="position:absolute;top:330px;left:20px">running</p>
+<script>
+var bad=[],$=function(i){return document.getElementById(i)},at=function(x,y){var e=document.elementFromPoint(x,y);return e&&(e.id||e.className||e.tagName)};
+function is(n,a,b){if(a!==b)bad.push(n+": "+a+" not "+b)}
+is("a over b",at(60,100),"a");is("c over b",at(90,100),"c");is("b",at(60,130),"b");
+is("inner stays in its group",at(260,75),"over");is("inner",at(215,75),"inner");is("outside",at(340,75),"inner");
+is("bar",at(400,20),"bar");is("foot",at(innerWidth-20,innerHeight-10),"foot");
+is("cut off",at(395,240),"far");is("cut off 2",at(410,240)==="far",false);
+var s=$("sc");is("clientHeight",s.clientHeight,100);is("offsetHeight",s.offsetHeight,104);is("scrollHeight",s.scrollHeight,200);
+var ev=0;s.onscroll=function(){ev++};s.scrollTop=70;is("scrollTop",s.scrollTop,70);
+is("moved",s.children[1].getBoundingClientRect().top,202+20-70);is("stays",s.children[0].getBoundingClientRect().top,202);
+is("abs moved",document.querySelector(".abs").getBoundingClientRect().top,202+150-70);
+s.scrollTop=5000;is("most",s.scrollTop,100);
+is("column",$("colend").getBoundingClientRect().bottom<=321,true);is("column scrolls",document.querySelector(".grow").scrollHeight,400);
+is("offsetParent",document.querySelector(".abs").offsetParent.id,"sc");
+is("y0",scrollY,0);scrollTo(0,700);is("y",scrollY,700);is("fixed",$("bar").getBoundingClientRect().top,0);is("sticky",$("st").getBoundingClientRect().top,40);
+is("foot2",$("foot").getBoundingClientRect().bottom,innerHeight);
+scrollTo(0,1490);is("sticky ends",$("st").getBoundingClientRect().bottom,10);scrollTo(0,0);
+is("sticky start",$("st").getBoundingClientRect().top,600);
+var wev=0;addEventListener("scroll",function(){wev++});scrollTo(0,10);scrollTo(0,0);
+setTimeout(function(){is("scroll event",ev>0&&wev>0,true);$("out").textContent=bad.length?"FAILED "+bad.join("; "):"all layer checks passed"},100);
+</script></body></html>

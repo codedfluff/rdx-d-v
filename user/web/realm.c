@@ -33,7 +33,8 @@ typedef struct {
     int messages;        /* messages waiting for it */
     int started;         /* workers: running their script */
     int doomed;          /* to be taken down (terminate(), close()) */
-    char url[1024];
+    char url[1024];      /* the page it shows (after redirects) */
+    char src[1024];      /* frames: the address the <iframe> gave */
 } Realm;
 
 #define MAX_REALMS 32
@@ -59,6 +60,8 @@ static void realm_boot(char *stack_top) {
     realm_now = 0;
     if (getenv("BROWSER_TIMING")) printf("[realm] a realm is %d KiB\n", (int)((realm_bss_size + realm_data_size) / 1024));
 }
+
+static int my_realm_id(void) { return realm_list[realm_now].id; }
 
 static int realm_index(int id) {
     for (int i = 0; i < MAX_REALMS; i++)
@@ -180,8 +183,7 @@ static void frame_load(int i, const char *url) {
     layout_viewport_h = r->height;
     load(url, NULL);
     load_images(NULL);
-    page_loaded = 1;
-    js_fire(NULL, "load", 0, 0);
+    page_finish();
     if (dom_dirty) {
         relayout();
         dom_dirty = 0;
@@ -205,9 +207,9 @@ static void frames_update(void) {
         for (Node *n = document; n && !found; n = next_in_tree(n, document)) found = n == r->owner;
         char url[1024];
         if (found) frame_address(r->owner, url, sizeof(url));
-        if (!found || strcmp(url, r->url)) realm_destroy(i); /* (hidden frames load and run too, as in browsers) */
+        if (!found || strcmp(url, r->src)) realm_destroy(i); /* (hidden frames load and run too, as in browsers) */
     }
-    static char url[1024];
+    char url[1024]; /* (not static: laying out a frame comes back here) */
     for (Node *n = document; n; n = next_in_tree(n, document)) {
         if (n->type != NODE_ELEMENT || !is(n->tag, "iframe")) continue;
         int x, y, w, h;
@@ -235,12 +237,13 @@ static void frames_update(void) {
         realm_list[i].width = w;
         realm_list[i].height = h;
         strcpy(realm_list[i].url, url);
+        strcpy(realm_list[i].src, url);
         if (getenv("BROWSER_TIMING")) printf("[frame] loading %s (%dx%d)\n", url, w, h);
         frame_load(i, url);
     }
 }
 
-static void paint_page(canvas *v, int scroll, int left);
+static void paint_page(canvas *v, int scroll, int top, int left);
 
 /* Draw the frame in <iframe> n (whose content box is at x, y in canvas v). */
 static int frame_paint(Node *n, canvas *v, int x, int y) {
@@ -255,7 +258,7 @@ static int frame_paint(Node *n, canvas *v, int x, int y) {
     canvas part = {v->pixels + (size_t)y0 * (size_t)v->stride + (size_t)x0, x1 - x0, y1 - y0, v->stride};
     int back = realm_now;
     realm_switch(i);
-    paint_page(&part, y0 - y, x - x0);
+    paint_page(&part, page_scroll_y, y0 - y, x - x0);
     realm_switch(back);
     return 1;
 }

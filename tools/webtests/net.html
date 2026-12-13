@@ -1,0 +1,29 @@
+<p id=o>running</p><script>
+var L=[],out=[],B="http://10.0.2.2:"+(location.search.slice(1)||8767),T=function(n,c,w){if(!c)out.push(n+(w!==undefined?" ("+w+")":""))};
+document.addEventListener("readystatechange",function(){L.push("rs:"+document.readyState)});
+addEventListener("load",function(){L.push("load")});
+function add(u,o){var s=document.createElement("script");if(o!==undefined)s.async=o;s.src=B+u;s.onload=function(){L.push("onload"+u)};document.head.appendChild(s);L.push("added")}
+add("/slow.js",false);add("/fast.js",false);
+(async function(){
+ var r=await fetch(B+"/open");T("open",r.ok&&r.type==="cors"&&await r.text()==="open");T("hidden",r.headers.get("x-hidden")===null&&r.headers.get("x-shown")==="2");
+ T("closed",await fetch(B+"/closed").then(()=>0,e=>e instanceof TypeError));
+ r=await fetch(B+"/closed",{mode:"no-cors"});T("opaque",r.type==="opaque"&&await r.text()==="");
+ T("same",await (await fetch("/holes.html")).text().then(t=>t.length>100));
+ r=await fetch(B+"/echo",{method:"PUT",headers:{"X-A":"b"},body:'{"a":1}'});T("put",(r=await r.text())==='PUT|text/plain;charset=UTF-8|b|{"a":1}',r);
+ T("nopre",await fetch(B+"/nopre",{method:"PUT"}).then(()=>0,()=>1));T("badheader",await fetch(B+"/echo",{headers:{"X-B":"b"}}).then(()=>0,()=>1));
+ r=new Uint8Array(await (await fetch(B+"/bytes")).arrayBuffer());T("bytes",r.length===256&&r[0]===0&&r[200]===200&&r[255]===255);
+ await fetch(B+"/cookie",{credentials:"include"});T("cookies omitted",(r=await (await fetch(B+"/cookie")).text())==="cookie=",r);
+ r=await (await fetch(B+"/cookie",{credentials:"include"})).text();T("cookies",/[=\s]k=v(;|$)/.test(r),r);
+ var f=new FormData;f.append("a","1");f.append("f",new File(["xyz"],"n.txt",{type:"text/plain"}));r=await (await fetch(B+"/echo",{method:"POST",body:f})).text();T("form",/multipart\/form-data/.test(r)&&/filename="n.txt"/.test(r)&&/xyz/.test(r),r);
+ var c=new AbortController,t=Date.now();setTimeout(()=>c.abort(),50);T("abort",await fetch(B+"/slow",{signal:c.signal}).then(()=>0,e=>e.name==="AbortError"&&Date.now()-t<480));
+ t=Date.now();await Promise.all([1,2,3,4].map(()=>fetch(B+"/slow")));T("parallel",Date.now()-t<1900,Date.now()-t);
+ r=await (await fetch("data:text/plain;base64,aGk=")).text();T("data",r==="hi",r);
+ r=new Response("a");T("clone",await r.clone().text()==="a"&&await r.text()==="a"&&r.bodyUsed);T("stream",(await new Response(new Response("abc").body).text())==="abc");
+ T("rejson",(await new Response('{"z":2}').json()).z===2);
+ await new Promise(function(d){var x=new XMLHttpRequest,s=[];x.open("GET",B+"/bytes");x.responseType="arraybuffer";x.onreadystatechange=function(){s.push(x.readyState)};x.onload=function(){T("xhr",x.status===200&&x.response.byteLength===256&&s.join()==="2,3,4"&&/application\/octet/.test(x.getResponseHeader("Content-Type")||""),s.join()+x.status);d()};x.onerror=function(){T("xhr err");d()};x.send()});
+ await new Promise(function(d){var x=new XMLHttpRequest;x.open("GET",B+"/closed");x.onload=function(){T("xhr closed readable");d()};x.onerror=function(){T("xhr st",x.status===0);d()};x.send()});
+ var x=new XMLHttpRequest;x.open("GET","/holes.html",false);x.send();T("sync",x.status===200&&x.responseText.length>100);
+ T("order",/added,added,.*slow.js,onload\/slow.js,fast.js,onload\/fast.js/.test(L.join())&&L.join().indexOf("rs:interactive")<L.join().indexOf("slow.js")&&L.indexOf("rs:complete")+1===L.indexOf("load")&&L.indexOf("onload/fast.js")<L.indexOf("load"),L.join());
+ document.getElementById("o").textContent=out.length?"FAIL "+out.join(" ; "):"all network checks passed";
+})().catch(function(e){document.getElementById("o").textContent="THREW "+e+" after "+out.join()});
+</script>
