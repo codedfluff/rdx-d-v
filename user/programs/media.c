@@ -538,6 +538,7 @@ int main(int argc, char **argv) {
     win = gui_window_new_resizable(720, 460, "Media player");
     if (!win) return 1;
     gui_want_hover(win);
+    gui_want_files(win, "Play here");
     char text[8];
     if (gui_setting("media_volume", text, sizeof(text)) == 0) set_volume(atoi(text));
     int was_volume = volume;
@@ -562,6 +563,8 @@ int main(int argc, char **argv) {
         }
         if (m.type == MSG_CLOSE) break;
         if (m.type == MSG_RESIZED) gui_resized(win, &m);
+        char given[256];
+        if (m.type == MSG_DROP && gui_dropped_file(given, sizeof(given)) == 0) go_to(given);
         if (m.type == MSG_KEY) {
             int k = m.a;
             if (k == 'q' || k == KEY_ESCAPE) break;

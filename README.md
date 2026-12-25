@@ -68,11 +68,14 @@ What's in it:
   - themes: nine colours for windows and buttons, light or dark, glass of any
     of those colours and as clear as you like, all saved as one small file
     (Control panel, Themes; dark is also in the quick settings, Super+A).
+    Every program follows them, and websites with dark colours are shown dark;
   - gadgets on the desktop: a clock, a meter for processors and memory, a
     calendar and a note to write on (right-click the desktop; drag them);
   - windows that fade in, shrink into the taskbar and come back out of it
-    (a switch in Control panel, Themes).
-    Every program follows them, and websites with dark colours are shown dark;
+    (a switch in Control panel, Themes);
+  - files can be dragged from window to window, onto programs, the taskbar,
+    the Trash and the desktop (Ctrl copies; resting on a taskbar button
+    brings its window up; Esc lets go);
   - apps: terminal, file manager, web browser, text editor, paint,
     calculator, Mines, Solitaire, Blocks, a clock with alarms, a media player, system
     monitor and image viewer.

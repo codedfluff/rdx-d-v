@@ -344,6 +344,63 @@ int gui_clipboard_get(char *buf, int max) {
     return len;
 }
 
+/* Files being dragged: their paths, in shared memory like the clipboard. */
+#define DRAG_MOST (256 * 1024 - 16)
+static char *dragged;
+
+static char *dragged_map(void) {
+    if (!dragged) dragged = (char *)shm_open("gui-dragged-files", DRAG_MOST + 16);
+    return dragged;
+}
+
+int gui_drag_files(gui_window *w, const char *paths, int icon) {
+    size_t len = strlen(paths);
+    if (!len || len >= DRAG_MOST || !dragged_map()) return -1;
+    memcpy(dragged, paths, len + 1);
+    gui_message m;
+    memset(&m, 0, sizeof(m));
+    m.type = MSG_DRAG;
+    m.window = w->id;
+    for (const char *p = paths; *p; p++) m.a += *p == '\n';
+    if (paths[len - 1] != '\n') m.a++;
+    m.b = icon;
+    send_message(&m);
+    return 0;
+}
+
+void gui_want_files(gui_window *w, const char *does) {
+    gui_message m;
+    memset(&m, 0, sizeof(m));
+    m.type = MSG_WANT_FILES;
+    m.window = w->id;
+    strncpy(m.text, does, sizeof(m.text) - 1);
+    send_message(&m);
+}
+
+char *gui_dropped_files(void) {
+    char *text = dragged_map() ? malloc(DRAG_MOST + 1) : NULL;
+    if (!text) return NULL;
+    memcpy(text, dragged, DRAG_MOST);
+    text[DRAG_MOST] = 0;
+    return text;
+}
+
+int gui_dropped_file(char *out, int max) {
+    char *list = gui_dropped_files();
+    int got = -1;
+    for (char *line = list; got && line && *line;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        if (line[0] == '/' && (int)strlen(line) < max && file_stat(line, NULL, NULL) == 0) {
+            strcpy(out, line);
+            got = 0;
+        }
+        line = end ? end + 1 : NULL;
+    }
+    free(list);
+    return got;
+}
+
 int gui_notify(const char *text) {
     if (gui_connect() < 0) return -1;
     int len = (int)strlen(text);
@@ -515,7 +572,7 @@ int gui_open(const char *path) {
     return gui_launch(line);
 }
 
-int gui_desktop_add(const char *path) {
+int gui_desktop_put(const char *path) {
     if (path[0] != '/' || strchr(path, '\n')) return -1;
     size_t n = strlen(path), len = 0;
     char *old = read_all(DESKTOP_ICONS, &len);
@@ -543,9 +600,13 @@ int gui_desktop_add(const char *path) {
     free(old);
     i64 wrote = file_write(DESKTOP_ICONS, text, at);
     free(text);
-    if (wrote < 0) return -1;
-    if (gui_connect() >= 0) gui_settings_changed();
-    return 0;
+    return wrote < 0 ? -1 : 0;
+}
+
+int gui_desktop_add(const char *path) {
+    int got = gui_desktop_put(path);
+    if (got == 0 && gui_connect() >= 0) gui_settings_changed();
+    return got;
 }
 
 void gui_window_close(gui_window *w) {

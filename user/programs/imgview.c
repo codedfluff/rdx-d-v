@@ -137,15 +137,18 @@ static void settle(const char *path) {
 #define KINDS " .png .jpg .jpeg .gif .bmp .ppm"
 static void redraw(void);
 
-static void open_other(void) {
-    char path[256];
-    if (getcwd(path, sizeof(path) - 2) < 0) path[0] = 0;
-    strcat(path, "/");
-    if (!gui_choose_file(win, redraw, 0, KINDS, path, sizeof(path))) return;
+static void open_path(const char *path) {
     if (load(path) == 0) gui_recent_add(path);
     settle(path);
     fitting = 1;
     set_title();
+}
+
+static void open_other(void) {
+    char path[256];
+    if (getcwd(path, sizeof(path) - 2) < 0) path[0] = 0;
+    strcat(path, "/");
+    if (gui_choose_file(win, redraw, 0, KINDS, path, sizeof(path))) open_path(path);
 }
 
 static int button_x(int i) {
@@ -329,6 +332,7 @@ int main(int argc, char **argv) {
     win = gui_window_new_resizable(ww, wh, "Pictures");
     if (!win) return 1;
     gui_want_hover(win);
+    gui_want_files(win, "Show here");
     set_title();
     int buttons = 0, drag_x = 0, drag_y = 0, dragging = 0, changed = 1, all_seen = 1;
     for (;;) {
@@ -340,6 +344,8 @@ int main(int argc, char **argv) {
         if (got == 0) continue;
         if (m.type == MSG_CLOSE) break;
         if (m.type == MSG_RESIZED) gui_resized(win, &m);
+        char given[256];
+        if (m.type == MSG_DROP && gui_dropped_file(given, sizeof(given)) == 0) open_path(given);
         if (m.type == MSG_KEY) {
             if (m.a == 'q' || m.a == KEY_ESCAPE || m.a == CTRL('Q')) break;
             if (m.a == '+' || m.a == '=') zoom(1);

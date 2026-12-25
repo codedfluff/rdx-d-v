@@ -192,6 +192,9 @@ try:
         elif cmd in ("keydown", "keyup"):  # hold a key (e.g. alt) across other steps
             qmp_cmd("input-send-event", {"events": [{"type": "key", "data": {"down": cmd == "keydown", "key": {"type": "qcode", "data": args[0]}}}]})
             time.sleep(0.1)
+        elif cmd in ("down", "up"):  # hold the left button across other steps
+            button(cmd == "down")
+            time.sleep(0.2)
         elif cmd == "rclick":
             move(int(args[0]), int(args[1]))
             button(True, "right")

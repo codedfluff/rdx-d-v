@@ -462,6 +462,7 @@ static int run_in_window(const char *path) {
     win = gui_window_new_resizable(880, 560, "Paint");
     if (!win) return 1;
     gui_want_hover(win);
+    gui_want_files(win, "Open here");
     view = win->pixels;
     if (!paper_fits(view.width, view.height - TOOLBAR)) return 1;
     if (path) open_picture(path);
@@ -481,6 +482,10 @@ static int run_in_window(const char *path) {
             if (!key(m.a)) break;
         } else if (m.type == MSG_MOUSE) {
             pointer(m.a, m.b, m.c);
+        } else if (m.type == MSG_DROP) {
+            char path[sizeof(file)];
+            if (gui_dropped_file(path, sizeof(path)) == 0) open_picture(path);
+            toolbar_old = 1;
         } else if (m.type == MSG_THEME) {
             fit_window();
         }

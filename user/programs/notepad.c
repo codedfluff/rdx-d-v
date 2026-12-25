@@ -54,7 +54,8 @@ static char field[256];
 static int field_len;
 
 /* What was about to happen when there turned out to be unsaved changes. */
-enum { THEN_NOTHING, THEN_NEW, THEN_OPEN, THEN_CLOSE };
+enum { THEN_NOTHING, THEN_NEW, THEN_OPEN, THEN_CLOSE, THEN_DROPPED };
+static char dropped[256]; /* the file for THEN_DROPPED */
 static int then, closing;
 static int cell_w = 8;     /* how wide a letter is */
 #define ROW (cell_w * 2 + 2)
@@ -688,6 +689,7 @@ static void go_on(void) {
     then = THEN_NOTHING;
     if (what == THEN_NEW) new_text();
     else if (what == THEN_OPEN) ask_open();
+    else if (what == THEN_DROPPED) load(dropped);
     else if (what == THEN_CLOSE) closing = 1;
 }
 
@@ -1066,6 +1068,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     win = gui_window_new_resizable(760, 500, "Text editor");
+    if (win) gui_want_files(win, "Open here");
     if (!win) return 1;
     gui_want_hover(win);
     reserve(1);
@@ -1082,6 +1085,10 @@ int main(int argc, char **argv) {
         if (got < 0) return 0;
         if (got == 0) continue;
         if (m.type == MSG_THEME) draw();
+        if (m.type == MSG_DROP && !asking && gui_dropped_file(dropped, sizeof(path)) == 0) {
+            leave_for(THEN_DROPPED);
+            draw();
+        }
         if (m.type == MSG_CLOSE) {
             leave_for(THEN_CLOSE);
             if (closing) break;

@@ -343,9 +343,10 @@ static void undo(void) {
 }
 
 /* Say how it went: "Moved 3 items", or what stopped the rest. */
+static int into_itself; /* (that was tried) */
 static void report(const char *did, int done, int all) {
     if (done == all) snprintf(status, sizeof(status), "%s %d item%s", did, done, done == 1 ? "" : "s");
-    else snprintf(status, sizeof(status), "%s %d of %d: %s", did, done, all, last_error());
+    else snprintf(status, sizeof(status), "%s %d of %d: %s", did, done, all, into_itself ? "a folder cannot go into itself" : last_error());
 }
 
 /* While copying: how far it is, in the status line and on the taskbar. */
@@ -366,6 +367,7 @@ static void copied(i64 bytes) {
 /* Copy or move files (paths on lines of `list`) into a folder. */
 static void bring(char *list, const char *folder, int copy) {
     int done = 0, all = 0;
+    into_itself = 0;
     if (!copy) undo_count = 0;
     copy_all = copy_done = 0;
     for (const char *line = list; copy && line && *line;) {
@@ -381,6 +383,8 @@ static void bring(char *list, const char *folder, int copy) {
         if (end) *end = 0;
         all++;
         snprintf(to, sizeof(to), "%s/%s", strcmp(folder, "/") ? folder : "", path_name(line));
+        size_t n = strlen(line);
+        if (!strncmp(to, line, n) && to[n] == '/') into_itself = 1;
         if (!copy && !strcmp(to, line)) {
             done++; /* (it is there already) */
         } else if (!copy && !strcmp(folder, TRASH)) {
@@ -798,7 +802,7 @@ static int small_work(void) {
 /* ---------------------------------------------------------------- drawing */
 
 static int band, band_x, band_y;           /* a box being dragged around files */
-static int press_item = -1, press_x, press_y, carrying; /* files being dragged */
+static int press_item = -1, press_x, press_y, press_ctrl, carrying; /* files being dragged */
 
 /* Where entry i is; 0 if it is not on the screen. */
 static int item_rect(int i, int *x, int *y, int *w, int *h) {
@@ -828,6 +832,7 @@ static int place_at(int px, int py) {
 /* Where dragged files would go: a folder's entry, or a place. */
 static int drop_target(char *out) {
     int i = item_at(pointer_x, pointer_y), p = place_at(pointer_x, pointer_y);
+    if (pointer_x < 0) return 0; /* (outside the window) */
     if (p >= 0) {
         strcpy(out, PLACES[p].path);
         return 1;
@@ -869,7 +874,8 @@ static void arrow_button(int x, int back, int on) {
 #define VIEW_W 56
 static int search_x(void) { return W - SEARCH_W - 10; }
 static int view_x(void) { return search_x() - VIEW_W - 8; }
-static int col_size(void) { return W - 390; }
+static int kind_w(void) { return W < 760 ? 0 : 120; } /* (in a narrow window the names need the room) */
+static int col_size(void) { return W - 270 - kind_w(); }
 
 /* The parts of the path in the top bar: where part k is; 0 past the last. */
 static int crumb(int k, int *x, int *w, char *path) {
@@ -1004,8 +1010,9 @@ static void draw(void) {
         ui_surface(c, SIDE, TOP, W - SIDE, HEAD, 0, 0xFFFFFF, 0xF1F5FA);
         ui_box(c, SIDE, TOP + HEAD - 1, W - SIDE, 1, 0, UI_RULE, UI_RULE);
         const char *names[] = {"Name", "Size", "Kind", "Changed"};
-        int at[] = {SIDE + 38, col_size(), col_size() + 84, col_size() + 204};
+        int at[] = {SIDE + 38, col_size(), col_size() + 84, col_size() + 84 + kind_w()};
         for (int i = 0; i < 4; i++) {
+            if (i == 2 && !kind_w()) continue;
             text_in(at[i], TOP + 5, names[i], 100, sort_by == i ? UI_BLUE : UI_FAINT);
             if (i) fill_rect(c, at[i] - 10, TOP + 4, 1, HEAD - 9, UI_RULE);
             for (int k = 0; k < 4 && sort_by == i; k++) /* which way it is sorted */
@@ -1043,10 +1050,10 @@ static void draw(void) {
             size_text(text, sizeof(text), e->size);
             text_in(col_size(), y + 4, text, 76, UI_FAINT);
         }
-        text_in(col_size() + 84, y + 4, kind_of(e), 112, UI_FAINT);
+        if (kind_w()) text_in(col_size() + 84, y + 4, kind_of(e), 112, UI_FAINT);
         if (e->modified) {
             time_text(e->modified, text);
-            text_in(col_size() + 204, y + 4, text, 160, UI_FAINT);
+            text_in(col_size() + 84 + kind_w(), y + 4, text, 160, UI_FAINT);
         }
     }
     draw_details(); /* (over the last row, which may be cut) */
@@ -1089,7 +1096,7 @@ static void draw(void) {
     ui_field(c, search_x(), 8, SEARCH_W, TOP - 16, query, searching ? (int)strlen(query) : -1, "Search this folder");
     if (!query[0]) ui_icon(c, search_x() + SEARCH_W - 22, 13, 16, ICON_SEARCH);
 
-    if (carrying) { /* what is being dragged, at the pointer */
+    if (carrying && pointer_x >= 0) { /* what is being dragged, at the pointer */
         int chosen = chosen_count();
         snprintf(text, sizeof(text), "%s %d item%s", mods & MOD_CTRL ? "Copy" : "Move", chosen, chosen == 1 ? "" : "s");
         if (cursor >= 0 && cursor < count) ui_icon(c, pointer_x - 8, pointer_y - 8, 32, icon_of(&entries[cursor]));
@@ -1252,7 +1259,7 @@ static void left_press(int x, int y) {
         return;
     }
     if (y < list_top()) {
-        int by = x < col_size() ? 0 : x < col_size() + 84 ? 1 : x < col_size() + 204 ? 2 : 3;
+        int by = x < col_size() ? 0 : x < col_size() + 84 ? 1 : x < col_size() + 84 + kind_w() ? 2 : 3;
         sort_down = sort_by == by ? !sort_down : by == 3; /* (dates: newest first) */
         sort_by = by;
         sort_entries();
@@ -1282,11 +1289,15 @@ static void left_press(int x, int y) {
     if (mods & MOD_SHIFT) {
         move_cursor(i);
     } else if (mods & MOD_CTRL) {
-        entries[i].chosen = !entries[i].chosen;
-        cursor = anchor = i;
+        press_ctrl = entries[i].chosen ? 2 : 1;
+        entries[i].chosen = 1; /* (or, if it was already, no longer: once the button is up without a drag) */
+        cursor = anchor = press_item = i;
+        press_x = x;
+        press_y = y;
     } else {
         if (!entries[i].chosen) choose_only(i);
         cursor = i;
+        press_ctrl = 0;
         press_item = i; /* (perhaps the start of a drag) */
         press_x = x;
         press_y = y;
@@ -1318,13 +1329,20 @@ static void mouse_event(int x, int y, int buttons, int was) {
         }
         if (released) band = 0;
     } else if (press_item >= 0) {
-        if (!carrying && (apart(x, press_x) > 6 || apart(y, press_y) > 6)) carrying = 1;
+        if (!carrying && (apart(x, press_x) > 6 || apart(y, press_y) > 6)) {
+            carrying = 1; /* (and the desktop goes on with them outside this window) */
+            char *list = chosen_paths("");
+            if (list) gui_drag_files(win, list, press_item < count ? icon_of(&entries[press_item]) : ICON_TEXT);
+            free(list);
+        }
         if (released) {
             char onto[PATH_ROOM];
             if (carrying && drop_target(onto)) {
                 char *list = chosen_paths("");
                 if (list) bring(list, onto, (mods & MOD_CTRL) != 0 && strcmp(onto, TRASH));
                 free(list);
+            } else if (!carrying && press_item < count && press_ctrl) {
+                if (press_ctrl == 2) entries[press_item].chosen = 0;
             } else if (!carrying && press_item < count) {
                 choose_only(press_item); /* (one of several, clicked: only that one now) */
             }
@@ -1332,6 +1350,20 @@ static void mouse_event(int x, int y, int buttons, int was) {
             carrying = 0;
         }
     }
+}
+
+/* Files from another window (or this one) were let go at (x, y). */
+static void dropped(int x, int y) {
+    char onto[PATH_ROOM];
+    int i = item_at(x, y), p = place_at(x, y);
+    if (box) return;
+    menu_open = 0;
+    if (p >= 0) strcpy(onto, PLACES[p].path);
+    else if (i >= 0 && entries[i].folder) path_of(&entries[i], onto);
+    else strcpy(onto, here);
+    char *list = gui_dropped_files();
+    if (list) bring(list, onto, (mods & MOD_CTRL) != 0 && strcmp(onto, TRASH));
+    free(list);
 }
 
 /* What the pointer is on, as one number: moving on it changes nothing. */
@@ -1356,6 +1388,7 @@ int main(int argc, char **argv) {
     win = gui_window_new_resizable(W, H, "Files");
     if (!win) return 1;
     gui_want_hover(win);
+    gui_want_files(win, "Move here");
     W = win->width;
     H = win->height;
     char set[8];
@@ -1417,6 +1450,9 @@ int main(int argc, char **argv) {
                 continue;
             }
             resting = 0;
+        } else if (m.type == MSG_DROP) {
+            mods = m.d;
+            dropped(m.a, m.b);
         } else if (m.type != MSG_FOCUS && m.type != MSG_RESIZED && m.type != MSG_THEME) {
             continue;
         }

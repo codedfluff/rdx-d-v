@@ -2626,6 +2626,8 @@ static void handle(gui_message *m) {
         draw();
     }
     if (m->type == MSG_KEY && !tab_key(m->a, m->d)) key(m->a);
+    char given[256];
+    if (m->type == MSG_DROP && gui_dropped_file(given, sizeof(given)) == 0) tab_ask(TAB_OPEN, 0, given);
     if (m->type == MSG_WHEEL) wheel(m->a, m->b - BAR, m->c * 60);
     if (m->type == MSG_MOUSE) {
         int pressed = m->c & ~last_buttons;
@@ -2663,6 +2665,7 @@ int main(int argc, char **argv) {
     win = gui_window_new_resizable(W, H, "Browser");
     if (!win) return 1;
     gui_want_hover(win);
+    gui_want_files(win, "Open in a new tab");
     window_size();
     tabs[tab_count++] = realm_now;
     go(argc > 1 ? argv[1] : HOME, 0, NULL);

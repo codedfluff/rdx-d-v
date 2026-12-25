@@ -420,6 +420,19 @@ static void say(const char *text) {
     for (const char *p = text; *p; p++) put((unsigned char)*p);
 }
 
+/* Files were dropped here: their names, as if typed. */
+static void type_names(int master) {
+    char *list = gui_dropped_files();
+    for (char *line = list; line && *line;) {
+        char *end = strchr(line, '\n'), text[300];
+        if (end) *end = 0;
+        int n = snprintf(text, sizeof(text), strchr(line, ' ') ? "\"%s\" " : "%s ", line);
+        fd_write(master, text, (size_t)n);
+        line = end ? end + 1 : NULL;
+    }
+    free(list);
+}
+
 int main(int argc, char **argv) {
     GUI_PROGRAM();
     char command[256];
@@ -454,6 +467,7 @@ int main(int argc, char **argv) {
         cell_h = 2 * cell_w;
     }
     win = gui_window_new_resizable(cols * cell_w + 2 * PAD, rows * cell_h + 2 * PAD, base_title);
+    if (win) gui_want_files(win, "Type the name here");
     if (!win) return 1;
     cols = (win->width - 2 * PAD) / cell_w; /* (big text: the window may have been kept to the screen) */
     rows = (win->height - 2 * PAD) / cell_h;
@@ -542,6 +556,8 @@ int main(int argc, char **argv) {
                         copy_selection();
                     }
                     if (pressed & MOUSE_RIGHT) paste(master);
+                } else if (m.type == MSG_DROP) {
+                    type_names(master);
                 } else if (m.type == MSG_CLOSE) {
                     closing = 1;
                 } else if (m.type == MSG_FOCUS) {

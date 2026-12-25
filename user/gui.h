@@ -54,6 +54,8 @@ typedef struct {
 #define MSG_PROGRAM 9  /* text = the program's name (sent once, by gui_connect): its windows share a taskbar button */
 #define MSG_PROGRESS 10 /* a = how far this window's work is, 0 to 100 (-1: none), on its taskbar button */
 /* Desktop -> program */
+#define MSG_DRAG 11    /* the files in gui_drag_files are being dragged: a = how many, b = icon */
+#define MSG_WANT_FILES 12 /* files may be dropped on this window; text = what that does ("Open here") */
 #define MSG_CREATED 16 /* a = width, b = height, text = shared memory name */
 #define MSG_KEY 17     /* a = key, exactly as getchar() would give it (or KEY_F1...); d = MOD_ bits held;
                           b = 1: the desktop asks to paste (a is Ctrl+V) */
@@ -62,6 +64,7 @@ typedef struct {
 #define MSG_FOCUS 20   /* a = 1 the window now has the keyboard, 0 it lost it */
 #define MSG_RESIZED 21 /* a = width, b = height, text = its new pixels' name: call gui_resized, then draw it all */
 #define MSG_THEME 23   /* other colours were chosen (ui.h, themes): draw everything again */
+#define MSG_DROP 24    /* files were dropped at a, b (c = how many, d = MOD_ bits held): see gui_dropped_files */
 #define MSG_WHEEL 22   /* a, b = x, y inside the window; c = steps the wheel turned (> 0: scroll down) */
 
 typedef struct {
@@ -108,6 +111,18 @@ void gui_set_title(gui_window *w, const char *title);
    held, too (to light up what is under it); once with a, b = -1, -1 when
    it leaves. */
 void gui_want_hover(gui_window *w);
+/* Dragging files from window to window. The program a drag starts in calls
+   gui_drag_files with their full paths, one to a line, while the button is
+   down; outside its window it then gets MSG_MOUSE with a, b = -1, -1.
+   Returns 0, or -1 if there are too many. A window that called
+   gui_want_files gets MSG_DROP, and gui_dropped_files gives the paths, one
+   to a line (malloc'd; NULL if there is no memory). `does` is shown at the
+   pointer; "Move here" says "Copy here" while Ctrl is held. */
+int gui_drag_files(gui_window *w, const char *paths, int icon);
+void gui_want_files(gui_window *w, const char *does);
+char *gui_dropped_files(void);
+/* The first of them that is no folder, into out. 0, or -1. */
+int gui_dropped_file(char *out, int max);
 /* Tell the desktop its settings file changed. */
 void gui_settings_changed(void);
 /* Show on the window's taskbar button how far some long work is: 0 to 100,
@@ -152,6 +167,7 @@ int gui_open(const char *path);
 /* Put an icon for a file or folder (a full path) on the desktop. Returns
    0, 1 if it is there already, or -1 if it could not be added. */
 int gui_desktop_add(const char *path);
+int gui_desktop_put(const char *path); /* the same, without telling the desktop (it calls this itself) */
 
 /* Show a notification in the corner of the desktop for a few seconds (up
    to GUI_NOTIFY_MAX bytes; a newline starts a new line). Works from any

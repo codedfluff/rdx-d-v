@@ -32,6 +32,7 @@
 #include "ui.h"
 #include "image.h"
 #include "worldtime.h"
+#include "fileops.h"
 
 #define MAX_WINDOWS 32
 #define MAX_CLIENTS 24
@@ -56,6 +57,7 @@ typedef struct {
     int maximized, saved_x, saved_y, saved_w, saved_h; /* (where it was before) */
     unsigned generation; /* how many times its pixels were replaced (resizing) */
     char title[40];
+    char takes[40]; /* what dropping files on it does; "": it wants none */
     char shm[48];
     canvas content;
 } Window;
@@ -156,6 +158,7 @@ static void motion_away(int slot);
 static void motion_back(int slot);
 static void motion_close(int slot);
 static void note_leave(void); /* (gadgets.c) */
+static void files_begin(int slot, int count, int icon); /* (drop.c) */
 static void set_menu(int open);
 static void close_panel(void);
 static void close_popup(void);
@@ -278,7 +281,7 @@ static void send_to(int client, unsigned type, unsigned window, int a, int b, in
     m.a = a;
     m.b = b;
     m.c = c;
-    if (type == MSG_KEY || type == MSG_MOUSE || type == MSG_WHEEL) m.d = mods;
+    if (type == MSG_KEY || type == MSG_MOUSE || type == MSG_WHEEL || type == MSG_DROP) m.d = mods;
     if (text) {
         for (int i = 0; text[i] && i < 39; i++) m.text[i] = text[i];
     }
@@ -675,6 +678,15 @@ static void handle_message(int client, const gui_message *m) {
         break;
     case MSG_HOVER:
         if (slot >= 0) windows[slot].hover = 1;
+        break;
+    case MSG_WANT_FILES:
+        if (slot >= 0) {
+            memcpy(windows[slot].takes, m->text, sizeof(windows[slot].takes));
+            windows[slot].takes[39] = 0;
+        }
+        break;
+    case MSG_DRAG:
+        if (slot >= 0 && m->a > 0) files_begin(slot, m->a, m->b);
         break;
     case MSG_TITLE:
         if (slot >= 0) {
@@ -1518,6 +1530,7 @@ static void lock_screen(void) {
     hide_tip();
     switching = snipping = help_open = clips_open = overview = 0;
     dragging = sizing = mouse_target = icon_press = -1;
+    gadget_held = -1;
     icon_dragging = 0;
     locked = 1;
     lock_has_password = gui_lock_has_password();
@@ -1594,6 +1607,7 @@ static void draw_lock(canvas *v, int ox, int oy) {
 }
 
 #include "desktop/tips.c"
+#include "desktop/drop.c"
 
 static int locked_now(void) { return locked; }
 static int overview_now(void) { return overview; }
@@ -1648,6 +1662,7 @@ static void redraw(void) {
             }
             if (!see_through) {
                 draw_window(&v, &windows[order[i]], -x0, -y0);
+                if (order[i] == files_into) draw_files_target(&v, -x0, -y0);
                 continue;
             }
             int ox, oy, ow, oh;
@@ -1667,6 +1682,7 @@ static void redraw(void) {
     if (panel) draw_panel(&v, -x0, -y0);
     draw_peek(&v, -x0, -y0);
     if (switching) draw_switcher(&v, -x0, -y0);
+    draw_files(&v, -x0, -y0);
     draw_tip(&v, -x0, -y0);
     if (clips_open) draw_clips(&v, -x0, -y0);
     if (help_open) draw_help(&v, -x0, -y0);
@@ -1985,6 +2001,8 @@ static void mouse_event(const input_event *e) {
                 window_press(slot, x, y, pressed, now);
             }
         }
+    } else if (files_move(x, y, released & MOUSE_LEFT)) {
+        /* (they are outside the window they come from) */
     } else if (mouse_target >= 0) {
         /* Moves and the release go to the window the press went to. */
         Window *w = &windows[mouse_target];
@@ -2024,6 +2042,10 @@ static void key_event(int key) {
     }
     if (key == KEY_SWITCH || key == KEY_SWITCH_BACK || key == KEY_SWITCH_DONE) {
         switch_key(key);
+        return;
+    }
+    if (files_from >= 0 && key == KEY_ESCAPE) {
+        files_cancel();
         return;
     }
     if (snipping) {
@@ -2189,6 +2211,7 @@ int main(int argc, char **argv) {
         clips_look();
         expire_toasts();
         peek_tick();
+        files_tick();
         tip_tick();
         if (panel_until && uptime_ms() > panel_until) close_panel();
         if (ready <= 0) continue;
