@@ -8,14 +8,13 @@
 
    The same text: cat /proc/log, or dmesg. */
 #include "gui.h"
+#include "ui.h"
 
-#define TOP 40
-#define ROW 16
-#define C_BG 0x14181F
-#define C_BAR 0x232A3B
-#define C_TEXT 0xD8DEE9
-#define C_DIM 0x7A8499
-#define C_ON 0x3D5A99
+#define TOP 44
+#define ROW 18
+#define FOOT 26
+#define TIME_W 76 /* the times, before the messages */
+#define FIND_W 190
 
 static gui_window *win;
 static char *text;
@@ -29,7 +28,7 @@ static int find_len;
 #define KINDS 6
 static const char *KIND_NAMES[KINDS] = {"All", "Start-up", "Network", "USB", "Settings", "Crashes"};
 static const char *KIND_TAGS[KINDS] = {NULL, NULL, "[net]", "[usb]", "[settings]", "[crash]"};
-static int kind;
+static int kind, hot = -1; /* (hot: the kind the pointer is over) */
 
 static void read_log(void) {
     free(text);
@@ -73,7 +72,7 @@ static void choose_lines(void) {
     }
 }
 
-static int rows(void) { return (win->height - TOP - 26) / ROW; }
+static int rows(void) { return (win->height - TOP - FOOT - 6) / ROW; }
 
 static void clamp_scroll(void) {
     int most = shown_count - rows();
@@ -82,60 +81,57 @@ static void clamp_scroll(void) {
     if (scroll < 0) scroll = 0;
 }
 
-/* At most n characters of src (printf here has no precision). */
-static void copy_n(char *dst, const char *src, int n) {
-    int i = 0;
-    for (; i < n && src[i]; i++) dst[i] = src[i];
-    dst[i] = 0;
-}
 
 static unsigned color_of(const char *m) {
-    if (strncmp(m, "[crash]", 7) == 0) return 0xFF6B6B;
-    if (strncmp(m, "[net]", 5) == 0) return 0x6FA8FF;
-    if (strncmp(m, "[usb]", 5) == 0) return 0xF0A04B;
-    if (strncmp(m, "[settings]", 10) == 0) return 0xC792EA;
-    if (strncmp(m, "[disk]", 6) == 0) return 0xFF6B6B;
-    if (strstr(m, "[ ok ]")) return 0x7FD18B;
-    return C_TEXT;
+    if (strncmp(m, "[crash]", 7) == 0 || strncmp(m, "[disk]", 6) == 0) return 0xB93222;
+    if (strncmp(m, "[net]", 5) == 0) return UI_BLUE;
+    if (strncmp(m, "[usb]", 5) == 0) return 0xA85B00;
+    if (strncmp(m, "[settings]", 10) == 0) return 0x7A3FB0;
+    if (strstr(m, "[ ok ]")) return 0x1E7B45;
+    return UI_INK;
+}
+
+static int kind_w(int i) { return ui_text_width(KIND_NAMES[i], UI_SIZE, 0) + 24; }
+
+/* The kind whose button is at a place, or -1. */
+static int under(int px, int py) {
+    if (py < 9 || py >= 35) return -1;
+    for (int i = 0, x = 8; i < KINDS; x += kind_w(i) + 4, i++)
+        if (px >= x && px < x + kind_w(i)) return i;
+    return -1;
 }
 
 static void draw(void) {
     canvas *c = &win->pixels;
-    int w = win->width, h = win->height;
-    fill_rect(c, 0, 0, w, h, C_BG);
-    fill_rect(c, 0, 0, w, TOP - 6, C_BAR);
-    int x = 8;
+    int w = win->width, h = win->height, x = 8;
+    fill_rect(c, 0, 0, w, h, 0xFFFFFF);
+    ui_toolbar(c, 0, 0, w, TOP);
     for (int i = 0; i < KINDS; i++) {
-        int bw = (int)strlen(KIND_NAMES[i]) * CHAR_WIDTH + 16;
-        fill_rect(c, x, 6, bw, 22, i == kind ? C_ON : 0x2F3850);
-        draw_text(c, x + 8, 9, KIND_NAMES[i], i == kind ? 0xFFFFFF : 0xB8C2D8);
-        x += bw + 6;
+        ui_button(c, x, 9, kind_w(i), 26, KIND_NAMES[i], (i == kind ? UI_ON : 0) | (i == hot ? UI_LIT : 0));
+        x += kind_w(i) + 4;
     }
-    char label[64];
-    snprintf(label, sizeof(label), "Find: %s_", find);
-    draw_text(c, x + 12, 9, label, find_len ? 0xFFFFFF : C_DIM);
+    int fx = w - FIND_W - 8 > x + 6 ? w - FIND_W - 8 : x + 6;
+    ui_field(c, fx, 9, FIND_W, 26, find, find_len, "Type to find");
+    if (!find_len) ui_icon(c, fx + FIND_W - 23, 14, 16, ICON_SEARCH);
 
-    char cut[256];
-    int chars = (w - 16) / CHAR_WIDTH;
-    if (chars > (int)sizeof(cut) - 1) chars = (int)sizeof(cut) - 1;
     for (int r = 0; r < rows() && scroll + r < shown_count; r++) {
-        const char *line = lines[shown[scroll + r]];
-        const char *m = message(line);
-        int y = TOP + r * ROW;
-        int stamp = (int)(m - line);
-        copy_n(cut, line, stamp < chars ? stamp : chars);
-        draw_text(c, 8, y, cut, C_DIM);
-        if (stamp < chars) {
-            copy_n(cut, m, chars - stamp);
-            draw_text(c, 8 + stamp * CHAR_WIDTH, y, cut, color_of(m));
-        }
+        const char *line = lines[shown[scroll + r]], *m = message(line);
+        int y = TOP + 4 + r * ROW, n = 0;
+        char stamp[24];
+        for (const char *p = line; p < m && n < (int)sizeof(stamp) - 1; p++)
+            if (*p != '[' && *p != ']' && *p != ' ') stamp[n++] = *p;
+        stamp[n] = 0;
+        ui_text(c, TIME_W - 8 - ui_text_width(stamp, 12, 0), y, stamp, 12, 0, 0x8394A9);
+        ui_text_fit(c, TIME_W + 4, y, w - TIME_W - 22, m, UI_SIZE, 0, color_of(m));
     }
-    if (shown_count == 0) draw_text(c, 8, TOP, line_count ? "No lines match." : "The log is empty (or /proc/log cannot be read).", C_DIM);
-    fill_rect(c, 0, h - 22, w, 22, C_BAR);
+    ui_box(c, TIME_W - 2, TOP, 1, h - TOP - FOOT, 0, UI_RULE, UI_RULE);
+    if (shown_count == 0) ui_text(c, TIME_W + 4, TOP + 6, line_count ? "No lines match." : "The log is empty (or /proc/log cannot be read).", UI_SIZE, 0, UI_FAINT);
+    ui_scrollbar(c, w - 12, TOP, 12, h - TOP - FOOT, scroll, rows(), shown_count);
+    ui_box(c, 0, h - FOOT, w, FOOT, 0, 0xF8FBFE, 0xE4EDF6);
+    ui_box(c, 0, h - FOOT, w, 1, 0, 0xB4C5D8, 0xB4C5D8);
     char status[120];
-    snprintf(status, sizeof(status), "%d of %d lines%s", shown_count, line_count,
-             follow ? "  -  following new lines" : "  -  End follows new lines");
-    draw_text(c, 8, h - 19, status, C_DIM);
+    snprintf(status, sizeof(status), "%d of %d lines, %s", shown_count, line_count, follow ? "following new ones" : "press End to follow new ones");
+    ui_text(c, 10, h - 21, status, UI_SIZE, 0, UI_FAINT);
     gui_update(win, 0, 0, w, h);
 }
 
@@ -146,18 +142,11 @@ static void refresh(void) {
 }
 
 static void click(int px, int py) {
-    if (py >= TOP - 6) return;
-    int x = 8;
-    for (int i = 0; i < KINDS; i++) {
-        int bw = (int)strlen(KIND_NAMES[i]) * CHAR_WIDTH + 16;
-        if (px >= x && px < x + bw) {
-            kind = i;
-            follow = 1;
-            refresh();
-            return;
-        }
-        x += bw + 6;
-    }
+    int i = under(px, py);
+    if (i < 0) return;
+    kind = i;
+    follow = 1;
+    refresh();
 }
 
 /* Returns 0 to close. */
@@ -204,6 +193,7 @@ int main(void) {
     }
     win = gui_window_new_resizable(860, 540, "Kernel log");
     if (!win) return 1;
+    gui_want_hover(win);
     refresh();
     draw();
     int buttons = 0;
@@ -222,6 +212,9 @@ int main(void) {
             } else if (m.type == MSG_MOUSE) {
                 int down = m.c & ~buttons;
                 buttons = m.c;
+                int over = under(m.a, m.b);
+                if (over == hot && !(down & MOUSE_LEFT)) continue;
+                hot = over;
                 if (down & MOUSE_LEFT) click(m.a, m.b);
             } else if (m.type == MSG_WHEEL) {
                 scroll += m.c * 3;

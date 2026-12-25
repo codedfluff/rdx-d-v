@@ -1,29 +1,50 @@
 /* paint - draw with the mouse. RDX's first graphical program.
+   Usage: paint [picture]     (or paint --screen)
 
    On the desktop it opens a window; otherwise (or as `paint --screen`) it
    takes over the whole screen (the text console comes back when it
-   exits). Hold the left button and drag to draw; the right button rubs out.
-   Keys: 1-8 pick a colour, + and - change the brush size, c clears the
-   picture, s saves it as paint.ppm, q or Esc quits.
+   exits). The left button draws with the chosen tool: pencil, line, box,
+   ellipse, fill or eraser; the right button always rubs out.
 
-   How it draws: everything goes into a picture in memory first, then only
-   the part that changed is copied to the screen, with the mouse pointer
-   drawn on top. */
+   Keys: p l b o f e choose the tool, 1-8 a colour, + and - the brush size,
+   Ctrl+Z and Ctrl+Y undo and redo, c clears the picture, s saves it (as a
+   PNG in /Pictures, or over the PNG that was opened; as paint.ppm without the
+   desktop), q or Esc quits.
+
+   How it draws: the drawing is a picture in memory of its own (`paper`).
+   What changed of it is copied under the toolbar into `view` (the window's
+   pixels, or a picture of the whole screen), and from there shown. */
 #include "gui.h"
+#include "image.h"
+#include "png.h"
+#include "ui.h"
 
-#define TOOLBAR 40
+#define TOOLBAR 78
 #define PAPER 0xFFFFFF
-#define BAR 0x1F2430
-#define TEXT 0xD0D4DC
+#define COLORS 18
+#define UNDOS 10
 
-static const unsigned palette[8] = {0x111111, 0xE5484D, 0x30A46C, 0x0090FF, 0xF5D90A, 0x8E4EC6, 0xF76B15, 0x6C7380};
+static const unsigned palette[COLORS] = {0x111111, 0xE5484D, 0x30A46C, 0x0090FF, 0xF5D90A, 0x8E4EC6, 0xF76B15, 0x6C7380, 0xFFFFFF,
+                                         0x7A2E1D, 0xF7A8B8, 0x9BE3B5, 0x9AD4FF, 0xFFF3A3, 0xD6B8F0, 0xFFC799, 0x1F3A6E, 0xC8CED6};
 
+enum { PENCIL, LINE, BOX, ELLIPSE, FILL, ERASER, TOOLS };
+enum { UNDO = TOOLS, REDO, CLEAR, SAVE, BUTTONS };
+static const char *LABELS[BUTTONS] = {"Pencil", "Line", "Box", "Ellipse", "Fill", "Eraser", "Undo", "Redo", "Clear", "Save"};
+enum { ON_NOTHING = -1, ON_SLIDER = 100, ON_COLOR = 200 };
+
+static gui_window *win; /* none on the whole screen */
 static display_info screen;
-static canvas picture; /* what is on the screen, minus the pointer */
+static canvas view, paper;
+static canvas undos[UNDOS], redos[UNDOS]; /* oldest first */
+static int undo_count, redo_count;
 static unsigned colour = 0x111111;
-static int brush = 4, strokes;
+static int brush = 4, strokes, tool = PENCIL, hot = ON_NOTHING;
+static int toolbar_old = 1;
+static int doing = ON_NOTHING; /* what the button held down is doing: a tool, or ON_SLIDER */
+static int start_x, start_y;   /* where on the paper it went down */
+static char file[160], status[200];
 
-/* Changed area waiting to be copied to the screen. */
+/* Changed area of the view waiting to be shown. */
 static int dirty_x0 = 1 << 30, dirty_y0 = 1 << 30, dirty_x1 = -1, dirty_y1 = -1;
 
 static void touched(int x, int y, int w, int h) {
@@ -32,6 +53,410 @@ static void touched(int x, int y, int w, int h) {
     if (x + w > dirty_x1) dirty_x1 = x + w;
     if (y + h > dirty_y1) dirty_y1 = y + h;
 }
+
+static void touched_all(void) { touched(0, TOOLBAR, view.width, view.height - TOOLBAR); }
+
+/* ---------------------------------------------------------------- the paper */
+
+static void copy_canvas(canvas *to, const canvas *from) {
+    int w = to->width < from->width ? to->width : from->width, h = to->height < from->height ? to->height : from->height;
+    for (int y = 0; y < h; y++)
+        memcpy(to->pixels + (size_t)y * (size_t)to->stride, from->pixels + (size_t)y * (size_t)from->stride, (size_t)w * 4);
+}
+
+/* The paper is at least this big; what is on it stays. */
+static int paper_fits(int w, int h) {
+    if (paper.pixels && paper.width >= w && paper.height >= h) return 1;
+    if (paper.width > w) w = paper.width;
+    if (paper.height > h) h = paper.height;
+    canvas bigger = canvas_new(w, h);
+    if (!bigger.pixels) return 0;
+    fill_rect(&bigger, 0, 0, w, h, PAPER);
+    if (paper.pixels) copy_canvas(&bigger, &paper);
+    free(paper.pixels);
+    paper = bigger;
+    return 1;
+}
+
+static void forget(canvas *list, int *count) {
+    while (*count) free(list[--*count].pixels);
+}
+
+/* Put a copy of the paper on a list; the oldest goes when it is full. */
+static void keep(canvas *list, int *count) {
+    canvas copy = canvas_new(paper.width, paper.height);
+    if (*count && (*count == UNDOS || !copy.pixels)) {
+        free(list[0].pixels);
+        memmove(list, list + 1, (size_t)--*count * sizeof(canvas));
+        if (!copy.pixels) copy = canvas_new(paper.width, paper.height);
+    }
+    if (!copy.pixels) return;
+    copy_canvas(&copy, &paper);
+    list[(*count)++] = copy;
+}
+
+static void before_change(void) {
+    keep(undos, &undo_count);
+    forget(redos, &redo_count);
+    status[0] = 0;
+    toolbar_old = 1;
+}
+
+/* Take the newest from one list, leaving what was on the paper on the other. */
+static void step(canvas *from, int *from_count, canvas *to, int *to_count) {
+    if (!*from_count) return;
+    keep(to, to_count);
+    canvas c = from[--*from_count];
+    fill_rect(&paper, 0, 0, paper.width, paper.height, PAPER);
+    copy_canvas(&paper, &c);
+    free(c.pixels);
+    status[0] = 0;
+    toolbar_old = 1;
+    touched_all();
+}
+
+/* ---------------------------------------------------------------- the tools */
+
+static void area_changed(int x0, int y0, int x1, int y1, int size) {
+    int lx = x0 < x1 ? x0 : x1, ly = y0 < y1 ? y0 : y1, hx = x0 < x1 ? x1 : x0, hy = y0 < y1 ? y1 : y0;
+    touched(lx - size - 1, TOOLBAR + ly - size - 1, hx - lx + 2 * size + 3, hy - ly + 2 * size + 3);
+}
+
+/* A line drawn with a round brush. */
+static void stroke(int x0, int y0, int x1, int y1, unsigned c, int size) {
+    if (size <= 2) {
+        draw_line(&paper, x0, y0, x1, y1, size, c);
+    } else {
+        int dx = x1 - x0, dy = y1 - y0, ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+        int far = ax > ay ? ax : ay, every = size / 6 > 1 ? size / 6 : 1, n = far / every + 1;
+        for (int i = 0; i <= n; i++) ui_box(&paper, x0 + dx * i / n - size / 2, y0 + dy * i / n - size / 2, size, size, size / 2, c, c);
+    }
+    area_changed(x0, y0, x1, y1, size);
+}
+
+static void box(int x0, int y0, int x1, int y1) {
+    int x = x0 < x1 ? x0 : x1, y = y0 < y1 ? y0 : y1, w = (x0 < x1 ? x1 : x0) - x + 1, h = (y0 < y1 ? y1 : y0) - y + 1;
+    int t = brush < w ? brush : w, u = brush < h ? brush : h;
+    fill_rect(&paper, x, y, w, u, colour);
+    fill_rect(&paper, x, y + h - u, w, u, colour);
+    fill_rect(&paper, x, y, t, h, colour);
+    fill_rect(&paper, x + w - t, y, t, h, colour);
+}
+
+/* How far out a point is in an ellipse with these half-widths (1: on it). */
+static double out_at(double dx, double dy, double a, double b) { return a <= 0 || b <= 0 ? 2 : dx * dx / (a * a) + dy * dy / (b * b); }
+
+static void ellipse(int x0, int y0, int x1, int y1) {
+    int x = x0 < x1 ? x0 : x1, y = y0 < y1 ? y0 : y1, w = (x0 < x1 ? x1 : x0) - x + 1, h = (y0 < y1 ? y1 : y0) - y + 1;
+    double a = w / 2.0, b = h / 2.0;
+    for (int py = 0; py < h; py++) {
+        for (int px = 0; px < w; px++) {
+            int in = 0; /* of four points in the pixel, how many are on the ring */
+            for (int k = 0; k < 4; k++) {
+                double dx = px + (k & 1 ? 0.75 : 0.25) - a, dy = py + (k & 2 ? 0.75 : 0.25) - b;
+                in += out_at(dx, dy, a, b) <= 1 && out_at(dx, dy, a - brush, b - brush) > 1;
+            }
+            if (in) ui_box(&paper, x + px, y + py, 1, 1, 0, (unsigned)(255 - in * 255 / 4) << 24 | colour, (unsigned)(255 - in * 255 / 4) << 24 | colour);
+        }
+    }
+}
+
+static int alike(unsigned a, unsigned b) {
+    for (int s = 0; s < 24; s += 8) {
+        int d = (int)(a >> s & 255) - (int)(b >> s & 255);
+        if (d > 40 || d < -40) return 0;
+    }
+    return 1;
+}
+
+/* Colour in everything of about the same colour that hangs together. */
+static void fill(int x, int y) {
+    if (x < 0 || y < 0 || x >= paper.width || y >= paper.height) return;
+    int w = paper.width, h = paper.height, top = 0;
+    unsigned char *seen = calloc((size_t)w * (size_t)h, 1);
+    int *todo = malloc((size_t)w * (size_t)h * sizeof(int));
+    if (seen && todo) {
+        unsigned was = paper.pixels[(size_t)y * (size_t)paper.stride + x];
+        todo[top++] = y * w + x;
+        seen[y * w + x] = 1;
+        while (top) {
+            int at = todo[--top], cx = at % w, cy = at / w;
+            paper.pixels[(size_t)cy * (size_t)paper.stride + cx] = colour;
+            const int next[4][2] = {{cx - 1, cy}, {cx + 1, cy}, {cx, cy - 1}, {cx, cy + 1}};
+            for (int i = 0; i < 4; i++) {
+                int nx = next[i][0], ny = next[i][1];
+                if (nx < 0 || ny < 0 || nx >= w || ny >= h || seen[ny * w + nx]) continue;
+                if (!alike(paper.pixels[(size_t)ny * (size_t)paper.stride + nx], was)) continue;
+                seen[ny * w + nx] = 1;
+                todo[top++] = ny * w + nx;
+            }
+        }
+    }
+    free(seen);
+    free(todo);
+    touched_all();
+}
+
+/* ---------------------------------------------------------------- files */
+
+/* As a PPM image file, which needs nothing but the numbers. */
+static int save_ppm(const char *path) {
+    char header[64];
+    snprintf(header, sizeof(header), "P6\n%d %d\n255\n", paper.width, paper.height);
+    size_t head = strlen(header), size = head + (size_t)paper.width * (size_t)paper.height * 3;
+    unsigned char *data = malloc(size);
+    if (!data) return -1;
+    memcpy(data, header, head);
+    unsigned char *out = data + head;
+    for (int y = 0; y < paper.height; y++) {
+        for (int x = 0; x < paper.width; x++) {
+            unsigned v = paper.pixels[(size_t)y * (size_t)paper.stride + x];
+            *out++ = (unsigned char)(v >> 16);
+            *out++ = (unsigned char)(v >> 8);
+            *out++ = (unsigned char)v;
+        }
+    }
+    int result = file_write(path, data, size) < 0 ? -1 : 0;
+    free(data);
+    return result;
+}
+
+/* The file's name goes in the window's title. */
+static void name_window(void) {
+    const char *base = file;
+    for (const char *p = file; *p; p++)
+        if (*p == '/') base = p + 1;
+    char title[40];
+    snprintf(title, sizeof(title), "Paint - %s", base);
+    if (win) gui_set_title(win, title);
+}
+
+static int is_png(const char *name) {
+    size_t n = strlen(name);
+    return n > 4 && !strcmp(name + n - 4, ".png");
+}
+
+static void save(void) {
+    int bad;
+    if (!win) {
+        strcpy(file, "paint.ppm");
+        bad = save_ppm(file);
+    } else {
+        if (!is_png(file)) { /* a new name, that no file has yet */
+            i64 size;
+            u64 when;
+            for (int i = 1; i < 1000; i++) {
+                snprintf(file, sizeof(file), i == 1 ? "/Pictures/drawing.png" : "/Pictures/drawing %d.png", i);
+                if (file_stat(file, &size, &when) != 0) break;
+            }
+        }
+        bad = png_save(file, &paper, 0, 0, paper.width, paper.height);
+    }
+    strcpy(status, bad ? "Not saved" : "Saved");
+    if (!bad) name_window();
+    toolbar_old = 1;
+}
+
+static void open_picture(const char *path) {
+    size_t len;
+    char error[100] = "it cannot be read";
+    unsigned char *data = (unsigned char *)read_all(path, &len);
+    image img;
+    if (data && image_decode(data, len, &img, error) == 0) {
+        if (paper_fits(img.width, img.height)) image_draw(&paper, &img, 0, 0, img.width, img.height);
+        image_free(&img);
+        snprintf(file, sizeof(file), "%s", path);
+        name_window();
+    } else {
+        snprintf(status, sizeof(status), "%s: %s", path, error);
+    }
+    free(data);
+}
+
+/* ---------------------------------------------------------------- the toolbar */
+
+#define BUTTON_W 58
+#define COLOR_X 10
+#define COLOR_STEP 24
+#define SLIDER_X (COLOR_X + COLORS * COLOR_STEP + 46)
+#define SLIDER_W 120
+
+static int button_x(int i) { return 10 + i * (BUTTON_W + 4) + (i >= UNDO ? 14 : 0); }
+
+static int under(int x, int y) {
+    if (y < 0 || y >= TOOLBAR) return ON_NOTHING;
+    if (y >= 8 && y < 36)
+        for (int i = 0; i < BUTTONS; i++)
+            if (x >= button_x(i) && x < button_x(i) + BUTTON_W) return i;
+    if (y >= 42 && y < 74) {
+        if (x >= COLOR_X && x < COLOR_X + COLORS * COLOR_STEP) return ON_COLOR + (x - COLOR_X) / COLOR_STEP;
+        if (x >= SLIDER_X && x < SLIDER_X + SLIDER_W) return ON_SLIDER;
+    }
+    return ON_NOTHING;
+}
+
+static void draw_toolbar(void) {
+    canvas *c = &view;
+    ui_toolbar(c, 0, 0, c->width, TOOLBAR);
+    for (int i = 0; i < BUTTONS; i++) {
+        int off = (i == UNDO && !undo_count) || (i == REDO && !redo_count);
+        ui_button(c, button_x(i), 9, BUTTON_W, 26, LABELS[i], (i == tool ? UI_ON : 0) | (hot == i ? UI_LIT : 0) | (off ? UI_OFF : 0));
+    }
+    ui_text_fit(c, button_x(BUTTONS) + 6, 14, c->width - button_x(BUTTONS) - 14, status, UI_SIZE, 0, UI_FAINT);
+    for (int i = 0; i < COLORS; i++) {
+        int x = COLOR_X + i * COLOR_STEP;
+        if (palette[i] == colour || hot == ON_COLOR + i) ui_pick(c, x - 1, 45, 24, 24, palette[i] == colour);
+        ui_box(c, x + 2, 48, 18, 18, 3, palette[i], palette[i]);
+        ui_frame(c, x + 2, 48, 18, 18, 3, 0x6B7B90);
+    }
+    ui_text(c, SLIDER_X - 34, 49, "Size", UI_SIZE, 0, UI_INK);
+    ui_slider(c, SLIDER_X, 47, SLIDER_W, brush - 1, 39, hot == ON_SLIDER ? UI_LIT : 0);
+    char size[12];
+    snprintf(size, sizeof(size), "%d", brush);
+    ui_text(c, SLIDER_X + SLIDER_W + 10, 49, size, UI_SIZE, 0, UI_INK);
+    if (c->width > SLIDER_X + SLIDER_W + 90) { /* what the brush looks like */
+        int cx = SLIDER_X + SLIDER_W + 60;
+        ui_box(c, cx - brush / 2, 57 - (brush > 34 ? 34 : brush) / 2, brush, brush > 34 ? 34 : brush, brush / 2, tool == ERASER ? 0xFFFFFF : colour, tool == ERASER ? 0xFFFFFF : colour);
+    }
+    touched(0, 0, c->width, TOOLBAR);
+    toolbar_old = 0;
+}
+
+/* Bring the view up to date; what must be shown is the dirty area. */
+static void compose(void) {
+    if (toolbar_old) draw_toolbar();
+    if (dirty_x1 < 0) return;
+    if (dirty_x0 < 0) dirty_x0 = 0;
+    if (dirty_y0 < 0) dirty_y0 = 0;
+    if (dirty_x1 > view.width) dirty_x1 = view.width;
+    if (dirty_y1 > view.height) dirty_y1 = view.height;
+    for (int y = dirty_y0 < TOOLBAR ? TOOLBAR : dirty_y0; y < dirty_y1 && y - TOOLBAR < paper.height; y++) {
+        int w = (dirty_x1 < paper.width ? dirty_x1 : paper.width) - dirty_x0;
+        if (w > 0) memcpy(view.pixels + (size_t)y * (size_t)view.stride + dirty_x0, paper.pixels + (size_t)(y - TOOLBAR) * (size_t)paper.stride + dirty_x0, (size_t)w * 4);
+    }
+}
+
+static void shown(void) {
+    dirty_x0 = dirty_y0 = 1 << 30;
+    dirty_x1 = dirty_y1 = -1;
+}
+
+/* ---------------------------------------------------------------- what the person does */
+
+static void act(int what) {
+    if (what >= 0 && what < TOOLS) tool = what;
+    if (what == UNDO) step(undos, &undo_count, redos, &redo_count);
+    if (what == REDO) step(redos, &redo_count, undos, &undo_count);
+    if (what == SAVE) save();
+    if (what == CLEAR) {
+        before_change();
+        fill_rect(&paper, 0, 0, paper.width, paper.height, PAPER);
+        touched_all();
+    }
+    toolbar_old = 1;
+}
+
+/* Returns 0 to quit. */
+static int key(int k) {
+    static const char TOOL_KEYS[] = "plbofe";
+    const char *t = k > 32 && k < 127 ? strchr(TOOL_KEYS, k) : NULL;
+    if (k == 'q' || k == KEY_ESCAPE || k == CTRL('Q')) return 0;
+    if (t) act((int)(t - TOOL_KEYS));
+    else if (k >= '1' && k <= '8') colour = palette[k - '1'];
+    else if (k == '+' || k == '=') brush = brush < 40 ? brush + 1 : 40;
+    else if (k == '-') brush = brush > 1 ? brush - 1 : 1;
+    else if (k == 'c') act(CLEAR);
+    else if (k == 's' || k == CTRL('S')) act(SAVE);
+    else if (k == CTRL('Z')) act(UNDO);
+    else if (k == CTRL('Y')) act(REDO);
+    toolbar_old = 1;
+    return 1;
+}
+
+static void slide(int x) {
+    int to = 1 + (x - SLIDER_X - 6) * 39 / (SLIDER_W - 12);
+    brush = to < 1 ? 1 : to > 40 ? 40 : to;
+    toolbar_old = 1;
+}
+
+static void pointer(int nx, int ny, int now) {
+    static int x, y, buttons;
+    int pressed = now & ~buttons, py = ny - TOOLBAR, was_y = y - TOOLBAR;
+    if (!now) {
+        int over = under(nx, ny);
+        if (over != hot) hot = over, toolbar_old = 1;
+        doing = ON_NOTHING;
+    }
+    if (pressed & MOUSE_LEFT) strokes++;
+    if (pressed && doing == ON_NOTHING) {
+        if (ny < TOOLBAR) {
+            int over = under(nx, ny);
+            if (!(pressed & MOUSE_LEFT)) over = ON_NOTHING;
+            if (over == ON_SLIDER) doing = ON_SLIDER;
+            else if (over >= ON_COLOR) colour = palette[over - ON_COLOR], toolbar_old = 1;
+            else if (over != ON_NOTHING) act(over);
+        } else {
+            doing = pressed & MOUSE_LEFT ? tool : pressed & MOUSE_RIGHT ? ERASER : ON_NOTHING;
+            if (doing != ON_NOTHING) before_change();
+            start_x = nx;
+            start_y = py;
+            if (doing == FILL) fill(nx, py);
+        }
+        x = nx;
+        y = ny;
+        was_y = py;
+    }
+    if (doing == ON_SLIDER) slide(nx);
+    if (doing == PENCIL) stroke(x, was_y, nx, py, colour, brush);
+    if (doing == ERASER) stroke(x, was_y, nx, py, PAPER, brush * 4);
+    if ((doing == LINE || doing == BOX || doing == ELLIPSE) && undo_count) {
+        copy_canvas(&paper, &undos[undo_count - 1]); /* (take back the last try) */
+        area_changed(start_x, start_y, x, was_y, brush);
+        if (doing == LINE) stroke(start_x, start_y, nx, py, colour, brush);
+        if (doing == BOX) box(start_x, start_y, nx, py);
+        if (doing == ELLIPSE) ellipse(start_x, start_y, nx, py);
+        area_changed(start_x, start_y, nx, py, brush);
+    }
+    x = nx;
+    y = ny;
+    buttons = now;
+}
+
+/* ---------------------------------------------------------------- on the desktop */
+
+static int run_in_window(const char *path) {
+    win = gui_window_new_resizable(760, 540, "Paint");
+    if (!win) return 1;
+    gui_want_hover(win);
+    view = win->pixels;
+    if (!paper_fits(view.width, view.height - TOOLBAR)) return 1;
+    if (path) open_picture(path);
+    touched_all();
+    for (;;) {
+        compose();
+        if (dirty_x1 >= 0) gui_update(win, dirty_x0, dirty_y0, dirty_x1 - dirty_x0, dirty_y1 - dirty_y0);
+        shown();
+        gui_message m;
+        int got = gui_next(&m, -1);
+        if (got < 0) return 0;
+        if (got == 0) continue;
+        if (m.type == MSG_CLOSE) break;
+        if (m.type == MSG_RESIZED && gui_resized(win, &m) == 0) {
+            view = win->pixels;
+            paper_fits(view.width, view.height - TOOLBAR);
+            toolbar_old = 1;
+            touched_all();
+        } else if (m.type == MSG_KEY) {
+            if (!key(m.a)) break;
+        } else if (m.type == MSG_MOUSE) {
+            pointer(m.a, m.b, m.c);
+        }
+    }
+    gui_window_close(win);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- the whole screen */
 
 /* The pointer: an arrow, 1 = outline, 2 = fill. */
 static const char *ARROW[] = {
@@ -55,159 +480,31 @@ static void draw_pointer(int x, int y) {
     }
 }
 
-static void draw_toolbar(void) {
-    fill_rect(&picture, 0, 0, picture.width, TOOLBAR, BAR);
-    for (int i = 0; i < 8; i++) {
-        int x = 10 + i * 34;
-        fill_rect(&picture, x, 8, 26, 24, palette[i]);
-        draw_rect(&picture, x - 2, 6, 30, 28, palette[i] == colour ? 0xFFFFFF : BAR);
-        draw_char(&picture, x + 9, 12, (char)('1' + i), palette[i] == 0x111111 ? 0xFFFFFF : 0x000000);
-    }
-    char info[96] = "RDX Paint   brush ";
-    char *p = info + strlen(info);
-    if (brush >= 10) *p++ = (char)('0' + brush / 10);
-    *p++ = (char)('0' + brush % 10);
-    strcpy(p, picture.width >= 900 ? "   left draws, right rubs out, +/- brush, c clear, s save, q quit" : "   +/- brush  c clear  s save");
-    draw_text(&picture, 290, 12, info, TEXT);
-    touched(0, 0, picture.width, TOOLBAR);
-}
-
-static void clear_paper(void) {
-    fill_rect(&picture, 0, TOOLBAR, picture.width, picture.height - TOOLBAR, PAPER);
-    touched(0, TOOLBAR, picture.width, picture.height - TOOLBAR);
-}
-
-static void stroke(int x0, int y0, int x1, int y1, unsigned c, int size) {
-    canvas paper = picture;
-    /* Never paint over the toolbar. */
-    if (y0 < TOOLBAR + size / 2 && y1 < TOOLBAR + size / 2) return;
-    draw_line(&paper, x0, y0, x1, y1, size, c);
-    fill_rect(&picture, 0, 0, picture.width, TOOLBAR, BAR); /* undo any overlap */
-    draw_toolbar();
-    int lx = x0 < x1 ? x0 : x1, ly = y0 < y1 ? y0 : y1;
-    int hx = x0 < x1 ? x1 : x0, hy = y0 < y1 ? y1 : y0;
-    touched(lx - size, ly - size, hx - lx + 2 * size + 1, hy - ly + 2 * size + 1);
-}
-
-/* Save the picture (without the toolbar) as a PPM image file. */
-static void save(void) {
-    int w = picture.width, h = picture.height - TOOLBAR;
-    char header[64];
-    char *p = header;
-    strcpy(p, "P6\n");
-    p += 3;
-    for (int n = 0, v = w; n < 2; n++, v = h) {
-        char digits[12];
-        int k = 0;
-        do digits[k++] = (char)('0' + v % 10);
-        while (v /= 10);
-        while (k) *p++ = digits[--k];
-        *p++ = n == 0 ? ' ' : '\n';
-    }
-    strcpy(p, "255\n");
-    size_t head = strlen(header), size = head + (size_t)w * (size_t)h * 3;
-    unsigned char *data = malloc(size);
-    if (!data) return;
-    memcpy(data, header, head);
-    unsigned char *out = data + head;
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            unsigned v = picture.pixels[(size_t)(y + TOOLBAR) * (size_t)picture.stride + x];
-            *out++ = (unsigned char)(v >> 16);
-            *out++ = (unsigned char)(v >> 8);
-            *out++ = (unsigned char)v;
-        }
-    }
-    file_write("paint.ppm", data, size);
-    free(data);
-}
-
-/* On the desktop: the same, in a window (the picture is the window's pixels). */
-static int run_in_window(void) {
-    gui_window *win = gui_window_new_resizable(760, 520, "Paint");
-    if (!win) return 1;
-    picture = win->pixels;
-    clear_paper();
-    draw_toolbar();
-    int x = 0, y = 0, buttons = 0;
-    for (;;) {
-        if (dirty_x1 >= 0) {
-            gui_update(win, dirty_x0, dirty_y0, dirty_x1 - dirty_x0, dirty_y1 - dirty_y0);
-            dirty_x0 = dirty_y0 = 1 << 30;
-            dirty_x1 = dirty_y1 = -1;
-        }
-        gui_message m;
-        int got = gui_next(&m, -1);
-        if (got < 0) return 0;
-        if (got == 0) continue;
-        if (m.type == MSG_CLOSE) break;
-        if (m.type == MSG_RESIZED && gui_resized(win, &m) == 0) {
-            /* (the desktop kept what was drawn; the toolbar is redrawn to the new width) */
-            picture = win->pixels;
-            draw_toolbar();
-            touched(0, 0, picture.width, picture.height);
-        } else if (m.type == MSG_KEY) {
-            int k = m.a;
-            if (k == 'q' || k == KEY_ESCAPE || k == CTRL('Q')) break;
-            else if (k >= '1' && k <= '8') colour = palette[k - '1'];
-            else if (k == '+' || k == '=') brush = brush < 40 ? brush + 1 : 40;
-            else if (k == '-') brush = brush > 1 ? brush - 1 : 1;
-            else if (k == 'c') clear_paper();
-            else if (k == 's') save();
-            draw_toolbar();
-        } else if (m.type == MSG_MOUSE) {
-            int nx = m.a, ny = m.b, now = m.c;
-            if ((now & MOUSE_LEFT) && !(buttons & MOUSE_LEFT)) {
-                strokes++;
-                if (ny < TOOLBAR) {
-                    int slot = (nx - 8) / 34;
-                    if (slot >= 0 && slot < 8) colour = palette[slot];
-                    draw_toolbar();
-                } else {
-                    stroke(nx, ny, nx, ny, colour, brush);
-                }
-            } else if (now & MOUSE_LEFT) {
-                stroke(x, y, nx, ny, colour, brush);
-            } else if (now & MOUSE_RIGHT) {
-                stroke(x, y, nx, ny, PAPER, brush * 4);
-            }
-            x = nx;
-            y = ny;
-            buttons = now;
-        }
-    }
-    gui_window_close(win);
-    return 0;
-}
-
 int main(int argc, char **argv) {
     GUI_PROGRAM();
     /* With the desktop running, a window; otherwise (or with --screen) the whole screen. */
-    if (!(argc > 1 && strcmp(argv[1], "--screen") == 0) && gui_connect() >= 0) return run_in_window();
+    if (!(argc > 1 && strcmp(argv[1], "--screen") == 0) && gui_connect() >= 0) return run_in_window(argc > 1 ? argv[1] : NULL);
     int events = display_open(&screen);
     if (events < 0) {
         printf("paint: cannot use the display: %s\n", last_error());
         return 1;
     }
-    picture = canvas_new(screen.width, screen.height);
-    if (!picture.pixels) {
+    view = canvas_new(screen.width, screen.height);
+    if (!view.pixels || !paper_fits(screen.width, screen.height - TOOLBAR)) {
         close(events);
         printf("paint: not enough memory for a %dx%d picture\n", screen.width, screen.height);
         return 1;
     }
-    clear_paper();
-    draw_toolbar();
+    touched_all();
 
-    int x = screen.mouse_x, y = screen.mouse_y, buttons = 0, quit = 0;
+    int x = screen.mouse_x, y = screen.mouse_y, quit = 0, held = 0;
     int moves = 0, clicks = 0;
     input_event batch[64];
     for (;;) {
         /* Copy what changed to the screen, then the pointer over it. */
-        if (dirty_x1 >= 0) {
-            present(&screen, &picture, dirty_x0, dirty_y0, dirty_x1 - dirty_x0, dirty_y1 - dirty_y0);
-            dirty_x0 = dirty_y0 = 1 << 30;
-            dirty_x1 = dirty_y1 = -1;
-        }
+        compose();
+        if (dirty_x1 >= 0) present(&screen, &view, dirty_x0, dirty_y0, dirty_x1 - dirty_x0, dirty_y1 - dirty_y0);
+        shown();
         draw_pointer(x, y);
         if (quit) break;
 
@@ -219,35 +516,14 @@ int main(int argc, char **argv) {
         for (int i = 0; i < n; i++) {
             input_event *e = &batch[i];
             if (e->kind == EVENT_KEY) {
-                int k = (int)e->code;
-                if (k == 'q' || k == KEY_ESCAPE || k == CTRL('C')) quit = 1;
-                else if (k >= '1' && k <= '8') colour = palette[k - '1'];
-                else if (k == '+' || k == '=') brush = brush < 40 ? brush + 1 : 40;
-                else if (k == '-') brush = brush > 1 ? brush - 1 : 1;
-                else if (k == 'c') clear_paper();
-                else if (k == 's') save();
-                draw_toolbar();
+                if (e->code == CTRL('C') || !key((int)e->code)) quit = 1;
             } else if (e->kind == EVENT_MOUSE) {
-                int nx = e->x, ny = e->y, now = (int)e->code;
                 moves++;
-                if ((now & MOUSE_LEFT) && !(buttons & MOUSE_LEFT)) {
-                    clicks++;
-                    strokes++;
-                    if (ny < TOOLBAR) { /* a click on the toolbar picks a colour */
-                        int slot = (nx - 8) / 34;
-                        if (slot >= 0 && slot < 8) colour = palette[slot];
-                        draw_toolbar();
-                    } else {
-                        stroke(nx, ny, nx, ny, colour, brush);
-                    }
-                } else if (now & MOUSE_LEFT) {
-                    stroke(x, y, nx, ny, colour, brush);
-                } else if (now & MOUSE_RIGHT) {
-                    stroke(x, y, nx, ny, PAPER, brush * 4);
-                }
-                x = nx;
-                y = ny;
-                buttons = now;
+                if (e->code & ~(unsigned)held & MOUSE_LEFT) clicks++;
+                held = (int)e->code;
+                x = e->x;
+                y = e->y;
+                pointer(x, y, held);
             }
         }
     }

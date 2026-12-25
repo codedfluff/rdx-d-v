@@ -80,6 +80,9 @@ int ui_tick(canvas *c, int x, int y, const char *label, int on, int round, int s
 void ui_slider(canvas *c, int x, int y, int w, int at, int all, int state);
 /* A bar showing `used` of `all`, in shades of `color`. */
 void ui_meter(canvas *c, int x, int y, int w, int h, u64 used, u64 all, unsigned color);
+/* A graph of percentages (`count` of them, oldest first), with a title and
+   what it says now. */
+void ui_graph(canvas *c, int x, int y, int w, int h, const int *history, int count, unsigned color, const char *title, const char *value);
 /* Text over several lines, none wider than `room`, each 17 lower than the
    last. Returns the y below it. */
 int ui_paragraph(canvas *c, int x, int y, int room, const char *text, int size, unsigned color);

@@ -619,6 +619,22 @@ int ui_paragraph(canvas *c, int x, int y, int room, const char *text, int size, 
     return y;
 }
 
+void ui_graph(canvas *c, int x, int y, int w, int h, const int *history, int count, unsigned color, const char *title, const char *value) {
+    ui_box(c, x, y, w, h, 3, 0xFFFFFF, 0xF1F6FB);
+    for (int k = 1; k < 4; k++) ui_box(c, x, y + h * k / 4, w, 1, 0, 0xE1E8F0, 0xE1E8F0);
+    for (int px = 1; px < w - 1; px++) { /* a filled line through the samples */
+        int at = px * (count - 1) * 256 / (w - 2), i = at >> 8, part = at & 255;
+        int v = i + 1 < count ? history[i] * (256 - part) + history[i + 1] * part : history[count - 1] * 256;
+        int bh = 1 + v * (h - 30) / 25600;
+        ui_box(c, x + px, y + h - 1 - bh, 1, bh, 0, 0x60000000 | color, 0xB0000000 | color);
+        ui_box(c, x + px, y + h - 2 - bh, 1, 2, 0, color, color);
+    }
+    ui_frame(c, x, y, w, h, 3, 0x9FB2C8);
+    int vw = ui_text_width(value, UI_SIZE, 1);
+    ui_text_fit(c, x + 10, y + 6, w - vw - 30, title, UI_SIZE, 0, UI_INK);
+    ui_text(c, x + w - 10 - vw, y + 6, value, UI_SIZE, 1, color);
+}
+
 void ui_toolbar(canvas *c, int x, int y, int w, int h) {
     ui_box(c, x, y, w, h, 0, 0xF8FBFE, 0xDCE7F3);
     ui_box(c, x, y + h - 1, w, 1, 0, 0xA9BBD0, 0xA9BBD0);

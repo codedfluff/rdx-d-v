@@ -2,26 +2,18 @@
 
    Click the buttons or type: digits, the point, + - * / and %, Enter or =
    for the result, Backspace to take back a digit, Esc or C to clear.
+   Ctrl+C copies the number, Ctrl+V types the one that was copied.
    Each operation applies to the result so far (as on a pocket
    calculator: 2 + 3 * 4 = 20). */
 #include "gui.h"
+#include "ui.h"
 
 #define W 272
 #define H 360
-#define DISPLAY_H 78
+#define DISPLAY_H 88
 #define GAP 6
 #define COLS 4
 #define ROWS 5
-
-#define C_BG 0x1D2230
-#define C_DISPLAY 0x11141C
-#define C_TEXT 0xE6E9EF
-#define C_DIM 0x8A92A6
-#define C_KEY 0x2B3245
-#define C_KEY_OP 0x3D5A99
-#define C_KEY_EQ 0x4CA36A
-#define C_KEY_FN 0x3A4257
-#define C_PRESSED 0x56607A
 
 static gui_window *win;
 
@@ -39,7 +31,7 @@ static char entry[24] = "0"; /* the number being typed */
 static int typing;           /* digits are going into entry (else it shows the result) */
 static int error;
 static char history[48];     /* "12 + " above the number */
-static int pressed_r = -1, pressed_c = -1;
+static int pressed_r = -1, pressed_c = -1, hot_r = -1, hot_c = -1;
 
 /* ---------------------------------------------------------------- numbers */
 
@@ -239,34 +231,94 @@ static void key_rect(int r, int c, int *x, int *y, int *w, int *h) {
     *y = DISPLAY_H + GAP + r * (*h + GAP);
 }
 
-static void draw(void) {
-    canvas *cv = &win->pixels;
-    fill_rect(cv, 0, 0, W, H, C_BG);
-    fill_rect(cv, 0, 0, W, DISPLAY_H, C_DISPLAY);
-    draw_text(cv, W - 10 - (int)strlen(history) * CHAR_WIDTH, 10, history, C_DIM);
-    char shown[32];
-    if (error) strcpy(shown, "Cannot divide by 0");
-    else if (typing) strcpy(shown, entry);
-    else show_number(acc, shown, sizeof(shown));
-    int scale = (int)strlen(shown) * CHAR_WIDTH * 3 <= W - 20 ? 3 : (int)strlen(shown) * CHAR_WIDTH * 2 <= W - 20 ? 2 : 1;
-    draw_text_scaled(cv, W - 10 - (int)strlen(shown) * CHAR_WIDTH * scale, DISPLAY_H - 12 - CHAR_HEIGHT * scale, shown, scale, C_TEXT);
+/* The key at a place in the window. */
+static void key_at(int px, int py, int *row, int *col) {
+    *row = *col = -1;
     for (int r = 0; r < ROWS; r++)
         for (int c = 0; c < COLS; c++) {
             int x, y, w, h;
             key_rect(r, c, &x, &y, &w, &h);
-            const char *l = LABELS[r][c];
-            unsigned color = c == COLS - 1 ? C_KEY_OP : r == 0 ? C_KEY_FN : C_KEY;
-            if (l[0] == '=') color = C_KEY_EQ;
-            if (r == pressed_r && c == pressed_c) color = C_PRESSED;
-            fill_rect(cv, x, y, w, h, color);
-            int s = strlen(l) == 1 ? 2 : 1;
-            draw_text_scaled(cv, x + (w - (int)strlen(l) * CHAR_WIDTH * s) / 2, y + (h - CHAR_HEIGHT * s) / 2, l, s, C_TEXT);
+            if (px >= x && px < x + w && py >= y && py < y + h) *row = r, *col = c;
+        }
+}
+
+static void shown_number(char *out, size_t size) {
+    if (error) snprintf(out, size, "Cannot divide by 0");
+    else if (typing) snprintf(out, size, "%s", entry);
+    else show_number(acc, out, size);
+}
+
+/* How the keys and the sum are written, for the ones that differ. */
+static const char *sign_of(const char *label) {
+    static const struct { const char *label, *sign; } SIGNS[] = {
+        {"/", "\xC3\xB7"}, {"*", "\xC3\x97"}, {"-", "\xE2\x88\x92"}, {"+/-", "\xC2\xB1"}, {"<-", "\xE2\x86\x90"}};
+    for (int i = 0; i < 5; i++)
+        if (!strcmp(SIGNS[i].label, label)) return SIGNS[i].sign;
+    return label;
+}
+
+static void draw(void) {
+    canvas *cv = &win->pixels;
+    ui_box(cv, 0, 0, W, H, 0, 0xF1F5FA, 0xDCE5F0);
+    ui_box(cv, GAP, GAP + 2, W - 2 * GAP, DISPLAY_H - GAP - 4, 4, 0xFFFFFF, 0xF1F7FD);
+    ui_frame(cv, GAP, GAP + 2, W - 2 * GAP, DISPLAY_H - GAP - 4, 4, 0x9FB2C8);
+    char sum[100] = "", shown[32];
+    for (const char *p = history; *p; p++) { /* (a sign has a space before it; a minus of a number has not) */
+        char one[2] = {*p, 0};
+        strcat(sum, p > history && p[-1] == ' ' && strchr("+-*/", *p) && (!p[1] || p[1] == ' ') ? sign_of(one) : one);
+    }
+    int sw = ui_text_width(sum, UI_SIZE, 0);
+    ui_text_fit(cv, sw < W - 36 ? W - 18 - sw : 18, 16, W - 36, sum, UI_SIZE, 0, UI_FAINT);
+    shown_number(shown, sizeof(shown));
+    int size = 34;
+    while (size > 14 && ui_text_width(shown, size, 0) > W - 36) size -= 2;
+    ui_text(cv, W - 18 - ui_text_width(shown, size, 0), DISPLAY_H - 12 - size * 5 / 4, shown, size, 0, error ? 0xB93222 : UI_INK);
+    for (int r = 0; r < ROWS; r++)
+        for (int c = 0; c < COLS; c++) {
+            int x, y, w, h;
+            key_rect(r, c, &x, &y, &w, &h);
+            const char *l = LABELS[r][c], *sign = sign_of(l);
+            int lit = r == hot_r && c == hot_c, down = r == pressed_r && c == pressed_c, equal = l[0] == '=', digit_key = r > 0 && c < 3 && l[0] != '<';
+            unsigned top = equal ? (lit ? 0x6FB1EA : 0x5B9FDD) : lit ? 0xEAF6FD : digit_key ? 0xFFFFFF : 0xEEF3F9;
+            unsigned bottom = equal ? UI_BLUE : lit ? 0xB6DDF7 : digit_key ? 0xEDF2F8 : 0xD3DEEA;
+            ui_box(cv, x, y, w, h, 4, down ? bottom : top, down ? top : bottom);
+            ui_frame(cv, x, y, w, h, 4, equal ? 0x174C85 : lit ? 0x3C7FB1 : 0x9DADC1);
+            ui_text(cv, x + (w - ui_text_width(sign, 20, 0)) / 2, y + (h - 24) / 2 + down, sign, 20, 0, equal ? 0xFFFFFF : digit_key ? UI_INK : UI_BLUE);
         }
     gui_update(win, 0, 0, W, H);
 }
 
+static void paste(void) {
+    char text[64];
+    int n = gui_clipboard_get(text, sizeof(text)), digits = 0, points = 0, k = 0;
+    char number[24] = "";
+    for (int i = 0; i < n && k < 15; i++) { /* (spaces and commas between the digits are left out) */
+        char c = text[i];
+        if (c == ' ' || c == ',' || c == '\n' || c == '\r' || c == '\t') continue;
+        if (!(c == '-' && !k) && !(c == '.' && !points++) && (c < '0' || c > '9')) return;
+        if (c >= '0' && c <= '9') digits++;
+        if (c == '.' && !digits) number[k++] = '0', digits++;
+        number[k++] = c;
+    }
+    if (!digits) return;
+    if (error) clear_all();
+    number[k] = 0;
+    strcpy(entry, number);
+    typing = 1;
+}
+
 static int key(int k) {
     if (k == 'q' || k == CTRL('Q')) return 0;
+    if (k == CTRL('C')) {
+        char shown[32];
+        shown_number(shown, sizeof(shown));
+        if (!error) gui_clipboard_set(shown, (int)strlen(shown));
+        return 1;
+    }
+    if (k == CTRL('V')) {
+        paste();
+        return 1;
+    }
     if (k >= '0' && k <= '9') digit((char)k);
     else if (k == '.' || k == ',') digit('.');
     else if (k == '+' || k == '-' || k == '*' || k == '/') operation((char)k);
@@ -286,6 +338,7 @@ int main(void) {
     }
     win = gui_window_new(W, H, "Calculator");
     if (!win) return 1;
+    gui_want_hover(win);
     draw();
     int buttons = 0;
     for (;;) {
@@ -301,17 +354,18 @@ int main(void) {
             int down = m.c & ~buttons, up = buttons & ~m.c;
             buttons = m.c;
             if (down & MOUSE_LEFT) {
-                pressed_r = pressed_c = -1;
-                for (int r = 0; r < ROWS; r++)
-                    for (int c = 0; c < COLS; c++) {
-                        int x, y, w, h;
-                        key_rect(r, c, &x, &y, &w, &h);
-                        if (m.a >= x && m.a < x + w && m.b >= y && m.b < y + h) pressed_r = r, pressed_c = c;
-                    }
+                key_at(m.a, m.b, &pressed_r, &pressed_c);
                 draw();
             } else if (up & MOUSE_LEFT) {
                 if (pressed_r >= 0) press(LABELS[pressed_r][pressed_c]);
                 pressed_r = pressed_c = -1;
+                draw();
+            } else {
+                int r, c;
+                key_at(m.a, m.b, &r, &c);
+                if (r == hot_r && c == hot_c) continue;
+                hot_r = r;
+                hot_c = c;
                 draw();
             }
         }

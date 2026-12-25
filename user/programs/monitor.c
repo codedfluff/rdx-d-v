@@ -6,24 +6,18 @@
    program to stop, and ends it if it has not done so two seconds later.
    Updated every second. Escape closes the window. */
 #include "gui.h"
+#include "ui.h"
 
 #define HISTORY 90
 #define MAX_TASKS 256
 
-#define BG 0x10141C
-#define PANEL 0x1A2030
-#define LINE 0x2E3650
-#define TEXT 0xE6E9EF
-#define DIM 0x8A92A6
-#define BLUE 0x57C7FF
-#define GREEN 0x5AF78E
-#define SELECT 0x2B4470
-#define RED 0xC0392B
+#define GREEN 0x2E8B57
+#define ORANGE 0xC05A00
 
-#define GRAPH_TOP 34
-#define GRAPH_H 96
-#define HEAD_Y (GRAPH_TOP + GRAPH_H + 44)
-#define ROW 20
+#define GRAPH_TOP 12
+#define GRAPH_H 116
+#define HEAD_Y (GRAPH_TOP + GRAPH_H + 38)
+#define ROW 24
 #define FOOT 44
 
 typedef struct {
@@ -52,8 +46,13 @@ static u64 ending_since;
 static unsigned sure;   /* the button was pressed once for this one */
 static char status[80];
 
+/* What the pointer is over: the button, the tick box, a heading or a row. */
+enum { ON_NOTHING, ON_END, ON_KERNEL, ON_HEAD = 10, ON_ROW = 100 };
+static int hot;
+
+/* The numbers end this far from the right edge; the names start at the left. */
 static const struct { const char *label; int from_right; } COLUMNS[] = {
-    {"Name", 0}, {"PID", 430}, {"CPU", 366}, {"Memory", 290}, {"Threads", 206}, {"CPU time", 124},
+    {"Name", 0}, {"PID", 390}, {"CPU", 314}, {"Memory", 222}, {"Threads", 134}, {"CPU time", 26},
 };
 #define COLUMN_COUNT 6
 
@@ -133,91 +132,102 @@ static const Program *find(unsigned pid) {
     return NULL;
 }
 
-static int rows(void) { return (H - FOOT - HEAD_Y - 24) / ROW; }
+static int rows(void) { return (H - FOOT - HEAD_Y - 26) / ROW; }
 
 static void keep_scroll(void) {
     if (scroll > program_count - rows()) scroll = program_count - rows();
     if (scroll < 0) scroll = 0;
 }
 
-static void graph(int x, int w, const char *label, const int *history, unsigned color) {
-    canvas *c = &win->pixels;
-    draw_text(c, x, 10, label, TEXT);
-    fill_rect(c, x, GRAPH_TOP, w, GRAPH_H, PANEL);
-    for (int i = 1; i < 4; i++) fill_rect(c, x, GRAPH_TOP + GRAPH_H * i / 4, w, 1, 0x232B3F);
-    unsigned dark = (color >> 2) & 0x3F3F3F;
-    for (int i = 0; i < w - 2; i++) { /* a line, with the space below it filled */
-        int at = i * (HISTORY - 1) * 16 / (w - 2), k = at / 16, part = at % 16;
-        int v = (history[k] * (16 - part) + history[k + 1] * part) * (GRAPH_H - 4) / 1600;
-        fill_rect(c, x + 1 + i, GRAPH_TOP + GRAPH_H - 1 - v, 1, v, dark);
-        fill_rect(c, x + 1 + i, GRAPH_TOP + GRAPH_H - 2 - v, 1, 2, color);
+/* A column's left edge. */
+static int column_x(int k) { return k == 0 ? 0 : k == 1 ? W - COLUMNS[1].from_right - 60 : W - COLUMNS[k - 1].from_right + 8; }
+
+static int under(int x, int y) {
+    if (x < 0 || y < 0) return ON_NOTHING;
+    if (y >= H - FOOT) {
+        if (y < H - FOOT + 9 || y >= H - 9) return ON_NOTHING;
+        return x >= W - 118 && x < W - 12 ? ON_END : x >= 12 && x < 150 ? ON_KERNEL : ON_NOTHING;
     }
-    draw_rect(c, x, GRAPH_TOP, w, GRAPH_H, LINE);
+    if (y >= HEAD_Y + 26) {
+        int r = (y - HEAD_Y - 26) / ROW, i = scroll + r;
+        return r < rows() && i < program_count ? ON_ROW + i : ON_NOTHING;
+    }
+    if (y < HEAD_Y) return ON_NOTHING;
+    int k = 0;
+    while (k + 1 < COLUMN_COUNT && x >= column_x(k + 1)) k++;
+    return ON_HEAD + k;
+}
+
+/* Text that ends where column k does. */
+static void number(int k, int y, const char *text, unsigned color) {
+    ui_text(&win->pixels, W - COLUMNS[k].from_right - ui_text_width(text, UI_SIZE, 0), y, text, UI_SIZE, 0, color);
 }
 
 static void draw(void) {
     canvas *c = &win->pixels;
     char line[96];
-    fill_rect(c, 0, 0, W, H, BG);
+    ui_box(c, 0, 0, W, HEAD_Y, 0, 0xF8FBFE, 0xE6EEF7);
 
     int gw = (W - 36) / 2, right = 24 + gw;
-    snprintf(line, sizeof(line), "Processors: %d%%", cpu_history[HISTORY - 1]);
-    graph(12, gw, line, cpu_history, BLUE);
-    snprintf(line, sizeof(line), "Memory: %d of %d MiB", (int)(sys.mem_used >> 20), (int)(sys.mem_total >> 20));
-    graph(right, gw, line, mem_history, GREEN);
+    snprintf(line, sizeof(line), "%d%%", cpu_history[HISTORY - 1]);
+    ui_graph(c, 12, GRAPH_TOP, gw, GRAPH_H, cpu_history, HISTORY, UI_BLUE, "Processors", line);
+    snprintf(line, sizeof(line), "%d of %d MiB", (int)(sys.mem_used >> 20), (int)(sys.mem_total >> 20));
+    ui_graph(c, right, GRAPH_TOP, gw, GRAPH_H, mem_history, HISTORY, GREEN, "Memory", line);
 
     /* Each core on its own, and how long it has all been going. */
     int cores = sys.cpus > 64 ? 64 : (int)sys.cpus, y = GRAPH_TOP + GRAPH_H + 10;
-    for (int i = 0; i < cores; i++) {
-        int x0 = 12 + i * gw / cores, w = gw / cores - (cores > 32 ? 1 : 4);
-        fill_rect(c, x0, y, w, 12, PANEL);
-        fill_rect(c, x0, y, w * core_busy[i] / 100, 12, BLUE);
-    }
+    for (int i = 0; i < cores; i++) ui_meter(c, 12 + i * gw / cores, y, gw / cores - (cores > 32 ? 1 : i + 1 < cores ? 4 : 0), 14, (u64)core_busy[i], 100, UI_BLUE);
     u64 s = sys.uptime_ms / 1000;
-    snprintf(line, sizeof(line), "Up %d:%02d:%02d   %d tasks", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60), now_count);
-    draw_text(c, right, y - 2, line, DIM);
+    snprintf(line, sizeof(line), "Running for %d:%02d:%02d, %d tasks", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60), now_count);
+    ui_text_fit(c, right, y - 1, gw, line, UI_SIZE, 0, UI_FAINT);
 
     /* The programs. */
-    fill_rect(c, 0, HEAD_Y, W, 22, PANEL);
+    fill_rect(c, 0, HEAD_Y, W, H - FOOT - HEAD_Y, 0xFFFFFF);
+    ui_box(c, 0, HEAD_Y, W, 25, 0, 0xFFFFFF, 0xEDF2F8);
+    ui_box(c, 0, HEAD_Y, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
+    ui_box(c, 0, HEAD_Y + 24, W, 1, 0, UI_RULE, UI_RULE);
+    if (hot >= ON_HEAD && hot < ON_HEAD + COLUMN_COUNT) {
+        int k = hot - ON_HEAD, x = column_x(k), end = k + 1 < COLUMN_COUNT ? column_x(k + 1) : W;
+        ui_pick(c, x, HEAD_Y + 1, end - x, 23, 0);
+    }
     for (int i = 0; i < COLUMN_COUNT; i++) {
-        snprintf(line, sizeof(line), "%s%s", COLUMNS[i].label, sort_by == i ? (sort_up ? " ^" : " v") : "");
-        draw_text(c, i ? W - COLUMNS[i].from_right : 14, HEAD_Y + 3, line, sort_by == i ? BLUE : DIM);
+        int on = sort_by == i;
+        snprintf(line, sizeof(line), "%s%s", COLUMNS[i].label, on ? (sort_up ? " \xE2\x96\xB2" : " \xE2\x96\xBC") : "");
+        if (i) number(i, HEAD_Y + 5, line, on ? UI_BLUE : UI_FAINT);
+        else ui_text(c, 14, HEAD_Y + 5, line, UI_SIZE, 0, on ? UI_BLUE : UI_FAINT);
     }
     for (int i = scroll; i < program_count && i < scroll + rows(); i++) {
         const Program *p = &programs[i];
-        y = HEAD_Y + 24 + (i - scroll) * ROW;
-        unsigned color = p->pid == ending ? DIM : TEXT;
-        if (p->pid == chosen) fill_rect(c, 0, y, W, ROW, SELECT);
-        draw_text(c, 14, y + 2, p->name, p->user ? color : DIM);
+        y = HEAD_Y + 26 + (i - scroll) * ROW;
+        unsigned color = p->pid == ending || !p->user ? UI_FAINT : UI_INK;
+        if (p->pid == chosen || hot == ON_ROW + i) ui_pick(c, 4, y, W - 20, ROW - 1, p->pid == chosen);
+        ui_icon(c, 12, y + 3, 18, p->user ? ui_icon_for_command(p->name) : ICON_CHIP);
+        y += 4;
+        ui_text_fit(c, 38, y, column_x(1) - 42, p->name, UI_SIZE, 0, color);
         snprintf(line, sizeof(line), "%u", p->pid);
-        draw_text(c, W - 430, y + 2, line, DIM);
-        snprintf(line, sizeof(line), "%3d.%d%%", p->tenths / 10, p->tenths % 10);
-        draw_text(c, W - 366, y + 2, line, p->tenths >= 500 ? 0xFFB454 : p->tenths ? color : DIM);
+        number(1, y, line, UI_FAINT);
+        snprintf(line, sizeof(line), "%d.%d%%", p->tenths / 10, p->tenths % 10);
+        number(2, y, line, p->tenths >= 500 ? ORANGE : p->tenths ? color : UI_FAINT);
         if (p->user) {
             snprintf(line, sizeof(line), "%d.%d MB", (int)(p->memory >> 20), (int)((p->memory & 0xFFFFF) * 10 >> 20));
-            draw_text(c, W - 290, y + 2, line, color);
+            number(3, y, line, color);
         }
         snprintf(line, sizeof(line), "%d", p->threads);
-        draw_text(c, W - 206, y + 2, line, DIM);
+        number(4, y, line, UI_FAINT);
         s = p->cpu_ms / 1000;
         snprintf(line, sizeof(line), "%d:%02d:%02d", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
-        draw_text(c, W - 124, y + 2, line, DIM);
+        number(5, y, line, UI_FAINT);
     }
-    if (program_count > rows() && rows() > 0) {
-        int room = rows() * ROW, size = room * rows() / program_count;
-        fill_rect(c, W - 6, HEAD_Y + 24 + (room - size) * scroll / (program_count - rows()), 4, size, 0x56617E);
-    }
+    ui_scrollbar(c, W - 12, HEAD_Y + 25, 12, H - FOOT - HEAD_Y - 25, scroll, rows(), program_count);
 
     /* The bottom: what can be done. */
-    fill_rect(c, 0, H - FOOT, W, FOOT, PANEL);
+    ui_box(c, 0, H - FOOT, W, FOOT, 0, 0xF8FBFE, 0xDCE7F3);
+    ui_box(c, 0, H - FOOT, W, 1, 0, 0xA9BBD0, 0xA9BBD0);
     const Program *p = find(chosen);
-    int can = p && p->user;
-    fill_rect(c, W - 118, H - FOOT + 8, 106, 28, !can ? 0x262D40 : sure ? 0xE05545 : RED);
-    draw_text(c, W - 118 + (sure ? 13 : 21), H - FOOT + 14, sure ? "Yes, end it" : "End task", can ? 0xFFFFFF : 0x5A6275);
-    draw_rect(c, 12, H - FOOT + 15, 14, 14, DIM);
-    if (show_kernel) fill_rect(c, 15, H - FOOT + 18, 8, 8, BLUE);
-    draw_text(c, 34, H - FOOT + 14, "Kernel tasks too", TEXT);
-    draw_text(c, 180, H - FOOT + 14, status, 0xFFB454);
+    int lit = hot == ON_END ? UI_LIT : 0;
+    ui_button(c, W - 118, H - FOOT + 9, 106, 26, sure ? "Yes, end it" : "End task", !p || !p->user ? UI_OFF : sure ? UI_DANGER : lit);
+    ui_tick(c, 12, H - FOOT + 13, "Kernel tasks too", show_kernel, 0, hot == ON_KERNEL ? UI_LIT : 0);
+    ui_text_fit(c, 170, H - FOOT + 14, W - 118 - 180, status, UI_SIZE, 0, ORANGE);
     gui_update(win, 0, 0, W, H);
 }
 
@@ -270,20 +280,17 @@ static int chosen_row(void) {
 }
 
 static void click(int x, int y) {
-    if (y >= H - FOOT) {
-        if (x >= W - 118 && x < W - 12) end_task();
-        else if (x < 170) {
-            show_kernel = !show_kernel;
-            gather(1000);
-        }
-    } else if (y >= HEAD_Y + 24) {
-        int i = scroll + (y - HEAD_Y - 24) / ROW;
-        if (i < program_count) choose_row(i);
-    } else if (y >= HEAD_Y) {
-        int k = 0;
-        while (k + 1 < COLUMN_COUNT && x >= W - COLUMNS[k + 1].from_right - 4) k++;
-        sort_up = sort_by == k ? !sort_up : 0;
-        sort_by = k;
+    int on = under(x, y);
+    if (on == ON_END) end_task();
+    if (on == ON_KERNEL) {
+        show_kernel = !show_kernel;
+        gather(1000);
+    }
+    if (on >= ON_ROW) {
+        choose_row(on - ON_ROW);
+    } else if (on >= ON_HEAD) {
+        sort_up = sort_by == on - ON_HEAD ? !sort_up : 0;
+        sort_by = on - ON_HEAD;
         sort_programs();
     }
 }
@@ -296,6 +303,7 @@ int main(void) {
     }
     win = gui_window_new_resizable(W, H, "System monitor");
     if (!win) return 1;
+    gui_want_hover(win);
     W = win->width;
     H = win->height;
     sample(0);
@@ -332,8 +340,10 @@ int main(void) {
         } else if (m.type == MSG_MOUSE) {
             int pressed = m.c & ~buttons;
             buttons = m.c;
-            if (!(pressed & MOUSE_LEFT)) continue;
-            click(m.a, m.b);
+            int over = under(m.a, m.b);
+            if (over == hot && !(pressed & MOUSE_LEFT)) continue;
+            hot = over;
+            if (pressed & MOUSE_LEFT) click(m.a, m.b);
         }
         keep_scroll();
         draw();

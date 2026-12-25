@@ -284,20 +284,9 @@ static void sample(void) {
 }
 
 static void graph(canvas *c, int x, int y, int w, int h, const int *history, unsigned color, const char *title) {
-    ui_box(c, x, y, w, h, 3, 0xFFFFFF, 0xF1F6FB);
-    for (int k = 1; k < 4; k++) ui_box(c, x, y + h * k / 4, w, 1, 0, 0xE1E8F0, 0xE1E8F0);
-    for (int px = 1; px < w - 1; px++) { /* a filled line through the samples */
-        int at = px * (HISTORY - 1) * 256 / (w - 2), i = at >> 8, part = at & 255;
-        int v = i + 1 < HISTORY ? history[i] * (256 - part) + history[i + 1] * part : history[HISTORY - 1] * 256;
-        int bh = 1 + v * (h - 30) / 25600;
-        ui_box(c, x + px, y + h - 1 - bh, 1, bh, 0, 0x60000000 | color, 0xB0000000 | color);
-        ui_box(c, x + px, y + h - 2 - bh, 1, 2, 0, color, color);
-    }
-    ui_frame(c, x, y, w, h, 3, 0x9FB2C8);
-    char label[16];
-    snprintf(label, sizeof(label), "%d%%", history[HISTORY - 1]);
-    ui_text(c, x + 10, y + 6, title, UI_SIZE, 0, C_TEXT);
-    ui_text(c, x + w - 10 - ui_text_width(label, UI_SIZE, 1), y + 6, label, UI_SIZE, 1, color);
+    char value[16];
+    snprintf(value, sizeof(value), "%d%%", history[HISTORY - 1]);
+    ui_graph(c, x, y, w, h, history, HISTORY, color, title, value);
 }
 
 /* The first line of a file that starts with `prefix` (or the first line). */

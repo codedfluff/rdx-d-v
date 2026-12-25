@@ -120,10 +120,11 @@ RDX better by itself.
 - [~] Shared controls in `ui.h`: buttons, text boxes, tick boxes, sliders, meters, picks in lists, scroll bars, cards, hover details done; tabs, menus to do (M)
 - [x] Files: the new icons and text, hover details, thumbnails of pictures, a details strip, an address bar with clickable folders (M)
 - [x] Control panel: icons per page, the new controls, a search box, a Sound page (M)
-- [ ] Task manager, text editor, calculator, paint, mines, log and picture viewer (M)
+- [x] Task manager, calculator, paint (tools, undo, PNG), mines (best times), log and picture viewer (goes through a folder, turns) (M)
+- [ ] Text editor (S-M)
 - [ ] Browser: toolbar and tabs in the same style (S-M)
 - [ ] Terminal: smooth monospaced text, any size (S-M)
-- [~] Hover inside programs: `gui_want_hover` and `ui_tip`; used by Files and the Control panel, the others to follow (S)
+- [~] Hover inside programs: `gui_want_hover` and `ui_tip`; used by every program but the editor, browser and terminal (S)
 - [ ] One set of Open and Save windows for all programs (M)
 
 ### Wave 3: a better taskbar and start menu
