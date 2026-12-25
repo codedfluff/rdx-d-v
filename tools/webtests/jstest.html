@@ -1,5 +1,5 @@
 <html><head><title>JS test</title>
-<style>:root{--accent:#00ff00;--other:var(--accent)} .vbox{--local:rgb(0,0,255)} .vbox .a{color:var(--accent)} .vbox .b{color:var(--local)} .vbox .c{color:var(--missing,#ff0000)} .vbox .d{color:var(--other)}</style>
+<style>:root{--accent:#00ff00;--other:var(--accent)} .vbox{--local:rgb(0,0,255)} .vbox .a{color:var(--accent)} .vbox .b{color:var(--local)} .vbox .c{color:var(--missing,#ff0000)} .vbox .d{color:var(--other)} .vbox{--dark:rgb(1,1,1);--light:rgb(2,2,2)} .vbox .e{--dark:initial;--light: ;color:var(--light,rgb(9,9,9)) var(--dark,rgb(0,128,0))}</style>
 <script>
 var results = [];
 function ok(name, cond) { results.push((cond ? "PASS " : "FAIL ") + name); }
@@ -10,7 +10,7 @@ function ok(name, cond) { results.push((cond ? "PASS " : "FAIL ") + name); }
 <p id="out">not yet</p>
 <div id="hidden-by-js">THIS SHOULD BE HIDDEN</div>
 <noscript>NOSCRIPT CONTENT</noscript>
-<div class="vbox"><span class="a">a</span><span class="b">b</span><span class="c">c</span><span class="d">d</span></div>
+<div class="vbox"><span class="a">a</span><span class="b">b</span><span class="c">c</span><span class="d">d</span><span class="e">e</span></div>
 <form id="f"><input id="name" name="who" value="ada"><button id="go">Go</button></form>
 <script>
 // language
@@ -36,6 +36,7 @@ ok("json", JSON.stringify({a: [1, "x", null], b: true}) === '{"a":[1,"x",null],"
 ok("array methods", [3, 1, 2].sort().join("") === "123" && [1, 2, 3, 4].filter(x => x % 2).map(x => x * 10).reduce((s, x) => s + x, 0) === 40);
 ok("split", "a1b2c".split(/\d/).join() === "a,b,c" && "abc".split("").length === 3 && "abc".split(/(?:)/).join("-") === "a-b-c" && "a, b".split(/(,)\s*/).length === 3);
 ok("css variables", (function () { var v = document.querySelector(".vbox"); function c(k) { return getComputedStyle(v.querySelector("." + k)).color; } return c("a") === "rgb(0, 255, 0)" && c("b") === "rgb(0, 0, 255)" && c("c") === "rgb(255, 0, 0)" && c("d") === "rgb(0, 255, 0)"; })());
+ok("css variables set to initial or to nothing", getComputedStyle(document.querySelector(".vbox .e")).color === "rgb(0, 128, 0)");
 ok("map and set", new Map([["a", 1]]).get("a") === 1 && new Set([1, 1, 2]).size === 2);
 ok("optional chaining", ({}).missing?.deep === undefined && (null ?? "dflt") === "dflt");
 ok("labels", (function () { var n = 0; outer: for (var i = 0; i < 5; i++) { for (var j = 0; j < 5; j++) { if (j == 2) continue outer; if (i == 3) break outer; n++; } } return n; })() === 6);

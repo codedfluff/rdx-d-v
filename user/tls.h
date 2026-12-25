@@ -1,6 +1,7 @@
 /* tls.h - encrypted connections (TLS 1.3), for https.
 
-   Written from scratch for RDX, with its own cryptography: X25519 to agree
+   Written from scratch for RDX, with its own cryptography: X25519 (or P-256
+   or P-384, if the server asks for one of those) to agree
    a key, SHA-256 / HMAC / HKDF to derive keys, and ChaCha20-Poly1305 or
    AES-128-GCM (whichever the server picks) to encrypt.
 

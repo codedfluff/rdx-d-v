@@ -295,15 +295,18 @@ FORUM_PORT = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), ForumHandle
 # one that RDX must refuse.
 import ssl
 HTTPS_PORT = HTTPS_EC_PORT = HTTPS_BAD_PORT = HTTPS_12_PORT = HTTPS_12_EC_PORT = None
+HTTPS_P256_PORT = HTTPS_P384_PORT = None  # refuse X25519, so they answer with a HelloRetryRequest
 
 
-def https_server(chain, key, tls12=False):
+def https_server(chain, key, tls12=False, curve=None):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), WebHandler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     if tls12:
         context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
     else:
         context.minimum_version = ssl.TLSVersion.TLSv1_3
+    if curve:
+        context.set_ecdh_curve(curve)
     context.load_cert_chain(os.path.join(CERTS, chain), os.path.join(CERTS, key))
     server.socket = context.wrap_socket(server.socket, server_side=True)
     return serve(server)
@@ -315,6 +318,8 @@ if HAVE_CERTS:
     HTTPS_BAD_PORT = https_server("self.pem", "self.key")
     HTTPS_12_PORT = https_server("chain_rsa.pem", "leaf_rsa.key", tls12=True)
     HTTPS_12_EC_PORT = https_server("chain_ec.pem", "leaf_ec.key", tls12=True)
+    HTTPS_P256_PORT = https_server("chain_rsa.pem", "leaf_rsa.key", curve="prime256v1")
+    HTTPS_P384_PORT = https_server("chain_ec.pem", "leaf_ec.key", curve="secp384r1")
 ECHO_PORT = serve(socketserver.ThreadingTCPServer(("127.0.0.1", 0), EchoHandler))
 UDP_PORT = serve(socketserver.ThreadingUDPServer(("127.0.0.1", 0), UdpHandler))
 NTP_PORT = serve(socketserver.ThreadingUDPServer(("127.0.0.1", 0), NtpHandler))
@@ -924,8 +929,8 @@ try:
         check("layout: tables, positioned boxes and form controls",
               re.search(r"alpha +TABLE-ONE", page) is not None and re.search(r"in the box +CORNER", page) is not None
               and "[hello]" in page and "[x]" in page and "[two]" in page and "[Go]" in page)
-        check("JavaScript: the language, the DOM and CSS variables (46 checks in the page)",
-              run("set BROWSER_CONSOLE=1", "rdx> ") and run("browser --dump jstest.html", "JS TEST OK (46 checks)", 30)
+        check("JavaScript: the language, the DOM and CSS variables (47 checks in the page)",
+              run("set BROWSER_CONSOLE=1", "rdx> ") and run("browser --dump jstest.html", "JS TEST OK (47 checks)", 30)
               and wait_for("rdx> ", 10))
         page = log[log.rindex("browser --dump jstest.html"):]
         check("scripts change the page: added list items, innerHTML, hidden elements, no <noscript>",
@@ -1294,6 +1299,13 @@ try:
             check("https: an EC certificate through an intermediate authority is verified (ECDSA)",
                   run(f"wget https://10.0.2.2:{HTTPS_EC_PORT}/big.txt ec.txt", "saved", 30) and wait_for("rdx> ", 10)
                   and "identity verified by RDX Test Intermediate" in log[mark_tls:])
+            retry_ok = True
+            for port in (HTTPS_P256_PORT, HTTPS_P384_PORT):
+                mark_tls = len(log)
+                retry_ok = retry_ok and run(f"wget https://10.0.2.2:{port}/big.txt retry.txt", "saved", 30) \
+                    and wait_for("rdx> ", 10) and "encrypted (TLS 1.3" in log[mark_tls:] \
+                    and "identity verified by" in log[mark_tls:] and f"saved {len(BIG_TEXT)} bytes" in log[mark_tls:]
+            check("https: servers that want a P-256 or P-384 key instead get one (HelloRetryRequest)", retry_ok)
             tls12_ok = True
             for port, cipher, name, who in [(HTTPS_12_PORT, "aes", "AES-128-GCM", "RDX Test RSA Authority"),
                                             (HTTPS_12_EC_PORT, "chacha", "ChaCha20-Poly1305", "RDX Test Intermediate")]:

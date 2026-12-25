@@ -1124,6 +1124,14 @@ static void format(Sink *o, const char *fmt, va_list ap) {
         case 'x':
             print_number(o, longs ? va_arg(ap, u64) : va_arg(ap, unsigned), 16, 0, width, pad);
             break;
+        case 'X': { /* capital hex digits, as web addresses want */
+            u64 v = longs ? va_arg(ap, u64) : va_arg(ap, unsigned);
+            int digits = 1;
+            while (digits < 16 && v >> (4 * digits)) digits++;
+            for (int i = digits; i < width; i++) emit(o, pad);
+            while (digits--) emit(o, "0123456789ABCDEF"[v >> (4 * digits) & 15]);
+            break;
+        }
         case 'p':
             emit(o, '0');
             emit(o, 'x');

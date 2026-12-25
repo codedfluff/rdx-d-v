@@ -1172,36 +1172,23 @@ static int tls12_handshake(tls_session *t, sha256_ctx *transcript, const u8 clie
     return 0;
 }
 
-tls_session *tls_connect_options(int fd, const char *host, int flags, char *error) {
-    tls_session *t = malloc(sizeof(tls_session));
-    if (!t) {
-        say(error, "out of memory");
-        return NULL;
-    }
-    memset(t, 0, sizeof(*t));
-    t->fd = fd;
-    size_t host_len = strlen(host);
-    if (host_len > 127) host_len = 127;
-    memcpy(t->host, host, host_len);
+#define COOKIE_MAX 1024
+#define HELLO_MAX (1024 + COOKIE_MAX)
 
-    /* Our half of the key exchange. */
-    u8 private_key[32], public_key[32], base[32];
-    memset(base, 0, 32);
-    base[0] = 9;
-    getrandom(private_key, 32);
-    x25519(public_key, private_key, base);
-
-    /* ---- ClientHello ---- */
-    u8 hello[512];
+/* Build a ClientHello. `group` is the kind of key exchange our public key
+   `share` is for; `cookie` is what the server asked to have sent back
+   (only after a HelloRetryRequest). Returns its length. */
+static size_t build_hello(u8 hello[HELLO_MAX], const char *host, size_t host_len, const u8 random[32], const u8 session[32], int group,
+                          const u8 *share, size_t share_len, const u8 *cookie, size_t cookie_len) {
     size_t n = 0;
     hello[n++] = 1; /* handshake type: client_hello */
     n += 3;         /* length, filled in below */
     hello[n++] = 3; /* legacy_version TLS 1.2 */
     hello[n++] = 3;
-    getrandom(hello + n, 32); /* random */
+    memcpy(hello + n, random, 32);
     n += 32;
     hello[n++] = 32; /* a session ID, which some middleboxes insist on */
-    getrandom(hello + n, 32);
+    memcpy(hello + n, session, 32);
     n += 32;
     /* Cipher suites. TLS_CIPHERS=aes or =chacha offers just that one,
        to try each against real servers. */
@@ -1233,7 +1220,7 @@ tls_session *tls_connect_options(int fd, const char *host, int flags, char *erro
     put16(hello + n + 7, host_len);
     memcpy(hello + n + 9, host, host_len);
     n += 9 + host_len;
-    /* supported_groups: x25519, P-256; for TLS 1.2 also: uncompressed
+    /* supported_groups: x25519, P-256, P-384; for TLS 1.2 also: uncompressed
        points, the extended master secret, secure renegotiation (none) */
     static const u8 groups[] = {0, 10, 0, 8, 0, 6, 0, 0x1d, 0, 0x17, 0, 0x18, 0, 11, 0, 2, 1, 0, 0, 0x17, 0, 0, 0xff, 1, 0, 1, 0};
     memcpy(hello + n, groups, sizeof(groups));
@@ -1251,12 +1238,21 @@ tls_session *tls_connect_options(int fd, const char *host, int flags, char *erro
     static const u8 psk_modes[] = {0, 0x2d, 0, 2, 1, 1};
     memcpy(hello + n, psk_modes, sizeof(psk_modes));
     n += sizeof(psk_modes);
-    /* key_share: our X25519 public key */
-    static const u8 share_head[] = {0, 0x33, 0, 38, 0, 36, 0, 0x1d, 0, 32};
-    memcpy(hello + n, share_head, sizeof(share_head));
-    n += sizeof(share_head);
-    memcpy(hello + n, public_key, 32);
-    n += 32;
+    /* key_share: our public key */
+    put16(hello + n, 0x33);
+    put16(hello + n + 2, share_len + 6);
+    put16(hello + n + 4, share_len + 4);
+    put16(hello + n + 6, (size_t)group);
+    put16(hello + n + 8, share_len);
+    memcpy(hello + n + 10, share, share_len);
+    n += 10 + share_len;
+    if (cookie_len) {
+        put16(hello + n, 0x2c);
+        put16(hello + n + 2, cookie_len + 2);
+        put16(hello + n + 4, cookie_len);
+        memcpy(hello + n + 6, cookie, cookie_len);
+        n += 6 + cookie_len;
+    }
     /* ALPN: http/1.1 */
     static const u8 alpn[] = {0, 16, 0, 11, 0, 9, 8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
     memcpy(hello + n, alpn, sizeof(alpn));
@@ -1264,6 +1260,61 @@ tls_session *tls_connect_options(int fd, const char *host, int flags, char *erro
     put16(hello + ext_start, n - ext_start - 2);
     hello[1] = 0;
     put16(hello + 2, n - 4);
+    return n;
+}
+
+/* Read the server's greeting: a ServerHello (or HelloRetryRequest, which
+   has the same shape), at the start of t->record + 5. 0 if there is one. */
+static int read_hello(tls_session *t, size_t *len, size_t *sh_len, char *error) {
+    int type;
+    do type = read_record(t, len, 15000);
+    while (type == 20); /* change_cipher_spec: only for compatibility, ignored */
+    if (type == 21 && *len >= 2) {
+        say(error, alert_text(t->record[6]));
+        return -1;
+    }
+    u8 *sh = t->record + 5;
+    if (type != 22 || *len < 44 || sh[0] != 2) {
+        say(error, type < 0 ? "no answer from the server" : "the server's answer was not a TLS greeting");
+        return -1;
+    }
+    *sh_len = (size_t)sh[1] << 16 | (size_t)sh[2] << 8 | sh[3];
+    if (*sh_len + 4 > *len) {
+        say(error, "the server's greeting was split up, which is not handled");
+        return -1;
+    }
+    /* The session ID, suite, compression and extensions' length must fit. */
+    if ((size_t)4 + 2 + 32 + 1 + sh[38] + 3 > *sh_len + 4) {
+        say(error, "the server's greeting was damaged");
+        return -1;
+    }
+    return 0;
+}
+
+tls_session *tls_connect_options(int fd, const char *host, int flags, char *error) {
+    tls_session *t = malloc(sizeof(tls_session));
+    if (!t) {
+        say(error, "out of memory");
+        return NULL;
+    }
+    memset(t, 0, sizeof(*t));
+    t->fd = fd;
+    size_t host_len = strlen(host);
+    if (host_len > 127) host_len = 127;
+    memcpy(t->host, host, host_len);
+
+    /* Our half of the key exchange. */
+    u8 private_key[32], public_key[32], base[32];
+    memset(base, 0, 32);
+    base[0] = 9;
+    getrandom(private_key, 32);
+    x25519(public_key, private_key, base);
+
+    /* ---- ClientHello ---- */
+    u8 hello[HELLO_MAX], client_random[32], session[32];
+    getrandom(client_random, 32);
+    getrandom(session, 32);
+    size_t n = build_hello(hello, t->host, host_len, client_random, session, 0x1d, public_key, 32, NULL, 0);
 
     sha256_ctx transcript;
     sha256_init(&transcript);
@@ -1276,36 +1327,84 @@ tls_session *tls_connect_options(int fd, const char *host, int flags, char *erro
     }
 
     /* ---- ServerHello ---- */
-    size_t len;
+    size_t len, sh_len;
     int type;
-    for (;;) {
-        type = read_record(t, &len, 15000);
-        if (type != 20) break; /* change_cipher_spec: only for compatibility, ignored */
-    }
-    if (type == 21 && len >= 2) {
-        say(error, alert_text(t->record[6]));
-        free(t);
-        return NULL;
-    }
     u8 *sh = t->record + 5;
-    if (type != 22 || len < 44 || sh[0] != 2) {
-        say(error, type < 0 ? "no answer from the server" : "the server's answer was not a TLS greeting");
-        free(t);
-        return NULL;
-    }
-    size_t sh_len = (size_t)sh[1] << 16 | (size_t)sh[2] << 8 | sh[3];
-    if (sh_len + 4 > len) {
-        say(error, "the server's greeting was split up, which is not handled");
+    if (read_hello(t, &len, &sh_len, error) != 0) {
+        wipe(private_key, 32);
         free(t);
         return NULL;
     }
     static const u8 retry_random[32] = {0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11, 0xBE, 0x1D, 0x8C,
                                         0x02, 0x1E, 0x65, 0xB8, 0x91, 0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB,
                                         0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C};
+    int group = 0x1d, retry_suite = 0; /* the key exchange in use; the suite named by a retry */
+    u8 ec_private[48];
     if (memcmp(sh + 6, retry_random, 32) == 0) {
-        say(error, "the server wants a key exchange other than X25519, which RDX does not offer yet");
-        free(t);
-        return NULL;
+        /* HelloRetryRequest (RFC 8446 4.1.4): the server wants another kind
+           of key than the one we guessed, or a cookie sent back, or both. */
+        size_t at = 39 + (size_t)sh[38], end = sh_len + 4, cookie_len = 0, share_len = 32;
+        u8 cookie[COOKIE_MAX], ec_public[97];
+        const u8 *share = public_key;
+        const char *wrong = NULL;
+        int asked = 0, is13 = 0;
+        retry_suite = sh[at] << 8 | sh[at + 1];
+        for (at += 5; at + 4 <= end;) {
+            int ext = sh[at] << 8 | sh[at + 1];
+            size_t elen = (size_t)sh[at + 2] << 8 | sh[at + 3];
+            const u8 *e = sh + at + 4;
+            if (at + 4 + elen > end) {
+                wrong = "the server's greeting was damaged";
+                break;
+            }
+            if (ext == 0x2b && elen == 2 && e[0] == 3 && e[1] == 4) is13 = 1;
+            if (ext == 0x33 && elen == 2) asked = e[0] << 8 | e[1];
+            if (ext == 0x2c && elen > 2) {
+                cookie_len = (size_t)e[0] << 8 | e[1];
+                if (cookie_len != elen - 2 || cookie_len > COOKIE_MAX) {
+                    wrong = "the server's greeting was damaged";
+                    break;
+                }
+                memcpy(cookie, e + 2, cookie_len);
+            }
+            at += 4 + elen;
+        }
+        if (!wrong && !is13) wrong = "the server's greeting was damaged";
+        if (!wrong && asked != 0 && asked != 0x17 && asked != 0x18)
+            wrong = "the server wants a kind of key exchange that RDX does not offer";
+        if (!wrong && !asked && !cookie_len) wrong = "the server asked to start again without saying why";
+        if (!wrong && asked) {
+            group = asked;
+            share = ec_public;
+            share_len = asked == 0x17 ? 65 : 97;
+            if (ecdh_keypair(asked == 0x17 ? 256 : 384, ec_private, ec_public) != 0) wrong = "could not make a key for the server";
+        }
+        if (!wrong) {
+            /* The first greeting counts in the transcript as its hash only. */
+            u8 first[36] = {254, 0, 0, 32};
+            sha256_final(&transcript, first + 4);
+            sha256_init(&transcript);
+            sha256_update(&transcript, first, 36);
+            sha256_update(&transcript, sh, sh_len + 4);
+            n = build_hello(hello, t->host, host_len, client_random, session, group, share, share_len, cookie, cookie_len);
+            sha256_update(&transcript, hello, n);
+            u8 again[5] = {22, 3, 3, (u8)(n >> 8), (u8)n};
+            if (fd_write(fd, again, 5) != 5 || fd_write(fd, hello, n) != (i64)n) wrong = "could not send the greeting";
+        }
+        if (wrong) say(error, wrong);
+        if (wrong || read_hello(t, &len, &sh_len, error) != 0) {
+            wipe(private_key, 32);
+            wipe(ec_private, 48);
+            free(t);
+            return NULL;
+        }
+        if (memcmp(sh + 6, retry_random, 32) == 0) {
+            say(error, "the server keeps asking to start again");
+            wipe(private_key, 32);
+            wipe(ec_private, 48);
+            free(t);
+            return NULL;
+        }
     }
     size_t p = 4 + 2 + 32;
     p += 1 + sh[p]; /* session id echo */
@@ -1314,19 +1413,28 @@ tls_session *tls_connect_options(int fd, const char *host, int flags, char *erro
     size_t ext_end = p + 2 + ((size_t)sh[p] << 8 | sh[p + 1]);
     p += 2;
     int tls13 = 0, ems = 0;
-    u8 server_key[32];
+    u8 server_key[97];
+    size_t key_len = group == 0x1d ? 32 : group == 0x17 ? 65 : 97;
     int have_key = 0;
-    while (p + 4 <= ext_end && ext_end <= len) {
+    while (p + 4 <= ext_end && ext_end <= sh_len + 4) {
         int ext = sh[p] << 8 | sh[p + 1];
         size_t elen = (size_t)sh[p + 2] << 8 | sh[p + 3];
         const u8 *e = sh + p + 4;
+        if (p + 4 + elen > ext_end) break;
         if (ext == 0x2b && elen == 2 && e[0] == 3 && e[1] == 4) tls13 = 1;
         if (ext == 0x17) ems = 1;
-        if (ext == 0x33 && elen == 36 && e[0] == 0 && e[1] == 0x1d && e[3] == 32) {
-            memcpy(server_key, e + 4, 32);
+        if (ext == 0x33 && elen == key_len + 4 && (e[0] << 8 | e[1]) == group && ((size_t)e[2] << 8 | e[3]) == key_len) {
+            memcpy(server_key, e + 4, key_len);
             have_key = 1;
         }
         p += 4 + elen;
+    }
+    if (retry_suite && (!tls13 || suite != retry_suite)) {
+        say(error, "the server changed its mind during the greeting");
+        wipe(private_key, 32);
+        wipe(ec_private, 48);
+        free(t);
+        return NULL;
     }
     if (!tls13) {
         static const u8 downgrade[7] = {'D', 'O', 'W', 'N', 'G', 'R', 'D'};
@@ -1341,7 +1449,7 @@ tls_session *tls_connect_options(int fd, const char *host, int flags, char *erro
             t->v12 = 1;
             t->cipher = suite == TLS12_ECDSA_CHACHA || suite == TLS12_RSA_CHACHA ? 0 : 1;
             t->key_len = t->cipher == 0 ? 32 : 16;
-            if (tls12_handshake(t, &transcript, hello + 6, sh + 6, ems, private_key, sh + sh_len + 4, len - sh_len - 4, flags, error) == 0)
+            if (tls12_handshake(t, &transcript, client_random, sh + 6, ems, private_key, sh + sh_len + 4, len - sh_len - 4, flags, error) == 0)
                 return t;
         }
         wipe(private_key, 32);
@@ -1358,16 +1466,30 @@ tls_session *tls_connect_options(int fd, const char *host, int flags, char *erro
     sha256_update(&transcript, sh, sh_len + 4);
 
     /* ---- the key schedule (RFC 8446 7.1) ---- */
-    u8 shared[32], zeros[32], empty_hash[32], early[32], derived[32], handshake[32];
+    u8 shared[48], zeros[32], empty_hash[32], early[32], derived[32], handshake[32];
     u8 client_hs[32], server_hs[32], hash[32], master[32];
-    x25519(shared, private_key, server_key);
+    size_t shared_len = 32;
+    if (group == 0x1d) {
+        x25519(shared, private_key, server_key);
+    } else {
+        int bits = group == 0x17 ? 256 : 384;
+        shared_len = (size_t)bits / 8;
+        if (ecdh_shared(bits, shared, ec_private, server_key, key_len) != 0) {
+            say(error, "the server's key exchange value was not valid");
+            wipe(private_key, 32);
+            wipe(ec_private, 48);
+            free(t);
+            return NULL;
+        }
+        wipe(ec_private, 48);
+    }
     wipe(private_key, 32);
     memset(zeros, 0, 32);
     sha256("", 0, empty_hash);
     hmac_sha256(zeros, 32, zeros, 32, early);
     expand_label(early, "derived", empty_hash, 32, derived, 32);
-    hmac_sha256(derived, 32, shared, 32, handshake);
-    wipe(shared, 32);
+    hmac_sha256(derived, 32, shared, shared_len, handshake);
+    wipe(shared, sizeof(shared));
     sha256_ctx snapshot = transcript;
     sha256_final(&snapshot, hash);
     expand_label(handshake, "c hs traffic", hash, 32, client_hs, 32);

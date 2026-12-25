@@ -1202,23 +1202,28 @@ static void vars_index(Node *n) {
 }
 
 /* The value of custom property `name` for element e: its own, or the
-   nearest ancestor's (the last definition wins). */
+   nearest ancestor's (the last definition wins). `initial` means it has
+   none, whatever the ancestors say, so that var() takes its fallback; pages
+   switch between light and dark this way. */
 static const char *lookup_var(Node *e, const char *name, int len) {
     for (Node *n = e; n; n = n->parent) {
         const char *found = NULL;
         if (n->css_vars_index) {
             unsigned at = *var_place(n, name, len);
-            if (at) return n->css_vars + at - 1 + len + 1;
-            continue;
+            if (!at) continue;
+            found = n->css_vars + at - 1 + len + 1;
+        } else {
+            for (int i = 0; i < n->css_vars_len;) {
+                const char *k = n->css_vars + i;
+                int kl = (int)strlen(k);
+                const char *v = k + kl + 1;
+                if (kl == len && !memcmp(k, name, (size_t)len)) found = v;
+                i += kl + 1 + (int)strlen(v) + 1;
+            }
         }
-        for (int i = 0; i < n->css_vars_len;) {
-            const char *k = n->css_vars + i;
-            int kl = (int)strlen(k);
-            const char *v = k + kl + 1;
-            if (kl == len && !memcmp(k, name, (size_t)len)) found = v;
-            i += kl + 1 + (int)strlen(v) + 1;
-        }
-        if (found) return found;
+        if (!found) continue;
+        if (!strcasecmp(found, "initial")) return NULL;
+        if (strcasecmp(found, "inherit") && strcasecmp(found, "unset")) return found;
     }
     return NULL;
 }
