@@ -85,7 +85,7 @@ use crate::{clock, disk, fs, input, net, shm, smp, sound};
 const ERROR: u64 = u64::MAX;
 const MAX_IO: u64 = 1024 * 1024;
 /// A whole file can be written in one go up to this size.
-const MAX_FILE: u64 = 16 * 1024 * 1024;
+const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 /// Copy `len` bytes out of the calling process, refusing anything that is
 /// not entirely its own readable memory.
@@ -97,7 +97,7 @@ fn user_bytes_up_to(addr: u64, len: u64, limit: u64) -> Option<Vec<u8>> {
     if len > limit || !memory::user_range_ok(memory::current_address_space(), addr, len, false) {
         return None;
     }
-    Some(unsafe { core::slice::from_raw_parts(addr as *const u8, len as usize) }.to_vec())
+    memory::try_copy(unsafe { core::slice::from_raw_parts(addr as *const u8, len as usize) })
 }
 
 /// Copy bytes into the calling process, if the whole range is writable.
@@ -519,6 +519,8 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             None => ERROR,
         },
         // file_write
+        8 if c > MAX_FILE => fail("files can have at most 64 MiB"),
+        8 if !memory::heap_has_room(c as usize) => fail("there is not enough memory for that file"),
         8 => match (resolve_user(a), user_bytes_up_to(b, c, MAX_FILE)) {
             (Some(key), Some(data)) => match fs::write(&key, data) {
                 Ok(()) => 0,

@@ -23,6 +23,7 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -164,8 +165,7 @@ impl Fs {
             DIRTY.store(true, Ordering::Relaxed);
             return;
         }
-        let entries = self.snapshot_entries();
-        if let Err(e) = disk::save(entries.iter().map(|(name, data)| (name, data))) {
+        if let Err(e) = disk::save(&self.snapshot_entries()) {
             console::set_fg(console::RED);
             crate::println!("warning: could not save to disk: {}", e);
             crate::klog::write_fmt(format_args!("[disk] could not save: {}\n", e));
@@ -175,18 +175,28 @@ impl Fs {
 
     /// Everything to write to disk: non-boot files, plus every directory as
     /// a marker whose name ends in `/` (which no real file name does).
-    fn snapshot_entries(&self) -> Vec<(String, Vec<u8>)> {
-        let mut entries: Vec<(String, Vec<u8>)> = self
+    fn snapshot_entries(&self) -> Vec<disk::Entry> {
+        let mut entries: Vec<disk::Entry> = self
             .files
             .iter()
             .filter(|(name, _)| !self.boot.contains(*name))
             .map(|(name, data)| (name.clone(), data.clone()))
             .collect();
         for dir in &self.dirs {
-            entries.push((alloc::format!("{}/", dir), Vec::new()));
+            entries.push((alloc::format!("{}/", dir), Arc::new(Vec::new())));
         }
-        entries.push((String::from(TIMES_ENTRY), self.encode_times()));
+        entries.push((String::from(TIMES_ENTRY), Arc::new(self.encode_times())));
         entries
+    }
+
+    /// Would the disk be too small with `len` bytes stored at `key`?
+    fn too_big_for_disk(&self, key: &str, len: usize) -> bool {
+        let Some(info) = disk::info() else { return false };
+        let entry = |name: &str, len: usize| disk::ENTRY_BYTES + 2 * name.len() as u64 + 10 + len as u64; // (with its time)
+        let files: u64 =
+            self.files.iter().filter(|(k, _)| *k != key && !self.boot.contains(*k)).map(|(k, d)| entry(k, d.len())).sum();
+        let dirs: u64 = self.dirs.iter().map(|k| entry(k, 1)).sum();
+        files + dirs + entry(key, len) + 4096 > info.capacity_bytes
     }
 }
 
@@ -200,11 +210,9 @@ pub fn mark_dirty() {
     DIRTY.store(true, Ordering::Relaxed);
 }
 
-/// Everything that should be on disk, as snapshot bytes.
-pub fn snapshot() -> Vec<u8> {
-    let fs = FS.lock();
-    let entries = fs.snapshot_entries();
-    disk::serialize(entries.iter().map(|(name, data)| (name, data)))
+/// Everything that should be on disk.
+pub fn snapshot() -> Vec<disk::Entry> {
+    FS.lock().snapshot_entries()
 }
 
 /// Sort loaded entries into files and directory markers.
@@ -237,7 +245,7 @@ fn load_entries(fs: &mut Fs, entries: Vec<(String, Vec<u8>)>, from_boot: bool) -
         } else {
             fs.boot.remove(&name);
         }
-        fs.files.insert(name, data);
+        fs.files.insert(name, Arc::new(data));
         count += 1;
     }
     fs.decode_times(&times);
@@ -273,7 +281,7 @@ pub fn merge_saved(saved: Vec<(String, Vec<u8>)>) -> usize {
             }
             fs.boot.remove(&name);
             taken.push(name.clone());
-            fs.files.insert(name, data);
+            fs.files.insert(name, Arc::new(data));
             added += 1;
         }
     }
@@ -295,7 +303,7 @@ pub fn init(boot: &BootInfo) -> (usize, Option<usize>) {
     let mut fs = FS.lock();
     fs.files.insert(
         String::from("readme.txt"),
-        b"Welcome to RDX.\n\nPrograms (.exe) and scripts (.rx) come from the \\bin folder of the boot disk.\nRun a program by typing its name:   hello      guess      primes 1000\nThe graphical desktop:              desktop    (Log out on its taskbar comes back here)\nMake folders and move around:       mkdir docs    cd docs    pwd    cd ..\nWrite a script:                     edit mine.rx   then   rx mine\nWrite a C program:                  edit mine.c    then   c-comp mine.c   then   mine\nExamples:                           rx demo    rx worm    c-comp sample.c\nFiles you create are saved to the RDX disk when one is attached (see: disk).\n".to_vec(),
+        b"Welcome to RDX.\n\nPrograms (.exe) and scripts (.rx) come from the \\bin folder of the boot disk.\nRun a program by typing its name:   hello      guess      primes 1000\nThe graphical desktop:              desktop    (Log out on its taskbar comes back here)\nMake folders and move around:       mkdir docs    cd docs    pwd    cd ..\nWrite a script:                     edit mine.rx   then   rx mine\nWrite a C program:                  edit mine.c    then   c-comp mine.c   then   mine\nExamples:                           rx demo    rx worm    c-comp sample.c\nFiles you create are saved to the RDX disk when one is attached (see: disk).\n".to_vec().into(),
     );
     fs.boot.insert(String::from("readme.txt"));
     // Boot files are loaded fresh each time, so they date from this boot.
@@ -307,7 +315,7 @@ pub fn init(boot: &BootInfo) -> (usize, Option<usize>) {
         let name = String::from_utf8_lossy(f.name()).to_ascii_lowercase();
         fs.boot.insert(name.clone());
         fs.times.insert(name.clone(), now);
-        fs.files.insert(name, f.data().to_vec());
+        fs.files.insert(name, Arc::new(f.data().to_vec()));
         from_boot += 1;
     }
 
@@ -320,11 +328,11 @@ pub fn init(boot: &BootInfo) -> (usize, Option<usize>) {
 
 // ---------------------------------------------------------------- files
 
-pub fn read(key: &str) -> Option<Vec<u8>> {
+pub fn read(key: &str) -> Option<Arc<Vec<u8>>> {
     // Files in /proc are made up on the spot (and before taking the lock:
     // some of them report on the filesystem itself).
     if let Some(name) = procfs::entry(key) {
-        return procfs::read(name).map(String::into_bytes);
+        return procfs::read(name).map(|text| Arc::new(text.into_bytes()));
     }
     FS.lock().files.get(key).cloned()
 }
@@ -347,8 +355,8 @@ fn in_proc(key: &str) -> bool {
 
 const PROC_READ_ONLY: &str = "/proc is maintained by the kernel and cannot be changed";
 
-/// Write a file, creating any parent directories. Fails only if the path
-/// names an existing directory.
+/// Write a file, creating any parent directories. Fails if the path names
+/// an existing directory, or there is no room for it (then nothing changes).
 pub fn write(key: &str, data: Vec<u8>) -> Result<(), &'static str> {
     if !valid_key(key) {
         return Err("that is not a usable file name");
@@ -364,13 +372,17 @@ pub fn write(key: &str, data: Vec<u8>) -> Result<(), &'static str> {
     if fs.is_dir(key) {
         return Err("a directory with that name already exists");
     }
+    // (Making a file smaller always works: that is how room is made.)
+    if fs.files.get(key).map_or(0, |old| old.len()) < data.len() && fs.too_big_for_disk(key, data.len()) {
+        return Err("the disk is full");
+    }
     let (parent, _) = split_parent(key);
     if !parent.is_empty() {
         fs.add_dir(parent);
     }
     fs.boot.remove(key);
     fs.times.insert(String::from(key), clock::now());
-    fs.files.insert(String::from(key), data);
+    fs.files.insert(String::from(key), Arc::new(data));
     fs.persist();
     Ok(())
 }
@@ -534,7 +546,7 @@ pub fn stat(key: &str) -> Option<(bool, usize, u64)> {
 /// Bytes held in files, and how many files there are.
 pub fn usage() -> (usize, usize) {
     let fs = FS.lock();
-    (fs.files.values().map(Vec::len).sum(), fs.files.len())
+    (fs.files.values().map(|data| data.len()).sum(), fs.files.len())
 }
 
 /// List the immediate children of a directory.

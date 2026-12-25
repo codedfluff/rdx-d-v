@@ -5,6 +5,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::memory::{self, PAGE, USER_BASE};
@@ -55,7 +56,7 @@ pub fn env_get<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
 /// then in each directory of `path` (a colon-separated list, like the PATH
 /// variable it comes from). A name containing a slash is a path in its own
 /// right and is not searched for. Returns the file's key and its contents.
-pub fn resolve(name: &str, cwd: &str, path: &str) -> Option<(String, Vec<u8>)> {
+pub fn resolve(name: &str, cwd: &str, path: &str) -> Option<(String, Arc<Vec<u8>>)> {
     let mut bases: Vec<String> = alloc::vec![String::from(cwd)];
     if !name.contains('/') {
         for dir in path.split(':').filter(|d| !d.is_empty()) {

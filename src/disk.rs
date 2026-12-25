@@ -22,6 +22,7 @@
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -52,9 +53,10 @@ pub struct Volume {
     used_bytes: u64,
 }
 
-fn checksum(data: &[u8]) -> u64 {
-    // FNV-1a
-    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+const CHECKSUM_START: u64 = 0xCBF2_9CE4_8422_2325;
+
+/// FNV-1a, carried on from the bytes before.
+fn checksum(mut hash: u64, data: &[u8]) -> u64 {
     for &b in data {
         hash = (hash ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
     }
@@ -63,6 +65,12 @@ fn checksum(data: &[u8]) -> u64 {
 
 fn u64_at(buf: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(buf[offset..offset + 8].try_into().unwrap())
+}
+
+/// The generation in a slot's header, if there is a snapshot in it.
+fn slot_generation(device: &mut dyn BlockDevice, slot: u64) -> Option<u64> {
+    let mut header = vec![0u8; SECTOR];
+    (device.read(1 + slot, &mut header) && &header[..8] == SNAPSHOT_MAGIC).then(|| u64_at(&header, 8))
 }
 
 /// Read and verify one snapshot slot. Returns (generation, data).
@@ -77,12 +85,16 @@ fn read_slot(device: &mut dyn BlockDevice, slot: u64, slot_sectors: u64) -> Opti
         return None;
     }
     let padded = (length as usize).div_ceil(SECTOR) * SECTOR;
-    let mut data = vec![0u8; padded];
+    let mut data = Vec::new();
+    if data.try_reserve_exact(padded).is_err() {
+        return None;
+    }
+    data.resize(padded, 0u8);
     if padded > 0 && !device.read(DATA_START + slot * slot_sectors, &mut data) {
         return None;
     }
     data.truncate(length as usize);
-    (checksum(&data) == u64_at(&header, 24)).then_some((generation, data))
+    (checksum(CHECKSUM_START, &data) == u64_at(&header, 24)).then_some((generation, data))
 }
 
 fn parse(data: &[u8]) -> Vec<(String, Vec<u8>)> {
@@ -103,16 +115,48 @@ fn parse(data: &[u8]) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// Turn a set of files into the bytes of a snapshot.
-pub fn serialize<'a>(files: impl Iterator<Item = (&'a String, &'a Vec<u8>)>) -> Vec<u8> {
-    let mut data = Vec::new();
-    for (name, contents) in files {
-        data.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        data.extend_from_slice(name.as_bytes());
-        data.extend_from_slice(&(contents.len() as u32).to_le_bytes());
-        data.extend_from_slice(contents);
+/// How many bytes a file or directory takes in a snapshot, besides its
+/// contents and its name.
+pub const ENTRY_BYTES: u64 = 6;
+
+/// How long the snapshot of these files is.
+fn snapshot_length(files: &[Entry]) -> u64 {
+    files.iter().map(|(name, data)| ENTRY_BYTES + name.len() as u64 + data.len() as u64).sum()
+}
+
+/// Gathers a snapshot's bytes into big writes, so that all of it never has
+/// to be in memory at once.
+struct Writer<'a> {
+    device: &'a mut dyn BlockDevice,
+    lba: u64,
+    buffer: Vec<u8>,
+    sum: u64,
+}
+
+impl Writer<'_> {
+    const ROOM: usize = 256 * 1024;
+
+    fn put(&mut self, mut data: &[u8]) -> bool {
+        self.sum = checksum(self.sum, data);
+        while !data.is_empty() {
+            let n = data.len().min(Self::ROOM - self.buffer.len());
+            self.buffer.extend_from_slice(&data[..n]);
+            data = &data[n..];
+            if self.buffer.len() == Self::ROOM && !self.write_out() {
+                return false;
+            }
+        }
+        true
     }
-    data
+
+    fn write_out(&mut self) -> bool {
+        let padded = self.buffer.len().div_ceil(SECTOR) * SECTOR;
+        self.buffer.resize(padded, 0);
+        let ok = padded == 0 || self.device.write(self.lba, &self.buffer);
+        self.lba += (padded / SECTOR) as u64;
+        self.buffer.clear();
+        ok
+    }
 }
 
 impl Volume {
@@ -124,12 +168,12 @@ impl Volume {
             return None;
         }
         let slot_sectors = (device.sectors() - DATA_START) / 2;
+        // The newer one; if that is damaged, the other.
+        let newer = u64::from(slot_generation(device, 1) > slot_generation(device, 0));
         let mut best: Option<(u64, u64, Vec<u8>)> = None;
-        for slot in 0..2 {
-            if let Some((generation, data)) = read_slot(device, slot, slot_sectors) {
-                if best.as_ref().map_or(true, |b| generation > b.0) {
-                    best = Some((generation, slot, data));
-                }
+        for slot in [newer, 1 - newer] {
+            if best.is_none() {
+                best = read_slot(device, slot, slot_sectors).map(|(generation, data)| (generation, slot, data));
             }
         }
         let (generation, active, data) = best.unwrap_or((0, 1, Vec::new()));
@@ -137,30 +181,42 @@ impl Volume {
         Some((volume, parse(&data)))
     }
 
-    /// Write a new snapshot (the output of `serialize`).
-    pub fn save(&mut self, device: &mut dyn BlockDevice, mut data: Vec<u8>) -> Result<(), &'static str> {
-        let length = data.len();
-        if length as u64 > self.slot_sectors * SECTOR as u64 {
-            return Err("disk full");
+    /// Write a new snapshot containing exactly `files`.
+    pub fn save(&mut self, device: &mut dyn BlockDevice, files: &[Entry]) -> Result<(), &'static str> {
+        let length = snapshot_length(files);
+        if length > self.slot_sectors * SECTOR as u64 {
+            return Err("the disk is full");
         }
-        let sum = checksum(&data);
-        data.resize(length.div_ceil(SECTOR) * SECTOR, 0);
-
         let slot = 1 - self.active;
-        if !data.is_empty() && !device.write(DATA_START + slot * self.slot_sectors, &data) {
+        let mut buffer = Vec::new();
+        if buffer.try_reserve_exact(Writer::ROOM).is_err() {
+            return Err("not enough memory");
+        }
+        let mut out = Writer { device: &mut *device, lba: DATA_START + slot * self.slot_sectors, buffer, sum: CHECKSUM_START };
+        for (name, contents) in files {
+            let ok = out.put(&(name.len() as u16).to_le_bytes())
+                && out.put(name.as_bytes())
+                && out.put(&(contents.len() as u32).to_le_bytes())
+                && out.put(contents);
+            if !ok {
+                return Err("disk write failed");
+            }
+        }
+        if !out.write_out() {
             return Err("disk write failed");
         }
+        let sum = out.sum;
         let mut header = vec![0u8; SECTOR];
         header[..8].copy_from_slice(SNAPSHOT_MAGIC);
         header[8..16].copy_from_slice(&(self.generation + 1).to_le_bytes());
-        header[16..24].copy_from_slice(&(length as u64).to_le_bytes());
+        header[16..24].copy_from_slice(&length.to_le_bytes());
         header[24..32].copy_from_slice(&sum.to_le_bytes());
         if !device.write(1 + slot, &header) || !device.flush() {
             return Err("disk write failed");
         }
         self.generation += 1;
         self.active = slot;
-        self.used_bytes = length as u64;
+        self.used_bytes = length;
         Ok(())
     }
 
@@ -241,10 +297,10 @@ pub fn init() -> Mount {
 }
 
 /// Write a new snapshot containing exactly `files` to the SATA disk.
-pub fn save<'a>(files: impl Iterator<Item = (&'a String, &'a Vec<u8>)>) -> Result<(), &'static str> {
+pub fn save(files: &[Entry]) -> Result<(), &'static str> {
     let mut guard = SATA.lock();
     let Some((disk, volume)) = guard.as_mut() else { return Ok(()) };
-    volume.save(disk, serialize(files))?;
+    volume.save(disk, files)?;
     set_info(Some(volume.info("SATA", disk.model(), disk.sectors)));
     Ok(())
 }
@@ -429,4 +485,8 @@ pub fn write_note(device: &mut dyn BlockDevice, area: &[u8]) -> Result<(), &'sta
 }
 
 /// The in-memory shape of the filesystem: file name -> contents.
-pub type FileMap = BTreeMap<String, Vec<u8>>;
+/// (Shared, so that reading a file or saving them all copies nothing.)
+pub type FileMap = BTreeMap<String, Arc<Vec<u8>>>;
+
+/// A file or directory on its way to the disk.
+pub type Entry = (String, Arc<Vec<u8>>);

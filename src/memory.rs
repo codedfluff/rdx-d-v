@@ -451,20 +451,125 @@ pub fn free_address_space(pml4: u64) {
 
 // ---------------------------------------------------------------- heap
 
-/// Power-of-two size-class allocator over one contiguous region. Freed blocks
-/// go on a per-class intrusive free list; fresh blocks are bump-allocated.
+/// One contiguous region, shared by two allocators. Blocks over 2 KiB are
+/// whole pages, taken from a list of free ranges (kept in address order, so
+/// neighbours join up again when they are freed). Smaller ones come in
+/// powers of two, each with its own list of freed blocks, cut from 64 KiB
+/// pieces of the same region.
 struct Heap {
     start: usize,
     end: usize,
+    /// The first free range, or 0. Each starts with a `FreeRange`.
+    ranges: usize,
+    /// What is left of the piece small blocks are being cut from.
     next: usize,
-    free: [usize; 48],
+    piece_end: usize,
+    free: [usize; 12],
     used: usize,
 }
 
-static HEAP: IrqLock<Heap> = IrqLock::new(Heap { start: 0, end: 0, next: 0, free: [0; 48], used: 0 });
+struct FreeRange {
+    size: usize,
+    next: usize,
+}
 
+const SMALL_MAX: usize = 2048;
+const PIECE: usize = 64 * 1024;
+const PAGE_SIZE: usize = PAGE as usize;
+
+static HEAP: IrqLock<Heap> =
+    IrqLock::new(Heap { start: 0, end: 0, ranges: 0, next: 0, piece_end: 0, free: [0; 12], used: 0 });
+
+impl Heap {
+    /// The first free range with room for `size` bytes (whole pages) at a
+    /// multiple of `align`; 0 if there is none.
+    unsafe fn take_pages(&mut self, size: usize, align: usize) -> usize {
+        let align = align.max(PAGE_SIZE);
+        let mut before = 0usize;
+        let mut at = self.ranges;
+        while at != 0 {
+            let FreeRange { size: room, next } = core::ptr::read(at as *const FreeRange);
+            let ptr = (at + align - 1) & !(align - 1);
+            let skipped = ptr - at;
+            if skipped + size <= room {
+                // What is left behind the block, then what is left before it.
+                let mut after = next;
+                let rest = room - skipped - size;
+                if rest > 0 {
+                    after = ptr + size;
+                    core::ptr::write(after as *mut FreeRange, FreeRange { size: rest, next });
+                }
+                if skipped > 0 {
+                    core::ptr::write(at as *mut FreeRange, FreeRange { size: skipped, next: after });
+                    after = at;
+                }
+                if before == 0 {
+                    self.ranges = after;
+                } else {
+                    (*(before as *mut FreeRange)).next = after;
+                }
+                return ptr;
+            }
+            before = at;
+            at = next;
+        }
+        0
+    }
+
+    unsafe fn give_pages(&mut self, ptr: usize, mut size: usize) {
+        let mut before = 0usize;
+        let mut next = self.ranges;
+        while next != 0 && next < ptr {
+            before = next;
+            next = (*(next as *const FreeRange)).next;
+        }
+        if next != 0 && ptr + size == next {
+            let joined = core::ptr::read(next as *const FreeRange);
+            size += joined.size;
+            next = joined.next;
+        }
+        if before != 0 && before + (*(before as *const FreeRange)).size == ptr {
+            let range = &mut *(before as *mut FreeRange);
+            range.size += size;
+            range.next = next;
+            return;
+        }
+        core::ptr::write(ptr as *mut FreeRange, FreeRange { size, next });
+        if before == 0 {
+            self.ranges = ptr;
+        } else {
+            (*(before as *mut FreeRange)).next = ptr;
+        }
+    }
+}
+
+/// How big a block is for this request.
 fn block_size(layout: Layout) -> usize {
-    layout.size().max(layout.align()).max(16).next_power_of_two()
+    let size = layout.size().max(layout.align()).max(16);
+    if size <= SMALL_MAX { size.next_power_of_two() } else { layout.size().max(1).div_ceil(PAGE_SIZE) * PAGE_SIZE }
+}
+
+fn is_small(layout: Layout) -> bool {
+    layout.size().max(layout.align()) <= SMALL_MAX
+}
+
+/// Can the heap take `len` more bytes and keep a reserve for the kernel's
+/// own work? Asked before storing what programs send, which must be able to
+/// fail without taking the kernel down.
+pub fn heap_has_room(len: usize) -> bool {
+    let h = HEAP.lock();
+    let size = h.end - h.start;
+    h.used.saturating_add(len) < size - size / 16
+}
+
+/// A copy of `data`, or None if there is no memory for it.
+pub fn try_copy(data: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    let mut out = alloc::vec::Vec::new();
+    if !heap_has_room(data.len()) || out.try_reserve_exact(data.len()).is_err() {
+        return None;
+    }
+    out.extend_from_slice(data);
+    Some(out)
 }
 
 pub struct KernelAllocator;
@@ -473,20 +578,27 @@ unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let mut h = HEAP.lock();
         let size = block_size(layout);
-        let class = size.trailing_zeros() as usize;
-        if class >= h.free.len() {
-            return null_mut();
+        if !is_small(layout) {
+            let ptr = h.take_pages(size, layout.align());
+            if ptr != 0 {
+                h.used += size;
+            }
+            return ptr as *mut u8;
         }
+        let class = size.trailing_zeros() as usize;
         let head = h.free[class];
         if head != 0 {
             h.free[class] = *(head as *const usize);
             h.used += size;
             return head as *mut u8;
         }
-        let align = size.min(4096).max(layout.align());
-        let ptr = (h.next + align - 1) & !(align - 1);
-        if ptr + size > h.end {
-            return null_mut();
+        let mut ptr = (h.next + size - 1) & !(size - 1);
+        if ptr + size > h.piece_end {
+            ptr = h.take_pages(PIECE, PAGE_SIZE);
+            if ptr == 0 {
+                return null_mut();
+            }
+            h.piece_end = ptr + PIECE;
         }
         h.next = ptr + size;
         h.used += size;
@@ -496,10 +608,14 @@ unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         let mut h = HEAP.lock();
         let size = block_size(layout);
+        h.used -= size;
+        if !is_small(layout) {
+            h.give_pages(ptr as usize, size);
+            return;
+        }
         let class = size.trailing_zeros() as usize;
         *(ptr as *mut usize) = h.free[class];
         h.free[class] = ptr as usize;
-        h.used -= size;
     }
 }
 
@@ -549,9 +665,10 @@ pub fn init(boot: &BootInfo) {
         assert!(f.count > 0, "firmware reported no usable memory");
     }
 
-    // Heap: a quarter of RAM, clamped to 4..64 MiB, shrinking if fragmented.
+    // Heap: a quarter of RAM up to 64 MiB, or an eighth up to 512 MiB (files
+    // live in it), shrinking if fragmented.
     let total_bytes = FRAMES.lock().total * PAGE;
-    let mut heap_bytes = (total_bytes / 4).clamp(4 * MIB, 64 * MIB) & !(PAGE - 1);
+    let mut heap_bytes = (total_bytes / 4).clamp(4 * MIB, 64 * MIB).max((total_bytes / 8).min(512 * MIB)) & !(PAGE - 1);
     let heap_start = loop {
         if let Some(addr) = FRAMES.lock().alloc_contiguous(heap_bytes / PAGE) {
             break addr;
@@ -562,8 +679,8 @@ pub fn init(boot: &BootInfo) {
     {
         let mut h = HEAP.lock();
         h.start = heap_start as usize;
-        h.next = heap_start as usize;
         h.end = (heap_start + heap_bytes) as usize;
+        unsafe { h.give_pages(heap_start as usize, heap_bytes as usize) };
     }
 
     let fb_end = if boot.has_fb { boot.fb_base + boot.fb_size as u64 } else { 0 };

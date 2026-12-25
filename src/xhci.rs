@@ -1276,7 +1276,7 @@ impl Controller {
             return;
         }
         let mut volume = self.drives[d].volume.take().unwrap();
-        let result = volume.save(&mut DriveIo { controller: self, drive: d }, fs::snapshot());
+        let result = volume.save(&mut DriveIo { controller: self, drive: d }, &fs::snapshot());
         match result {
             Ok(()) => {
                 if self.save_again != 0 {
@@ -1302,7 +1302,7 @@ impl Controller {
         let Some(d) = self.drives.iter().position(|drive| drive.volume.is_some()) else { return 3 };
         fs::take_dirty();
         let mut volume = self.drives[d].volume.take().unwrap();
-        if let Err(e) = volume.save(&mut DriveIo { controller: self, drive: d }, fs::snapshot()) {
+        if let Err(e) = volume.save(&mut DriveIo { controller: self, drive: d }, &fs::snapshot()) {
             log(format!("could not save to the USB disk before ejecting it: {}", e));
             fs::mark_dirty();
             self.drives[d].volume = Some(volume);

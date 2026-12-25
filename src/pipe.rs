@@ -186,7 +186,9 @@ pub struct FileSink {
 
 impl Drop for FileSink {
     fn drop(&mut self) {
-        let _ = fs::write(&self.name, core::mem::take(&mut *self.data.lock()));
+        if let Err(e) = fs::write(&self.name, core::mem::take(&mut *self.data.lock())) {
+            crate::klog::write_fmt(format_args!("[files] /{} was not written: {}\n", self.name, e));
+        }
     }
 }
 
@@ -222,12 +224,12 @@ impl Fd {
 
     /// Open a file for reading. None if it does not exist.
     pub fn open_read(name: &str) -> Option<Fd> {
-        Some(Fd::FileRead { data: Arc::new(fs::read(name)?), position: 0 })
+        Some(Fd::FileRead { data: fs::read(name)?, position: 0 })
     }
 
     /// Open a file for writing, replacing it (or, with `append`, adding to it).
     pub fn open_write(name: &str, append: bool) -> Fd {
-        let existing = if append { fs::read(name).unwrap_or_default() } else { Vec::new() };
+        let existing = if append { fs::read(name).map(|data| data.to_vec()).unwrap_or_default() } else { Vec::new() };
         Fd::FileWrite(Arc::new(FileSink { name: String::from(name), data: IrqLock::new(existing) }))
     }
 
@@ -330,7 +332,14 @@ impl Fd {
         match self {
             Fd::PipeWrite(pipe) => pipe.write(data),
             Fd::FileWrite(sink) => {
-                sink.data.lock().extend_from_slice(data);
+                let mut held = sink.data.lock();
+                if held.capacity() - held.len() < data.len() {
+                    let more = held.len() + data.len(); // (growing it copies it)
+                    if !crate::memory::heap_has_room(more) || held.try_reserve(data.len()).is_err() {
+                        return Transfer::Closed;
+                    }
+                }
+                held.extend_from_slice(data);
                 Transfer::Done(data.len())
             }
             Fd::Socket(socket) => net::write(socket.id(), data).into(),

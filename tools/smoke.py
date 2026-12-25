@@ -498,6 +498,12 @@ try:
         check("sh runs a file of commands, and reads commands from a pipe",
               run("echo echo from-sh-file > s.rc", "rdx> ") and run("sh s.rc", "from-sh-file\r\n") and wait_for("rdx> ", 5)
               and run("echo echo piped-into-sh | sh", "piped-into-sh\r\n") and wait_for("rdx> ", 5))
+        filled = run("mkdir full", "rdx> ") and all(run(f"cp browser.exe full/{i}", "rdx> ", 20) for i in range(4))
+        check("a full disk is an error, not a crash, and deleting makes room again",
+              filled and run("cp browser.exe full/more", "the disk is full") and wait_for("rdx> ", 5)
+              and run("cat full/more", "o such file") and wait_for("rdx> ", 5)
+              and run("rm -r full", "rdx> ") and run("cp browser.exe full", "rdx> ", 20)
+              and run("rm full", "rdx> "))
         check("mem reports heap", run("mem", "identity-mapped"))
         check("cpu identifies processor", run("cpu", "flags:"))
         check("write + cat", run("write t.txt hello from rdx", "rdx> ") and run("cat t.txt", "hello from rdx"))

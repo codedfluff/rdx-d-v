@@ -59,7 +59,7 @@ fn search_path() -> String {
 }
 
 /// Find a program by name, as the shell would run it.
-fn find_program(name: &str) -> Option<(String, Vec<u8>)> {
+fn find_program(name: &str) -> Option<(String, alloc::sync::Arc<Vec<u8>>)> {
     exec::resolve(name, &cwd(), &search_path())
 }
 
@@ -575,7 +575,9 @@ fn execute(line: &str) {
                         Some(data) => {
                             if fs::exists(&to) || fs::is_dir(&to) {
                                 error("a file with the new name already exists (rm it first)");
-                            } else if fs::write(&to, data).is_ok() && !keep_original {
+                            } else if let Err(e) = fs::write(&to, data.to_vec()) {
+                                error(e);
+                            } else if !keep_original {
                                 fs::remove(&from);
                             }
                         }
@@ -607,7 +609,7 @@ fn execute(line: &str) {
 /// One program in a pipeline, with any `< file` or `> file` it was given.
 struct Stage {
     file: String,
-    image: Vec<u8>,
+    image: alloc::sync::Arc<Vec<u8>>,
     cmdline: String,
     input: Option<String>,
     /// File name, and whether to append (`>>`) rather than replace (`>`).
