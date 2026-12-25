@@ -864,10 +864,29 @@ try:
         click_at(38, 783)                   # the start menu: Documents, at the right,
         click_at(342, 410)                  # makes the folder the first time
         time.sleep(1.0)
+        click_at(135, 300)
+        type_keys("open notepad\r")
+        time.sleep(1.0)
+        type_keys("chosen")
+        for name in ["first", "second"]:
+            type_keys("\x13" if name == "first" else "\x0e")  # Ctrl+S, no name yet: the window that asks for one
+            if name == "second":            # a new text, saved over the first: it asks
+                type_keys("replaced")
+                type_keys("\x13")
+            time.sleep(1.0)
+            type_keys("asked.txt\r")
+            if name == "second":
+                type_keys("\r")
+            time.sleep(0.5)
+        type_keys("!")                      # (the keyboard is the editor's again)
+        type_keys("\x13")                   # Ctrl+S: it has a name now
+        type_keys("\x11")
         click_at(38, 783)
         type_keys("log out\r")              # found by the search
         check("the start menu's search finds Log out", wait_for("desktop: logged out", 10))
         wait_for("rdx> ", 5)
+        check("the window for saving a file: a name, a file there already, and back to the editor",
+              run("cat /Documents/asked.txt", "replaced!") and wait_for("rdx> ", 5))
         check("the start menu's places: Documents is made when first opened",
               run("ls /", "Documents") and wait_for("rdx> ", 5) and run("rm -r /Documents", "rdx> "))
         check("Files: new folders, the Trash, and undo",

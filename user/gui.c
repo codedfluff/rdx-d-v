@@ -104,6 +104,17 @@ static int send_message(const gui_message *m) {
     return fd_write(connection, m, sizeof(*m)) == (i64)sizeof(*m) ? 0 : -1;
 }
 
+/* The windows closed last: what still arrives for them is dropped, or a
+   program with another window would take it as meant for that one. */
+static unsigned closed[8];
+static int closed_at;
+
+static int was_closed(unsigned id) {
+    for (int i = 0; id && i < 8; i++)
+        if (closed[i] == id) return 1;
+    return 0;
+}
+
 /* Read whatever is available and complete a message if possible.
    Returns 1 with a message, 0 if none is complete yet, -1 if the
    connection has closed. With `wait`, blocks until some bytes come. */
@@ -120,6 +131,10 @@ static int receive(gui_message *m, int wait) {
         if (partial_have == (int)sizeof(partial)) {
             memcpy(m, partial, sizeof(*m));
             partial_have = 0;
+            if (was_closed(m->window)) { /* sent before the desktop knew */
+                if (wait) return 0;
+                continue;
+            }
             return 1;
         }
     }
@@ -135,11 +150,11 @@ static void remember(const gui_message *m) {
 }
 
 int gui_poll(gui_message *m) {
-    if (queue_count) {
+    while (queue_count) {
         *m = queue[queue_head];
         queue_head = (queue_head + 1) % QUEUE_SIZE;
         queue_count--;
-        return 1;
+        if (!was_closed(m->window)) return 1;
     }
     if (connection < 0) return -1;
     return receive(m, 0);
@@ -485,6 +500,8 @@ void gui_window_close(gui_window *w) {
     m.type = MSG_DESTROY;
     m.window = w->id;
     send_message(&m);
+    closed[closed_at] = w->id;
+    closed_at = (closed_at + 1) % 8;
     shm_close(w->pixels.pixels);
     free(w);
 }

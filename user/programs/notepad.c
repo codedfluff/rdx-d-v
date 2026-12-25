@@ -7,8 +7,8 @@
    Ctrl+X cuts, Ctrl+V (or a right click) pastes, with the clipboard all
    programs share. Ctrl+Z undoes, Ctrl+Y redoes. The buttons at the top
    (or Ctrl+N, Ctrl+O, Ctrl+S) start a new text, open a file and save.
-   Opening, and saving a text with no name yet, ask for the file's name
-   in a bar under them: type it and press Enter (Esc gives up).
+   Opening, and saving a text with no name yet, show the folders and files
+   to choose from; Save as gives the text another name.
    Find (Ctrl+F) selects the next match and Ctrl+G the one after;
    Replace (Ctrl+R) asks what to replace and with what, then replaces
    every match (capitals or not), which one Ctrl+Z puts back.
@@ -43,8 +43,8 @@ static int modified;
 static char path[256];
 static char message[96];   /* shown in the status bar until the next key */
 
-/* The name field: asking for a file name. */
-static int asking;         /* 0 no, 1 to open, 2 to save, or one of these: */
+/* The bar with a question, and what is typed there. */
+static int asking;         /* 0 no, or one of these: */
 #define ASK_FIND 3         /* what to find */
 #define ASK_REPLACE 4      /* what to replace */
 #define ASK_WITH 5         /* what to replace it with */
@@ -509,8 +509,8 @@ typedef struct {
 
 static Button choice[3] = {{"Save", 0, 0}, {"Discard", 0, 0}, {"Cancel", 0, 0}};
 
-enum { NEW, OPEN, SAVE, UNDO, REDO, FIND, REPLACE, TOOLS };
-static Button tool[TOOLS] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}, {"Undo", 0, 0}, {"Redo", 0, 0}, {"Find", 0, 0}, {"Replace", 0, 0}};
+enum { NEW, OPEN, SAVE, SAVE_AS, UNDO, REDO, FIND, REPLACE, TOOLS };
+static Button tool[TOOLS] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}, {"Save as", 0, 0}, {"Undo", 0, 0}, {"Redo", 0, 0}, {"Find", 0, 0}, {"Replace", 0, 0}};
 static int hot = -1; /* the button the pointer is over: a tool, or 100 + a choice */
 
 /* Where the text begins, from the top. */
@@ -566,7 +566,7 @@ static void draw(void) {
     }
     ui_text_fit(c, x + 10, 14, W - x - 20, path[0] ? path : "Not saved yet", UI_SIZE, 0, UI_FAINT);
     if (asking) {
-        const char *q = asking == ASK_UNSAVED ? "Save the changes first?" : asking == ASK_LINE ? "Go to line" : asking == 1 ? "Open" : asking == 2 ? "Save as"
+        const char *q = asking == ASK_UNSAVED ? "Save the changes first?" : asking == ASK_LINE ? "Go to line"
                       : asking == ASK_FIND ? "Find" : asking == ASK_REPLACE ? "Replace" : "Replace it with";
         ui_box(c, 0, TOOLBAR_H, W, ASK_H, 0, 0xFFF9E3, 0xFDF1C4);
         ui_box(c, 0, TOOLBAR_H + ASK_H - 1, W, 1, 0, 0xD9C88C, 0xD9C88C);
@@ -644,7 +644,6 @@ static void ask(int what) {
     asking = what;
     field_len = 0;
     field[0] = 0;
-    if (what == 2 && path[0]) strcpy(field, path);
     if (what == ASK_FIND || what == ASK_REPLACE) {
         /* Start from the selected words (if short and on one line), or the last search. */
         int a = 0, b = 0;
@@ -662,12 +661,31 @@ static void ask(int what) {
     field_len = (int)strlen(field);
 }
 
+static int buttons; /* of the mouse, held down */
+
+static void ask_open(void) {
+    char to[sizeof(path)];
+    strcpy(to, path);
+    if (gui_choose_file(win, draw, 0, NULL, to, sizeof(to))) load(to);
+    buttons = 0; /* (let go of over the other window) */
+}
+
+/* Returns whether it is saved. */
+static int save_as(void) {
+    char to[sizeof(path)];
+    strcpy(to, path);
+    draw(); /* (without the question just answered) */
+    int ok = gui_choose_file(win, draw, 1, NULL, to, sizeof(to)) && save(to);
+    buttons = 0;
+    return ok;
+}
+
 /* Go on with what the unsaved changes held up. */
 static void go_on(void) {
     int what = then;
     then = THEN_NOTHING;
     if (what == THEN_NEW) new_text();
-    else if (what == THEN_OPEN) ask(1);
+    else if (what == THEN_OPEN) ask_open();
     else if (what == THEN_CLOSE) closing = 1;
 }
 
@@ -682,8 +700,7 @@ static void answer(int button) { /* 0 save, 1 discard, 2 cancel */
     asking = 0;
     if (button == 2) then = THEN_NOTHING;
     else if (button == 1) go_on();
-    else if (!path[0]) ask(2); /* (goes on once it has a name) */
-    else if (save(path)) go_on();
+    else if (path[0] ? save(path) : save_as()) go_on();
     else then = THEN_NOTHING;
 }
 
@@ -705,11 +722,7 @@ static void field_key(int key) {
             return;
         }
         if (!field_len) return;
-        if (what == 1) load(field);
-        else if (what == 2) {
-            if (save(field)) go_on();
-            else then = THEN_NOTHING;
-        } else if (what == ASK_LINE) {
+        if (what == ASK_LINE) {
             cursor = offset_of(atoi(field) > 1 ? atoi(field) - 1 : 0, 0);
             anchor = -1;
             top_line = atoi(field) - 1 - rows_shown() / 2; /* (in the middle) */
@@ -856,7 +869,7 @@ static int key(int k) {
         break;
     case CTRL('S'):
         if (path[0]) save(path);
-        else ask(2);
+        else save_as();
         break;
     case CTRL('O'):
         leave_for(THEN_OPEN);
@@ -982,8 +995,8 @@ static int click(int x, int y) {
         else if (on == REPLACE) ask(ASK_REPLACE);
         else if (on == UNDO) anchor = -1, undo();
         else if (on == REDO) anchor = -1, redo();
-        else if (path[0]) save(path);
-        else ask(2);
+        else if (on == SAVE && path[0]) save(path);
+        else save_as();
         return 0;
     }
     if (y < text_top() || y >= win->height - STATUS_H) return 0;
@@ -1022,7 +1035,7 @@ int main(int argc, char **argv) {
         printf("notepad: the desktop is not running (start it with: desktop)\n");
         return 1;
     }
-    win = gui_window_new_resizable(720, 500, "Text editor");
+    win = gui_window_new_resizable(760, 500, "Text editor");
     if (!win) return 1;
     gui_want_hover(win);
     reserve(1);
@@ -1032,7 +1045,7 @@ int main(int argc, char **argv) {
         say("New file: ", argv[1]);
     }
     draw();
-    int buttons = 0, selecting = 0;
+    int selecting = 0;
     for (;;) {
         gui_message m;
         int got = gui_next(&m, -1);

@@ -7,9 +7,9 @@
    ellipse, fill or eraser; the right button always rubs out.
 
    Keys: p l b o f e choose the tool, 1-8 a colour, + and - the brush size,
-   Ctrl+Z and Ctrl+Y undo and redo, c clears the picture, s saves it (as a
-   PNG in /Pictures, or over the PNG that was opened; as paint.ppm without the
-   desktop), q or Esc quits.
+   Ctrl+Z and Ctrl+Y undo and redo, c clears the picture, Ctrl+O opens one,
+   s saves it as a PNG (it asks where, the first time; as paint.ppm without
+   the desktop), q or Esc quits.
 
    How it draws: the drawing is a picture in memory of its own (`paper`).
    What changed of it is copied under the toolbar into `view` (the window's
@@ -28,8 +28,8 @@ static const unsigned palette[COLORS] = {0x111111, 0xE5484D, 0x30A46C, 0x0090FF,
                                          0x7A2E1D, 0xF7A8B8, 0x9BE3B5, 0x9AD4FF, 0xFFF3A3, 0xD6B8F0, 0xFFC799, 0x1F3A6E, 0xC8CED6};
 
 enum { PENCIL, LINE, BOX, ELLIPSE, FILL, ERASER, TOOLS };
-enum { UNDO = TOOLS, REDO, CLEAR, SAVE, BUTTONS };
-static const char *LABELS[BUTTONS] = {"Pencil", "Line", "Box", "Ellipse", "Fill", "Eraser", "Undo", "Redo", "Clear", "Save"};
+enum { UNDO = TOOLS, REDO, CLEAR, OPEN, SAVE, SAVE_AS, BUTTONS };
+static const char *LABELS[BUTTONS] = {"Pencil", "Line", "Box", "Ellipse", "Fill", "Eraser", "Undo", "Redo", "Clear", "Open", "Save", "Save as"};
 enum { ON_NOTHING = -1, ON_SLIDER = 100, ON_COLOR = 200 };
 
 static gui_window *win; /* none on the whole screen */
@@ -42,7 +42,7 @@ static int brush = 4, strokes, tool = PENCIL, hot = ON_NOTHING;
 static int toolbar_old = 1;
 static int doing = ON_NOTHING; /* what the button held down is doing: a tool, or ON_SLIDER */
 static int start_x, start_y;   /* where on the paper it went down */
-static char file[160], status[200];
+static char file[256], status[200];
 
 /* Changed area of the view waiting to be shown. */
 static int dirty_x0 = 1 << 30, dirty_y0 = 1 << 30, dirty_x1 = -1, dirty_y1 = -1;
@@ -236,19 +236,38 @@ static int is_png(const char *name) {
     return n > 4 && !strcmp(name + n - 4, ".png");
 }
 
-static void save(void) {
+/* The window has a new size. */
+static void fit_window(void) {
+    view = win->pixels;
+    paper_fits(view.width, view.height - TOOLBAR);
+    toolbar_old = 1;
+    touched_all();
+}
+
+static void compose(void);
+static void show_all(void) {
+    fit_window();
+    compose();
+    gui_update(win, 0, 0, view.width, view.height);
+}
+
+static void save(int other_name) {
     int bad;
     if (!win) {
         strcpy(file, "paint.ppm");
         bad = save_ppm(file);
     } else {
-        if (!is_png(file)) { /* a new name, that no file has yet */
-            i64 size;
-            u64 when;
-            for (int i = 1; i < 1000; i++) {
-                snprintf(file, sizeof(file), i == 1 ? "/Pictures/drawing.png" : "/Pictures/drawing %d.png", i);
-                if (file_stat(file, &size, &when) != 0) break;
+        if (!is_png(file) || other_name) { /* a new name: at first, one that no file has yet */
+            char to[sizeof(file)];
+            snprintf(to, sizeof(to) - 4, "%s", file);
+            char *dot = strrchr(to, '.');
+            if (dot && !strchr(dot, '/')) strcpy(dot, ".png");
+            for (int i = 1; !file[0] && i < 1000; i++) {
+                snprintf(to, sizeof(to), i == 1 ? "/Pictures/drawing.png" : "/Pictures/drawing %d.png", i);
+                if (file_stat(to, NULL, NULL) != 0) break;
             }
+            if (!gui_choose_file(win, show_all, 1, " .png", to, sizeof(to))) return;
+            strcpy(file, to);
         }
         bad = png_save(file, &paper, 0, 0, paper.width, paper.height);
     }
@@ -263,7 +282,13 @@ static void open_picture(const char *path) {
     unsigned char *data = (unsigned char *)read_all(path, &len);
     image img;
     if (data && image_decode(data, len, &img, error) == 0) {
-        if (paper_fits(img.width, img.height)) image_draw(&paper, &img, 0, 0, img.width, img.height);
+        if (paper_fits(img.width, img.height)) {
+            before_change();
+            fill_rect(&paper, 0, 0, paper.width, paper.height, PAPER);
+            image_draw(&paper, &img, 0, 0, img.width, img.height);
+            touched_all();
+            status[0] = 0;
+        }
         image_free(&img);
         snprintf(file, sizeof(file), "%s", path);
         name_window();
@@ -347,7 +372,12 @@ static void act(int what) {
     if (what >= 0 && what < TOOLS) tool = what;
     if (what == UNDO) step(undos, &undo_count, redos, &redo_count);
     if (what == REDO) step(redos, &redo_count, undos, &undo_count);
-    if (what == SAVE) save();
+    if (what == SAVE || what == SAVE_AS) save(what == SAVE_AS);
+    if (what == OPEN && win) {
+        char from[sizeof(file)];
+        strcpy(from, file[0] ? file : "/Pictures/");
+        if (gui_choose_file(win, show_all, 0, " .png .jpg .jpeg .gif .bmp .ppm", from, sizeof(from))) open_picture(from);
+    }
     if (what == CLEAR) {
         before_change();
         fill_rect(&paper, 0, 0, paper.width, paper.height, PAPER);
@@ -367,6 +397,7 @@ static int key(int k) {
     else if (k == '-') brush = brush > 1 ? brush - 1 : 1;
     else if (k == 'c') act(CLEAR);
     else if (k == 's' || k == CTRL('S')) act(SAVE);
+    else if (k == CTRL('O')) act(OPEN);
     else if (k == CTRL('Z')) act(UNDO);
     else if (k == CTRL('Y')) act(REDO);
     toolbar_old = 1;
@@ -395,6 +426,7 @@ static void pointer(int nx, int ny, int now) {
             if (over == ON_SLIDER) doing = ON_SLIDER;
             else if (over >= ON_COLOR) colour = palette[over - ON_COLOR], toolbar_old = 1;
             else if (over != ON_NOTHING) act(over);
+            if (over == OPEN || over == SAVE || over == SAVE_AS) now = 0; /* (let go of over the other window) */
         } else {
             doing = pressed & MOUSE_LEFT ? tool : pressed & MOUSE_RIGHT ? ERASER : ON_NOTHING;
             if (doing != ON_NOTHING) before_change();
@@ -425,7 +457,7 @@ static void pointer(int nx, int ny, int now) {
 /* ---------------------------------------------------------------- on the desktop */
 
 static int run_in_window(const char *path) {
-    win = gui_window_new_resizable(760, 540, "Paint");
+    win = gui_window_new_resizable(880, 560, "Paint");
     if (!win) return 1;
     gui_want_hover(win);
     view = win->pixels;
@@ -442,10 +474,7 @@ static int run_in_window(const char *path) {
         if (got == 0) continue;
         if (m.type == MSG_CLOSE) break;
         if (m.type == MSG_RESIZED && gui_resized(win, &m) == 0) {
-            view = win->pixels;
-            paper_fits(view.width, view.height - TOOLBAR);
-            toolbar_old = 1;
-            touched_all();
+            fit_window();
         } else if (m.type == MSG_KEY) {
             if (!key(m.a)) break;
         } else if (m.type == MSG_MOUSE) {

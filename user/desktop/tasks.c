@@ -8,7 +8,7 @@
 /* A window's icon: its program's, going by its title. */
 static int window_icon(const Window *w) {
     static const struct { const char *start; const char *command; } TITLES[] = {
-        {"Terminal", "terminal"}, {"Files", "files"}, {"Browser", "browser"}, {"Text editor", "notepad"}, {"Paint", "paint"},
+        {"Terminal", "terminal"}, {"Files", "files"}, {"Open a file", "files"}, {"Save as", "files"}, {"Browser", "browser"}, {"Text editor", "notepad"}, {"Paint", "paint"},
         {"Calculator", "calc"}, {"Mines", "mines"}, {"System monitor", "monitor"}, {"Task manager", "monitor"}, {"Control panel", "control"},
         {"Kernel log", "logview"}, {"Log", "logview"}, {"Picture", "imgview"}, {"Image", "imgview"},
     };

@@ -151,6 +151,17 @@ int gui_notify(const char *text);
 #define GUI_CLIPBOARD_MAX (256 * 1024 - 16)
 int gui_clipboard_set(const char *text, int len);
 int gui_clipboard_get(char *buf, int max);
+/* Ask which file to open, or (saving) where to save: a window with the
+   folders and files, as in every program. `path` (max bytes) holds the file
+   there is now, or "" (then it starts where the last one was, or in
+   /Documents), and gets the full path chosen. `kinds` are the endings of
+   the files wanted, " .png .jpg" (a name to save without one of them gets
+   the first), or NULL for all. A file that would be written over is asked
+   about first. Returns 1, or 0 if the person gave up.
+   The program waits meanwhile; `resized` is called when its own window
+   `parent` got a new size (gui_resized is already done): draw it all.
+   parent may be NULL. */
+int gui_choose_file(gui_window *parent, void (*resized)(void), int saving, const char *kinds, char *path, int max);
 void gui_window_close(gui_window *w);
 /* The next message from the desktop. Waits up to timeout_ms (-1: as long
    as it takes). Returns 1 with a message, 0 if the time ran out, -1 if the

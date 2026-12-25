@@ -1,10 +1,11 @@
 /* imgview - look at pictures (PNG, JPEG, GIF, BMP or PPM) in a window.
-   Usage: imgview <file>
+   Usage: imgview [file]          (without one, it asks which)
           imgview --info <file>   print its size and some pixels (for scripts)
    In the window: the wheel or + and - zoom, 0 fits the picture to the
    window, 1 shows it at its actual size, r turns it, dragging (or the
    arrows) moves it around. Left and Right (when all of it can be seen) or
-   Page Up and Page Down go through the pictures of the folder. q closes.
+   Page Up and Page Down go through the pictures of the folder, o
+   (or Ctrl+O) opens another. q closes.
    The window can be resized. */
 #include "gui.h"
 #include "image.h"
@@ -22,10 +23,10 @@ static char (*names)[128]; /* the folder's pictures, by name */
 static int name_count, name_at;
 static int fitting = 1, zoom100 = 100, pan_x, pan_y; /* pan: the picture's centre moved by */
 
-enum { BACK, NEXT, SMALLER, BIGGER, FIT, ACTUAL, TURN, BUTTONS };
+enum { BACK, NEXT, SMALLER, BIGGER, FIT, ACTUAL, TURN, OPEN, BUTTONS };
 static const struct { const char *label, *tip; int w; } BUTTON[BUTTONS] = {
     {"\xE2\x97\x84", "The picture before (Left)", 32}, {"\xE2\x96\xBA", "The next picture (Right)", 32}, {"\xE2\x88\x92", "Smaller (-)", 32}, {"+", "Bigger (+)", 32},
-    {"Fit", "All of it in the window (0)", 44}, {"1:1", "Its actual size (1)", 44}, {"Turn", "A quarter turn (r)", 50}};
+    {"Fit", "All of it in the window (0)", 44}, {"1:1", "Its actual size (1)", 44}, {"Turn", "A quarter turn (r)", 50}, {"Open", "Another picture (o)", 54}};
 static int hot = -1;
 
 static int is_picture(const char *n) {
@@ -120,9 +121,36 @@ static void zoom(int in) {
     }
 }
 
+/* Its folder becomes the working directory, for going through it. */
+static void settle(const char *path) {
+    const char *base = strrchr(path, '/');
+    if (base) {
+        char folder[256];
+        snprintf(folder, sizeof(folder), "%s", path);
+        if ((size_t)(base - path) < sizeof(folder)) folder[base > path ? base - path : 1] = 0;
+        chdir(folder);
+    }
+    snprintf(name, sizeof(name), "%s", base ? base + 1 : path);
+    list_folder();
+}
+
+#define KINDS " .png .jpg .jpeg .gif .bmp .ppm"
+static void redraw(void);
+
+static void open_other(void) {
+    char path[256];
+    if (getcwd(path, sizeof(path) - 2) < 0) path[0] = 0;
+    strcat(path, "/");
+    if (!gui_choose_file(win, redraw, 0, KINDS, path, sizeof(path))) return;
+    load(path);
+    settle(path);
+    fitting = 1;
+    set_title();
+}
+
 static int button_x(int i) {
     int x = win->width - 18;
-    for (int k = BUTTONS - 1; k >= i; k--) x -= BUTTON[k].w + 4 + (k == NEXT || k == BIGGER || k == ACTUAL ? 8 : 0);
+    for (int k = BUTTONS - 1; k >= i; k--) x -= BUTTON[k].w + 4 + (k == NEXT || k == BIGGER || k == ACTUAL || k == TURN ? 8 : 0);
     return x + 4;
 }
 
@@ -140,6 +168,7 @@ static void act(int button) {
     if (button == FIT) fitting = 1;
     if (button == ACTUAL) fitting = 0, zoom100 = 100;
     if (button == TURN) turn();
+    if (button == OPEN) open_other();
 }
 
 /* Returns whether all of the picture can be seen. */
@@ -199,10 +228,17 @@ static int draw(void) {
     return all_seen;
 }
 
+static void redraw(void) { draw(); }
+
 int main(int argc, char **argv) {
     GUI_PROGRAM();
     int info = argc > 2 && strcmp(argv[1], "--info") == 0;
     const char *path = info ? argv[2] : argc > 1 ? argv[1] : NULL;
+    static char asked[256] = "/Pictures/";
+    if (!path && gui_connect() >= 0) {
+        if (!gui_choose_file(NULL, NULL, 0, KINDS, asked, sizeof(asked))) return 0;
+        path = asked;
+    }
     if (!path) {
         printf("usage: imgview <picture file>\n");
         return 1;
@@ -257,18 +293,7 @@ int main(int argc, char **argv) {
         printf("imgview: the desktop is not running (start it with: desktop)\n");
         return 1;
     }
-    /* Its folder becomes the working directory, for going through it. */
-    const char *base = path;
-    for (const char *p = path; *p; p++)
-        if (*p == '/') base = p + 1;
-    if (base != path) {
-        char folder[256];
-        snprintf(folder, sizeof(folder), "%s", path);
-        if ((size_t)(base - path) < sizeof(folder)) folder[base - path > 1 ? base - path - 1 : 1] = 0;
-        chdir(folder);
-    }
-    snprintf(name, sizeof(name), "%s", base);
-    list_folder();
+    settle(path);
 
     /* The window: the picture's size, within limits (it can be resized). */
     int ww = img.pixels ? img.width + 16 : 480, wh = img.pixels ? img.height + 16 + BAR : 320;
@@ -300,6 +325,7 @@ int main(int argc, char **argv) {
             if (m.a == '0') act(FIT);
             if (m.a == '1') act(ACTUAL);
             if (m.a == 'r') turn();
+            if (m.a == 'o' || m.a == CTRL('O')) open_other();
             if (m.a == KEY_PAGE_UP || (m.a == KEY_LEFT && all_seen)) go(-1);
             else if (m.a == KEY_LEFT) pan_x += 40;
             if (m.a == KEY_PAGE_DOWN || (m.a == KEY_RIGHT && all_seen)) go(1);
@@ -315,6 +341,7 @@ int main(int argc, char **argv) {
             hot = dragging ? -1 : under(m.a, m.b);
             if (pressed & MOUSE_LEFT) {
                 if (hot >= 0) act(hot);
+                if (hot == OPEN) buttons = 0, hot = -1; /* (let go of over the other window) */
                 else dragging = m.b < win->height - BAR;
             } else if (dragging) {
                 pan_x += m.a - drag_x;

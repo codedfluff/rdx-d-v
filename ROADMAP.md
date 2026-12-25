@@ -125,7 +125,7 @@ RDX better by itself.
 - [~] Browser: the toolbar in the same style, with Forward, Home, a padlock, and where links lead; tabs to do (S-M)
 - [x] Terminal: smooth monospaced text, any size (Ctrl with + and -) (S-M)
 - [~] Hover inside programs: `gui_want_hover` and `ui_tip`; used by every program but the terminal (S)
-- [ ] One set of Open and Save windows for all programs (M)
+- [x] One set of Open and Save windows for all programs: `gui_choose_file` in `gui.h`; the text editor, Paint and the picture viewer use it (M)
 
 ### Wave 3: a better taskbar and start menu
 
