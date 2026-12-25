@@ -110,7 +110,7 @@ pub fn eject() -> Result<(), &'static str> {
         return Err("no USB disk is in use");
     }
     EJECT.store(1, Ordering::SeqCst);
-    let deadline = arch::ticks() + sched::ms_to_ticks(15_000);
+    let deadline = arch::ticks() + sched::ms_to_ticks(90_000); // (a slow drive may need long)
     while arch::ticks() < deadline {
         match EJECT.load(Ordering::SeqCst) {
             1 => sched::sleep_ms(20),
@@ -168,6 +168,9 @@ const TRB_DISABLE_SLOT: u32 = 10;
 const TRB_ADDRESS_DEVICE: u32 = 11;
 const TRB_CONFIGURE_ENDPOINT: u32 = 12;
 const TRB_EVALUATE_CONTEXT: u32 = 13;
+const TRB_RESET_ENDPOINT: u32 = 14;
+const TRB_STOP_ENDPOINT: u32 = 15;
+const TRB_SET_DEQUEUE: u32 = 16;
 const EVENT_TRANSFER: u32 = 32;
 const EVENT_COMMAND: u32 = 33;
 
@@ -183,6 +186,11 @@ struct Ring {
 }
 
 impl Ring {
+    /// Where the next entry goes, as the controller wants to be told.
+    fn next(&self) -> u64 {
+        self.base + self.index as u64 * 16 | self.cycle as u64
+    }
+
     fn push(&mut self, param: u64, status: u32, control: u32) {
         unsafe {
             let trb = (self.base + self.index as u64 * 16) as *mut u32;
@@ -377,10 +385,28 @@ impl Keyboard {
 
 // ---------------------------------------------------------------- drives
 
+/// How long a drive may take over one step of a command. Flash drives can be
+/// busy with themselves for many seconds.
+const DRIVE_MS: u64 = 25_000;
+
+/// How a SCSI command ended.
+#[derive(Clone, Copy, PartialEq)]
+enum Scsi {
+    Done,
+    /// The drive answered that it would not or could not do it.
+    Refused,
+    /// The drive did not answer, or not in a way that makes sense. It has
+    /// been reset since.
+    Broken,
+}
+
 /// A USB mass-storage device (flash drive, external disk).
 struct Drive {
     slot: u8,
     port: usize,
+    /// The control endpoint, and the interface's number: for resetting it.
+    ep0: Ring,
+    interface: u8,
     dci_in: u8,
     dci_out: u8,
     ring_in: Ring,
@@ -417,9 +443,19 @@ impl BlockDevice for DriveIo<'_> {
 
     fn flush(&mut self) -> bool {
         // SYNCHRONIZE CACHE(10). Many flash drives have no cache and reject
-        // it, which is fine.
-        self.controller.scsi(self.drive, &[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0, true);
-        true
+        // it, which is fine; no answer at all is not.
+        const COMMAND: [u8; 10] = [0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for _ in 0..2 {
+            match self.controller.scsi(self.drive, &COMMAND, 0, true) {
+                Scsi::Done => return true,
+                Scsi::Refused => {
+                    self.controller.sense(self.drive);
+                    return true;
+                }
+                Scsi::Broken => {}
+            }
+        }
+        false
     }
 }
 
@@ -465,6 +501,8 @@ struct Controller {
     port_slot: Vec<u8>,
     keyboards: Vec<Keyboard>,
     drives: Vec<Drive>,
+    /// A save failed: when to try again (0: none did).
+    save_again: u64,
     /// What `enumerate` learnt about the device it last brought up.
     last_found: Option<UsbDevice>,
 }
@@ -543,6 +581,7 @@ impl Controller {
                 port_slot: vec![0; ports],
                 keyboards: Vec::new(),
                 drives: Vec::new(),
+            save_again: 0,
                 last_found: None,
             };
             const OOM: &str = "out of suitable memory";
@@ -832,6 +871,7 @@ impl Controller {
             //     bulk IN and bulk OUT endpoints.
             let mut found = None;
             let (mut bulk_in, mut bulk_out) = (None, None);
+            let mut drive_interface = 0;
             let (mut i, mut wanted, mut interface) = (0u64, 0u8, 0u8);
             while i + 2 <= total as u64 {
                 let (len, kind) = (bytes(i) as u64, bytes(i + 1));
@@ -859,6 +899,7 @@ impl Controller {
                         };
                         found = Some((address, size, bytes(i + 6), interface, kind));
                     } else if wanted == 2 && transfer == 2 {
+                        drive_interface = interface;
                         if address & 0x80 != 0 {
                             bulk_in.get_or_insert((address, size));
                         } else {
@@ -873,7 +914,7 @@ impl Controller {
                     if !self.control(slot, &mut ep0, 0x00, 9, configuration as u16, 0, 0, 0) {
                         return Err("could not select the configuration");
                     }
-                    return self.attach_drive(slot, port, input, slot_words, bulk_in, bulk_out);
+                    return self.attach_drive(slot, port, (ep0, drive_interface), input, slot_words, bulk_in, bulk_out);
                 }
             }
             let Some((address, packet_size, interval, interface, kind)) = found else {
@@ -940,10 +981,12 @@ impl Controller {
 
     /// Set up a mass-storage device's two bulk endpoints, find out how big
     /// it is, and mount it if it is an RDX disk.
+    #[allow(clippy::too_many_arguments)]
     fn attach_drive(
         &mut self,
         slot: u8,
         port: usize,
+        (ep0, interface): (Ring, u8),
         input: u64,
         slot_words: (u32, u32),
         bulk_in: (u8, u32),
@@ -977,6 +1020,8 @@ impl Controller {
         self.drives.push(Drive {
             slot,
             port,
+            ep0,
+            interface,
             dci_in,
             dci_out,
             ring_in,
@@ -991,7 +1036,7 @@ impl Controller {
         let d = self.drives.len() - 1;
 
         // INQUIRY: who are you? (vendor at bytes 8..16, product at 16..32)
-        if self.scsi(d, &[0x12, 0, 0, 0, 36, 0], 36, true) {
+        if self.scsi(d, &[0x12, 0, 0, 0, 36, 0], 36, true) == Scsi::Done {
             let text = unsafe { core::slice::from_raw_parts((self.drives[d].data + 8) as *const u8, 24) };
             let name = String::from_utf8_lossy(text).split_whitespace().collect::<Vec<_>>().join(" ");
             if !name.is_empty() {
@@ -1000,17 +1045,25 @@ impl Controller {
         }
         // TEST UNIT READY, until it says yes. A freshly plugged drive first
         // answers "not yet"; REQUEST SENSE acknowledges that so it moves on.
-        let mut ready = false;
+        let (mut ready, mut silent) = (false, 0);
         for _ in 0..10 {
-            if self.scsi(d, &[0, 0, 0, 0, 0, 0], 0, true) {
-                ready = true;
-                break;
+            match self.scsi(d, &[0, 0, 0, 0, 0, 0], 0, true) {
+                Scsi::Done => {
+                    ready = true;
+                    break;
+                }
+                Scsi::Refused => self.sense(d),
+                Scsi::Broken => {
+                    silent += 1;
+                    if silent == 2 {
+                        break;
+                    }
+                }
             }
-            self.scsi(d, &[0x03, 0, 0, 0, 18, 0], 18, true);
             sched::sleep_ms(100);
         }
         // READ CAPACITY(10): last block number and block size, big-endian.
-        if !ready || !self.scsi(d, &[0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0], 8, true) {
+        if !ready || self.scsi(d, &[0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0], 8, true) != Scsi::Done {
             self.drives.pop();
             return Err("drive did not become ready");
         }
@@ -1056,7 +1109,80 @@ impl Controller {
     /// Run one SCSI command using the bulk-only transport: a 31-byte command
     /// wrapper out, then the data (if any) in or out, then a 13-byte status
     /// wrapper in. Data travels through the drive's `data` page.
-    fn scsi(&mut self, d: usize, command: &[u8], length: u32, to_host: bool) -> bool {
+    fn scsi(&mut self, d: usize, command: &[u8], length: u32, to_host: bool) -> Scsi {
+        match self.scsi_steps(d, command, length, to_host) {
+            Ok(true) => Scsi::Done,
+            Ok(false) => Scsi::Refused,
+            Err(why) => {
+                // The next command would be mistaken for an answer to this
+                // one, so both sides have to start afresh.
+                if self.drive_plugged(d) {
+                    log(format!("drive on port {}: {}; resetting it", self.drives[d].port + 1, why));
+                    self.reset_drive(d);
+                }
+                Scsi::Broken
+            }
+        }
+    }
+
+    fn drive_plugged(&self, d: usize) -> bool {
+        unsafe { rd32(self.port_register(self.drives[d].port)) & PORT_CONNECTED != 0 }
+    }
+
+    /// REQUEST SENSE: a drive that refused something wants to be asked why
+    /// before it goes on.
+    fn sense(&mut self, d: usize) {
+        self.scsi(d, &[0x03, 0, 0, 0, 18, 0], 18, true);
+    }
+
+    /// Wait for a transfer on one of the drive's bulk endpoints, for as long
+    /// as the drive is there.
+    fn wait_drive(&mut self, d: usize, dci: u8) -> Result<(), &'static str> {
+        let slot = self.drives[d].slot;
+        for _ in 0..DRIVE_MS / 250 {
+            match self.wait_event(EVENT_TRANSFER, slot, dci, 250) {
+                Some(event) if event.ok() => return Ok(()),
+                Some(_) => return Err("a transfer failed"),
+                None if !self.drive_plugged(d) => return Err("it was unplugged"),
+                None => {}
+            }
+        }
+        Err("no answer")
+    }
+
+    /// Forget what is queued on an endpoint and let it start again at the
+    /// ring's next free entry.
+    fn reset_endpoint(&mut self, slot: u8, dci: u8, next: u64) {
+        let target = (slot as u32) << 24 | (dci as u32) << 16;
+        // It is either running or halted by an error: one of these two is
+        // refused, which is fine.
+        self.command(0, TRB_STOP_ENDPOINT << 10 | target);
+        self.command(0, TRB_RESET_ENDPOINT << 10 | target);
+        self.command(next, TRB_SET_DEQUEUE << 10 | target);
+    }
+
+    /// The bulk-only transport's way back after an error: a class request
+    /// that resets the drive, then clearing both endpoints.
+    fn reset_drive(&mut self, d: usize) {
+        let drive = &self.drives[d];
+        let (slot, interface, dci_in, dci_out) = (drive.slot, drive.interface as u16, drive.dci_in, drive.dci_out);
+        let next = [(dci_in, drive.ring_in.next()), (dci_out, drive.ring_out.next())];
+        for (dci, at) in next {
+            self.reset_endpoint(slot, dci, at);
+        }
+        let mut ep0 = Ring { ..self.drives[d].ep0 };
+        let addresses = [0x80 | (dci_in / 2) as u16, (dci_out / 2) as u16];
+        for (kind, request, index) in [(0x21, 0xFF, interface), (0x02, 1, addresses[0]), (0x02, 1, addresses[1])] {
+            if !self.control(slot, &mut ep0, kind, request, 0, index, 0, 0) {
+                self.reset_endpoint(slot, 1, ep0.next());
+            }
+        }
+        self.drives[d].ep0 = ep0;
+    }
+
+    /// The steps of one command: Ok(did the drive do it?), or what went
+    /// wrong between it and us.
+    fn scsi_steps(&mut self, d: usize, command: &[u8], length: u32, to_host: bool) -> Result<bool, &'static str> {
         let (slot, dci_in, dci_out, control, data, tag) = {
             let drive = &mut self.drives[d];
             drive.tag = drive.tag.wrapping_add(1);
@@ -1076,29 +1202,27 @@ impl Controller {
 
         self.drives[d].ring_out.push(control, 31, FLAGS);
         self.ring_doorbell(slot, dci_out as u32);
-        if !self.wait_event(EVENT_TRANSFER, slot, dci_out, 5000).is_some_and(|e| e.ok()) {
-            return false;
-        }
+        self.wait_drive(d, dci_out)?;
         if length > 0 {
             let dci = if to_host { dci_in } else { dci_out };
             let ring = if to_host { &mut self.drives[d].ring_in } else { &mut self.drives[d].ring_out };
             ring.push(data, length, FLAGS);
             self.ring_doorbell(slot, dci as u32);
-            if !self.wait_event(EVENT_TRANSFER, slot, dci, 5000).is_some_and(|e| e.ok()) {
-                return false;
-            }
+            self.wait_drive(d, dci)?;
         }
         let csw = control + 64;
         self.drives[d].ring_in.push(csw, 13, FLAGS);
         self.ring_doorbell(slot, dci_in as u32);
-        if !self.wait_event(EVENT_TRANSFER, slot, dci_in, 5000).is_some_and(|e| e.ok()) {
-            return false;
-        }
+        self.wait_drive(d, dci_in)?;
         unsafe {
             let csw = csw as *const u8;
-            (csw as *const u32).read_unaligned() == 0x5342_5355 // "USBS"
-                && (csw.add(4) as *const u32).read_unaligned() == tag
-                && csw.add(12).read() == 0 // command passed
+            let ours = (csw as *const u32).read_unaligned() == 0x5342_5355 // "USBS"
+                && (csw.add(4) as *const u32).read_unaligned() == tag;
+            match csw.add(12).read() {
+                0 if ours => Ok(true),
+                1 if ours => Ok(false),
+                _ => Err("its answer made no sense"),
+            }
         }
     }
 
@@ -1119,8 +1243,17 @@ impl Controller {
                 if write {
                     core::ptr::copy_nonoverlapping(buf.add(done), page, n);
                 }
-                if !self.scsi(d, &command, n as u32, !write) {
-                    return false;
+                let mut tries = 0;
+                loop {
+                    match self.scsi(d, &command, n as u32, !write) {
+                        Scsi::Done => break,
+                        Scsi::Refused => self.sense(d),
+                        Scsi::Broken => {}
+                    }
+                    tries += 1;
+                    if tries == 3 || !self.drive_plugged(d) {
+                        return false;
+                    }
                 }
                 if !write {
                     core::ptr::copy_nonoverlapping(page, buf.add(done), n);
@@ -1139,14 +1272,26 @@ impl Controller {
                 log(format!("could not write the boot note to the USB disk: {}", e));
             }
         }
-        if !fs::take_dirty() {
+        if arch::ticks() < self.save_again || !fs::take_dirty() {
             return;
         }
         let mut volume = self.drives[d].volume.take().unwrap();
         let result = volume.save(&mut DriveIo { controller: self, drive: d }, fs::snapshot());
         match result {
-            Ok(()) => disk::set_info(Some(volume.info("USB", &self.drives[d].name, self.drives[d].sectors))),
-            Err(e) => log(format!("could not save to the USB disk: {}", e)),
+            Ok(()) => {
+                if self.save_again != 0 {
+                    log(String::from("the files are saved to the USB disk now"));
+                }
+                self.save_again = 0;
+                disk::set_info(Some(volume.info("USB", &self.drives[d].name, self.drives[d].sectors)));
+            }
+            Err(e) => {
+                if self.save_again == 0 {
+                    log(format!("could not save to the USB disk: {} (trying again every 5 seconds)", e));
+                }
+                fs::mark_dirty();
+                self.save_again = arch::ticks() + sched::ms_to_ticks(5000);
+            }
         }
         self.drives[d].volume = Some(volume);
     }
@@ -1159,6 +1304,7 @@ impl Controller {
         let mut volume = self.drives[d].volume.take().unwrap();
         if let Err(e) = volume.save(&mut DriveIo { controller: self, drive: d }, fs::snapshot()) {
             log(format!("could not save to the USB disk before ejecting it: {}", e));
+            fs::mark_dirty();
             self.drives[d].volume = Some(volume);
             return 4;
         }

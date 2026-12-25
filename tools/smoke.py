@@ -135,15 +135,25 @@ PAGE = (b"<html><head><title>Host page</title><style>p{color:red}</style></head>
         b"</body></html>")
 
 
+FLAKY = {}  # pictures whose first request is dropped: how often each was asked for
+
+
 class WebHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/flaky"):
+            FLAKY[self.path] = FLAKY.get(self.path, 0) + 1
+            if FLAKY[self.path] == 1:
+                self.close_connection = True
+                self.connection.close()
+                return
         if self.path == "/old":
             self.send_response(302)
             self.send_header("Location", "/dir/page.html")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        body = {"/small.txt": b"hello from the host\n", "/big.txt": BIG_TEXT, "/dir/page.html": PAGE}.get(self.path)
+        body = {"/small.txt": b"hello from the host\n", "/big.txt": BIG_TEXT, "/dir/page.html": PAGE,
+                "/pictures.html": b"<div style='width:9px;height:9px;background-image:url(/flaky1.png)'></div><img src=/flaky2.png>PICTURES"}.get(self.path)
         self.send_response(200 if body is not None else 404)
         body = body if body is not None else b"not here\n"
         self.send_header("Content-Length", str(len(body)))
@@ -929,8 +939,8 @@ try:
         check("layout: tables, positioned boxes and form controls",
               re.search(r"alpha +TABLE-ONE", page) is not None and re.search(r"in the box +CORNER", page) is not None
               and "[hello]" in page and "[x]" in page and "[two]" in page and "[Go]" in page)
-        check("JavaScript: the language, the DOM and CSS variables (47 checks in the page)",
-              run("set BROWSER_CONSOLE=1", "rdx> ") and run("browser --dump jstest.html", "JS TEST OK (47 checks)", 30)
+        check("JavaScript: the language, the DOM and CSS variables (48 checks in the page)",
+              run("set BROWSER_CONSOLE=1", "rdx> ") and run("browser --dump jstest.html", "JS TEST OK (48 checks)", 30)
               and wait_for("rdx> ", 10))
         page = log[log.rindex("browser --dump jstest.html"):]
         check("scripts change the page: added list items, innerHTML, hidden elements, no <noscript>",
@@ -1288,6 +1298,9 @@ try:
         check("array holes as in the standard; bound constructors", page_says("holes.html", "holes ok") and page_says("bind.html", "bind ok"))
         check("fetch and XMLHttpRequest in the background: CORS, preflights, credentials, abort, streams, script order",
               page_says(f"net.html?{NET_PORT}", "all network checks passed", "BROWSER_WAIT=30000"))
+        check("a picture whose connection breaks is asked for once more",
+              run("set BROWSER_IMAGES=1", "rdx> ") and run(f"browser --dump http://10.0.2.2:{WEB_PORT}/pictures.html", "PICTURES", 30)
+              and wait_for("rdx> ", 20) and run("unset BROWSER_IMAGES", "rdx> ") and FLAKY == {"/flaky1.png": 2, "/flaky2.png": 2})
         if HTTPS_PORT:
             mark_tls = len(log)
             check("https: the browser fetches a page over TLS 1.3 (redirect included)",
@@ -1540,7 +1553,7 @@ try:
         with open(usb_image, "wb") as f:
             f.write(b"RDXDISK1")
             f.truncate(32 * 1024 * 1024)
-        stick = ["-device", "qemu-xhci", "-drive", f"if=none,id=stick,format=raw,file={usb_image}",
+        stick = ["-device", "qemu-xhci", "-drive", f"if=none,id=stick,format=raw,file=blkdebug::{usb_image}",
                  "-device", "usb-storage,drive=stick"]
 
         mark = len(log)
@@ -1555,9 +1568,17 @@ try:
               run("cat /proc/usbdevices", "drive") and wait_for("rdx> ", 5)
               and "\tdrive\t" in log[mark:]
               and run("cat /proc/disks", "USB port") and wait_for("rdx> ", 5) and "in use\tRDX disk" in log[mark:])
+        # The drive takes 7 seconds over its next flush, as a busy flash
+        # drive may: ejecting has to wait for it.
+        mon.sendall(b'qemu-io stick "break flush_to_disk slow"\n')
+        time.sleep(0.3)
+        run("echo the last words > last.txt", "rdx> ")
+        threading.Timer(7, lambda: mon.sendall(b'qemu-io stick "resume slow"\n')).start()
+        asked = time.time()
         mark = len(log)
-        check("ejecting saves the files, then stops using the drive",
-              run("write /proc/settings disk.eject=1", "safe to unplug", 15) and wait_for("rdx> ", 5)
+        check("ejecting waits for a slow drive, saves the files, then stops using it",
+              run("write /proc/settings disk.eject=1", "safe to unplug", 30) and wait_for("rdx> ", 5)
+              and time.time() - asked > 5
               and run("cat /proc/disks", "ejected") and wait_for("rdx> ", 5)
               and run("disk", "No RDX disk") and wait_for("rdx> ", 5)
               and run("echo too late > late.txt", "rdx> "))
@@ -1569,7 +1590,8 @@ try:
         check("reboots with the USB drive", wait_for("rdx> ", 60))
         time.sleep(2.0)
         check("files saved on the USB drive survived the reboot",
-              run("usb", "3 saved file(s) restored") and wait_for("rdx> ", 5)
+              run("usb", "4 saved file(s) restored") and wait_for("rdx> ", 5)
+              and run("cat last.txt", "the last words\r\n") and wait_for("rdx> ", 5)
               and run("cat stick.txt", "kept on a usb stick\r\n") and wait_for("rdx> ", 5)
               and run("wc -l numbers.txt", "500\r\n") and wait_for("rdx> ", 5)
               and run("cat late.txt", "rdx> ") and "too late" not in log[log.rindex("cat late.txt"):])

@@ -195,6 +195,11 @@ pub fn take_dirty() -> bool {
     DIRTY.swap(false, Ordering::Relaxed)
 }
 
+/// The save after `take_dirty` failed: there is still something to save.
+pub fn mark_dirty() {
+    DIRTY.store(true, Ordering::Relaxed);
+}
+
 /// Everything that should be on disk, as snapshot bytes.
 pub fn snapshot() -> Vec<u8> {
     let fs = FS.lock();
