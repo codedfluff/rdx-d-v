@@ -131,6 +131,7 @@ fn user_name(addr: u64) -> Option<String> {
 }
 
 fn sbrk(increment: i64) -> u64 {
+    const BIG: u64 = 2 * 1024 * 1024; // (memory::map_user_big)
     let Some(process) = sched::current_process() else { return ERROR };
     // Held throughout, so two threads growing the heap at once take turns.
     let mut brk = process.brk.lock();
@@ -142,6 +143,10 @@ fn sbrk(increment: i64) -> u64 {
     // Map any pages the heap grew into. (Shrinking keeps the pages mapped.)
     let mut page = (old + PAGE - 1) & !(PAGE - 1);
     while page < new {
+        if page % BIG == 0 && page + BIG <= new && memory::map_user_big(process.space, page) {
+            page += BIG;
+            continue;
+        }
         if memory::map_user_page(process.space, page, true).is_none() {
             return ERROR;
         }

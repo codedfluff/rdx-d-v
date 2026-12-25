@@ -84,6 +84,14 @@ impl FrameAllocator {
 }
 
 pub fn alloc_frame() -> Option<u64> {
+    if let Some(frame) = FRAMES.lock().alloc() {
+        return Some(frame);
+    }
+    // None left but those in the stock of big pieces: break one up.
+    let piece = BIG.lock().take()?.0;
+    for i in 0..BIG_FRAMES {
+        free_frame(piece + i * PAGE);
+    }
     FRAMES.lock().alloc()
 }
 
@@ -98,6 +106,148 @@ fn alloc_zeroed_frame() -> u64 {
     let frame = alloc_frame().expect("out of physical memory");
     unsafe { core::ptr::write_bytes(frame as *mut u8, 0, PAGE as usize) };
     frame
+}
+
+// ---------------------------------------------------------------- big pieces
+//
+// Programs that use much memory get it in pieces of 2 MiB: one entry in the
+// page tables instead of 512, which the CPU finds its way through much
+// faster, above all inside a virtual machine. A stock of them is cleared
+// ahead of time by a task of its own. That also touches the memory: a
+// virtual machine's host only finds real memory for a page when it is first
+// used, and a program should not have to wait for that.
+
+const BIG_SIZE: u64 = 2 * MIB;
+const BIG_FRAMES: u64 = BIG_SIZE / PAGE;
+const BIG_MOST: usize = 1024;
+
+struct BigPieces {
+    clean: [u64; BIG_MOST],
+    clean_count: usize,
+    dirty: [u64; BIG_MOST],
+    dirty_count: usize,
+    /// One is being cleared for the stock (it is not in use, for `stats`).
+    clearing: bool,
+}
+
+static BIG: IrqLock<BigPieces> =
+    IrqLock::new(BigPieces { clean: [0; BIG_MOST], clean_count: 0, dirty: [0; BIG_MOST], dirty_count: 0, clearing: false });
+
+impl BigPieces {
+    /// A piece from the stock, and whether it is all zeros.
+    fn take(&mut self) -> Option<(u64, bool)> {
+        if self.clean_count > 0 {
+            self.clean_count -= 1;
+            return Some((self.clean[self.clean_count], true));
+        }
+        self.take_dirty().map(|piece| (piece, false))
+    }
+
+    fn take_dirty(&mut self) -> Option<u64> {
+        if self.dirty_count == 0 {
+            return None;
+        }
+        self.dirty_count -= 1;
+        Some(self.dirty[self.dirty_count])
+    }
+
+    /// Returns false if there is no room for it.
+    fn give(&mut self, piece: u64, clean: bool) -> bool {
+        let (list, count) =
+            if clean { (&mut self.clean, &mut self.clean_count) } else { (&mut self.dirty, &mut self.dirty_count) };
+        if *count == BIG_MOST {
+            return false;
+        }
+        list[*count] = piece;
+        *count += 1;
+        true
+    }
+}
+
+impl FrameAllocator {
+    /// Cut a 2 MiB piece (aligned to its size) off the end of the roomiest region.
+    fn cut_big(&mut self) -> Option<u64> {
+        let mut best: Option<(usize, u64, u64)> = None;
+        for i in self.current..self.count {
+            let start = if i == self.current { self.next } else { self.regions[i].start };
+            let end = self.regions[i].end & !(BIG_SIZE - 1);
+            if end >= start + BIG_SIZE && best.map_or(true, |(_, _, room)| end - start > room) {
+                best = Some((i, end, end - start));
+            }
+        }
+        let (i, end, _) = best?;
+        // What is beyond the last whole piece: single frames.
+        let mut frame = end;
+        while frame + PAGE <= self.regions[i].end {
+            unsafe { *(frame as *mut u64) = self.free_head };
+            self.free_head = frame;
+            frame += PAGE;
+        }
+        self.regions[i].end = end - BIG_SIZE;
+        self.used += BIG_FRAMES;
+        Some(end - BIG_SIZE)
+    }
+}
+
+fn clear_big(piece: u64) {
+    unsafe {
+        asm!("rep stosq", inout("rcx") BIG_SIZE / 8 => _, inout("rdi") piece => _, in("rax") 0u64,
+             options(nostack, preserves_flags));
+    }
+}
+
+/// 2 MiB of zeros, aligned to its size.
+fn alloc_big() -> Option<u64> {
+    let taken = BIG.lock().take();
+    let (piece, clean) = match taken {
+        Some(found) => found,
+        None => (FRAMES.lock().cut_big()?, false),
+    };
+    if !clean {
+        clear_big(piece);
+    }
+    Some(piece)
+}
+
+fn free_big(piece: u64, clean: bool) {
+    if !BIG.lock().give(piece, clean) {
+        for i in 0..BIG_FRAMES {
+            free_frame(piece + i * PAGE);
+        }
+    }
+}
+
+/// The task that keeps the stock: a sixth of the memory, 768 MiB at most.
+pub fn keep_big_pieces() {
+    let total = FRAMES.lock().total;
+    let want = ((total * PAGE / 6).min(768 * MIB) / BIG_SIZE) as usize;
+    loop {
+        let (have, dirty) = {
+            let mut big = BIG.lock();
+            big.clearing = big.clean_count < want;
+            (big.clean_count, if big.clean_count < want { big.take_dirty() } else { None })
+        };
+        let piece = if have >= want { None } else { dirty.or_else(|| FRAMES.lock().cut_big()) };
+        match piece {
+            Some(piece) => {
+                clear_big(piece);
+                let kept = {
+                    let mut big = BIG.lock();
+                    big.clearing = false;
+                    big.give(piece, true)
+                };
+                if !kept {
+                    free_big(piece, false);
+                }
+                // (others first, where there is only one processor)
+                if crate::smp::online() > 1 { crate::sched::yield_now() } else { crate::sched::sleep_ms(10) }
+            }
+            None => {
+                BIG.lock().clearing = false;
+                crate::sched::sleep_ms(250)
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- paging
@@ -278,6 +428,9 @@ pub fn map_user_page(pml4: u64, virt: u64, writable: bool) -> Option<u64> {
             if *entry & PTE_PRESENT == 0 {
                 *entry = try_alloc_zeroed_frame()? | PTE_PRESENT | PTE_WRITE | PTE_USER;
             }
+            if *entry & PTE_HUGE != 0 {
+                return Some((*entry & PTE_ADDR) + (virt & (BIG_SIZE - 1) & !(PAGE - 1)));
+            }
             table = (*entry & PTE_ADDR) as *mut u64;
         }
         let entry = table.add(idx[3]);
@@ -288,6 +441,39 @@ pub fn map_user_page(pml4: u64, virt: u64, writable: bool) -> Option<u64> {
         *entry = frame | PTE_PRESENT | PTE_USER | if writable { PTE_WRITE } else { 0 };
         Some(frame)
     }
+}
+
+/// Map 2 MiB of zeros at `virt` (a multiple of that), for reading and
+/// writing. Returns false if something is there already or there is no such
+/// piece: then it goes page by page.
+pub fn map_user_big(pml4: u64, virt: u64) -> bool {
+    if virt % BIG_SIZE != 0 || !(USER_BASE..USER_END).contains(&virt) {
+        return false;
+    }
+    let Some(piece) = alloc_big() else { return false };
+    let mapped = (|| unsafe {
+        let _guard = VM_LOCK.lock();
+        let idx = indices(virt);
+        let mut table = pml4 as *mut u64;
+        for &i in &idx[..2] {
+            let entry = table.add(i);
+            if *entry & PTE_PRESENT == 0 {
+                let Some(fresh) = try_alloc_zeroed_frame() else { return false };
+                *entry = fresh | PTE_PRESENT | PTE_WRITE | PTE_USER;
+            }
+            table = (*entry & PTE_ADDR) as *mut u64;
+        }
+        let entry = table.add(idx[2]);
+        if *entry & PTE_PRESENT != 0 {
+            return false;
+        }
+        *entry = piece | PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_HUGE;
+        true
+    })();
+    if !mapped {
+        free_big(piece, true);
+    }
+    mapped
 }
 
 /// Marks a page that belongs to a shared memory object rather than to the
@@ -309,6 +495,9 @@ pub fn map_shared_page(pml4: u64, virt: u64, frame: u64) -> bool {
             if *entry & PTE_PRESENT == 0 {
                 let Some(fresh) = try_alloc_zeroed_frame() else { return false };
                 *entry = fresh | PTE_PRESENT | PTE_WRITE | PTE_USER;
+            }
+            if *entry & PTE_HUGE != 0 {
+                return false;
             }
             table = (*entry & PTE_ADDR) as *mut u64;
         }
@@ -337,7 +526,7 @@ pub fn unmap_shared_page(pml4: u64, virt: u64) -> bool {
         let mut table = pml4 as *mut u64;
         for &i in &idx[..3] {
             let entry = *table.add(i);
-            if entry & PTE_PRESENT == 0 {
+            if entry & PTE_PRESENT == 0 || entry & PTE_HUGE != 0 {
                 return false;
             }
             table = (entry & PTE_ADDR) as *mut u64;
@@ -364,6 +553,9 @@ fn translate_user(pml4: u64, virt: u64, write: bool) -> Option<u64> {
             let entry = *table.add(i);
             if entry & PTE_PRESENT == 0 || entry & PTE_USER == 0 {
                 return None;
+            }
+            if level == 2 && entry & PTE_HUGE != 0 {
+                return Some((entry & PTE_ADDR) + (virt & (BIG_SIZE - 1))); // (always writable)
             }
             if level == 3 {
                 if write && entry & PTE_WRITE == 0 {
@@ -396,7 +588,9 @@ unsafe fn count_table(table: u64, level: u32) -> u64 {
     for i in 0..512 {
         let entry = *(table as *const u64).add(i);
         if entry & PTE_PRESENT != 0 {
-            if level > 1 {
+            if level > 1 && entry & PTE_HUGE != 0 {
+                pages += BIG_FRAMES;
+            } else if level > 1 {
                 pages += count_table(entry & PTE_ADDR, level - 1);
             } else if entry & PTE_SHARED == 0 {
                 pages += 1;
@@ -425,7 +619,9 @@ unsafe fn free_table(table: u64, level: u32) {
     for i in 0..512 {
         let entry = *(table as *const u64).add(i);
         if entry & PTE_PRESENT != 0 {
-            if level > 1 {
+            if level > 1 && entry & PTE_HUGE != 0 {
+                free_big(entry & PTE_ADDR, false);
+            } else if level > 1 {
                 free_table(entry & PTE_ADDR, level - 1);
             } else if entry & PTE_SHARED == 0 {
                 free_frame(entry & PTE_ADDR);
@@ -689,9 +885,13 @@ pub fn init(boot: &BootInfo) {
 }
 
 pub fn stats() -> Stats {
+    let stock = {
+        let big = BIG.lock();
+        (big.clean_count + big.dirty_count + big.clearing as usize) as u64 * BIG_FRAMES
+    };
     let (total, used) = {
         let f = FRAMES.lock();
-        (f.total * PAGE, f.used * PAGE)
+        (f.total * PAGE, f.used.saturating_sub(stock) * PAGE)
     };
     let (heap_size, heap_used) = {
         let h = HEAP.lock();

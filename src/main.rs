@@ -153,6 +153,7 @@ fn kmain(boot: &uefi::BootInfo) -> ! {
     println!();
     klog::started();
     sched::spawn("init", shell::init);
+    sched::spawn("memory", memory::keep_big_pieces);
 
     // From here on this context is the idle task: it only runs when nothing
     // else can, and tidies up after dead tasks.

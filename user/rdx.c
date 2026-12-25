@@ -668,6 +668,14 @@ static Block *block_take(size_t class) {
             list_push((Block *)((char *)b + ((size_t)1 << c)), c);
         }
         b->class = class;
+    } else if (class < 21 && heap_end - heap_start >= ((i64)4 << 20) && (b = heap_grow(21))) {
+        /* a program that uses much gets 2 MiB at a time (the system has
+           those ready, and the processor finds its way in them faster) */
+        for (c = 21; c > class;) {
+            c--;
+            list_push((Block *)((char *)b + ((size_t)1 << c)), c);
+        }
+        b->class = class;
     } else {
         b = heap_grow(class);
     }
