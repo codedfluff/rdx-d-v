@@ -7,8 +7,11 @@
    positioning) and drawn (web/paint.c), with PNG, JPEG and GIF pictures
    (image.c) and working forms.
 
-   In the window: click the address bar (or Ctrl+L), type, Enter. "<" goes
-   back, "R" reloads. Scroll with the arrows, Page Up/Down, Space,
+   In the window: click the address bar (or Ctrl+L), type an address or what
+   to search for, Enter. The buttons beside it go back (Backspace), forward,
+   load the page again (Ctrl+R) and go home. The bar at the bottom says where
+   the link under the pointer leads; the padlock is there when the site
+   proved who it is over an encrypted connection. Scroll with the arrows, Page Up/Down, Space,
    Home/End or the scroll bar. Click links, buttons, checkboxes; click a
    text field and type; Enter in a field submits its form; Tab moves to the
    next field.
@@ -20,6 +23,7 @@
 #include "inflate.h"
 #include "brotli.h"
 #include "tls.h"
+#include "ui.h"
 #include "media/player.h"
 
 /* The page code keeps its statics in the realm sections (web/realm.c):
@@ -57,11 +61,11 @@ static int my_realm_id(void); /* (realm.c) */
 #include "web/video.c"
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 
-static int win_w = 820, win_h = 580; /* the window's size (it can be resized) */
+static int win_w = 820, win_h = 594; /* the window's size (it can be resized) */
 #define W win_w
 #define H win_h
-#define BAR 34
-#define STATUS 20
+#define BAR 44
+#define STATUS 24
 #define SCROLLBAR 12
 #define PAGE_W (W - SCROLLBAR)
 #define HOME "/home.html"
@@ -1368,9 +1372,31 @@ static void print_page_text(void) {
 #pragma clang section bss="" data=""
 static gui_window *win;
 static char address[1024];
-static int editing, selected_all;
-static char *history[32];
-static int history_count;
+static int editing, selected_all, caret; /* the address bar: typing in it, at byte `caret` */
+#define HISTORY_MAX 100
+static char *history[HISTORY_MAX], *ahead[HISTORY_MAX]; /* pages to go back to, and forward to; the nearest last */
+static int history_count, ahead_count;
+static int page_verified;       /* the site proved who it is */
+static char hover_link[2048];   /* where the link under the pointer leads */
+static int hot;                 /* the button the pointer is over, 1 to 4 */
+static int bar_grab = -1;       /* the scroll bar is held, this far below its top */
+
+/* Put the page showing now on one of the lists; the oldest goes when it is full. */
+static void remember_page(char **list, int *count) {
+    if (!current_url[0]) return;
+    char *url = copy_of(current_url, (int)strlen(current_url));
+    if (!url) return;
+    if (*count == HISTORY_MAX) {
+        free(list[0]);
+        memmove(list, list + 1, (HISTORY_MAX - 1) * sizeof(list[0]));
+        (*count)--;
+    }
+    list[(*count)++] = url;
+}
+
+static void forget_ahead(void) {
+    while (ahead_count) free(ahead[--ahead_count]);
+}
 
 static int view_height(void) { return H - BAR - STATUS; }
 
@@ -1382,7 +1408,40 @@ static int max_scroll(void) {
 static void start_editing(void) {
     editing = 1;
     selected_all = 1;
-    strcpy(address, current_url);
+    snprintf(address, sizeof(address) - 20, "%s", current_url);
+    caret = (int)strlen(address);
+}
+
+#define ADDRESS_X 148
+
+static void draw_bar(void) {
+    static const char *const SIGNS[4] = {"\xE2\x97\x84", "\xE2\x96\xBA", "\xE2\x86\xBB", "\xE2\x8C\x82"}; /* back, forward, again, home */
+    canvas *c = &win->pixels;
+    ui_toolbar(c, 0, 0, W, BAR);
+    for (int i = 0; i < 4; i++) {
+        int off = (i == 0 && !history_count) || (i == 1 && !ahead_count), size = i < 2 ? 13 : 18, x = 8 + i * 34;
+        ui_button(c, x, 8, 30, 28, "", off ? UI_OFF : hot == i + 1 ? UI_LIT : 0);
+        ui_text(c, x + (30 - ui_text_width(SIGNS[i], size, 0)) / 2, 8 + (28 - size * 5 / 4) / 2, SIGNS[i], size, 0, off ? 0xA3AEBD : UI_BLUE);
+    }
+    int x = ADDRESS_X, w = W - ADDRESS_X - 8, lock = page_verified && !editing ? 22 : 0;
+    ui_field(c, x, 8, w, 28, editing ? address : "", editing && !selected_all ? caret : -1, "Type an address, or what to search for");
+    if (editing && selected_all) {
+        ui_frame(c, x, 8, w, 28, 3, 0x3C7FB1);
+        int tw = ui_text_width(address, UI_SIZE, 0);
+        if (tw) ui_box(c, x + 7, 13, tw < w - 14 ? tw + 2 : w - 12, 18, 0, 0x3F7FC0, 0x3F7FC0);
+        ui_text_fit(c, x + 8, 14, w - 14, address, UI_SIZE, 0, 0xFFFFFF);
+    } else if (!editing && current_url[0]) {
+        ui_box(c, x + 1, 9, w - 2, 26, 2, 0xFFFFFF, 0xFFFFFF);
+        if (lock) ui_icon(c, x + 6, 14, 16, ICON_LOCK);
+        ui_text_fit(c, x + 8 + lock, 14, w - 14 - lock, current_url, UI_SIZE, 0, UI_INK);
+    }
+}
+
+static void draw_status(void) {
+    canvas *c = &win->pixels;
+    ui_box(c, 0, H - STATUS, W, STATUS, 0, 0xF8FBFE, 0xE4EDF6);
+    ui_box(c, 0, H - STATUS, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
+    ui_text_fit(c, 10, H - STATUS + 5, W - 40, hover_link[0] ? hover_link : status_text, 12, 0, UI_FAINT);
 }
 
 static void draw(void) {
@@ -1391,38 +1450,14 @@ static void draw(void) {
         return;
     }
     canvas *c = &win->pixels;
-    fill_rect(c, 0, 0, W, BAR, 0x2B3245);
-    fill_rect(c, 6, 6, 26, BAR - 12, history_count ? 0x4A5878 : 0x353C52);
-    draw_char(c, 15, 9, '<', history_count ? 0xFFFFFF : 0x7A8299);
-    fill_rect(c, 36, 6, 26, BAR - 12, 0x4A5878);
-    draw_char(c, 45, 9, 'R', 0xFFFFFF);
-    fill_rect(c, 70, 6, W - 80, BAR - 12, editing ? 0xFFFFFF : 0xE8EBF2);
-    draw_rect(c, 70, 6, W - 80, BAR - 12, editing ? 0x3D7DFF : 0xB8BFCF);
-    const char *shown = editing ? address : current_url;
-    int fit = (W - 96) / CHAR_WIDTH;
-    int n = (int)strlen(shown);
-    if (editing && selected_all && n) {
-        fill_rect(c, 77, 8, (n > fit ? fit : n) * CHAR_WIDTH + 2, BAR - 16, 0x3D7DFF);
-        draw_glyphs(c, 78, 9, shown + (n > fit ? n - fit : 0), n > fit ? fit : n, 8, 0xFFFFFF, 0);
-    } else {
-        draw_glyphs(c, 78, 9, shown + (n > fit ? n - fit : 0), n > fit ? fit : n, 8, C_TEXT, 0);
-    }
-    if (editing && !selected_all) fill_rect(c, 78 + (n > fit ? fit : n) * CHAR_WIDTH, 9, 2, CHAR_HEIGHT, 0x3D7DFF);
+    draw_bar();
 
     canvas view = {c->pixels + (size_t)BAR * (size_t)c->stride, PAGE_W, view_height(), c->stride};
     paint_page(&view, scroll, 0, 0);
-    canvas bar = {c->pixels + (size_t)BAR * (size_t)c->stride + PAGE_W, SCROLLBAR, view_height(), c->stride};
     int track = view_height();
-    fill_rect(&bar, 0, 0, SCROLLBAR, track, 0xEEF0F4);
-    if (page_height > track) {
-        int thumb = (int)((long long)track * track / page_height);
-        if (thumb < 20) thumb = 20;
-        int top = (int)((long long)(track - thumb) * scroll / (max_scroll() ? max_scroll() : 1));
-        fill_rect(&bar, 2, top, SCROLLBAR - 4, thumb, 0xA9B1C4);
-    }
-    fill_rect(c, 0, H - STATUS, W, STATUS, 0xE3E6EE);
-    int sl = (int)strlen(status_text);
-    draw_glyphs(c, 8, H - STATUS + 2, status_text, sl > (W - 16) / 8 ? (W - 16) / 8 : sl, 8, C_DIM, 0);
+    fill_rect(c, PAGE_W, BAR, SCROLLBAR, track, 0xEFF3F8);
+    ui_scrollbar(c, PAGE_W, BAR, SCROLLBAR, track, scroll, track, page_height);
+    draw_status();
     gui_update(win, 0, 0, W, H);
 }
 
@@ -1540,10 +1575,11 @@ static void go(const char *url, int remember, const char *post) {
         return;
     }
     if (!post && !dumping && strchr(url, '#') && same_page(url)) { /* a place in this page: just scroll there */
-        if (remember && history_count < 32) {
-            history[history_count] = copy_of(current_url, (int)strlen(current_url));
-            if (history[history_count]) history_count++;
+        if (remember) {
+            remember_page(history, &history_count);
+            forget_ahead();
         }
+        editing = 0;
         strncpy(current_url, url, sizeof(current_url) - 1);
         current_url[sizeof(current_url) - 1] = 0;
         scroll_to_fragment(url);
@@ -1551,10 +1587,11 @@ static void go(const char *url, int remember, const char *post) {
         return;
     }
     navigate_requested = 1;
-    if (remember && current_url[0] && history_count < 32) {
-        history[history_count] = copy_of(current_url, (int)strlen(current_url));
-        if (history[history_count]) history_count++;
+    if (remember && !dumping) {
+        remember_page(history, &history_count);
+        forget_ahead();
     }
+    hover_link[0] = 0;
     strcpy(status_text, "Loading ");
     strncat_safe(status_text, url, sizeof(status_text) - 10);
     editing = 0;
@@ -1567,6 +1604,7 @@ static void go(const char *url, int remember, const char *post) {
     scroll = 0;
     navigate_requested = 0;
     if (dumping) return;
+    page_verified = !strncmp(current_url, "https://", 8) && strstr(status_text, "identity verified") != NULL;
     scroll_to_fragment(current_url);
     int fragment_scroll = scroll;
     set_window_title();
@@ -1651,8 +1689,17 @@ static void after_js(void) {
     js_maybe_gc();
 }
 
+static void forward(void) {
+    if (!ahead_count) return;
+    char *url = ahead[--ahead_count];
+    remember_page(history, &history_count);
+    go(url, 0, NULL);
+    free(url);
+}
+
 static void back(void) {
     if (!history_count) return;
+    remember_page(ahead, &ahead_count);
     char *url = history[--history_count];
     go(url, 0, NULL);
     free(url);
@@ -1785,14 +1832,16 @@ static int key_event(int k) {
 
 static void key(int k) {
     if (editing) {
-        if (selected_all && ((k >= 32 && k < 127) || k == 8 || k == KEY_DELETE)) address[0] = 0;
-        if (k == KEY_LEFT || k == KEY_RIGHT || k == KEY_END || k == KEY_HOME) {
-            selected_all = 0;
-            draw();
-            return;
+        int n = (int)strlen(address);
+        if (k == CTRL('C') || k == CTRL('X')) { /* (what is chosen is all of it) */
+            gui_clipboard_set(address, n);
+            if (k == CTRL('C')) return;
         }
-        if (k != '\n') selected_all = 0;
-        size_t n = strlen(address);
+        if (selected_all && ((k >= 32 && k < 127) || k == 8 || k == KEY_DELETE || k == CTRL('V') || k == CTRL('X'))) {
+            address[0] = 0;
+            n = caret = 0;
+            if (k == 8 || k == KEY_DELETE || k == CTRL('X')) k = 0;
+        }
         if (k == '\n') {
             static char url[1100];
             if (!strstr(address, "://") && address[0] != '/' && address[0] != '.' && strchr(address, '.') && !strstr(address, ".htm") &&
@@ -1810,17 +1859,45 @@ static void key(int k) {
         } else if (k == KEY_ESCAPE) {
             editing = 0;
             draw();
-        } else if (k == 8 || k == KEY_DELETE) {
-            if (n) address[n - 1] = 0;
-            draw();
-        } else if (k == CTRL('U')) {
+            return;
+        } else if (k == CTRL('A')) {
+            selected_all = 1;
+            caret = n;
+            draw_bar();
+            gui_update(win, 0, 0, W, BAR);
+            return;
+        } else if (k == KEY_LEFT) {
+            if (caret > 0 && !selected_all) caret--;
+            if (selected_all) caret = 0;
+        } else if (k == KEY_RIGHT) {
+            if (caret < n) caret++;
+        } else if (k == KEY_HOME) {
+            caret = 0;
+        } else if (k == KEY_END) {
+            caret = n;
+        } else if ((k == 8 && caret > 0) || (k == KEY_DELETE && caret < n)) {
+            if (k == 8) caret--;
+            memmove(address + caret, address + caret + 1, (size_t)(n - caret));
+        } else if (k == CTRL('U') || k == CTRL('X')) {
             address[0] = 0;
-            draw();
-        } else if (k >= 32 && k < 127 && n < sizeof(address) - 1) {
-            address[n] = (char)k;
-            address[n + 1] = 0;
-            draw();
+            caret = 0;
+        } else if (k == CTRL('V')) {
+            char clip[1000];
+            int got = gui_clipboard_get(clip, sizeof(clip)), kept = 0;
+            for (int i = 0; i < got; i++) /* (the ends of lines are left out) */
+                if ((unsigned char)clip[i] >= 32) clip[kept++] = clip[i];
+            if (n + kept < 1000) {
+                memmove(address + caret + kept, address + caret, (size_t)(n - caret + 1));
+                memcpy(address + caret, clip, (size_t)kept);
+                caret += kept;
+            }
+        } else if (k >= 32 && k < 127 && n < 1000) {
+            memmove(address + caret + 1, address + caret, (size_t)(n - caret + 1));
+            address[caret++] = (char)k;
         }
+        selected_all = 0;
+        draw_bar(); /* (not the page, which may be slow to draw) */
+        gui_update(win, 0, 0, W, BAR);
         return;
     }
     if (key_event(k) || js_navigate) {
@@ -1904,13 +1981,68 @@ static Node *control_for_label(Node *label) {
     return NULL;
 }
 
+/* The toolbar button at a place: 1 to 4, or 0. */
+static int button_at(int x, int y) { return y >= 8 && y < 36 && x >= 8 && x < 8 + 4 * 34 && (x - 8) % 34 < 30 ? 1 + (x - 8) / 34 : 0; }
+
+/* How long the scroll bar's handle is, and where (as ui_scrollbar draws it). */
+static int thumb_size(void) {
+    int track = view_height(), size = page_height > track ? (int)((long long)track * track / page_height) : track;
+    return size < 28 ? 28 : size;
+}
+static int thumb_top(void) { return max_scroll() ? (int)((long long)(view_height() - thumb_size()) * scroll / max_scroll()) : 0; }
+
+/* The scroll bar's handle follows the pointer. */
+static void drag_bar(int vy) {
+    int room = view_height() - thumb_size();
+    if (room > 0) scroll_by((int)((long long)(vy - bar_grab) * max_scroll() / room) - scroll);
+}
+
+/* The pointer moved with no button held: light the buttons, and say where a
+   link leads. */
+static void hover(int x, int y) {
+    int on = button_at(x, y);
+    if (on != hot) {
+        hot = on;
+        draw_bar();
+        gui_update(win, 0, 0, W, BAR);
+    }
+    static char leads[2048];
+    leads[0] = 0;
+    if (document && x >= 0 && x < PAGE_W && y >= BAR && y < H - STATUS) {
+        int i = item_at(x, y - BAR + scroll, scroll), link = i >= 0 ? items[i].link : -1;
+        if (i >= 0 && link < 0 && items[i].node) link = link_of(real_node(items[i].node));
+        if (link >= 0 && link < link_count) resolve_url(base_url, links[link], leads, sizeof(leads));
+    }
+    if (page_verified && x >= ADDRESS_X && x < ADDRESS_X + 26 && y >= 8 && y < 36) strcpy(leads, "The connection is encrypted, and the site proved who it is");
+    if (strcmp(leads, hover_link)) {
+        strcpy(hover_link, leads);
+        draw_status();
+        gui_update(win, 0, H - STATUS, W, STATUS);
+    }
+}
+
 static void click(int x, int y) {
     if (y < BAR) {
-        if (x >= 6 && x < 32) back();
-        else if (x >= 36 && x < 62) go(current_url, 0, NULL);
-        else if (x >= 70) {
+        int on = button_at(x, y);
+        if (on == 1) back();
+        else if (on == 2) forward();
+        else if (on == 3) go(current_url, 0, NULL);
+        else if (on == 4) go(HOME, 1, NULL);
+        else if (x >= ADDRESS_X && !editing) {
             start_editing();
-            draw();
+            draw_bar();
+            gui_update(win, 0, 0, W, BAR);
+        } else if (x >= ADDRESS_X) { /* the caret goes where the click was */
+            int n = (int)strlen(address);
+            selected_all = 0;
+            caret = n;
+            if (ui_text_width(address, UI_SIZE, 0) < W - ADDRESS_X - 26) {
+                char part[sizeof(address)];
+                strcpy(part, address);
+                while (caret > 0 && ui_text_width(part, UI_SIZE, 0) > x - ADDRESS_X - 5) part[--caret] = 0;
+            }
+            draw_bar();
+            gui_update(win, 0, 0, W, BAR);
         }
         return;
     }
@@ -1921,10 +2053,10 @@ static void click(int x, int y) {
     if (y >= H - STATUS) return;
     int vy = y - BAR;
     if (x >= PAGE_W) {
-        int track = view_height();
-        int thumb = page_height > track ? (int)((long long)track * track / page_height) : track;
-        int thumb_top = max_scroll() ? (int)((long long)(track - thumb) * scroll / max_scroll()) : 0;
-        scroll_by(vy < thumb_top ? -(track - 40) : track - 40);
+        int top = thumb_top(), size = thumb_size();
+        if (!max_scroll()) return;
+        bar_grab = vy >= top && vy < top + size ? vy - top : size / 2;
+        drag_bar(vy);
         return;
     }
     click_page(x, vy);
@@ -2109,7 +2241,10 @@ static void handle(gui_message *m) {
     if (m->type == MSG_MOUSE) {
         int pressed = m->c & ~last_buttons;
         last_buttons = m->c;
+        if (!(m->c & MOUSE_LEFT)) bar_grab = -1;
         if (pressed & MOUSE_LEFT) click(m->a, m->b);
+        else if (bar_grab >= 0) drag_bar(m->b - BAR);
+        else if (!m->c) hover(m->a, m->b);
     }
 }
 
@@ -2129,6 +2264,7 @@ int main(int argc, char **argv) {
     }
     win = gui_window_new_resizable(W, H, "Browser");
     if (!win) return 1;
+    gui_want_hover(win);
     window_size();
     go(argc > 1 ? argv[1] : HOME, 0, NULL);
     gui_message m;

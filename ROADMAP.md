@@ -122,9 +122,9 @@ RDX better by itself.
 - [x] Control panel: icons per page, the new controls, a search box, a Sound page (M)
 - [x] Task manager, calculator, paint (tools, undo, PNG), mines (best times), log and picture viewer (goes through a folder, turns) (M)
 - [x] Text editor: smooth letters of any size, undo buttons, a scroll bar to drag (S-M)
-- [ ] Browser: toolbar and tabs in the same style (S-M)
+- [~] Browser: the toolbar in the same style, with Forward, Home, a padlock, and where links lead; tabs to do (S-M)
 - [x] Terminal: smooth monospaced text, any size (Ctrl with + and -) (S-M)
-- [~] Hover inside programs: `gui_want_hover` and `ui_tip`; used by every program but the browser and terminal (S)
+- [~] Hover inside programs: `gui_want_hover` and `ui_tip`; used by every program but the terminal (S)
 - [ ] One set of Open and Save windows for all programs (M)
 
 ### Wave 3: a better taskbar and start menu
