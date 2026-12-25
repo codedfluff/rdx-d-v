@@ -356,7 +356,7 @@ static void media_run(void) {
         media_tell(due->node, "tick");
     }
     int several;
-    if (realm_now && media_picture_due(&several)) frames_changed = 1;
+    if (realm_now != shown_realm && media_picture_due(&several)) frames_changed = 1;
 }
 
 /* ---------------------------------------------------------------- on the page */

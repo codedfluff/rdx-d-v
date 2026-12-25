@@ -448,6 +448,17 @@ static int this_node(Value v, Node **out) {
 
 static int arg_string(Value *args, int argc, int i, JsStr **out) { return to_string(arg(args, argc, i), out); }
 
+static Node *element_by_id(Node *root, JsStr *id) {
+    unsigned key = fingerprint('#', id->s);
+    char buf[256];
+    for (Node *d = root; d; d = next_in_tree(d, root)) {
+        if (d->type != NODE_ELEMENT) continue;
+        if (!d->keys_ok) node_keys(d);
+        if (d->id_key == key && attr(d, "id", buf, sizeof(buf)) && !strncmp(buf, id->s, 255)) return d;
+    }
+    return NULL;
+}
+
 NATIVE(dom_get_element_by_id) {
     UNUSED;
     JsStr *id;
@@ -456,17 +467,18 @@ NATIVE(dom_get_element_by_id) {
     if (!root) root = document;
     *ret = v_null();
     if (!id->len) return C_NORMAL;
-    unsigned key = fingerprint('#', id->s);
-    char buf[256];
-    for (Node *d = root; d; d = next_in_tree(d, root)) {
-        if (d->type != NODE_ELEMENT) continue;
-        if (!d->keys_ok) node_keys(d);
-        if (d->id_key == key && attr(d, "id", buf, sizeof(buf)) && !strncmp(buf, id->s, 255)) {
-            *ret = wrap_v(d);
-            return C_NORMAL;
-        }
-    }
+    Node *n = element_by_id(root, id);
+    if (n) *ret = wrap_v(n);
     return C_NORMAL;
+}
+
+/* Scripts can use an element's id as if it were a variable (or a property
+   of the window), unless something else has that name. */
+static int named_element(JsStr *key, Value *out) {
+    if (!document || !key->len || is_symbol_key(key)) return 0;
+    Node *n = element_by_id(document, key);
+    if (n) *out = wrap_v(n);
+    return n != NULL;
 }
 
 /* magic: 0 querySelector, 1 querySelectorAll */
@@ -2034,6 +2046,21 @@ static int navigate_to_value(Value v) {
     resolve_url(base_url, s->s, full, sizeof(full));
     free(js_navigate);
     js_navigate = copy_of(full, (int)strlen(full));
+    return C_NORMAL;
+}
+
+/* window.open: a new tab, if the user just clicked something (as other
+   browsers do); scripts get null, as they cannot reach the page there. */
+NATIVE(window_open) {
+    (void)this_v;
+    (void)self;
+    *ret = v_null();
+    if (!user_clicking || argc < 1) return C_NORMAL;
+    JsStr *s;
+    TRY(to_string(args[0], &s));
+    char full[2048];
+    resolve_url(base_url, s->s, full, sizeof(full));
+    if (!strncasecmp(full, "http", 4)) tab_ask(TAB_OPEN, 0, full);
     return C_NORMAL;
 }
 
@@ -4503,7 +4530,7 @@ static void js_page_start(void) {
     define_method(w, "atob", base64, 1, 1);
     define_method(w, "focus", noop, 0, 0);
     define_method(w, "blur", noop, 0, 0);
-    define_method(w, "open", noop, 1, 0);
+    define_method(w, "open", window_open, 1, 0);
     define_method(w, "close", noop, 0, 0);
     define_method(w, "print", noop, 0, 0);
     frames_js_init(w);

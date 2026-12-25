@@ -11,6 +11,9 @@
    another: they talk only by postMessage, whose data is copied (see
    clone.c), as between real browsing contexts.
 
+   A tab is a realm too, one with no parent: the one shown in the window is
+   `shown_realm`, and it is the running one whenever nothing else has a turn.
+
    Realms are switched only between tasks (never while a script runs),
    and the networking (fetch.c, cookies.c) is shared by all of them. */
 
@@ -37,9 +40,10 @@ typedef struct {
     char src[1024];      /* frames: the address the <iframe> gave */
 } Realm;
 
-#define MAX_REALMS 32
+#define MAX_REALMS 64
 static Realm realm_list[MAX_REALMS];
 static int realm_now;            /* the running one: an index in realm_list */
+static int shown_realm;          /* the tab the window shows */
 static int realm_serial;         /* ids, never reused */
 static char *realm_fresh_data;   /* .rlmd as the program started */
 static size_t realm_bss_size, realm_data_size;
@@ -67,6 +71,12 @@ static int realm_index(int id) {
     for (int i = 0; i < MAX_REALMS; i++)
         if (realm_list[i].used && realm_list[i].id == id) return i;
     return -1;
+}
+
+/* Is realm i the shown tab, or a frame (of a frame...) in it? */
+static int realm_on_show(int i) {
+    while (i >= 0 && i != shown_realm) i = realm_list[i].parent >= 0 ? realm_index(realm_list[i].parent) : -1;
+    return i >= 0;
 }
 
 /* Make realm i the running one. */
@@ -126,7 +136,7 @@ static void messages_drop(int id);
 
 /* Take down realm i and everything in it (and its frames and workers). */
 static void realm_destroy(int i) {
-    if (i <= 0 || i >= MAX_REALMS || !realm_list[i].used) return;
+    if (i < 0 || i >= MAX_REALMS || i == realm_now || !realm_list[i].used) return;
     for (int k = 1; k < MAX_REALMS; k++) /* its children first */
         if (realm_list[k].used && realm_list[k].parent == realm_list[i].id) realm_destroy(k);
     int back = realm_now;
@@ -316,6 +326,7 @@ static void realms_run_others(void) {
         }
         int start = r->kind == REALM_WORKER && !r->started;
         if (!start && !r->messages && !(r->next_due && r->next_due <= now)) continue;
+        int was = frames_changed;
         realm_switch(i);
         if (start) {
             r->started = 1;
@@ -325,6 +336,7 @@ static void realms_run_others(void) {
         js_run_timers();
         frame_after_js();
         realm_switch(back);
+        if (!realm_on_show(i)) frames_changed = was; /* (another tab's: nothing to draw) */
     }
     if (realm_list[back].messages) deliver_messages();
 }

@@ -160,6 +160,11 @@ int gui_poll(gui_message *m) {
     return receive(m, 0);
 }
 
+int gui_waiting(void) {
+    pollfd p = {connection, POLLIN, 0};
+    return queue_count > 0 || (connection >= 0 && poll(&p, 1, 0) > 0);
+}
+
 int gui_next(gui_message *m, int timeout_ms) {
     int got = gui_poll(m);
     if (got != 0) return got;

@@ -9,7 +9,10 @@
 
    In the window: click the address bar (or Ctrl+L), type an address or what
    to search for, Enter. The buttons beside it go back (Backspace), forward,
-   load the page again (Ctrl+R) and go home. The bar at the bottom says where
+   load the page again (Ctrl+R) and go home. Tabs: Ctrl+T or + makes one,
+   Ctrl+W, a middle click or its x closes one, Ctrl+Shift+T brings it back,
+   Ctrl+Tab and Ctrl+1 to 9 go to another; Ctrl or the middle button with a
+   link opens it in a tab behind this one. The bar at the bottom says where
    the link under the pointer leads; the padlock is there when the site
    proved who it is over an encrypted connection. Scroll with the arrows, Page Up/Down, Space,
    Home/End or the scroll bar. Click links, buttons, checkboxes; click a
@@ -40,6 +43,13 @@
 #include "web/cookies.c"
 #include "web/fetch.c"
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
+#pragma clang section bss="" data=""
+/* What is to happen to the tabs, asked for while a page may be running or
+   loading; done between tasks (tabs_work). */
+enum { TAB_OPEN = 1, TAB_OPEN_BEHIND, TAB_SHOW, TAB_CLOSE, TAB_REOPEN };
+static void tab_ask(int what, int tab, const char *url);
+static int user_clicking; /* scripts running now do so because of a click */
+#pragma clang section bss=".rlmb$m" data=".rlmd$m"
 #include "web/js_core.c"
 #include "web/js_regex.c"
 #include "web/js_parse.c"
@@ -61,10 +71,13 @@ static int my_realm_id(void); /* (realm.c) */
 #include "web/video.c"
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 
-static int win_w = 820, win_h = 594; /* the window's size (it can be resized) */
+#pragma clang section bss="" data=""
+static int win_w = 820, win_h = 628; /* the window's size (it can be resized) */
+#pragma clang section bss=".rlmb$m" data=".rlmd$m"
 #define W win_w
 #define H win_h
-#define BAR 44
+#define TABS_H 34
+#define BAR (TABS_H + 44)
 #define STATUS 24
 #define SCROLLBAR 12
 #define PAGE_W (W - SCROLLBAR)
@@ -1374,11 +1387,15 @@ static gui_window *win;
 static char address[1024];
 static int editing, selected_all, caret; /* the address bar: typing in it, at byte `caret` */
 #define HISTORY_MAX 100
+#pragma clang section bss=".rlmb$m" data=".rlmd$m" /* (each tab has these) */
 static char *history[HISTORY_MAX], *ahead[HISTORY_MAX]; /* pages to go back to, and forward to; the nearest last */
 static int history_count, ahead_count;
 static int page_verified;       /* the site proved who it is */
+static int unfinished;          /* loading its pictures was broken off, or has yet to begin */
+#pragma clang section bss="" data=""
 static char hover_link[2048];   /* where the link under the pointer leads */
-static int hot;                 /* the button the pointer is over, 1 to 4 */
+static int hot;                 /* what the pointer is over: a button, 1 to 4, HOT_NEW, or a tab */
+enum { HOT_NEW = 10, HOT_TAB = 100, HOT_CLOSE = 200 };
 static int bar_grab = -1;       /* the scroll bar is held, this far below its top */
 
 /* Put the page showing now on one of the lists; the oldest goes when it is full. */
@@ -1412,28 +1429,89 @@ static void start_editing(void) {
     caret = (int)strlen(address);
 }
 
+#define TABS_MAX 16
+static int tabs[TABS_MAX], tab_count; /* their realms, left to right */
+static struct { int what, realm; char *url; } tab_work[8];
+static int tab_work_count, closing;   /* closing: the window is to go */
+static char *closed_tabs[10];         /* addresses, the last one closed last */
+static int closed_count;
+
+static void tab_ask(int what, int tab, const char *url) {
+    if (tab_work_count == 8 || dumping) return;
+    tab_work[tab_work_count].what = what;
+    tab_work[tab_work_count].realm = tab;
+    tab_work[tab_work_count++].url = url ? copy_of(url, (int)strlen(url)) : NULL;
+}
+
+static int tab_of(int realm) {
+    for (int i = 0; i < tab_count; i++)
+        if (tabs[i] == realm) return i;
+    return 0;
+}
+
+/* One of a tab's statics: where it is now, running or put away. */
+static char *in_realm(int realm, char *what) { return realm == realm_now ? what : realm_list[realm].bss + (what - realm_bss_begin); }
+
+static const char *tab_title(int i) {
+    const char *title = in_realm(tabs[i], page_title);
+    if (!title[0]) title = in_realm(tabs[i], current_url);
+    return title[0] ? title : "New tab";
+}
+
+static int tab_width(void) {
+    int w = (W - 46) / (tab_count ? tab_count : 1);
+    return w > 210 ? 210 : w;
+}
+
+static void draw_tabs(void) {
+    canvas *c = &win->pixels;
+    int w = tab_width();
+    ui_box(c, 0, 0, W, TABS_H, 0, 0xBFD3E9, 0xA9C2DE);
+    for (int i = 0; i < tab_count; i++) {
+        int x = 6 + i * w, on = tabs[i] == shown_realm, lit = hot == HOT_TAB + i || hot == HOT_CLOSE + i, tw = w - 3;
+        canvas part = {c->pixels, W, TABS_H, c->stride}; /* (the round corners at the bottom are cut off) */
+        if (on) ui_shadow(&part, x, 5, tw, TABS_H + 6, 4, 60);
+        ui_box(&part, x, 5, tw, TABS_H + 6, 5, on ? 0xFFFFFF : lit ? 0xE3EDF8 : 0xD0DFF0, on ? 0xF8FBFE : lit ? 0xD3E2F3 : 0xBACFE6);
+        ui_frame(&part, x, 5, tw, TABS_H + 6, 5, on ? 0x8FA9C6 : 0x9DB5D0);
+        int cross = on || w > 90, left = x + 8;
+        if (w > 60) {
+            ui_icon(c, left, 11, 16, ICON_WEB);
+            left += 22;
+        }
+        ui_text_fit(c, left, 11, x + tw - left - (cross ? 26 : 6), tab_title(i), UI_SIZE, 0, on ? UI_INK : 0x3A4C63);
+        if (cross) {
+            if (hot == HOT_CLOSE + i) ui_box(c, x + tw - 22, 11, 17, 17, 3, 0xD9685C, 0xC04A3E);
+            ui_text(c, x + tw - 18, 11, "\xC3\x97", 15, 0, hot == HOT_CLOSE + i ? 0xFFFFFF : UI_FAINT);
+        }
+    }
+    int x = 6 + tab_count * w + 3;
+    if (hot == HOT_NEW) ui_box(c, x, 8, 26, 20, 4, 0xE3EDF8, 0xD3E2F3);
+    ui_text(c, x + 8, 8, "+", 17, 0, tab_count < TABS_MAX ? UI_BLUE : 0x8FA3BB);
+}
+
 #define ADDRESS_X 148
 
 static void draw_bar(void) {
     static const char *const SIGNS[4] = {"\xE2\x97\x84", "\xE2\x96\xBA", "\xE2\x86\xBB", "\xE2\x8C\x82"}; /* back, forward, again, home */
     canvas *c = &win->pixels;
-    ui_toolbar(c, 0, 0, W, BAR);
+    ui_toolbar(c, 0, TABS_H, W, BAR - TABS_H);
+    draw_tabs();
     for (int i = 0; i < 4; i++) {
         int off = (i == 0 && !history_count) || (i == 1 && !ahead_count), size = i < 2 ? 13 : 18, x = 8 + i * 34;
-        ui_button(c, x, 8, 30, 28, "", off ? UI_OFF : hot == i + 1 ? UI_LIT : 0);
-        ui_text(c, x + (30 - ui_text_width(SIGNS[i], size, 0)) / 2, 8 + (28 - size * 5 / 4) / 2, SIGNS[i], size, 0, off ? 0xA3AEBD : UI_BLUE);
+        ui_button(c, x, TABS_H + 8, 30, 28, "", off ? UI_OFF : hot == i + 1 ? UI_LIT : 0);
+        ui_text(c, x + (30 - ui_text_width(SIGNS[i], size, 0)) / 2, TABS_H + 8 + (28 - size * 5 / 4) / 2, SIGNS[i], size, 0, off ? 0xA3AEBD : UI_BLUE);
     }
     int x = ADDRESS_X, w = W - ADDRESS_X - 8, lock = page_verified && !editing ? 22 : 0;
-    ui_field(c, x, 8, w, 28, editing ? address : "", editing && !selected_all ? caret : -1, "Type an address, or what to search for");
+    ui_field(c, x, TABS_H + 8, w, 28, editing ? address : "", editing && !selected_all ? caret : -1, "Type an address, or what to search for");
     if (editing && selected_all) {
-        ui_frame(c, x, 8, w, 28, 3, 0x3C7FB1);
+        ui_frame(c, x, TABS_H + 8, w, 28, 3, 0x3C7FB1);
         int tw = ui_text_width(address, UI_SIZE, 0);
-        if (tw) ui_box(c, x + 7, 13, tw < w - 14 ? tw + 2 : w - 12, 18, 0, 0x3F7FC0, 0x3F7FC0);
-        ui_text_fit(c, x + 8, 14, w - 14, address, UI_SIZE, 0, 0xFFFFFF);
+        if (tw) ui_box(c, x + 7, TABS_H + 13, tw < w - 14 ? tw + 2 : w - 12, 18, 0, 0x3F7FC0, 0x3F7FC0);
+        ui_text_fit(c, x + 8, TABS_H + 14, w - 14, address, UI_SIZE, 0, 0xFFFFFF);
     } else if (!editing && current_url[0]) {
-        ui_box(c, x + 1, 9, w - 2, 26, 2, 0xFFFFFF, 0xFFFFFF);
-        if (lock) ui_icon(c, x + 6, 14, 16, ICON_LOCK);
-        ui_text_fit(c, x + 8 + lock, 14, w - 14 - lock, current_url, UI_SIZE, 0, UI_INK);
+        ui_box(c, x + 1, TABS_H + 9, w - 2, 26, 2, 0xFFFFFF, 0xFFFFFF);
+        if (lock) ui_icon(c, x + 6, TABS_H + 14, 16, ICON_LOCK);
+        ui_text_fit(c, x + 8 + lock, TABS_H + 14, w - 14 - lock, current_url, UI_SIZE, 0, UI_INK);
     }
 }
 
@@ -1445,7 +1523,7 @@ static void draw_status(void) {
 }
 
 static void draw(void) {
-    if (realm_now) { /* in a frame: the window is drawn again soon */
+    if (realm_now != shown_realm) { /* in a frame, or a tab behind: the window is drawn again soon */
         frames_changed = 1;
         return;
     }
@@ -1503,7 +1581,9 @@ static int image_progress(void) {
     unsigned page = page_epoch;
     while (gui_poll(&m) > 0) {
         handle(&m);
+        if (m.type == MSG_CLOSE) closing = 1;
         if (navigate_requested || page != page_epoch) return 1; /* another page is showing now */
+        if (closing || tab_work_count) return 1;                /* (the rest comes later: `unfinished`) */
     }
     return 0;
 }
@@ -1569,8 +1649,12 @@ static void frame_go(const char *url, const char *post) {
     frames_changed = 1;
 }
 
+static void finish_page(int fresh);
+
+static void note_verified(void) { page_verified = !strncmp(current_url, "https://", 8) && strstr(status_text, "identity verified") != NULL; }
+
 static void go(const char *url, int remember, const char *post) {
-    if (realm_now) {
+    if (realm_now != shown_realm) {
         frame_go(url, post);
         return;
     }
@@ -1604,25 +1688,39 @@ static void go(const char *url, int remember, const char *post) {
     scroll = 0;
     navigate_requested = 0;
     if (dumping) return;
-    page_verified = !strncmp(current_url, "https://", 8) && strstr(status_text, "identity verified") != NULL;
+    note_verified();
     scroll_to_fragment(current_url);
-    int fragment_scroll = scroll;
     set_window_title();
     draw();
+    finish_page(1);
+}
+
+/* The shown tab's page is there: get its pictures, and tell its scripts
+   (not `fresh`: going on with that). */
+static void finish_page(int fresh) {
+    int fragment_scroll = scroll;
     char saved_status[200];
     strcpy(saved_status, status_text);
-    if (!load_images(image_progress)) {
+    unfinished = 0;
+    if (load_images(image_progress)) {
+        if (closing || tab_work_count) {
+            unfinished = 1;
+            strcpy(status_text, saved_status);
+        }
+    } else {
         strcpy(status_text, saved_status);
         page_finish();
         relayout();
         /* pictures moved things down: the #place again, unless the user scrolled meanwhile */
-        if (scroll == fragment_scroll) scroll_to_fragment(current_url);
+        if (fresh && scroll == fragment_scroll) scroll_to_fragment(current_url);
         draw();
         after_js();
     }
 }
 
-/* The same in a frame (or worker). */
+static int tabs_changed; /* a title in the strip */
+
+/* The same in a frame, a worker, or a tab behind the shown one. */
 static void frame_after_js(void) {
     run_microtasks();
     if (js_navigate) {
@@ -1634,6 +1732,7 @@ static void frame_after_js(void) {
     }
     if ((dom_dirty || script_laid_out) && document) {
         script_laid_out = 0;
+        if (realm_list[realm_now].kind == REALM_PAGE && update_page_title()) tabs_changed = 1; /* (a tab behind) */
         init_controls_mode(1);
         collect_links();
         relayout();
@@ -1648,7 +1747,7 @@ static void frame_after_js(void) {
 
 /* After scripts ran (an event, a timer): do what they asked for. */
 static void after_js(void) {
-    if (realm_now) {
+    if (realm_now != shown_realm) {
         frame_after_js();
         return;
     }
@@ -1982,7 +2081,25 @@ static Node *control_for_label(Node *label) {
 }
 
 /* The toolbar button at a place: 1 to 4, or 0. */
-static int button_at(int x, int y) { return y >= 8 && y < 36 && x >= 8 && x < 8 + 4 * 34 && (x - 8) % 34 < 30 ? 1 + (x - 8) / 34 : 0; }
+static int button_at(int x, int y) { return y >= TABS_H + 8 && y < TABS_H + 36 && x >= 8 && x < 8 + 4 * 34 && (x - 8) % 34 < 30 ? 1 + (x - 8) / 34 : 0; }
+
+/* What is in the strip of tabs at a place. */
+static int tab_at(int x, int y) {
+    int w = tab_width();
+    if (x < 6 || y < 5 || y >= TABS_H) return 0;
+    int i = (x - 6) / w, in = (x - 6) % w;
+    if (i >= tab_count) return x >= 6 + tab_count * w && x < 6 + tab_count * w + 30 ? HOT_NEW : 0;
+    return (tabs[i] == shown_realm || w > 90) && in >= w - 26 && in < w - 5 ? HOT_CLOSE + i : HOT_TAB + i;
+}
+
+/* Where the link at (x, vy) of the page's view leads, or "". */
+static void link_at(int x, int vy, char *out, size_t max) {
+    out[0] = 0;
+    if (!document) return;
+    int i = item_at(x, vy + scroll, scroll), link = i >= 0 ? items[i].link : -1;
+    if (i >= 0 && link < 0 && items[i].node) link = link_of(real_node(items[i].node));
+    if (link >= 0 && link < link_count) resolve_url(base_url, links[link], out, max);
+}
 
 /* How long the scroll bar's handle is, and where (as ui_scrollbar draws it). */
 static int thumb_size(void) {
@@ -2000,7 +2117,7 @@ static void drag_bar(int vy) {
 /* The pointer moved with no button held: light the buttons, and say where a
    link leads. */
 static void hover(int x, int y) {
-    int on = button_at(x, y);
+    int on = y < TABS_H ? tab_at(x, y) : button_at(x, y);
     if (on != hot) {
         hot = on;
         draw_bar();
@@ -2008,12 +2125,10 @@ static void hover(int x, int y) {
     }
     static char leads[2048];
     leads[0] = 0;
-    if (document && x >= 0 && x < PAGE_W && y >= BAR && y < H - STATUS) {
-        int i = item_at(x, y - BAR + scroll, scroll), link = i >= 0 ? items[i].link : -1;
-        if (i >= 0 && link < 0 && items[i].node) link = link_of(real_node(items[i].node));
-        if (link >= 0 && link < link_count) resolve_url(base_url, links[link], leads, sizeof(leads));
-    }
-    if (page_verified && x >= ADDRESS_X && x < ADDRESS_X + 26 && y >= 8 && y < 36) strcpy(leads, "The connection is encrypted, and the site proved who it is");
+    if (x >= 0 && x < PAGE_W && y >= BAR && y < H - STATUS) link_at(x, y - BAR, leads, sizeof(leads));
+    if (on >= HOT_TAB) snprintf(leads, sizeof(leads), "%s", tab_title(on % 100));
+    if (on == HOT_NEW) strcpy(leads, "A new tab (Ctrl+T)");
+    if (page_verified && x >= ADDRESS_X && x < ADDRESS_X + 26 && y >= TABS_H + 8 && y < TABS_H + 36) strcpy(leads, "The connection is encrypted, and the site proved who it is");
     if (strcmp(leads, hover_link)) {
         strcpy(hover_link, leads);
         draw_status();
@@ -2022,6 +2137,13 @@ static void hover(int x, int y) {
 }
 
 static void click(int x, int y) {
+    if (y < TABS_H) {
+        int on = tab_at(x, y);
+        if (on == HOT_NEW) tab_ask(TAB_OPEN, 0, NULL);
+        else if (on >= HOT_CLOSE) tab_ask(TAB_CLOSE, tabs[on - HOT_CLOSE], NULL);
+        else if (on >= HOT_TAB) tab_ask(TAB_SHOW, tabs[on - HOT_TAB], NULL);
+        return;
+    }
     if (y < BAR) {
         int on = button_at(x, y);
         if (on == 1) back();
@@ -2059,7 +2181,9 @@ static void click(int x, int y) {
         drag_bar(vy);
         return;
     }
+    user_clicking = 1;
     click_page(x, vy);
+    user_clicking = 0;
     if (frames_changed) {
         frames_changed = 0;
         draw();
@@ -2105,7 +2229,7 @@ static int click_page(int x, int vy) {
             prop_set_raw(e, intern_c("pageX"), v_num(x), 0);
             prop_set_raw(e, intern_c("pageY"), v_num(vy + scroll), 0);
             prop_set_raw(e, intern_c("screenX"), v_num(x + 112), 0);
-            prop_set_raw(e, intern_c("screenY"), v_num(vy + 146), 0);
+            prop_set_raw(e, intern_c("screenY"), v_num(vy + 112 + BAR), 0);
             prop_set_raw(e, intern_c("offsetX"), v_num(t && t->w ? x - t->x : 0), 0);
             prop_set_raw(e, intern_c("offsetY"), v_num(t && t->h ? vy + scroll - t->y - seen_moved(t, scroll) : 0), 0);
             prop_set_raw(e, intern_c("button"), v_num(0), 0);
@@ -2188,7 +2312,11 @@ static int click_page(int x, int vy) {
             go(url + 12, 0, NULL);
             return 1;
         }
-        go(url, 1, NULL);
+        char where[32] = ""; /* (a link that asks for a window of its own gets a tab) */
+        for (Node *a = target; a && a != document && !where[0]; a = a->parent)
+            if (a->type == NODE_ELEMENT && is(a->tag, "a")) attr(a, "target", where, sizeof(where));
+        if (!strncasecmp(where, "_blank", 7)) tab_ask(TAB_OPEN, 0, url);
+        else go(url, 1, NULL);
         return 1;
     }
     if (focused_node) {
@@ -2222,27 +2350,180 @@ static void window_size(void) {
     window_view_h = view_height();
 }
 
+/* Lay the page out for the window's size, if it was for another. */
+static void fit_page(void) {
+    window_size();
+    if (document) {
+        sheets_seen ^= 1; /* (the style sheets' @media rules: read them again) */
+        relayout();
+        if (js_enabled && global_obj) {
+            js_fire(NULL, "resize", 0, 0);
+            after_js();
+        }
+    }
+    if (scroll > max_scroll()) scroll = max_scroll();
+}
+
+/* ---------------------------------------------------------------- tabs */
+
+static void tab_show(int realm) {
+    if (realm == shown_realm) return;
+    realm_switch(realm);
+    if (realm_now != realm) return;
+    shown_realm = realm;
+    editing = 0;
+    hover_link[0] = 0;
+    if (window_view_w != PAGE_W || window_view_h != view_height()) fit_page(); /* (the window changed meanwhile) */
+    set_window_title();
+    draw();
+}
+
+/* A new tab beside the shown one; behind it, its page is got at once and
+   its pictures when there is time (tabs_finish). */
+static void tab_open(const char *url, int behind) {
+    int realm = tab_count < TABS_MAX ? realm_new(REALM_PAGE) : -1, back = realm_now;
+    if (realm < 0) {
+        strcpy(status_text, tab_count < TABS_MAX ? "There is no memory for another tab" : "No more tabs fit");
+        draw();
+        return;
+    }
+    realm_list[realm].parent = -1;
+    int at = tab_of(shown_realm) + 1;
+    memmove(tabs + at + 1, tabs + at, (size_t)(tab_count - at) * sizeof(tabs[0]));
+    tabs[at] = realm;
+    tab_count++;
+    if (behind) {
+        draw_bar();
+        gui_update(win, 0, 0, W, BAR);
+    }
+    realm_switch(realm);
+    realm_settings();
+    window_size();
+    if (!behind) {
+        shown_realm = realm;
+        go(url ? url : HOME, 0, NULL);
+        if (!url && !tab_work_count) {
+            start_editing();
+            draw();
+        }
+        return;
+    }
+    load(url, NULL);
+    note_verified();
+    unfinished = 1;
+    realm_switch(back);
+    frames_changed = 0;
+    draw();
+}
+
+static void tab_close(int realm) {
+    if (tab_count < 2) {
+        closing = 1;
+        return;
+    }
+    int at = tab_of(realm);
+    if (realm == shown_realm) tab_show(tabs[at + 1 < tab_count ? at + 1 : at - 1]);
+    if (realm == shown_realm) return; /* (it could not) */
+    int back = realm_now;
+    realm_switch(realm);
+    if (closed_count == 10) {
+        free(closed_tabs[0]);
+        memmove(closed_tabs, closed_tabs + 1, 9 * sizeof(closed_tabs[0]));
+        closed_count--;
+    }
+    if ((closed_tabs[closed_count] = copy_of(current_url, (int)strlen(current_url)))) closed_count++;
+    forget_ahead();
+    while (history_count) free(history[--history_count]);
+    realm_switch(back);
+    realm_destroy(realm);
+    tab_count--;
+    memmove(tabs + at, tabs + at + 1, (size_t)(tab_count - at) * sizeof(tabs[0]));
+    hot = 0;
+    draw();
+}
+
+/* Do what was asked of the tabs (no page is in the middle of anything). */
+static void tabs_work(void) {
+    while (tab_work_count && !closing) {
+        int what = tab_work[0].what, realm = tab_work[0].realm;
+        char *url = tab_work[0].url;
+        memmove(tab_work, tab_work + 1, (size_t)--tab_work_count * sizeof(tab_work[0]));
+        int there = 0;
+        for (int i = 0; i < tab_count; i++) there |= tabs[i] == realm;
+        if (what == TAB_OPEN || what == TAB_OPEN_BEHIND) tab_open(url, what == TAB_OPEN_BEHIND);
+        if (what == TAB_SHOW && there) tab_show(realm);
+        if (what == TAB_CLOSE && there) tab_close(realm);
+        if (what == TAB_REOPEN && closed_count) {
+            char *old = closed_tabs[--closed_count];
+            tab_open(old, 0);
+            free(old);
+        }
+        free(url);
+    }
+}
+
+static int is_unfinished(int realm) { return *(int *)in_realm(realm, (char *)&unfinished); }
+
+static int tabs_unfinished(void) {
+    for (int i = 0; i < tab_count; i++)
+        if (is_unfinished(tabs[i])) return 1;
+    return 0;
+}
+
+/* Go on with pages whose pictures are not there yet: the shown one first,
+   the others for as long as the user does nothing. */
+static void tabs_finish(void) {
+    if (unfinished) {
+        finish_page(0);
+        return;
+    }
+    for (int i = 0; i < tab_count; i++) {
+        if (!is_unfinished(tabs[i])) continue;
+        realm_switch(tabs[i]);
+        if (!load_images(gui_waiting)) {
+            unfinished = 0;
+            page_finish();
+            relayout();
+        }
+        realm_switch(shown_realm);
+        frames_changed = 0;
+        return;
+    }
+}
+
+/* The keys for tabs. Returns 0 for any other. */
+static int tab_key(int k, int mods) {
+    int at = tab_of(shown_realm), to = -1;
+    if (!(mods & MOD_CTRL) || (mods & MOD_ALT)) return 0;
+    if (k == CTRL('T')) tab_ask(mods & MOD_SHIFT ? TAB_REOPEN : TAB_OPEN, 0, NULL);
+    else if (k == CTRL('W')) tab_ask(TAB_CLOSE, shown_realm, NULL);
+    else if (k == KEY_PAGE_DOWN || (k == '\t' && !(mods & MOD_SHIFT))) to = (at + 1) % tab_count;
+    else if (k == KEY_PAGE_UP || k == '\t') to = (at + tab_count - 1) % tab_count;
+    else if (k >= '1' && k <= '8') to = k - '1';
+    else if (k == '9') to = tab_count - 1;
+    else return 0;
+    if (to >= 0 && to < tab_count) tab_ask(TAB_SHOW, tabs[to], NULL);
+    return 1;
+}
+
 static void handle(gui_message *m) {
     if (m->type == MSG_RESIZED && gui_resized(win, m) == 0) { /* lay the page out again at the new width */
-        window_size();
-        if (document) {
-            sheets_seen ^= 1; /* (the style sheets' @media rules: read them again) */
-            relayout();
-            if (js_enabled && global_obj) {
-                js_fire(NULL, "resize", 0, 0);
-                after_js();
-            }
-        }
-        if (scroll > max_scroll()) scroll = max_scroll();
+        fit_page();
         draw();
     }
-    if (m->type == MSG_KEY) key(m->a);
+    if (m->type == MSG_KEY && !tab_key(m->a, m->d)) key(m->a);
     if (m->type == MSG_WHEEL) wheel(m->a, m->b - BAR, m->c * 60);
     if (m->type == MSG_MOUSE) {
         int pressed = m->c & ~last_buttons;
         last_buttons = m->c;
         if (!(m->c & MOUSE_LEFT)) bar_grab = -1;
-        if (pressed & MOUSE_LEFT) click(m->a, m->b);
+        int on = tab_at(m->a, m->b);
+        char url[2048] = "";
+        if (((pressed & MOUSE_MIDDLE) || ((pressed & MOUSE_LEFT) && (m->d & MOD_CTRL))) && m->b >= BAR && m->b < H - STATUS && m->a < PAGE_W)
+            link_at(m->a, m->b - BAR, url, sizeof(url));
+        if (!strncasecmp(url, "http", 4) || url[0] == '/') tab_ask(TAB_OPEN_BEHIND, 0, url);
+        else if ((pressed & MOUSE_MIDDLE) && on >= HOT_TAB) tab_ask(TAB_CLOSE, tabs[on % 100], NULL);
+        else if (pressed & MOUSE_LEFT) click(m->a, m->b);
         else if (bar_grab >= 0) drag_bar(m->b - BAR);
         else if (!m->c) hover(m->a, m->b);
     }
@@ -2266,14 +2547,19 @@ int main(int argc, char **argv) {
     if (!win) return 1;
     gui_want_hover(win);
     window_size();
+    tabs[tab_count++] = realm_now;
     go(argc > 1 ? argv[1] : HOME, 0, NULL);
     gui_message m;
-    for (;;) {
-        int got = gui_next(&m, realms_next_timer());
+    while (!closing) {
+        tabs_work();
+        if (closing) break;
+        int left = tabs_unfinished(), got = gui_next(&m, left ? 0 : realms_next_timer());
         if (got < 0) return 0;
         if (got > 0) {
             if (m.type == MSG_CLOSE) break;
             handle(&m);
+        } else if (left) {
+            tabs_finish();
         }
         js_run_timers();
         after_js();
@@ -2283,6 +2569,11 @@ int main(int argc, char **argv) {
             draw();
         } else {
             draw_videos();
+        }
+        if (tabs_changed) {
+            tabs_changed = 0;
+            draw_bar();
+            gui_update(win, 0, 0, W, BAR);
         }
     }
     cookies_save();

@@ -170,3 +170,5 @@ int gui_next(gui_message *m, int timeout_ms);
 /* Like gui_next with timeout 0, but only from what has already arrived:
    use after poll() said the connection is readable. */
 int gui_poll(gui_message *m);
+/* 1 if a message is there already (nothing is read). */
+int gui_waiting(void);

@@ -142,6 +142,9 @@ static int set_proto(JsObj *o, JsObj *proto, int *ok) {
 
 /* ---------------------------------------------------------------- reading */
 
+/* An element by its id, as a property of the window (js_dom.c). */
+static int named_element(JsStr *key, Value *out);
+
 static int get_from(JsObj *o, JsStr *key, Value receiver, Value *out) {
     for (JsObj *p = o; p; p = p->proto) {
         if (p->proxy) return proxy_get(p, key, receiver, out);
@@ -207,6 +210,7 @@ static int get_from(JsObj *o, JsStr *key, Value receiver, Value *out) {
             return C_NORMAL;
         }
     }
+    if (o == global_obj && named_element(key, out)) return C_NORMAL;
     if (missing_on) note_missing(o, key, "read");
     *out = v_undef();
     return C_NORMAL;

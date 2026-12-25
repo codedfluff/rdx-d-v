@@ -1122,6 +1122,7 @@ static int read_variable(JsStr *name, Frame *f, Value *out) {
             TRY(has_prop(global_obj, name, &has));
             if (has) return get_from(global_obj, name, v_obj(global_obj), out);
         }
+        if (named_element(name, out)) return C_NORMAL;
         return not_defined(name);
     }
     if (where->object) {
@@ -2332,7 +2333,9 @@ static int eval(Ast *n, Frame *f, Value *out) {
         return r;
     }
     case N_UNARY: {
-        if (n->op == 't' && n->a->type == N_IDENT && n->a->op != 'k' && !lookup(f->env, n->a->str, NULL) && !has_property(global_obj, n->a->str)) {
+        Value named;
+        if (n->op == 't' && n->a->type == N_IDENT && n->a->op != 'k' && !lookup(f->env, n->a->str, NULL) && !has_property(global_obj, n->a->str) &&
+            !named_element(n->a->str, &named)) {
             if (missing_on) note_missing(global_obj, n->a->str, "typeof");
             *out = v_str(S_undefined); /* typeof an undeclared name */
             return C_NORMAL;
