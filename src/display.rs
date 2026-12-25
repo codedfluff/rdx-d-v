@@ -36,6 +36,7 @@ pub const MAP_BASE: u64 = USER_BASE + 0x1_0000_0000;
 pub const EVENT_KEY: u32 = 1;
 pub const EVENT_MOUSE: u32 = 2;
 pub const EVENT_WHEEL: u32 = 3;
+const EVENT_MODIFIERS: u32 = 4;
 const MAX_EVENTS: usize = 512;
 
 #[derive(Clone, Copy)]
@@ -208,6 +209,14 @@ pub fn key(b: u8) -> bool {
     push(&mut STATE.lock(), EVENT_KEY, b as u32, 0, 0);
     sched::wake(Wait::Input);
     true
+}
+
+/// Shift, Ctrl, Alt or Super went down or up (code: the MOD_ bits held now).
+pub fn modifiers(held: u8) {
+    if owned() {
+        push(&mut STATE.lock(), EVENT_MODIFIERS, held as u32, 0, 0);
+        sched::wake(Wait::Input);
+    }
 }
 
 /// The mouse moved (dx, dy in pixels, y growing downwards) and/or its

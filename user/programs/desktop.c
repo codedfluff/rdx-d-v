@@ -8,13 +8,17 @@
    together with the title bars, the taskbar and the pointer.
 
    Using it:
-     * the RDX button opens the start menu: programs, and Log out, Restart,
-       Shut down; the icons on the left start programs with a double click;
+     * the RDX button or the Super key opens the start menu: programs, a
+       search for anything, and Log out, Restart, Shut down (start.c); the
+       icons on the left start programs with a double click;
      * the taskbar lists the open windows: a click brings one to the front,
-       or hides it (minimises) if it is in front already;
-     * drag a window by its title bar; its buttons minimise, maximise and
-       close it; a double click on the title bar maximises it too; windows
-       that can change size have a grip in their bottom right corner;
+       or hides it (minimises) if it is in front already (tasks.c); at its
+       right end are the four desktops, the network, the volume and the
+       clock (tray.c);
+     * drag a window by its title bar, against an edge of the screen to
+       fill that half; its buttons minimise, maximise and close it; windows
+       that can change size do so by any edge (snap.c);
+     * Print Screen saves a picture; Super and / lists the keys (shot.c);
      * with no window selected (click the background), keys work as
        shortcuts: t terminal, f files, b browser, e editor, p paint,
        c calculator, g mines, m monitor, s settings, q log out.
@@ -24,6 +28,7 @@
    the machine was started for the text console (/proc/boot says "text"),
    if there is no screen, or if a desktop is running already. */
 #include "gui.h"
+#include "png.h"
 
 #define MAX_WINDOWS 32
 #define MAX_CLIENTS 24
@@ -52,6 +57,8 @@ typedef struct {
     int w, h;     /* content size */
     int resizable;
     int minimized;
+    int desk;    /* the desktop it is on */
+    int snapped; /* the half or quarter of the screen it fills (ZONE_...) */
     int maximized, saved_x, saved_y, saved_w, saved_h; /* (where it was before) */
     unsigned generation; /* how many times its pixels were replaced (resizing) */
     char title[40];
@@ -81,7 +88,10 @@ static int dragging = -1, drag_dx, drag_dy; /* window being moved by its title b
 static int sizing = -1, size_w, size_h;     /* window being resized by its grip (the outline's size) */
 static int mouse_target = -1;               /* window that got a button press, until release */
 static int menu_open;                       /* the start menu is showing */
-static int hover_item = -1;                 /* the menu item under the pointer */
+static int mods;                            /* MOD_ keys held */
+#define DESKS 4
+static int desk;                            /* the desktop being shown */
+enum { ZONE_NONE, ZONE_LEFT, ZONE_RIGHT, ZONE_TOP_LEFT, ZONE_TOP_RIGHT, ZONE_BOTTOM_LEFT, ZONE_BOTTOM_RIGHT, ZONE_FULL };
 static int quit;                            /* 1 log out, 2 restart, 3 shut down */
 static u64 last_click_ms;                   /* for double clicks */
 static int last_click_x, last_click_y, last_click_what = -1;
@@ -131,17 +141,16 @@ static const App APPS[] = {
 };
 #define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))
 
-/* The menu: the programs, a gap, then these. */
-static const char *POWER[] = {"Lock", "Log out", "Restart", "Shut down"};
-#define POWER_COUNT 4
-#define MENU_ITEM_H 28
-#define MENU_W 220
-#define MENU_GAP 10
-
 static void load_settings(void);
 static void load_icons(void);
 static void make_wallpaper(void);
 static void lock_screen(void);
+static void redraw(void);
+static void set_menu(int open);
+static void close_panel(void);
+static void close_popup(void);
+static void hide_peek(void);
+static void remember_notification(const char *text);
 
 /* Text programs get a terminal window of their own (see gui_launch). */
 static void add_toast(const char *text);
@@ -156,6 +165,9 @@ static void launch(const char *program) {
 }
 
 /* ---------------------------------------------------------------- geometry */
+
+/* Is a window on the screen now? */
+static int shown(const Window *w) { return !w->minimized && w->desk == desk; }
 
 static int work_height(void) { return screen.height - TASKBAR_H; }
 
@@ -193,7 +205,7 @@ static int on_grip(const Window *w, int px, int py) {
 static int window_at(int px, int py) {
     for (int i = window_count - 1; i >= 0; i--) {
         const Window *w = &windows[order[i]];
-        if (w->minimized) continue;
+        if (!shown(w)) continue;
         int x, y, width, height;
         outer_rect(w, &x, &y, &width, &height);
         if (inside(px, py, x, y, width, height)) return order[i];
@@ -212,6 +224,7 @@ static void send_to(int client, unsigned type, unsigned window, int a, int b, in
     m.a = a;
     m.b = b;
     m.c = c;
+    if (type == MSG_KEY || type == MSG_MOUSE || type == MSG_WHEEL) m.d = mods;
     if (text) {
         for (int i = 0; text[i] && i < 39; i++) m.text[i] = text[i];
     }
@@ -223,7 +236,7 @@ static void send_to(int client, unsigned type, unsigned window, int a, int b, in
 
 static int top_visible(void) {
     for (int i = window_count - 1; i >= 0; i--)
-        if (!windows[order[i]].minimized) return order[i];
+        if (shown(&windows[order[i]])) return order[i];
     return -1;
 }
 
@@ -249,6 +262,7 @@ static void raise_window(int slot) {
     if (at < 0) return;
     for (int i = at; i < window_count - 1; i++) order[i] = order[i + 1];
     order[window_count - 1] = slot;
+    windows[slot].desk = desk;
     if (windows[slot].minimized) {
         windows[slot].minimized = 0;
         touch_taskbar();
@@ -279,6 +293,7 @@ static void remove_window(int slot) {
     Window *w = &windows[slot];
     if (!w->used) return;
     forget_popup_window(slot);
+    hide_peek();
     touch_window(w);
     shm_close(w->content.pixels);
     shm_unlink(w->shm);
@@ -347,6 +362,7 @@ static void create_window(int client, const gui_message *m) {
     w->id = next_id++;
     w->client = client;
     w->resizable = m->c & 1;
+    w->desk = desk;
     w->w = m->a < 40 ? 40 : m->a > screen.width - 2 * BORDER ? screen.width - 2 * BORDER : m->a;
     w->h = m->b < 20 ? 20 : m->b > work_height() - TITLE_H - 2 * BORDER ? work_height() - TITLE_H - 2 * BORDER : m->b;
     memcpy(w->title, m->text, sizeof(w->title));
@@ -370,7 +386,7 @@ static void create_window(int client, const gui_message *m) {
         int taken = 0;
         for (int i = 0; i < window_count && !taken; i++) {
             const Window *o = &windows[order[i]];
-            if (!o->minimized && !o->maximized && o->x - x < 16 && x - o->x < 16 && o->y - y < 16 && y - o->y < 16) taken = 1;
+            if (shown(o) && !o->maximized && o->x - x < 16 && x - o->x < 16 && o->y - y < 16 && y - o->y < 16) taken = 1;
         }
         w->x = x;
         w->y = y;
@@ -417,21 +433,7 @@ static void resize_window(int slot, int x, int y, int width, int height) {
     touch_window(w);
 }
 
-static void toggle_maximize(int slot) {
-    Window *w = &windows[slot];
-    if (!w->resizable) return;
-    if (w->maximized) {
-        w->maximized = 0;
-        resize_window(slot, w->saved_x, w->saved_y, w->saved_w, w->saved_h);
-    } else {
-        w->saved_x = w->x;
-        w->saved_y = w->y;
-        w->saved_w = w->w;
-        w->saved_h = w->h;
-        w->maximized = 1;
-        resize_window(slot, BORDER, TITLE_H + BORDER, screen.width - 2 * BORDER, work_height() - TITLE_H - 2 * BORDER);
-    }
-}
+#include "desktop/snap.c"
 
 /* ---------------------------------------------------------------- notifications */
 
@@ -462,6 +464,7 @@ static void touch_toasts(void) {
 }
 
 static void add_toast(const char *text) {
+    remember_notification(text);
     touch_toasts();
     if (toast_count == TOASTS) { /* full: the oldest goes */
         memmove(&toasts[0], &toasts[1], sizeof(Toast) * (TOASTS - 1));
@@ -557,7 +560,7 @@ static void handle_message(int client, const gui_message *m) {
         create_window(client, m);
         break;
     case MSG_UPDATE:
-        if (slot >= 0 && !windows[slot].minimized) touched(windows[slot].x + m->a, windows[slot].y + m->b, m->c, m->d);
+        if (slot >= 0 && shown(&windows[slot])) touched(windows[slot].x + m->a, windows[slot].y + m->b, m->c, m->d);
         break;
     case MSG_TITLE:
         if (slot >= 0) {
@@ -964,136 +967,23 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
     }
 }
 
-#define START_W 64
-#define WINDOW_BUTTON_W 160
-
-static void draw_taskbar(canvas *v, int ox, int oy) {
-    int y0 = work_height();
-    fill_rect(v, ox, y0 + oy, screen.width, TASKBAR_H, COLOR_TASKBAR);
-    fill_rect(v, ox, y0 + oy, screen.width, 1, 0x2E3445);
-    /* The start button. */
-    int over = inside(pointer_x, pointer_y, 6, y0 + 4, START_W, TASKBAR_H - 8);
-    fill_rect(v, 6 + ox, y0 + 4 + oy, START_W, TASKBAR_H - 8, menu_open ? COLOR_BUTTON_ACTIVE : over ? COLOR_BUTTON_HOVER : 0x2D3A5C);
-    draw_text(v, 6 + (START_W - 3 * CHAR_WIDTH) / 2 + ox, y0 + (TASKBAR_H - CHAR_HEIGHT) / 2 + oy, "RDX", COLOR_TEXT);
-    int x = 6 + START_W + 12;
-    for (int i = 0; i < window_count && x + WINDOW_BUTTON_W < screen.width - 90; i++, x += WINDOW_BUTTON_W + 4) {
-        const Window *w = &windows[order[i]];
-        unsigned bg = order[i] == focused ? COLOR_BUTTON_ACTIVE : w->minimized ? 0x1E222E : COLOR_BUTTON;
-        fill_rect(v, x + ox, y0 + 4 + oy, WINDOW_BUTTON_W, TASKBAR_H - 8, bg);
-        char label[19];
-        int n = 0;
-        for (; w->title[n] && n < 18; n++) label[n] = w->title[n];
-        label[n] = 0;
-        draw_text(v, x + 8 + ox, y0 + (TASKBAR_H - CHAR_HEIGHT) / 2 + oy, label, w->minimized ? COLOR_DIM : COLOR_TEXT);
-    }
-    /* The time (in the time zone set in the Control panel). */
-    char now[24];
-    clock_text(now, sizeof(now), 1);
-    int tw = (int)strlen(now) * CHAR_WIDTH;
-    draw_text(v, screen.width - tw - 10 + ox, y0 + (TASKBAR_H - CHAR_HEIGHT) / 2 + oy, now, COLOR_TEXT);
-}
-
-/* The window whose taskbar button is at x, or -1; *start: the start button. */
-static int taskbar_hit(int px, int *start) {
-    *start = px >= 6 && px < 6 + START_W;
-    int x = 6 + START_W + 12;
-    for (int i = 0; i < window_count && x + WINDOW_BUTTON_W < screen.width - 90; i++, x += WINDOW_BUTTON_W + 4)
-        if (px >= x && px < x + WINDOW_BUTTON_W) return order[i];
-    return -1;
-}
-
-/* ---------------------------------------------------------------- the start menu */
-
-static int menu_items(void) { return APP_COUNT + POWER_COUNT; }
-
-static void menu_rect(int *x, int *y, int *w, int *h) {
-    *w = MENU_W;
-    *h = 40 + menu_items() * MENU_ITEM_H + MENU_GAP + 8;
-    *x = 6;
-    *y = work_height() - *h;
-}
-
-static void menu_item_rect(int i, int *x, int *y, int *w, int *h) {
-    int mx, my, mw, mh;
-    menu_rect(&mx, &my, &mw, &mh);
-    *x = mx + 4;
-    *y = my + 40 + i * MENU_ITEM_H + (i >= APP_COUNT ? MENU_GAP : 0);
-    *w = mw - 8;
-    *h = MENU_ITEM_H;
-}
-
-static int menu_item_at(int px, int py) {
-    for (int i = 0; i < menu_items(); i++) {
-        int x, y, w, h;
-        menu_item_rect(i, &x, &y, &w, &h);
-        if (inside(px, py, x, y, w, h)) return i;
-    }
-    return -1;
-}
-
-static void touch_menu(void) {
-    int x, y, w, h;
-    menu_rect(&x, &y, &w, &h);
-    touched(x, y, w, h);
-}
-
-static void draw_menu(canvas *v, int ox, int oy) {
-    int x, y, w, h;
-    menu_rect(&x, &y, &w, &h);
-    fill_rect(v, x + ox, y + oy, w, h, 0x0E1118);
-    fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, h - 2, COLOR_MENU);
-    fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, 32, 0x2D3A5C);
-    draw_text(v, x + 12 + ox, y + 9 + oy, "RDX", COLOR_TEXT);
-    for (int i = 0; i < menu_items(); i++) {
-        int ix, iy, iw, ih;
-        menu_item_rect(i, &ix, &iy, &iw, &ih);
-        if (i == hover_item) fill_rect(v, ix + ox, iy + oy, iw, ih, COLOR_MENU_HOVER);
-        int text_x = ix + 10;
-        const char *label;
-        if (i < APP_COUNT) {
-            draw_tile(v, ix + 6 + ox, iy + 4 + oy, ih - 8, APPS[i].color, APPS[i].letter);
-            text_x = ix + ih + 6;
-            label = APPS[i].label;
-        } else {
-            label = POWER[i - APP_COUNT];
-            text_x = ix + 12;
-        }
-        draw_text(v, text_x + ox, iy + (ih - CHAR_HEIGHT) / 2 + oy, label, i >= APP_COUNT ? 0xF0C8C8 : COLOR_TEXT);
-    }
-    int sx, sy, sw, sh;
-    menu_item_rect(APP_COUNT, &sx, &sy, &sw, &sh);
-    fill_rect(v, sx + ox, sy - MENU_GAP / 2 - 1 + oy, sw, 1, 0x343C50);
-}
-
-static void set_menu(int open) {
-    if (menu_open == open) return;
-    touch_menu();
-    menu_open = open;
-    hover_item = -1;
-    touch_menu();
-    touch_taskbar();
-}
-
-static void menu_choose(int item) {
-    set_menu(0);
-    if (item < 0) return;
-    if (item < APP_COUNT) launch(APPS[item].command);
-    else if (item == APP_COUNT) lock_screen();
-    else quit = item - APP_COUNT; /* log out, restart, shut down */
-}
+static int popup_open;
+#include "desktop/tray.c"
+#include "desktop/tasks.c"
+#include "desktop/start.c"
 
 /* ---------------------------------------------------------------- right-click menus */
 
 /* What a popup item does: start an app (ACT_APP + its index), or one of these. */
-enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_OPEN_ICON, ACT_REMOVE_ICON, ACT_LOCK,
-       ACT_APP = 100 };
+enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_OPEN_ICON, ACT_REMOVE_ICON, ACT_LOCK, ACT_HELP, ACT_SNAP_LEFT, ACT_SNAP_RIGHT,
+       ACT_DESK = 50, ACT_APP = 100 };
 
-#define POPUP_MAX 10
+#define POPUP_MAX 16
 #define POPUP_W 200
 #define POPUP_ITEM_H 26
 #define POPUP_SEPARATOR_H 9
 
-static int popup_open, popup_x, popup_y, popup_count, popup_hover = -1;
+static int popup_x, popup_y, popup_count, popup_hover = -1;
 static int popup_window = -1; /* the window the menu is about */
 static int popup_icon = -1;   /* or the icon */
 static const char *popup_label[POPUP_MAX];
@@ -1162,6 +1052,7 @@ static void popup_for_desktop(int x, int y) {
     popup_add(NULL, ACT_NONE);
     popup_add("Next wallpaper", ACT_WALLPAPER);
     popup_add("Show the desktop", ACT_SHOW_DESKTOP);
+    popup_add("Keyboard shortcuts", ACT_HELP);
     popup_add("Lock the screen", ACT_LOCK);
     for (int i = 0; i < APP_COUNT; i++)
         if (strcmp(APPS[i].command, "control") == 0) popup_add("Control panel", ACT_APP + i);
@@ -1188,6 +1079,14 @@ static void popup_for_window(int slot, int x, int y) {
     if (w->minimized) popup_add("Restore", ACT_RESTORE);
     else popup_add("Minimize", ACT_MINIMIZE);
     if (w->resizable) popup_add(w->maximized ? "Restore size" : "Maximize", ACT_MAXIMIZE);
+    if (w->resizable) {
+        popup_add("Fill the left half", ACT_SNAP_LEFT);
+        popup_add("Fill the right half", ACT_SNAP_RIGHT);
+    }
+    popup_add(NULL, ACT_NONE);
+    static const char *TO_DESK[DESKS] = {"Move to desktop 1", "Move to desktop 2", "Move to desktop 3", "Move to desktop 4"};
+    for (int i = 0; i < DESKS; i++)
+        if (i != w->desk) popup_add(TO_DESK[i], ACT_DESK + i);
     popup_add(NULL, ACT_NONE);
     popup_add("Close", ACT_CLOSE);
     show_popup(x, y);
@@ -1198,6 +1097,7 @@ static void forget_popup_window(int slot) {
     if (popup_open && popup_window == slot) close_popup();
 }
 
+static void set_help(int open);
 static void popup_choose(int item) {
     int action = item >= 0 ? popup_action[item] : ACT_NONE, slot = popup_window, icon = popup_icon;
     close_popup();
@@ -1217,14 +1117,17 @@ static void popup_choose(int item) {
     } else if (action == ACT_LOCK) {
         lock_screen();
     } else if (action == ACT_SHOW_DESKTOP) {
-        for (int i = 0; i < window_count; i++)
-            if (!windows[order[i]].minimized) minimize(order[i]);
+        show_desktop();
+    } else if (action == ACT_HELP) {
+        set_help(1);
     } else if (slot >= 0 && windows[slot].used) {
         if (action == ACT_RESTORE) raise_window(slot);
         else if (action == ACT_MINIMIZE) minimize(slot);
-        else if (action == ACT_MAXIMIZE) {
+        else if (action >= ACT_DESK && action < ACT_DESK + DESKS) move_to_desk(slot, action - ACT_DESK);
+        else if (action == ACT_MAXIMIZE || action == ACT_SNAP_LEFT || action == ACT_SNAP_RIGHT) {
             raise_window(slot);
-            toggle_maximize(slot);
+            if (action == ACT_MAXIMIZE) toggle_maximize(slot);
+            else put_in_zone(slot, action == ACT_SNAP_LEFT ? ZONE_LEFT : ZONE_RIGHT);
         } else if (action == ACT_CLOSE) send_to(windows[slot].client, MSG_CLOSE, windows[slot].id, 0, 0, 0, NULL);
     }
 }
@@ -1319,73 +1222,7 @@ static void draw_drop_outline(canvas *v, int ox, int oy) {
     draw_text(v, x + (w - tw) / 2, y + ICON_SIZE + 10, label, COLOR_TEXT);
 }
 
-/* ---------------------------------------------------------------- Alt+Tab */
-
-/* While Alt is held after Alt+Tab: the windows, the most recently used
-   first, with one picked; letting Alt go brings that one forward. */
-static int switching, switch_count, switch_pick;
-static int switch_list[MAX_WINDOWS];
-
-#define SWITCH_W 460
-#define SWITCH_ROW 32
-
-static void switch_rect(int *x, int *y, int *w, int *h) {
-    *w = SWITCH_W;
-    *h = 44 + switch_count * SWITCH_ROW + 10;
-    *x = (screen.width - *w) / 2;
-    *y = (work_height() - *h) / 2;
-}
-
-static void touch_switcher(void) {
-    int x, y, w, h;
-    switch_rect(&x, &y, &w, &h);
-    touched(x, y, w + 4, h + 4);
-}
-
-static void switch_key(int key) {
-    if (key == KEY_SWITCH || key == KEY_SWITCH_BACK) {
-        int back = key == KEY_SWITCH_BACK;
-        if (!switching) {
-            switch_count = 0;
-            for (int i = window_count - 1; i >= 0; i--) switch_list[switch_count++] = order[i];
-            if (switch_count == 0) return;
-            /* The focused window is first; start on the one after it
-               (or, going backwards, on the last). */
-            switching = 1;
-            if (back) switch_pick = switch_count - 1;
-            else switch_pick = switch_count > 1 && switch_list[0] == focused ? 1 : 0;
-            set_menu(0);
-            close_popup();
-        } else if (back) {
-            switch_pick = (switch_pick + switch_count - 1) % switch_count;
-        } else {
-            switch_pick = (switch_pick + 1) % switch_count;
-        }
-        touch_switcher();
-    } else if (key == KEY_SWITCH_DONE && switching) {
-        touch_switcher();
-        switching = 0;
-        int slot = switch_list[switch_pick];
-        if (windows[slot].used) raise_window(slot);
-    }
-}
-
-static void draw_switcher(canvas *v, int ox, int oy) {
-    int x, y, w, h;
-    switch_rect(&x, &y, &w, &h);
-    fill_rect(v, x + 4 + ox, y + 4 + oy, w, h, 0x05070B);
-    fill_rect(v, x + ox, y + oy, w, h, 0x0E1118);
-    fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, h - 2, COLOR_MENU);
-    draw_text(v, x + 14 + ox, y + 14 + oy, "Tab: next   Shift+Tab: back   let go of Alt: choose", COLOR_DIM);
-    for (int i = 0; i < switch_count; i++) {
-        const Window *win = &windows[switch_list[i]];
-        int iy = y + 44 + i * SWITCH_ROW;
-        if (i == switch_pick) fill_rect(v, x + 6 + ox, iy + oy, w - 12, SWITCH_ROW - 2, COLOR_MENU_HOVER);
-        char label[56];
-        snprintf(label, sizeof(label), "%s%s", win->title, win->minimized ? "  (minimized)" : "");
-        draw_text(v, x + 18 + ox, iy + (SWITCH_ROW - 2 - CHAR_HEIGHT) / 2 + oy, label, win->minimized && i != switch_pick ? COLOR_DIM : COLOR_TEXT);
-    }
-}
+#include "desktop/shot.c"
 
 /* ---------------------------------------------------------------- the lock screen */
 
@@ -1400,7 +1237,9 @@ static void lock_screen(void) {
     if (locked) return;
     set_menu(0);
     close_popup();
-    switching = 0;
+    close_panel();
+    hide_peek();
+    switching = snipping = help_open = 0;
     dragging = sizing = mouse_target = icon_press = -1;
     icon_dragging = 0;
     locked = 1;
@@ -1496,22 +1335,19 @@ static void redraw(void) {
     }
     blit(&v, 0, 0, &wallpaper, x0, y0, x1 - x0, y1 - y0);
     for (int i = 0; i < window_count; i++)
-        if (!windows[order[i]].minimized) draw_window(&v, &windows[order[i]], -x0, -y0);
-    if (sizing >= 0) { /* the new size, as an outline */
-        const Window *w = &windows[sizing];
-        unsigned c = 0xFFFFFF;
-        int ox = -x0, oy = -y0, wx = w->x - BORDER, wy = w->y - TITLE_H - BORDER, ww = size_w + 2 * BORDER, wh = size_h + TITLE_H + 2 * BORDER;
-        fill_rect(&v, wx + ox, wy + oy, ww, 2, c);
-        fill_rect(&v, wx + ox, wy + wh - 2 + oy, ww, 2, c);
-        fill_rect(&v, wx + ox, wy + oy, 2, wh, c);
-        fill_rect(&v, wx + ww - 2 + ox, wy + oy, 2, wh, c);
-    }
+        if (shown(&windows[order[i]])) draw_window(&v, &windows[order[i]], -x0, -y0);
+    draw_zone(&v, -x0, -y0);
+    draw_outline(&v, -x0, -y0);
     draw_taskbar(&v, -x0, -y0);
     if (menu_open) draw_menu(&v, -x0, -y0);
     if (popup_open) draw_popup(&v, -x0, -y0);
     if (icon_dragging) draw_drop_outline(&v, -x0, -y0);
     if (toast_count) draw_toasts(&v, -x0, -y0);
+    if (panel) draw_panel(&v, -x0, -y0);
+    draw_peek(&v, -x0, -y0);
     if (switching) draw_switcher(&v, -x0, -y0);
+    if (help_open) draw_help(&v, -x0, -y0);
+    if (snipping) draw_snip(&v, -x0, -y0);
     present(&screen, &frame, x0, y0, x1 - x0, y1 - y0);
 }
 
@@ -1523,7 +1359,45 @@ static const char *ARROW[] = {
 #define ARROW_ROWS 17
 #define ARROW_COLS 11
 
+/* Over an edge that can be dragged the pointer is a double arrow, along
+   the way the edge moves (EDGE_ bits; 0: the ordinary arrow). */
+static int pointer_edges;
+
+static void touch_pointer(void) { touched(pointer_x - 9, pointer_y - 9, 22, 28); }
+
+static void dot(int x, int y, int size, unsigned color) {
+    for (int j = y; j < y + size; j++)
+        for (int i = x; i < x + size; i++)
+            if (i >= 0 && j >= 0 && i < screen.width && j < screen.height) screen.pixels[(size_t)j * (size_t)screen.stride + i] = color;
+}
+
+static void draw_double_arrow(void) {
+    int across = pointer_edges & (EDGE_LEFT | EDGE_RIGHT), up = pointer_edges & (EDGE_TOP | EDGE_BOTTOM);
+    int dx = across ? 1 : 0, dy = !up ? 0 : !across ? 1 : pointer_edges == (EDGE_LEFT | EDGE_TOP) || pointer_edges == (EDGE_RIGHT | EDGE_BOTTOM) ? 1 : -1;
+    int reach = dx && dy ? 5 : 7;
+    for (int pass = 0; pass < 2; pass++) { /* black around, then white inside */
+        int grow = pass ? 0 : 1;
+        unsigned color = pass ? 0xFFFFFF : 0;
+        for (int i = -reach; i <= reach; i++) dot(pointer_x + i * dx - grow, pointer_y + i * dy - grow, 1 + 2 * grow, color);
+        for (int end = -1; end <= 1; end += 2)
+            for (int k = 1; k <= 3; k++) {
+                int ex = pointer_x + end * reach * dx, ey = pointer_y + end * reach * dy;
+                if (dx && dy) { /* back along each axis */
+                    dot(ex - end * k * dx - grow, ey - grow, 1 + 2 * grow, color);
+                    dot(ex - grow, ey - end * k * dy - grow, 1 + 2 * grow, color);
+                } else {
+                    dot(ex - end * k * dx + k * dy - grow, ey - end * k * dy + k * dx - grow, 1 + 2 * grow, color);
+                    dot(ex - end * k * dx - k * dy - grow, ey - end * k * dy - k * dx - grow, 1 + 2 * grow, color);
+                }
+            }
+    }
+}
+
 static void draw_pointer(void) {
+    if (pointer_edges) {
+        draw_double_arrow();
+        return;
+    }
     for (int row = 0; row < ARROW_ROWS; row++) {
         for (int col = 0; ARROW[row][col]; col++) {
             char p = ARROW[row][col];
@@ -1549,16 +1423,23 @@ static int double_click(int what, int x, int y) {
     return twice;
 }
 
-static void taskbar_click(int px) {
+static void taskbar_click(int px, int middle) {
     int start;
     int slot = taskbar_hit(px, &start);
+    hide_peek();
     if (start) {
         set_menu(!menu_open);
         return;
     }
     set_menu(0);
+    if (px >= tray_x()) {
+        tray_click(tray_hit(px));
+        return;
+    }
+    close_panel();
     if (slot < 0) return;
-    if (slot == focused && !windows[slot].minimized) minimize(slot);
+    if (middle) send_to(windows[slot].client, MSG_CLOSE, windows[slot].id, 0, 0, 0, NULL);
+    else if (slot == focused && !windows[slot].minimized) minimize(slot);
     else raise_window(slot);
 }
 
@@ -1578,47 +1459,57 @@ static void window_press(int slot, int x, int y, int pressed, int now) {
         if (!(pressed & MOUSE_LEFT)) return;
         if (double_click(1000 + slot, x, y)) {
             toggle_maximize(slot);
-        } else if (!w->maximized) {
-            dragging = slot;
-            drag_dx = x - w->x;
-            drag_dy = y - w->y;
+        } else {
+            drag_start(slot, x, y);
         }
-    } else if (on_grip(w, x, y) && (pressed & MOUSE_LEFT)) {
-        sizing = slot;
-        size_w = w->w;
-        size_h = w->h;
     } else if (y >= w->y && x >= w->x && x < w->x + w->w) {
         mouse_target = slot;
         send_to(w->client, MSG_MOUSE, w->id, x - w->x, y - w->y, now, NULL);
     }
 }
 
+static int bar_lit; /* the pointer is on the taskbar */
+
 static void mouse_event(const input_event *e) {
     int x = e->x, y = e->y, now = (int)e->code;
     int pressed = now & ~buttons, released = buttons & ~now;
-    touched(pointer_x, pointer_y, ARROW_COLS, ARROW_ROWS);
+    touch_pointer();
     /* Buttons light up under the pointer: redraw the title bars and the taskbar it crosses. */
     int before = window_at(pointer_x, pointer_y), after = window_at(x, y);
     pointer_x = x;
     pointer_y = y;
-    touched(pointer_x, pointer_y, ARROW_COLS, ARROW_ROWS);
+    int edges;
+    edge_at(x, y, &edges);
+    pointer_edges = locked || snipping || menu_open || popup_open || panel || dragging >= 0 || mouse_target >= 0 ? 0 : sizing >= 0 ? size_edges : edges;
+    touch_pointer();
     if (before >= 0) touched(windows[before].x, windows[before].y - TITLE_H, windows[before].w, TITLE_H);
     if (after >= 0 && after != before) touched(windows[after].x, windows[after].y - TITLE_H, windows[after].w, TITLE_H);
     if (after >= 0) touched(windows[after].x, windows[after].y - TITLE_H, windows[after].w, TITLE_H);
-    if (y >= work_height() - 2) touched(0, work_height(), START_W + 12, TASKBAR_H);
+    if (y >= work_height() || bar_lit) touch_taskbar(); /* (its buttons light up too) */
+    bar_lit = y >= work_height();
     if (locked) {
         if (pressed && !lock_has_password) unlock();
         buttons = now;
         return;
     }
-
-    if (menu_open) {
-        int item = menu_item_at(x, y);
-        if (item != hover_item) {
-            hover_item = item;
-            touch_menu();
-        }
+    if (snipping) {
+        snip_event(pressed, released);
+        buttons = now;
+        return;
     }
+    if (panel_dragging) {
+        panel_volume_to(x);
+        if (released & MOUSE_LEFT) panel_dragging = 0;
+        buttons = now;
+        return;
+    }
+    if (help_open && pressed) {
+        set_help(0);
+        buttons = now;
+        return;
+    }
+    peek_hover(x, y);
+    if (menu_open) menu_hover(x, y);
     if (popup_open) {
         int item = popup_item_at(x, y);
         if (item != popup_hover) {
@@ -1628,28 +1519,9 @@ static void mouse_event(const input_event *e) {
     }
 
     if (dragging >= 0) {
-        Window *w = &windows[dragging];
-        touch_window(w);
-        w->x = x - drag_dx;
-        w->y = y - drag_dy;
-        /* Keep the title bar where it can be grabbed again. */
-        if (w->y < TITLE_H + BORDER) w->y = TITLE_H + BORDER;
-        if (w->y > work_height()) w->y = work_height();
-        if (w->x + w->w < 60) w->x = 60 - w->w;
-        if (w->x > screen.width - 60) w->x = screen.width - 60;
-        touch_window(w);
-        if (released & MOUSE_LEFT) dragging = -1;
+        drag_event(x, y, released & MOUSE_LEFT);
     } else if (sizing >= 0) {
-        Window *w = &windows[sizing];
-        touched(w->x - BORDER, w->y - TITLE_H - BORDER, size_w + 2 * BORDER, size_h + TITLE_H + 2 * BORDER);
-        size_w = clamp_w(x - w->x + GRIP / 2);
-        size_h = clamp_h(y - w->y + GRIP / 2);
-        touched(w->x - BORDER, w->y - TITLE_H - BORDER, size_w + 2 * BORDER, size_h + TITLE_H + 2 * BORDER);
-        if (released & MOUSE_LEFT) {
-            int slot = sizing;
-            sizing = -1;
-            resize_window(slot, w->x, w->y, size_w, size_h);
-        }
+        size_event(x, y, released & MOUSE_LEFT);
     } else if (icon_press >= 0) {
         icon_drag_event(x, y, released & MOUSE_LEFT);
     } else if (pressed) {
@@ -1668,6 +1540,10 @@ static void mouse_event(const input_event *e) {
                 return;
             }
             close_popup();
+        }
+        if (panel && panel_press(x, y)) {
+            buttons = now;
+            return;
         }
         if (pressed & MOUSE_RIGHT) { /* menus: the background, a taskbar button, a title bar */
             int start, slot = y >= work_height() ? taskbar_hit(x, &start) : window_at(x, y);
@@ -1690,17 +1566,21 @@ static void mouse_event(const input_event *e) {
             int mx, my, mw, mh;
             menu_rect(&mx, &my, &mw, &mh);
             if (inside(x, y, mx, my, mw, mh)) {
-                if (pressed & MOUSE_LEFT) menu_choose(menu_item_at(x, y));
+                if (pressed & MOUSE_LEFT) menu_press(x, y);
                 buttons = now;
                 return;
             }
         }
         if (y >= work_height()) {
-            if (pressed & MOUSE_LEFT) taskbar_click(x);
+            if (pressed & (MOUSE_LEFT | MOUSE_MIDDLE)) taskbar_click(x, pressed & MOUSE_MIDDLE);
         } else {
             set_menu(0);
-            int slot = window_at(x, y);
-            if (slot < 0) {
+            int slot = window_at(x, y), grab;
+            int by_edge = pressed & MOUSE_LEFT ? edge_at(x, y, &grab) : -1;
+            if (by_edge >= 0) {
+                raise_window(by_edge);
+                size_start(by_edge, grab);
+            } else if (slot < 0) {
                 set_focus(-1); /* the background: keys become shortcuts */
                 int icon = icon_at(x, y);
                 if (icon >= 0 && (pressed & MOUSE_LEFT)) {
@@ -1728,6 +1608,12 @@ static void mouse_event(const input_event *e) {
 /* The wheel scrolls the window under the pointer (focused or not). */
 static void wheel_event(const input_event *e) {
     if (locked) return;
+    if (e->y >= work_height()) { /* over the volume: louder and quieter; over the desktops: through them */
+        int what = tray_hit(e->x);
+        if (what == TRAY_VOLUME) volume_key(e->dy < 0 ? KEY_VOLUME_UP : KEY_VOLUME_DOWN);
+        else if (what >= TRAY_DESK) show_desk(desk + (e->dy < 0 ? -1 : 1));
+        return;
+    }
     int slot = window_at(e->x, e->y);
     if (slot < 0) return;
     Window *w = &windows[slot];
@@ -1744,12 +1630,28 @@ static void key_event(int key) {
         switch_key(key);
         return;
     }
+    if (snipping) {
+        if (key == KEY_ESCAPE) {
+            snipping = 0;
+            touched(0, 0, screen.width, screen.height);
+        }
+        return;
+    }
+    if (help_open) {
+        set_help(0);
+        if (key == KEY_ESCAPE) return;
+    }
+    if (desktop_key(key)) return;
     if (popup_open && key == 27) {
         close_popup();
         return;
     }
-    if (menu_open && key == 27) {
-        set_menu(0);
+    if (panel && key == KEY_ESCAPE) {
+        close_panel();
+        return;
+    }
+    if (menu_open) {
+        menu_key(key);
         return;
     }
     if (focused >= 0) {
@@ -1801,6 +1703,7 @@ int main(int argc, char **argv) {
     load_settings();
     load_icons();
     make_wallpaper();
+    tray_refresh();
     if (!frame.pixels || !wallpaper.pixels) {
         close(events);
         printf("desktop: not enough memory\n");
@@ -1837,14 +1740,21 @@ int main(int argc, char **argv) {
                 who[n++] = i;
             }
         }
-        int ready = poll(watch, n, 250);
+        int ready = poll(watch, n, peek_next >= 0 && peek < 0 ? 60 : 250);
         if (ready == EINTR) continue;
 
         /* The clock in the corner. */
         u64 second = time_now();
         if (second != last_second) {
             last_second = second;
-            touched(screen.width - 120, work_height(), 120, TASKBAR_H);
+            static char shown_time[12];
+            char text[12];
+            clock_text(text, sizeof(text), 0);
+            if (strcmp(text, shown_time)) {
+                strcpy(shown_time, text);
+                touch_taskbar();
+            }
+            if (!panel_dragging) tray_refresh();
             if (locked && second / 60 != lock_minute) { /* (its clock) */
                 lock_minute = second / 60;
                 touched(0, 0, screen.width, screen.height);
@@ -1859,6 +1769,8 @@ int main(int argc, char **argv) {
             present(&screen, &frame, 0, 0, screen.width, screen.height);
         }
         expire_toasts();
+        peek_tick();
+        if (panel_until && uptime_ms() > panel_until) close_panel();
         if (ready <= 0) continue;
 
         for (int i = 0; i < n; i++) {
@@ -1875,6 +1787,7 @@ int main(int argc, char **argv) {
                     if (batch[k].kind == EVENT_MOUSE) mouse_event(&batch[k]);
                     else if (batch[k].kind == EVENT_KEY) key_event((int)batch[k].code);
                     else if (batch[k].kind == EVENT_WHEEL) wheel_event(&batch[k]);
+                    else if (batch[k].kind == EVENT_MODIFIERS) mods = (int)batch[k].code;
                 }
             } else if (who[i] == -2) {
                 int fd = local_accept(listener);

@@ -432,7 +432,9 @@ int gui_open(const char *path) {
         program = "imgview";
     else if (has_ending(path, ".html") || has_ending(path, ".htm"))
         program = "browser";
-    snprintf(line, sizeof(line), "%s %s", program, path);
+    else if (has_ending(path, ".wav"))
+        program = "play";
+    snprintf(line, sizeof(line), strchr(path, ' ') ? "%s \"%s\"" : "%s %s", program, path);
     return gui_launch(line);
 }
 

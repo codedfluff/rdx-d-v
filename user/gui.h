@@ -49,8 +49,8 @@ typedef struct {
 #define DESKTOP_BACKGROUNDS 6
 /* Desktop -> program */
 #define MSG_CREATED 16 /* a = width, b = height, text = shared memory name */
-#define MSG_KEY 17     /* a = key, exactly as getchar() would give it */
-#define MSG_MOUSE 18   /* a, b = x, y inside the window; c = buttons held (MOUSE_...) */
+#define MSG_KEY 17     /* a = key, exactly as getchar() would give it (or KEY_F1...); d = MOD_ bits held */
+#define MSG_MOUSE 18   /* a, b = x, y inside the window; c = buttons held (MOUSE_...); d = MOD_ bits held */
 #define MSG_CLOSE 19   /* the close button was clicked */
 #define MSG_FOCUS 20   /* a = 1 the window now has the keyboard, 0 it lost it */
 #define MSG_RESIZED 21 /* a = width, b = height, text = its new pixels' name: call gui_resized, then draw it all */

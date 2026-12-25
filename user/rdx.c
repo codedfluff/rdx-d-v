@@ -263,6 +263,8 @@ canvas screen_canvas(const display_info *screen) {
 
 int ping_send(const unsigned char ip[4], int sequence) { return (int)syscall(59, (i64)ip, sequence, 0); }
 i64 ping_reply(int sequence) { return syscall(60, sequence, 0, 0); }
+int file_rename(const char *from, const char *to) { return (int)syscall(73, (i64)from, (i64)to, 0); }
+
 int sound_open(int rate) { return (int)syscall5(72, 0, rate, 0, 0, 0); }
 int sound_write(int id, const short *stereo, int frames) { return (int)syscall5(72, 1, id, (i64)stereo, frames, 0); }
 int sound_waiting(int id) { return (int)syscall5(72, 2, id, 0, 0, 0); }
@@ -1009,6 +1011,7 @@ int file_stat(const char *path, i64 *size, u64 *modified) {
     return kind;
 }
 
+i64 proc_memory(int pid) { return syscall(74, pid, 0, 0); }
 int proc_list(int index, proc_info *out) { return (int)syscall(51, index, (i64)out, 0); }
 int sysinfo(sys_info *out) { return (int)syscall(52, (i64)out, 0, 0); }
 
@@ -1215,6 +1218,12 @@ void _start(char *cmdline) {
     while (*p && argc < 15) {
         while (*p == ' ') *p++ = 0;
         if (!*p) break;
+        if (*p == '"' && strchr(p + 1, '"')) { /* "a name with spaces" is one argument */
+            argv[argc++] = ++p;
+            while (*p != '"') p++;
+            *p++ = 0;
+            continue;
+        }
         argv[argc++] = p;
         while (*p && *p != ' ') p++;
     }

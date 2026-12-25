@@ -22,10 +22,22 @@ What's in it:
   - a start menu, desktop icons (drag them anywhere), a taskbar and a
     clock, and right-click menus on the desktop, icons, title bars and
     taskbar buttons;
-  - shortcuts to your own files and folders on the desktop ("To desktop"
-    in Files; right-click an icon to remove it);
-  - Alt+Tab and Shift+Alt+Tab to switch windows, and notifications in the
-    corner (programs call `gui_notify`; scripts run `notify <text>`);
+  - search in the start menu (press the Super/Windows key and type): programs,
+    Control panel pages, files, and sums such as `12*7.5`;
+  - windows that snap to halves and quarters of the screen (drag to an edge,
+    or Super+arrows), four virtual desktops, Alt+Tab with pictures of the
+    windows, and previews over the taskbar. Super+/ lists every shortcut;
+  - network, volume and calendar panels by the clock, with past
+    notifications (programs call `gui_notify`; scripts run `notify <text>`);
+  - screenshots with Print Screen (Alt: the window, Super+Shift+S: a region),
+    saved as PNG in `/Pictures`;
+  - Files: copy, cut, paste, drag and drop, rename, a Trash that remembers
+    where things came from, undo (Ctrl+Z), search, sorting, and an icon view
+    with small pictures of pictures;
+  - a system monitor (Ctrl+Shift+Esc) with the processor time, memory and
+    threads of each program, and a button to end one;
+  - shortcuts to your own files and folders on the desktop ("Put on the
+    desktop" in Files; right-click an icon to remove it);
   - a lock screen (start menu > Lock), with an optional password and
     locking after a few idle minutes, both set in Settings. With a
     password set, the desktop also starts locked. Only a salted hash of
@@ -50,6 +62,9 @@ What's in it:
     the desktop's settings (wallpaper, start-up, lock screen);
   - apps: terminal, file manager, web browser, text editor, paint,
     calculator, a Mines game, system monitor and image viewer.
+- **Sound:** an Intel HD Audio driver with a mixer, so several programs can
+  play at once; `play file.wav`, `volume 50`. Tested in QEMU, not yet on a
+  real machine.
 - **Settings for programs and scripts:** `cat /proc/settings` lists the
   kernel's settings, and writing `name=value` to it changes one (for
   example `write /proc/settings net.mode=dhcp`). They are kept in

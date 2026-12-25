@@ -63,6 +63,7 @@ const char *command_tail(void);
 /* ---- files and directories ---- */
 i64 file_list(int index, char *name, size_t max);     /* size; -2 if a directory; -1 past the end */
 int file_delete(const char *name);
+int file_rename(const char *from, const char *to);    /* files and directories; nothing may be at `to` yet */
 int getcwd(char *buf, size_t max);              /* the working directory, e.g. "/docs" */
 int chdir(const char *path);                    /* change the working directory */
 int mkdir(const char *path);
@@ -150,6 +151,7 @@ typedef struct {
 #define EVENT_KEY 1
 #define EVENT_MOUSE 2
 #define EVENT_WHEEL 3
+#define EVENT_MODIFIERS 4                       /* Shift, Ctrl... went down or up: code = the MOD_ bits held now */
 #define MOUSE_LEFT 1
 #define MOUSE_RIGHT 2
 #define MOUSE_MIDDLE 4
@@ -240,6 +242,7 @@ typedef struct {
 } proc_info;
 #define TASK_STATES {"ready", "running", "sleeping", "waiting", "dead"}
 int proc_list(int index, proc_info *out);       /* 0, or -1 past the end */
+i64 proc_memory(int pid);                       /* bytes it has to itself, or -1 */
 
 typedef struct {
     u64 mem_total, mem_used;                    /* physical memory, bytes */
@@ -311,6 +314,18 @@ int sound_close(int id);
 #define KEY_SWITCH 0x89      /* Alt+Tab (Tab again while Alt is held) */
 #define KEY_SWITCH_DONE 0x8A /* Alt let go after Alt+Tab */
 #define KEY_SWITCH_BACK 0x8B /* Shift+Alt+Tab: the same, going backwards */
+/* These come only to a program that has the display (see display_open). */
+#define KEY_SUPER 0x8C       /* the Super (Windows) key, pressed by itself */
+#define KEY_PRINT 0x8D       /* Print Screen */
+#define KEY_INSERT 0x8E
+#define KEY_VOLUME_UP 0x90
+#define KEY_VOLUME_DOWN 0x91
+#define KEY_VOLUME_MUTE 0x92
+#define KEY_F1 0xA0          /* F2 is KEY_F1 + 1, and so on to F12 */
+#define MOD_SHIFT 1
+#define MOD_CTRL 2
+#define MOD_ALT 4
+#define MOD_SUPER 8
 #define KEY_ESCAPE 0x1B
 #define CTRL(letter) ((letter) & 0x1F)          /* e.g. CTRL('S') */
 

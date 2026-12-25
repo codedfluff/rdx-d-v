@@ -476,6 +476,7 @@ int main(int argc, char **argv) {
             int got, closing = 0;
             while ((got = gui_poll(&m)) > 0) {
                 if (m.type == MSG_KEY) {
+                    if (m.a > KEY_SWITCH_BACK) continue; /* (F1 and the like: text programs do not know them) */
                     char key = (char)m.a;
                     if (back) { /* typing returns to the live screen */
                         scroll_view(0);

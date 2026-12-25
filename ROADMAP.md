@@ -71,7 +71,7 @@ from Settings (`settings` opens it at the Desktop page).
   (start-up output, then `[net]`, `[usb]`, `[settings]`, `[disk]` and
   `[crash]` reports; `logview`, also from the Control panel's System page)
 - [ ] Crash reports: a window with the program, the fault, its registers and address (S-M)
-- [ ] Task manager: end a task, memory and CPU per process, threads, graphs (S)
+- [x] Task manager: end a task, memory and CPU per process, threads, graphs (S)
 - [ ] Code mode in the text editor: line numbers, syntax colours for C and rx, go to line, tabs (M)
 - [ ] Build and run: compile with `c-comp` from the editor, click an error to go to its line (M)
 - [ ] Terminal: tabs, split panes, themes, copy on select (M)
@@ -85,7 +85,7 @@ from Settings (`settings` opens it at the Desktop page).
 
 ## 3. Drivers and hardware
 
-- [ ] Sound: Intel HD Audio, a volume control, a WAV player (L)
+- [x] Sound: Intel HD Audio, a volume control, a WAV player (L)
 - [ ] virtio network and disk, for speed in virtual machines (M each)
 - [ ] Realtek RTL8139 and RTL8169 network cards (M-L)
 - [ ] Newer Intel network cards, e1000e (L)
@@ -97,10 +97,11 @@ from Settings (`settings` opens it at the Desktop page).
 
 ## 4. Desktop and everyday apps
 
-- [ ] Files: copy, cut, paste, rename, new folder, Trash, search, sorting, icon view (M)
-- [ ] Start menu search and recent files (S)
-- [ ] Status area by the clock: network, volume, past notifications (M)
-- [ ] Screenshots with Print Screen, saved as PNG (S)
+- [x] Files: copy, cut, paste, rename, new folder, Trash, search, sorting, icon view (M)
+- [x] Start menu search (S)
+- [ ] Recent files in the start menu (S)
+- [x] Status area by the clock: network, volume, past notifications (M)
+- [x] Screenshots with Print Screen, saved as PNG (S)
 - [ ] Smooth (anti-aliased) fonts across the desktop (M-L)
 - [ ] Light and dark themes, accent colours (S-M)
 - [ ] Browser: tabs, bookmarks, history, downloads (M)

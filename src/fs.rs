@@ -385,6 +385,60 @@ pub fn remove(key: &str) -> bool {
     true
 }
 
+/// Give a file or directory (with everything in it) another name or place.
+/// Nothing may be at the new path yet.
+pub fn rename(from: &str, to: &str) -> Result<(), &'static str> {
+    if in_proc(from) || in_proc(to) || from == procfs::DIR || to == procfs::DIR {
+        return Err(PROC_READ_ONLY);
+    }
+    if !valid_key(to) {
+        return Err("that is not a usable name");
+    }
+    let mut fs = FS.lock();
+    if fs.files.contains_key(to) || fs.is_dir(to) {
+        return Err("something with the new name already exists");
+    }
+    let (parent, _) = split_parent(to);
+    if !parent.is_empty() && !fs.is_dir(parent) {
+        return Err("the new place is not a directory");
+    }
+    let inside = alloc::format!("{}/", from);
+    if to.starts_with(&inside) {
+        return Err("a directory cannot be moved into itself");
+    }
+    if let Some(data) = fs.files.remove(from) {
+        fs.boot.remove(from);
+        fs.files.insert(String::from(to), data);
+        let time = fs.times.remove(from).unwrap_or(0);
+        fs.times.insert(String::from(to), time);
+    } else if !from.is_empty() && fs.is_dir(from) {
+        let new_key = |old: &str| alloc::format!("{}{}", to, &old[from.len()..]);
+        let files: Vec<String> = fs.files.keys().filter(|k| k.starts_with(&inside)).cloned().collect();
+        for old in files {
+            if let Some(data) = fs.files.remove(&old) {
+                fs.boot.remove(&old);
+                fs.files.insert(new_key(&old), data);
+            }
+        }
+        let dirs: Vec<String> = fs.dirs.iter().filter(|k| *k == from || k.starts_with(&inside)).cloned().collect();
+        for old in dirs {
+            fs.dirs.remove(&old);
+            fs.dirs.insert(new_key(&old));
+        }
+        let times: Vec<String> = fs.times.keys().filter(|k| *k == from || k.starts_with(&inside)).cloned().collect();
+        for old in times {
+            if let Some(time) = fs.times.remove(&old) {
+                fs.times.insert(new_key(&old), time);
+            }
+        }
+        fs.add_dir(to);
+    } else {
+        return Err("no such file or directory");
+    }
+    fs.persist();
+    Ok(())
+}
+
 /// Make an empty directory. Fails if something already exists at the path.
 pub fn make_dir(key: &str) -> Result<(), &'static str> {
     let mut fs = FS.lock();

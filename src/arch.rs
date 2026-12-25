@@ -651,6 +651,7 @@ fn handle_exception(frame: *mut Frame) -> *mut Frame {
 
 pub fn reboot() -> ! {
     crate::sync::cli();
+    crate::sound::silence();
     // The proper way: the reset register the firmware describes in ACPI.
     if let Some((is_port, address, value)) = crate::acpi::reset_info() {
         crate::println!("ACPI: restarting through the reset register at {:#x}", address);
@@ -683,6 +684,7 @@ pub fn reboot() -> ! {
 
 pub fn shutdown() -> ! {
     crate::sync::cli();
+    crate::sound::silence();
     // The proper way, which works on real hardware: ACPI sleep state S5.
     match crate::acpi::power_off_info() {
         Some(how) => {

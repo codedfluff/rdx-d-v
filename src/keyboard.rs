@@ -24,6 +24,75 @@ pub const KEY_SWITCH: u8 = 0x89;
 pub const KEY_SWITCH_DONE: u8 = 0x8A;
 /// Shift+Alt+Tab: switch windows, going backwards.
 pub const KEY_SWITCH_BACK: u8 = 0x8B;
+// Keys only a graphical program (the desktop) is given: the text console
+// has no use for them.
+/// The Super (Windows) key pressed and let go by itself.
+pub const KEY_SUPER: u8 = 0x8C;
+pub const KEY_PRINT: u8 = 0x8D;
+pub const KEY_INSERT: u8 = 0x8E;
+pub const KEY_VOLUME_UP: u8 = 0x90;
+pub const KEY_VOLUME_DOWN: u8 = 0x91;
+pub const KEY_VOLUME_MUTE: u8 = 0x92;
+/// F1; F2 to F12 follow.
+pub const KEY_F1: u8 = 0xA0;
+
+pub const MOD_SHIFT: u8 = 1;
+pub const MOD_CTRL: u8 = 2;
+pub const MOD_ALT: u8 = 4;
+pub const MOD_SUPER: u8 = 8;
+
+/// Modifier keys held: on the PS/2 keyboard, on USB ones, and what the
+/// graphical program was last told.
+static PS2_MODS: AtomicU8 = AtomicU8::new(0);
+static USB_MODS: AtomicU8 = AtomicU8::new(0);
+static TOLD_MODS: AtomicU8 = AtomicU8::new(0);
+/// Super went down, and nothing else has been pressed since.
+static SUPER_ALONE: AtomicBool = AtomicBool::new(false);
+
+fn mods_changed() {
+    let mods = PS2_MODS.load(Ordering::Relaxed) | USB_MODS.load(Ordering::Relaxed);
+    let before = TOLD_MODS.swap(mods, Ordering::Relaxed);
+    if mods == before {
+        return;
+    }
+    crate::display::modifiers(mods);
+    if mods & !before == MOD_SUPER {
+        SUPER_ALONE.store(mods == MOD_SUPER, Ordering::Relaxed);
+    } else if before & !mods == MOD_SUPER {
+        if SUPER_ALONE.swap(false, Ordering::Relaxed) {
+            graphical_key(KEY_SUPER);
+        }
+    } else {
+        SUPER_ALONE.store(false, Ordering::Relaxed);
+    }
+}
+
+fn ps2_mod(which: u8, held: bool) {
+    if held {
+        PS2_MODS.fetch_or(which, Ordering::Relaxed);
+    } else {
+        PS2_MODS.fetch_and(!which, Ordering::Relaxed);
+    }
+    mods_changed();
+}
+
+/// The modifier byte of a USB keyboard's report.
+pub fn usb_mods(report: u8) {
+    let either = |bits: u8, m: u8| if report & bits != 0 { m } else { 0 };
+    let mods = either(0x22, MOD_SHIFT) | either(0x11, MOD_CTRL) | either(0x44, MOD_ALT) | either(0x88, MOD_SUPER);
+    USB_MODS.store(mods, Ordering::Relaxed);
+    mods_changed();
+}
+
+/// Some key went down: Super is part of a combination.
+pub fn pressed() {
+    SUPER_ALONE.store(false, Ordering::Relaxed);
+}
+
+/// A key for the graphical program, if one has the screen.
+pub fn graphical_key(key: u8) {
+    crate::display::key(key);
+}
 
 static SHIFT: AtomicBool = AtomicBool::new(false);
 static CAPS: AtomicBool = AtomicBool::new(false);
@@ -329,10 +398,28 @@ fn handle_scancode(code: u8) {
         // delivered to programs as single bytes 0x80..0x88.
         if code & 0x7F == 0x1D {
             CTRL.store(code & 0x80 == 0, Ordering::Relaxed);
+            ps2_mod(MOD_CTRL, code & 0x80 == 0);
+        } else if matches!(code & 0x7F, 0x5B | 0x5C) {
+            ps2_mod(MOD_SUPER, code & 0x80 == 0);
         } else if code & 0x7F == 0x38 {
+            ps2_mod(MOD_ALT, code & 0x80 == 0);
             ALTGR.store(code & 0x80 == 0, Ordering::Relaxed);
             alt(code & 0x80 == 0); // right Alt (AltGr)
         } else if code & 0x80 == 0 {
+            if code != 0x2A && code != 0x36 {
+                pressed(); // (those two are shifts the keyboard makes up)
+            }
+            let extra = match code {
+                0x37 => KEY_PRINT,
+                0x52 => KEY_INSERT,
+                0x20 => KEY_VOLUME_MUTE,
+                0x2E => KEY_VOLUME_DOWN,
+                0x30 => KEY_VOLUME_UP,
+                _ => 0,
+            };
+            if extra != 0 {
+                graphical_key(extra);
+            }
             let key = match code {
                 0x48 => KEY_UP,
                 0x50 => KEY_DOWN,
@@ -355,6 +442,13 @@ fn handle_scancode(code: u8) {
     let released = code & 0x80 != 0;
     let key = code & 0x7F;
     match key {
+        0x2A | 0x36 => ps2_mod(MOD_SHIFT, !released),
+        0x1D => ps2_mod(MOD_CTRL, !released),
+        0x38 => ps2_mod(MOD_ALT, !released),
+        _ if !released => pressed(),
+        _ => {}
+    }
+    match key {
         0x2A | 0x36 => SHIFT.store(!released, Ordering::Relaxed),
         0x1D => CTRL.store(!released, Ordering::Relaxed),
         0x38 => alt(!released),
@@ -363,6 +457,8 @@ fn handle_scancode(code: u8) {
             CAPS.fetch_xor(true, Ordering::Relaxed);
         }
         _ if released => {}
+        0x3B..=0x44 => graphical_key(KEY_F1 + key - 0x3B),
+        0x57 | 0x58 => graphical_key(KEY_F1 + 10 + key - 0x57),
         // Keys that type characters: through the layout.
         0x56 | 0x02..=0x0D | 0x10..=0x1B | 0x1E..=0x29 | 0x2B..=0x35 | 0x39 => {
             let name = if key == 0x56 { ISO_KEY } else { LOWER[key as usize] };

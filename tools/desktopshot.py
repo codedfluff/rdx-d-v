@@ -20,7 +20,8 @@ The serial log (the kernel's and the shell's messages) is printed at the
 end. Uses a scratch disk (build/shot-disk.img), made new each time unless
 SHOT_KEEP_DISK is set (to boot again with what the last run saved, e.g.
 after its "Restart", which ends the run). Env: SHOT_MEM (default 1G);
-SHOT_NET=1 adds an e1000 network adapter on QEMU's user network.
+SHOT_NET=1 adds an e1000 network adapter on QEMU's user network;
+SHOT_SOUND=FILE.wav a sound card whose output is kept in that file.
 """
 import json
 import os
@@ -34,8 +35,14 @@ from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ESP = os.path.join(ROOT, "build", "esp")
-DISK = os.path.join(ROOT, "build", "shot-disk.img")
-SERIAL_PORT, QMP_PORT = 45570, 45571
+# SHOT_ID=1, 2...: a machine of its own (disk, ports, boot files), so that
+# several can run at the same time.
+ID = int(os.environ.get("SHOT_ID", "0"))
+DISK = os.path.join(ROOT, "build", f"shot-disk{ID or ''}.img")
+SERIAL_PORT, QMP_PORT = 45570 + 100 * ID, 45571 + 100 * ID
+if ID:
+    shutil.rmtree(os.path.join(ROOT, "build", f"shot-esp{ID}"), ignore_errors=True)
+    ESP = shutil.copytree(ESP, os.path.join(ROOT, "build", f"shot-esp{ID}"))
 
 qemu = shutil.which("qemu-system-x86_64") or r"C:\Program Files\qemu\qemu-system-x86_64.exe"
 ovmf = os.path.join(os.path.dirname(qemu), "share", "edk2-x86_64-code.fd")
@@ -62,6 +69,8 @@ proc = subprocess.Popen([
     if os.environ.get("SHOT_USB") else
     ["-drive", f"format=raw,file={DISK}", "-device", "qemu-xhci", "-device", "usb-tablet"]
     ) + (["-netdev", "user,id=net0", "-device", "e1000,netdev=net0"] if os.environ.get("SHOT_NET") else ["-net", "none"]) + [
+    ] + (["-audiodev", f"wav,id=snd,path={os.environ['SHOT_SOUND']}", "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=snd"]
+         if os.environ.get("SHOT_SOUND") else []) + [
     "-no-reboot", "-display", "none",
     "-serial", f"tcp:127.0.0.1:{SERIAL_PORT},server=on,wait=off",
     "-qmp", f"tcp:127.0.0.1:{QMP_PORT},server=on,wait=off",

@@ -80,7 +80,7 @@ use crate::memory::{self, PAGE};
 use crate::pipe::{Fd, Pipe, Transfer};
 use crate::sched::{self, Process, Wait};
 use crate::pty::Pty;
-use crate::{clock, disk, fs, input, net, shm, smp};
+use crate::{clock, disk, fs, input, net, shm, smp, sound};
 
 const ERROR: u64 = u64::MAX;
 const MAX_IO: u64 = 1024 * 1024;
@@ -1206,6 +1206,37 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         64 => match user_string(a, 256) {
             Some(cmdline) => spawn(&cmdline, b as i64, c as i64, d as i64),
             None => ERROR,
+        },
+        // sound(what, ...): streams of 16-bit stereo samples (see sound.rs).
+        // open(rate); then with a stream's number: write(samples, count),
+        // waiting(), pause(on), clear(), close()
+        72 => {
+            let answer = match a {
+                0 => sound::open(b),
+                1 => sound::room(b).and_then(|room| {
+                    let count = d.min(room as u64);
+                    user_bytes(c, count * 4).and_then(|bytes| sound::write(b, &bytes))
+                }),
+                2 => sound::waiting(b),
+                3 => sound::pause(b, c != 0),
+                4 => sound::clear(b),
+                5 => sound::close(b),
+                _ => None,
+            };
+            answer.unwrap_or(ERROR)
+        }
+        // proc_memory(pid): bytes of memory a program has to itself
+        74 => match sched::process(a as u32) {
+            Some(process) => memory::address_space_size(process.space),
+            None => fail("no such program"),
+        },
+        // rename(from, to): files and directories; nothing may be at `to`
+        73 => match (resolve_user(a), resolve_user(b)) {
+            (Some(from), Some(to)) => match fs::rename(&from, &to) {
+                Ok(()) => 0,
+                Err(reason) => fail(reason),
+            },
+            _ => fail("bad file name"),
         },
         _ => ERROR,
     };

@@ -48,6 +48,7 @@ mod serial;
 mod shell;
 mod shm;
 mod smp;
+mod sound;
 mod sync;
 mod syscall;
 mod sysconf;
@@ -146,6 +147,7 @@ fn kmain(boot: &uefi::BootInfo) -> ! {
         }
         None => println!("       no supported network adapter"),
     }
+    sound::start();
     sysconf::load(); // the settings kept in /system.cfg (see /proc/settings)
     ok("scheduler started, USB driver running in the background (see: usb)");
     println!();
@@ -164,6 +166,7 @@ fn kmain(boot: &uefi::BootInfo) -> ! {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     sync::cli();
+    sound::silence();
     arch::set_panicking(); // the other CPUs stop at their next tick
     console::panic_print(format_args!("\n*** KERNEL PANIC ***\n{}\nSystem halted.\n", info));
     arch::halt_forever()

@@ -333,9 +333,24 @@ impl Keyboard {
         if alt != (self.last[0] & 0x44 != 0) {
             keyboard::alt(alt);
         }
+        keyboard::usb_mods(report[0]);
         for &usage in &report[2..8] {
             if usage < 4 || self.last[2..8].contains(&usage) {
                 continue; // nothing, or already down last time
+            }
+            keyboard::pressed();
+            let extra = match usage {
+                58..=69 => keyboard::KEY_F1 + usage - 58,
+                70 => keyboard::KEY_PRINT,
+                73 => keyboard::KEY_INSERT,
+                0x7F => keyboard::KEY_VOLUME_MUTE,
+                0x80 => keyboard::KEY_VOLUME_UP,
+                0x81 => keyboard::KEY_VOLUME_DOWN,
+                _ => 0,
+            };
+            if extra != 0 {
+                keyboard::graphical_key(extra);
+                continue;
             }
             if usage == 0x2B && alt {
                 keyboard::alt_tab(shift); // Alt+Tab, or Shift+Alt+Tab

@@ -67,8 +67,22 @@ pub fn find(class_code: u32) -> Vec<Device> {
     all().into_iter().filter(|d| d.read(0x08) >> 8 == class_code).collect()
 }
 
+/// What the first look at the buses found. Looking takes tens of thousands
+/// of slow port accesses (almost half a second in a virtual machine), and
+/// the devices do not change while the machine runs.
+static FOUND: IrqLock<Option<Vec<Device>>> = IrqLock::new(None);
+
 /// Every device (each function of a multi-function one) on every bus.
 pub fn all() -> Vec<Device> {
+    if let Some(found) = FOUND.lock().as_ref() {
+        return found.clone();
+    }
+    let found = scan();
+    *FOUND.lock() = Some(found.clone());
+    found
+}
+
+fn scan() -> Vec<Device> {
     let mut found = Vec::new();
     for bus in 0..=255u8 {
         for dev in 0..32u8 {

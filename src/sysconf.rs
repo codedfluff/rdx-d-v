@@ -16,6 +16,8 @@
 //!   input.layout=NAME          the keyboard layout: us, uk, de, fr or dvorak
 //!   display.mode=WxH|auto      the screen mode from the next boot on (see
 //!                              /proc/displaymodes); kept on the RDX disk too
+//!   sound.volume=0-100         how loud everything is
+//!   sound.muted=0|1            silence, keeping the volume
 //!   disk.eject=1               (action) save, then stop using the USB RDX disk
 //!
 //! Writes are all or nothing: if any line is wrong, nothing changes.
@@ -43,6 +45,8 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("clock.zone", "0"),
     ("input.layout", "us"),
     ("display.mode", "auto"),
+    ("sound.volume", "70"),
+    ("sound.muted", "0"),
 ];
 
 /// Names that are actions rather than settings.
@@ -99,6 +103,8 @@ fn check(name: &str, value: &str) -> Result<(), &'static str> {
                 Err("input.layout is us, uk, de, fr or dvorak")
             }
         }
+        "sound.volume" => number(value, 0, 100, "sound.volume is 0 to 100"),
+        "sound.muted" => number(value, 0, 1, "sound.muted is 0 or 1"),
         "disk.eject" => Ok(()),
         "display.mode" => {
             let mut parts = value.split('x');
@@ -132,6 +138,7 @@ fn apply_others(values: &[(String, String)]) {
     display::set_pointer_speed(get_number(values, "input.pointer_speed") as u32);
     clock::set_zone_minutes(get_number(values, "clock.zone") as i32);
     keyboard::set_layout(get(values, "input.layout"));
+    crate::sound::set_volume(get_number(values, "sound.volume") as u32, get(values, "sound.muted") == "1");
 }
 
 /// Make the network match the settings.

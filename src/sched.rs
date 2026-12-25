@@ -745,6 +745,12 @@ pub fn current_process() -> Option<Arc<Process>> {
     guard.as_mut()?.current().process.clone()
 }
 
+/// A process by its ID (None for the kernel's own tasks).
+pub fn process(pid: u32) -> Option<Arc<Process>> {
+    let guard = SCHED.lock();
+    guard.as_ref()?.tasks.iter().find(|t| t.pid == pid && t.state != State::Dead)?.process.clone()
+}
+
 /// Kill whatever was running when an exception hit: the whole process for a
 /// user task, just the thread for a kernel one. Returns its process ID and
 /// the frame to resume instead, or None if an idle task (the kernel proper)

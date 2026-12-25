@@ -52,6 +52,7 @@ echo === Booting RDX in QEMU (close the QEMU window to stop) ===
     -drive "format=raw,file=fat:rw:build\esp" ^
     -drive "format=raw,file=build\disk.img" ^
     -netdev user,id=net0 -device e1000,netdev=net0 -no-reboot -serial stdio ^
+    -audiodev dsound,id=snd -device ich9-intel-hda -device hda-output,audiodev=snd ^
     -device qemu-xhci,id=usb -device usb-tablet,bus=usb.0 %USB%
 if errorlevel 1 (
     echo.

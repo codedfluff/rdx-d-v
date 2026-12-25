@@ -1,8 +1,13 @@
 //! COM1 (16550 UART) — debug log output and an alternate input source.
 
-use crate::arch::{inb, outb};
+use crate::arch::{inb, outb, panicking};
+use crate::sync::IrqLock;
 
 const COM1: u16 = 0x3F8;
+
+/// Held while a string goes out, so that what two CPUs write at the same
+/// time does not get mixed letter by letter.
+static WRITING: IrqLock<()> = IrqLock::new(());
 
 pub fn init() {
     outb(COM1 + 1, 0x00); // no interrupts, we poll
@@ -25,6 +30,8 @@ pub fn write_byte(b: u8) {
 }
 
 pub fn write_str(s: &str) {
+    // A panic must get through whoever holds the lock.
+    let _whole = if panicking() { None } else { Some(WRITING.lock()) };
     for b in s.bytes() {
         if b == b'\n' {
             write_byte(b'\r');

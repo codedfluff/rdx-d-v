@@ -391,6 +391,36 @@ pub fn user_range_ok(pml4: u64, addr: u64, len: u64, write: bool) -> bool {
     true
 }
 
+unsafe fn count_table(table: u64, level: u32) -> u64 {
+    let mut pages = 0;
+    for i in 0..512 {
+        let entry = *(table as *const u64).add(i);
+        if entry & PTE_PRESENT != 0 {
+            if level > 1 {
+                pages += count_table(entry & PTE_ADDR, level - 1);
+            } else if entry & PTE_SHARED == 0 {
+                pages += 1;
+            }
+        }
+    }
+    pages
+}
+
+/// Bytes of memory a process has to itself (not what it shares).
+pub fn address_space_size(pml4: u64) -> u64 {
+    let _guard = VM_LOCK.lock();
+    let mut pages = 0;
+    unsafe {
+        for i in 1..512 {
+            let entry = *(pml4 as *const u64).add(i);
+            if entry & PTE_PRESENT != 0 {
+                pages += count_table(entry & PTE_ADDR, 3);
+            }
+        }
+    }
+    pages * PAGE
+}
+
 unsafe fn free_table(table: u64, level: u32) {
     for i in 0..512 {
         let entry = *(table as *const u64).add(i);

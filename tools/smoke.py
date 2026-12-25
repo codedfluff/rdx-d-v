@@ -33,6 +33,7 @@ ALONE = PARTS != ALL_PARTS
 TAG = "-" + PARTS[0] if ALONE else ""
 DISK = os.path.join(ROOT, "build", f"test-disk{TAG}.img")
 SHOT = os.path.join(ROOT, "build", f"screenshot{TAG}.ppm")
+SOUND = os.path.join(ROOT, "build", f"sound{TAG}.wav")  # what the virtual sound card played
 SERIAL_PORT = 45550 + (2 + 2 * ALL_PARTS.index(PARTS[0]) if ALONE else 0)
 MONITOR_PORT = SERIAL_PORT + 1
 
@@ -789,7 +790,7 @@ try:
         click_at(755, 53)     # the first terminal's close box
         time.sleep(1.0)
         click_at(38, 783)     # the RDX button: the start menu...
-        click_at(60, 686)     # ...and Log out in it
+        click_at(148, 738)    # ...and Log out in it
         check("logging out returns to the console",
               wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5))
         check("typing in the terminal window reaches its shell",
@@ -810,6 +811,42 @@ try:
         check("closing windows and logging out leaves nothing running",
               not any(name in listing for name in ["terminal.exe", "desktop.exe", "monitor.exe", "files.exe", "sleep.exe"])
               and listing.count("sh.exe") == 1)
+        # A second session: the file manager's own work, then the task manager.
+        run("desktop terminal", "desktop: running on a", 15)
+        time.sleep(2.0)
+        type_keys("open files\r")
+        time.sleep(1.0)
+        for name in ["Kept", "Gone"]:
+            type_keys("\x0e")               # Ctrl+N: a new folder; it is chosen once made
+            type_keys("\x15" + name + "\r")  # (Ctrl+U clears the suggested name)
+            send(b"\x88")                # Delete (the desktop takes key codes as they are): into the Trash
+            if name == "Kept":
+                time.sleep(0.8)
+                type_keys("\x1a")           # Ctrl+Z: and back
+        time.sleep(0.8)
+        click_at(135, 300)                  # the terminal again
+        type_keys("open monitor\r")
+        time.sleep(1.5)
+        click_at(214, 306)                  # sort by name: desktop.exe, files.exe, ...
+        for key in [b"\x81", b"\x81", b"\x88"]:
+            send(key)                       # down to files.exe, Delete: end it
+            time.sleep(0.5)
+        time.sleep(1.5)
+        click_at(135, 300)
+        type_keys("ps > ended.txt\r")
+        click_at(38, 783)
+        click_at(148, 738)
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("Files: new folders, the Trash, and undo",
+              run("ls /", "Kept") and wait_for("rdx> ", 5) and run("ls /Trash", "Gone") and wait_for("rdx> ", 5)
+              and run("cat /Trash/.origins", "Gone\t/Gone") and wait_for("rdx> ", 5)
+              and run("rm -r /Trash", "rdx> ") and run("rm -r /Kept", "rdx> "))
+        run("cat ended.txt", "NAME")
+        wait_for("rdx> ", 5)
+        listing = log[log.rindex("cat ended.txt"):]
+        check("the task manager ends a program, and only that one",
+              "monitor.exe" in listing and "terminal.exe" in listing and "files.exe" not in listing)
         check("the console has the screen back", run("cat /proc/display", "in use by the text console")
               and wait_for("rdx> ", 5))
         check("/proc/boot shows how QEMU was started (text: no desktop at boot)",
@@ -954,7 +991,7 @@ try:
               run("ptyrun", "pseudo-terminal", 10) and wait_for("rdx> ", 10)
               and run("tty", "a terminal\r\n") and wait_for("rdx> ", 5))
         check("pipes, directories and screen control work inside it",
-              run("ls /proc | wc -l", "18\r\n") and wait_for("rdx> ", 5)
+              run("ls /proc | wc -l", "19\r\n") and wait_for("rdx> ", 5)
               and run("cd /proc", "rdx/proc> ") and run("cd /", "rdx> ")
               and run("top -n 1", "ptyrun.exe", 15) and wait_for("rdx> ", 5))
         send(b"sleep 100000\r")
@@ -1058,6 +1095,13 @@ try:
               and run("cat a.txt", "no such file") and run("cp b.txt c.txt", "rdx> ")
               and run("cat b.txt", "rename me") and run("cat c.txt", "rename me")
               and run("mv b.txt c.txt", "already exists"))
+        check("mv moves whole directories, and into them",
+              run("mkdir mvd", "rdx> ") and run("mkdir mvd/in", "rdx> ") and run("write mvd/in/f.txt deep inside", "rdx> ")
+              and run("mv mvd mve", "rdx> ") and run("cat mve/in/f.txt", "deep inside\r\n") and wait_for("rdx> ", 5)
+              and run("cat mvd/in/f.txt", "no such file") and wait_for("rdx> ", 5)
+              and run("mv mve/in/f.txt /", "rdx> ") and run("cat /f.txt", "deep inside\r\n") and wait_for("rdx> ", 5)
+              and run("mv mve mve/in/x", "into itself") and wait_for("rdx> ", 5)
+              and run("rm -r mve", "rdx> ") and run("rm f.txt", "rdx> "))
         check("rm + ls", run("rm bad.rx", "rdx> ") and run("rm bad2.rx", "rdx> ") and run("ls", "note.txt"))
 
         # Real PS/2 key presses, including a shifted one, through the keyboard IRQ.
@@ -1127,7 +1171,8 @@ try:
         start_qemu("q35,hpet=off,pit=off",
                    ["-smp", "4", "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,id=kbd0", "-device", "usb-mouse",
                     "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{FORWARD_PORT}-:8080",
-                    "-device", "e1000,netdev=net0"])
+                    "-device", "e1000,netdev=net0",
+                    "-audiodev", f"wav,id=snd,path={SOUND}", "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=snd"])
         check("boots without HPET or PIT", wait_for("rdx> ", 60) and "calibrated against the ACPI timer" in log[mark:])
         check("all 4 CPU cores start", "4 CPU core(s) running" in log[mark:])
         # Check the GUEST's own clock, not host wall-clock: under host CPU load
@@ -1315,14 +1360,15 @@ try:
               and run("write /proc/settings net.mode=bogus", "dhcp or fixed") and wait_for("rdx> ", 5)
               and run("write /proc/settings no.such=1", "no setting by that name") and wait_for("rdx> ", 5))
         mark = len(log)
+        # (The kernel's message may come before or after the prompt, hence the echo.)
         check("a fixed address set through /proc/settings is used, then DHCP again",
               run("write /proc/settings net.address=10.0.2.77", "rdx> ")
-              and run("write /proc/settings net.mode=fixed", "fixed address 10.0.2.77", 10) and wait_for("rdx> ", 5)
+              and run("write /proc/settings net.mode=fixed", "fixed address 10.0.2.77", 10) and run("echo synced", "synced\r\n") and wait_for("rdx> ", 5)
               and run("cat /proc/netinfo", "mode=fixed") and wait_for("rdx> ", 5)
               and "address=10.0.2.77" in log[mark:]
               and run("ping 10.0.2.2", "4 sent, 4 received", 15) and wait_for("rdx> ", 5)
               and run("cat /system.cfg", "net.mode=fixed") and wait_for("rdx> ", 5)
-              and run("write /proc/settings net.mode=dhcp", "address 10.0.2.15 via DHCP", 20) and wait_for("rdx> ", 5)
+              and run("write /proc/settings net.mode=dhcp", "address 10.0.2.15 via DHCP", 20) and run("echo synced", "synced\r\n") and wait_for("rdx> ", 5)
               and run("cat /proc/netinfo", "mode=dhcp") and wait_for("rdx> ", 5))
         mark = len(log)
         check("key repeat and pointer speed are settings, checked and kept",
@@ -1428,6 +1474,11 @@ try:
         check("blocking wake-ups across 4 cores",
               run("pingpong 2000", "round trips in", 30) and wait_for("rdx> ", 10)
               and int(re.findall(r"\((\d+) microseconds each\)", log)[-1]) < 3000)
+        # ---- sound: a tone, and what the card made of it ----
+        check("the sound card is found", run("cat /proc/sound", "Intel HD Audio, codec") and wait_for("rdx> ", 5))
+        check("volume sets the volume", run("volume 100", "volume 100%") and wait_for("rdx> ", 5)
+              and run("cat /proc/settings", "sound.volume=100") and wait_for("rdx> ", 5))
+        check("play plays a tone, for as long as it lasts", run("play -tone 440 1000", "rdx> ", 15) and "no sound" not in log[-200:])
         # Restart through ACPI. QEMU was started with -no-reboot, so it exits
         # instead of actually booting again.
         send(b"reboot\r")
@@ -1437,7 +1488,16 @@ try:
         except subprocess.TimeoutExpired:
             restarted = False
         check("reboot restarts the machine through ACPI", restarted)
+        # What the card made of the tone (the recording is complete once QEMU is gone).
         stop_qemu()
+        with open(SOUND, "rb") as f:
+            data = f.read()
+        data = data[data.find(b"data") + 8:]
+        left = [int.from_bytes(data[k:k + 2], "little", signed=True) for k in range(0, len(data) - 3, 4)]
+        heard = [k for k, v in enumerate(left) if abs(v) > 200]
+        tone = left[heard[0]:heard[-1] + 1] if heard else []
+        pitch = sum(1 for a, b in zip(tone, tone[1:]) if a < 0 <= b) * 44100 / max(len(tone), 1)
+        check(f"it sounded right: {pitch:.0f} Hz for {len(tone) / 44100:.2f} s", 425 < pitch < 455 and 0.9 < len(tone) / 44100 < 1.15)
 
     if "usb" in PARTS:
         # ================================================================ USB storage
