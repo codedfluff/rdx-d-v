@@ -101,3 +101,21 @@ static void session_place(int slot) {
         return;
     }
 }
+
+/* Leaving would throw away work: then nothing happens but that the window
+   with it comes to the front. */
+static int unsaved_work(void) {
+    for (int i = window_count - 1; i >= 0; i--) {
+        int slot = order[i];
+        if (!windows[slot].unsaved) continue;
+        const char *what = quit == 1 ? "log out" : quit == 2 ? "restart" : "shut down";
+        char text[200];
+        snprintf(text, sizeof(text), "Not saved yet\n%s has work that is not saved. Save it or close it, then %s again.", program_label(window_program(&windows[slot])), what);
+        quit = 0;
+        if (windows[slot].desk != desk) show_desk(windows[slot].desk);
+        raise_window(slot);
+        add_toast(text);
+        return 1;
+    }
+    return 0;
+}

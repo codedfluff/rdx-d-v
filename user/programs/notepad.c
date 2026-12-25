@@ -280,6 +280,7 @@ static const char *base_name(const char *p) {
 static void set_title(void) {
     static char shown[64];
     char title[64];
+    gui_unsaved(win, modified && (len || path[0]));
     snprintf(title, sizeof(title), "%s%s - Text editor", modified ? "*" : "", path[0] ? base_name(path) : "Untitled");
     if (strcmp(title, shown) == 0) return; /* (only when it changes) */
     strcpy(shown, title);

@@ -37,6 +37,7 @@ static display_info screen;
 static canvas view, paper;
 static canvas undos[UNDOS], redos[UNDOS]; /* oldest first */
 static int undo_count, redo_count;
+static int unsaved; /* drawn on since it was saved or opened */
 static unsigned colour = 0x111111;
 static int brush = 4, strokes, tool = PENCIL, hot = ON_NOTHING;
 static int toolbar_old = 1;
@@ -96,6 +97,7 @@ static void keep(canvas *list, int *count) {
 }
 
 static void before_change(void) {
+    unsaved = 1;
     keep(undos, &undo_count);
     forget(redos, &redo_count);
     status[0] = 0;
@@ -105,6 +107,7 @@ static void before_change(void) {
 /* Take the newest from one list, leaving what was on the paper on the other. */
 static void step(canvas *from, int *from_count, canvas *to, int *to_count) {
     if (!*from_count) return;
+    unsaved = 1;
     keep(to, to_count);
     canvas c = from[--*from_count];
     fill_rect(&paper, 0, 0, paper.width, paper.height, PAPER);
@@ -272,7 +275,7 @@ static void save(int other_name) {
         bad = png_save(file, &paper, 0, 0, paper.width, paper.height);
     }
     strcpy(status, bad ? "Not saved" : "Saved");
-    if (!bad) name_window();
+    if (!bad) name_window(), unsaved = 0;
     if (!bad && win) gui_recent_add(file);
     toolbar_old = 1;
 }
@@ -289,6 +292,7 @@ static void open_picture(const char *path) {
             image_draw(&paper, &img, 0, 0, img.width, img.height);
             touched_all();
             status[0] = 0;
+            unsaved = 0;
         }
         image_free(&img);
         snprintf(file, sizeof(file), "%s", path);
@@ -458,6 +462,15 @@ static void pointer(int nx, int ny, int now) {
 
 /* ---------------------------------------------------------------- on the desktop */
 
+/* May the window close? With a drawing that is not saved, that is asked. */
+static int may_close(void) {
+    if (!unsaved) return 1;
+    const gui_menu_item items[] = {{.label = "This drawing is not saved", .off = 1}, {0}, {.label = "Save it"}, {.label = "Close without saving"}, {.label = "Go on drawing"}};
+    int chosen = gui_menu(win, win->width / 2 - 100, win->height / 2 - 60, items, 5);
+    if (chosen == 2) save(0);
+    return chosen == 3 || (chosen == 2 && !unsaved);
+}
+
 static int run_in_window(const char *path) {
     win = gui_window_new_resizable(880, 560, "Paint");
     if (!win) return 1;
@@ -471,15 +484,16 @@ static int run_in_window(const char *path) {
         compose();
         if (dirty_x1 >= 0) gui_update(win, dirty_x0, dirty_y0, dirty_x1 - dirty_x0, dirty_y1 - dirty_y0);
         shown();
+        gui_unsaved(win, unsaved);
         gui_message m;
         int got = gui_next(&m, -1);
         if (got < 0) return 0;
         if (got == 0) continue;
-        if (m.type == MSG_CLOSE) break;
+        if (m.type == MSG_CLOSE && may_close()) break;
         if (m.type == MSG_RESIZED && gui_resized(win, &m) == 0) {
             fit_window();
         } else if (m.type == MSG_KEY) {
-            if (!key(m.a)) break;
+            if (!key(m.a) && may_close()) break;
         } else if (m.type == MSG_MOUSE) {
             pointer(m.a, m.b, m.c);
         } else if (m.type == MSG_DROP) {

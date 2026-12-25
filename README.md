@@ -76,6 +76,8 @@ What's in it:
   - ways to share the screen: rest on a window's maximise button (or Super+Z),
     pick a place, and the free places offer your other windows;
   - the windows that were open come back after a restart, where they were;
+  - work that is not saved stops a restart or shutdown, and Paint asks before
+    it closes;
   - "Open with" in Files, once or always for that kind of file;
   - larger text, icons and pointer, and a magnifier for the whole screen
     (Super and + or -; Control panel, Easier to see);

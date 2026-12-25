@@ -51,6 +51,7 @@ typedef struct {
     int resizable;
     int hover; /* it wants to know where the pointer is with no button held */
     int minimized;
+    int unsaved;  /* it has work that is not saved (MSG_UNSAVED) */
     int progress; /* how far its work is, plus 1 (MSG_PROGRESS); 0: none */
     int desk;    /* the desktop it is on */
     int snapped; /* the half or quarter of the screen it fills (ZONE_...) */
@@ -677,6 +678,9 @@ static void handle_message(int client, const gui_message *m) {
     case MSG_PROGRAM:
         memcpy(clients[client].program, m->text, sizeof(clients[client].program));
         clients[client].program[sizeof(clients[client].program) - 1] = 0;
+        break;
+    case MSG_UNSAVED:
+        if (slot >= 0) windows[slot].unsaved = m->a != 0;
         break;
     case MSG_SESSION: {
         char *what = clients[client].session;
@@ -2183,7 +2187,7 @@ int main(int argc, char **argv) {
 
     u64 last_second = time_now();
     input_event batch[64];
-    while (!quit) {
+    while (!quit || unsaved_work()) {
         int moving = motion_tick();
         if (!blanked) {
             redraw();

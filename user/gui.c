@@ -420,6 +420,19 @@ int gui_notify(const char *text) {
     return 0;
 }
 
+void gui_unsaved(gui_window *w, int on) {
+    static int told_window = -1, told;
+    if (told_window == (int)w->id ? told == !!on : !on) return;
+    told_window = (int)w->id;
+    told = !!on;
+    gui_message m;
+    memset(&m, 0, sizeof(m));
+    m.type = MSG_UNSAVED;
+    m.window = w->id;
+    m.a = told;
+    send_message(&m);
+}
+
 void gui_session(const char *what) {
     static char told[196];
     int len = (int)strlen(what);

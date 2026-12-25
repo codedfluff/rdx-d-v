@@ -907,7 +907,7 @@ static void draw_power(canvas *c) {
     button(c, LEFT, 54, 120, "Shut down", ID_SHUT_DOWN, 1);
     button(c, LEFT + 132, 54, 120, "Restart", ID_RESTART, 1);
     button(c, LEFT + 264, 54, 120, "Lock", ID_LOCK_NOW, 1);
-    ui_paragraph(c, LEFT, 92, ROOM, "Windows are closed first, as with the start menu. Files are saved as they change, so nothing is lost.", UI_SIZE, C_DIM);
+    ui_paragraph(c, LEFT, 92, ROOM, "A window with work that is not saved stops this and comes to the front, so nothing is lost.", UI_SIZE, C_DIM);
 
     heading(c, 144, "When the computer is not used");
     put(c, LEFT, 179, "Screen black after", C_TEXT);
