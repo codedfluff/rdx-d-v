@@ -142,7 +142,7 @@ RDX better by itself.
 
 - [ ] Themes: glass colour, light and dark, accent colour, saved as one file (M)
 - [~] Your own picture as background done (picture viewer or Control panel); slide shows, and a picture for your name to do (S-M)
-- [ ] Sounds for notifications, log in and errors, with a switch (S)
+- [x] Sounds for notifications, warnings and the start, with a switch (S)
 - [ ] Small gadgets on the desktop: clock, processor meter, notes, calendar (M)
 - [ ] Windows that fade and slide when opened, minimised and closed, with a switch (M)
 - [ ] Night light (warmer colours in the evening), larger text and icons (M)
@@ -169,7 +169,7 @@ RDX better by itself.
 - [ ] Picture viewer: zoom, turn, next and previous, crop (S-M)
 - [ ] Paint: layers of undo, shapes, text, picking colours, PNG (M)
 - [~] Clock with world time, alarms, timer and stopwatch done; calendar, sticky notes to do (S each)
-- [~] Solitaire done; snake, a falling-blocks game to do (S each)
+- [~] Solitaire and Blocks done; snake to do (S each)
 - [ ] zip and tar, opened like folders in Files (M)
 - [ ] Mail reader (L); PDF viewer and a spreadsheet (L each)
 

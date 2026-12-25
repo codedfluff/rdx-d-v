@@ -66,7 +66,7 @@ What's in it:
     zone, 12/24-hour clock, setting the time, internet time over NTP); and
     the desktop's settings (wallpaper, start-up, lock screen);
   - apps: terminal, file manager, web browser, text editor, paint,
-    calculator, Mines, Solitaire, a clock with alarms, a media player, system
+    calculator, Mines, Solitaire, Blocks, a clock with alarms, a media player, system
     monitor and image viewer.
 - **Sound:** an Intel HD Audio driver with a mixer, so several programs can
   play at once; `play file.wav`, `volume 50`. Tested in QEMU, not yet on a

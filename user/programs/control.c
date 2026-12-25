@@ -110,7 +110,7 @@ enum {
     ID_DEVICE = 200,     /* + row */
     ID_MODE = 300,       /* + screen mode */
     ID_FOUND = 400,      /* + row of what the search found */
-    ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST, ID_OWN_PICTURE,
+    ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST, ID_OWN_PICTURE, ID_SOUNDS,
 };
 
 static void hit(int x, int y, int w, int h, int id) {
@@ -1138,6 +1138,7 @@ static void test_sound(void) {
 
 static void draw_sound(canvas *c) {
     char line[40];
+    int sounds = gui_setting("sounds", line, sizeof(line)) != 0 || atoi(line);
     heading(c, 22, "Volume");
     put(c, LEFT, 62, "How loud", C_TEXT);
     ui_slider(c, SLIDER_X, 60, SLIDER_W, volume, 100, !sound_card[0] || muted ? UI_OFF : lit(ID_VOLUME));
@@ -1153,6 +1154,9 @@ static void draw_sound(canvas *c) {
     heading(c, 242, "Try it");
     button(c, LEFT, 272, 120, "Play a test", ID_SOUND_TEST, sound_card[0] != 0);
     put(c, LEFT + 134, 277, "Two soft notes: the left speaker, then the right", C_DIM);
+
+    heading(c, 322, "The desktop's sounds");
+    tick(c, LEFT, 354, "A sound at the start and with notifications", sounds, 0, ID_SOUNDS);
 }
 
 /* ---------------------------------------------------------------- Date and time */
@@ -1598,6 +1602,10 @@ static void click(int x, int y) {
         set_sound(volume, !muted);
     } else if (id == ID_SOUND_TEST) {
         test_sound();
+    } else if (id == ID_SOUNDS) {
+        char text[8];
+        int on = gui_setting("sounds", text, sizeof(text)) != 0 || atoi(text);
+        if (gui_setting_set("sounds", on ? "0" : "1") == 0) gui_settings_changed();
     } else if (id >= ID_FOUND) {
         open_found(id - ID_FOUND);
     } else if (id >= ID_MODE) {

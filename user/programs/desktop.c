@@ -138,6 +138,7 @@ static App APPS[] = {
     {"Media player", "media", 'v', ICON_VIDEO, "Play music and videos"},
     {"Clock", "clock", 'k', ICON_CLOCK, "Time in other cities, alarms, a timer and a stopwatch"},
     {"Solitaire", "solitaire", 'j', ICON_CARDS, "The card game: build the four suits from ace to king"},
+    {"Blocks", "blocks", 'o', ICON_BLOCKS, "Falling blocks: fill rows to clear them"},
 };
 #define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))
 
@@ -518,8 +519,11 @@ static void touch_toasts(void) {
 
 static int quiet; /* do not disturb: notifications only go into the clock's list */
 
+#include "desktop/sounds.c"
+
 static void add_notice(const char *title, const char *text, int icon, const char *open) {
     remember_notification(title, text, icon);
+    if (!quiet) sound_play(icon == ICON_WARNING ? SOUND_WARNING : SOUND_NOTICE);
     if (quiet && icon != ICON_WARNING) return; /* (it is in the clock's list) */
     touch_toasts();
     if (toast_count == TOASTS) { /* full: the oldest goes */
@@ -950,6 +954,7 @@ static void load_settings(void) {
     strcpy(own_path, text);
     load_pins();
     night = gui_setting("night", text, sizeof(text)) == 0 ? atoi(text) : 0;
+    sounds_on = gui_setting("sounds", text, sizeof(text)) == 0 ? atoi(text) : 1;
     quiet = gui_setting("quiet", text, sizeof(text)) == 0 ? atoi(text) : 0;
     background = DESKTOP_BACKGROUND_FIRST;
     lock_after = 0;
@@ -2042,6 +2047,7 @@ int main(int argc, char **argv) {
     /* Started at boot with a password set: it has to be typed first. */
     if (boot && gui_lock_has_password()) lock_screen();
     last_input_ms = uptime_ms();
+    if (boot) sound_play(SOUND_START);
 
     u64 last_second = time_now();
     input_event batch[64];
@@ -2064,7 +2070,8 @@ int main(int argc, char **argv) {
                 who[n++] = i;
             }
         }
-        int ready = poll(watch, n, peek_waits() || tip_at ? 60 : 250);
+        int playing = sound_tick();
+        int ready = poll(watch, n, playing || peek_waits() || tip_at ? 60 : 250);
         if (ready == EINTR) continue;
 
         /* The clock in the corner. */
