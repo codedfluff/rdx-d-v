@@ -143,9 +143,10 @@ RDX better by itself.
 - [x] Themes: glass colour, light and dark, accent colour, saved as one file (`user/theme.c`) (M)
 - [~] Your own picture as background done (picture viewer or Control panel); slide shows, and a picture for your name to do (S-M)
 - [x] Sounds for notifications, warnings and the start, with a switch (S)
-- [ ] Small gadgets on the desktop: clock, processor meter, notes, calendar (M)
-- [ ] Windows that fade and slide when opened, minimised and closed, with a switch (M)
-- [ ] Night light (warmer colours in the evening), larger text and icons (M)
+- [x] Small gadgets on the desktop: clock, processor meter, notes, calendar (M)
+- [x] Windows that fade and slide when opened, minimised and closed, with a switch (M)
+- [x] Night light (warmer colours in the evening) (S)
+- [ ] Larger text and icons (M)
 - [ ] Mouse pointer themes, and pointers for sizing and text (S)
 
 ### Wave 5: getting work done

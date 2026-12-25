@@ -148,6 +148,14 @@ static void load_icons(void);
 static void make_wallpaper(void);
 static void lock_screen(void);
 static void redraw(void);
+static int locked_now(void);
+static int overview_now(void);
+/* (motion.c) */
+static void motion_appear(int slot);
+static void motion_away(int slot);
+static void motion_back(int slot);
+static void motion_close(int slot);
+static void note_leave(void); /* (gadgets.c) */
 static void set_menu(int open);
 static void close_panel(void);
 static void close_popup(void);
@@ -294,6 +302,7 @@ static void set_focus(int slot) {
     }
     focused = slot;
     if (slot >= 0) {
+        note_leave();
         send_to(windows[slot].client, MSG_FOCUS, windows[slot].id, 1, 0, 0, NULL);
         touch_window(&windows[slot]);
     }
@@ -309,16 +318,19 @@ static void raise_window(int slot) {
     for (int i = at; i < window_count - 1; i++) order[i] = order[i + 1];
     order[window_count - 1] = slot;
     windows[slot].desk = desk;
-    if (windows[slot].minimized) {
+    int back = windows[slot].minimized;
+    if (back) {
         windows[slot].minimized = 0;
         touch_taskbar();
     }
     touch_window(&windows[slot]);
     set_focus(slot);
+    if (back) motion_back(slot);
 }
 
 static void minimize(int slot) {
     Window *w = &windows[slot];
+    if (!w->minimized) motion_away(slot);
     touch_window(w);
     w->minimized = 1;
     if (dragging == slot) dragging = -1;
@@ -341,6 +353,7 @@ static void remove_window(int slot) {
     if (!w->used) return;
     forget_popup_window(slot);
     touch_peek(); /* (the pictures of its program's other windows move up) */
+    motion_close(slot);
     touch_window(w);
     shm_close(w->content.pixels);
     shm_unlink(w->shm);
@@ -445,6 +458,7 @@ static void create_window(int client, const gui_message *m) {
     order[window_count++] = slot;
     send_to(client, MSG_CREATED, w->id, w->w, w->h, 0, w->shm);
     raise_window(slot);
+    motion_appear(slot);
 }
 
 /* Give a window new pixels of another size; the program is told
@@ -947,6 +961,8 @@ static void clock_text(char *out, int size, int seconds) {
     }
 }
 
+static int motion_on;
+static void gadgets_load(void);
 static int night; /* night light: 1 on, 2 in the evenings */
 
 static void load_settings(void) {
@@ -961,6 +977,8 @@ static void load_settings(void) {
     load_pins();
     night = gui_setting("night", text, sizeof(text)) == 0 ? atoi(text) : 0;
     sounds_on = gui_setting("sounds", text, sizeof(text)) == 0 ? atoi(text) : 1;
+    motion_on = gui_setting("motion", text, sizeof(text)) == 0 ? atoi(text) : 1;
+    gadgets_load();
     quiet = gui_setting("quiet", text, sizeof(text)) == 0 ? atoi(text) : 0;
     background = DESKTOP_BACKGROUND_FIRST;
     lock_after = 0;
@@ -1103,6 +1121,8 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
 
 #include "desktop/tray.c"
 #include "desktop/tasks.c"
+#include "desktop/motion.c"
+#include "desktop/gadgets.c"
 #include "desktop/answers.c"
 #include "desktop/start.c"
 
@@ -1111,6 +1131,7 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
 /* What a popup item does: start an app (ACT_APP + its index), or one of these. */
 enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_OPEN_ICON, ACT_REMOVE_ICON, ACT_LOCK, ACT_HELP, ACT_SNAP_LEFT, ACT_SNAP_RIGHT,
        ACT_LOG_OUT, ACT_RESTART, ACT_SHUT_DOWN, ACT_DISPLAY, ACT_NEW_WINDOW, ACT_PIN, ACT_CLOSE_ALL,
+       ACT_GADGET = 40, /* + which */
        ACT_DESK = 50, ACT_APP = 100, ACT_RECENT = 200, ACT_START = 300 /* the program of a start menu entry */, ACT_START_PIN };
 
 #define POPUP_MAX 24
@@ -1182,6 +1203,7 @@ static void show_popup(int x, int y) {
     touch_popup();
 }
 
+static int popup_gadget_x, popup_gadget_y;
 static void popup_for_desktop(int x, int y) {
     popup_count = 0;
     popup_window = -1;
@@ -1195,6 +1217,11 @@ static void popup_for_desktop(int x, int y) {
     popup_add("Lock the screen", ACT_LOCK);
     for (int i = 0; i < APP_COUNT; i++)
         if (strcmp(APPS[i].command, "control") == 0) popup_add("Control panel", ACT_APP + i);
+    popup_add(NULL, ACT_NONE);
+    popup_gadget_x = x;
+    popup_gadget_y = y;
+    for (int i = 0; i < GADGET_KINDS; i++)
+        if (gadget_at(x, y) < 0 || gadget_at(x, y) == i) popup_add(gadget[i].on ? GADGETS[i].remove : GADGETS[i].add, ACT_GADGET + i);
     show_popup(x, y);
 }
 
@@ -1325,8 +1352,10 @@ static void popup_choose(int item) {
         for (int i = 0; i < MAX_WINDOWS; i++)
             if (windows[i].used && windows[i].desk == desk && !strncmp(window_program(&windows[i]), popup_program, sizeof(popup_program) - 1))
                 send_to(windows[i].client, MSG_CLOSE, windows[i].id, 0, 0, 0, NULL);
+    } else if (action >= ACT_GADGET && action < ACT_GADGET + GADGET_KINDS) {
+        gadget_toggle(action - ACT_GADGET, popup_gadget_x, popup_gadget_y);
     } else if (action == ACT_DISPLAY) {
-        launch("control desktop");
+        launch("control themes");
     } else if (action == ACT_OPEN_ICON && icon >= 0 && icon < icon_count()) {
         open_icon(icon);
     } else if (action == ACT_REMOVE_ICON) {
@@ -1362,6 +1391,7 @@ static int popup_picture(int i) {
     if (popup_action[i] == ACT_START) return ui_icon_for_command(popup_program);
     if (popup_action[i] == ACT_START_PIN) return ICON_NONE;
     if (popup_action[i] >= ACT_RECENT) return ui_icon_for_file(popup_recent[popup_action[i] - ACT_RECENT], 0);
+    if (popup_action[i] >= ACT_GADGET && popup_action[i] < ACT_GADGET + GADGET_KINDS) return GADGETS[popup_action[i] - ACT_GADGET].icon;
     switch (popup_action[i]) {
     case ACT_NEW_WINDOW: return ui_icon_for_command(popup_program);
     case ACT_LOCK: return ICON_LOCK;
@@ -1565,6 +1595,9 @@ static void draw_lock(canvas *v, int ox, int oy) {
 
 #include "desktop/tips.c"
 
+static int locked_now(void) { return locked; }
+static int overview_now(void) { return overview; }
+
 /* Recompose the dirty part of the screen and copy it out. */
 /* Is the night light on now? */
 static int night_on(void) {
@@ -1605,8 +1638,14 @@ static void redraw(void) {
     }
     blit(&v, 0, 0, &wallpaper, x0, y0, x1 - x0, y1 - y0);
     draw_lit_icons(&v, -x0, -y0);
+    draw_gadgets(&v, -x0, -y0);
     for (int i = 0; i < window_count; i++)
         if (shown(&windows[order[i]])) {
+            if (!see_through && in_flight(order[i])) continue; /* (its picture is on the way) */
+            if (!see_through && appearing[order[i]].since) {
+                draw_appearing(&v, order[i], -x0, -y0);
+                continue;
+            }
             if (!see_through) {
                 draw_window(&v, &windows[order[i]], -x0, -y0);
                 continue;
@@ -1616,6 +1655,7 @@ static void redraw(void) {
             ui_box(&v, ox - x0, oy - y0, ow, oh, 6, 0xE8FFFFFF, 0xF4FFFFFF);
             ui_frame(&v, ox - x0, oy - y0, ow, oh, 6, 0x60FFFFFF);
         }
+    draw_flights(&v, -x0, -y0);
     if (overview) draw_overview(&v, -x0, -y0);
     draw_zone(&v, -x0, -y0);
     draw_outline(&v, -x0, -y0);
@@ -1836,7 +1876,9 @@ static void mouse_event(const input_event *e) {
         }
     }
 
-    if (dragging >= 0) {
+    if (gadget_held >= 0) {
+        gadget_drag(x, y, released & MOUSE_LEFT);
+    } else if (dragging >= 0) {
         drag_event(x, y, released & MOUSE_LEFT);
     } else if (sizing >= 0) {
         size_event(x, y, released & MOUSE_LEFT);
@@ -1885,7 +1927,7 @@ static void mouse_event(const input_event *e) {
             if (y < work_height() && slot < 0) {
                 set_menu(0);
                 set_focus(-1);
-                if (icon_at(x, y) >= 0) popup_for_icon(icon_at(x, y), x, y);
+                if (icon_at(x, y) >= 0 && gadget_at(x, y) < 0) popup_for_icon(icon_at(x, y), x, y);
                 else popup_for_desktop(x, y);
                 buttons = now;
                 return;
@@ -1920,6 +1962,13 @@ static void mouse_event(const input_event *e) {
                 size_start(by_edge, grab);
             } else if (slot < 0) {
                 set_focus(-1); /* the background: keys become shortcuts */
+                int held = gadget_at(x, y);
+                if (held != GADGET_NOTE) note_leave();
+                if (held >= 0 && (pressed & MOUSE_LEFT)) {
+                    gadget_press(held, x, y);
+                    buttons = now;
+                    return;
+                }
                 int icon = icon_at(x, y);
                 light_icon(&icon_chosen, icon);
                 if (icon >= 0 && (pressed & MOUSE_LEFT)) {
@@ -2013,6 +2062,10 @@ static void key_event(int key) {
         send_to(windows[focused].client, MSG_KEY, windows[focused].id, key, 0, 0, NULL);
         return;
     }
+    if (note_typing) {
+        note_key(key);
+        return;
+    }
     if (key == 'q') {
         quit = 1;
         return;
@@ -2079,6 +2132,7 @@ int main(int argc, char **argv) {
     u64 last_second = time_now();
     input_event batch[64];
     while (!quit) {
+        int moving = motion_tick();
         if (!blanked) {
             redraw();
             draw_pointer();
@@ -2098,13 +2152,14 @@ int main(int argc, char **argv) {
             }
         }
         int playing = sound_tick();
-        int ready = poll(watch, n, playing || peek_waits() || tip_at ? 60 : 250);
+        int ready = poll(watch, n, moving ? 8 : playing || peek_waits() || tip_at ? 60 : 250);
         if (ready == EINTR) continue;
 
         /* The clock in the corner. */
         u64 second = time_now();
         if (second != last_second) {
             last_second = second;
+            gadgets_second();
             static char shown_time[12];
             char text[12];
             clock_text(text, sizeof(text), 0);
@@ -2173,6 +2228,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    note_save();
     /* Log out: every program loses its connection (and so its windows and
        usually itself), and the console gets the screen back. */
     for (int i = 0; i < MAX_CLIENTS; i++) {

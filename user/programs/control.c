@@ -75,7 +75,7 @@ static const struct { const char *name, *words; int page; } SETTINGS[] = {
     {"Time zone", "clock utc hours", PAGE_TIME}, {"24-hour clock", "12 am pm time", PAGE_TIME}, {"Set the date and time", "clock calendar change", PAGE_TIME},
     {"Internet time", "sync ntp clock", PAGE_TIME}, {"Background", "wallpaper desktop picture colour theme", PAGE_DESKTOP},
     {"Themes", "look appearance style save open", PAGE_THEMES}, {"Dark colours", "night black mode light theme", PAGE_THEMES},
-    {"Accent colour", "color blue green theme highlight", PAGE_THEMES}, {"Glass", "transparent clear windows taskbar colour aero", PAGE_THEMES},
+    {"Accent colour", "color blue green theme highlight", PAGE_THEMES}, {"Window animations", "motion fade slide effects", PAGE_THEMES}, {"Glass", "transparent clear windows taskbar colour aero", PAGE_THEMES},
     {"Start the desktop at boot", "startup console autostart", PAGE_DESKTOP}, {"Lock screen password", "security lock", PAGE_DESKTOP},
     {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP},
 };
@@ -118,7 +118,7 @@ enum {
     ID_ACCENT = 620,     /* + colour */
     ID_GLASS = 640,      /* + colour */
     ID_DARK = 660,       /* + 0 light, 1 dark */
-    ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN,
+    ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN, ID_MOTION,
 };
 
 static void hit(int x, int y, int w, int h, int id) {
@@ -1491,11 +1491,13 @@ static const struct { const char *name, *set; int background, accent, dark; } TH
     {"Dawn", "accent=6\nbackground=5\n", 5, 6, 0},
 };
 #define THEME_COUNT (int)(sizeof(THEMES) / sizeof(THEMES[0]))
+static int window_motion = 1;
 static int glass_own, glass_color, glass_clear = 50, clear_dragging; /* (glass_own: not the accent's colour) */
 
 static void load_themes(void) {
     char text[32];
     load_desktop();
+    window_motion = gui_setting("motion", text, sizeof(text)) != 0 || atoi(text);
     glass_own = gui_setting("glass", text, sizeof(text)) == 0;
     glass_color = glass_own ? atoi(text) : ui_theme_accent();
     if (!clear_dragging) glass_clear = gui_setting("clear", text, sizeof(text)) == 0 ? atoi(text) : 50;
@@ -1542,6 +1544,8 @@ static void theme_click(int id) {
         look_set("glass", id - ID_GLASS);
     } else if (id == ID_DARK || id == ID_DARK + 1) {
         look_set("dark", id - ID_DARK);
+    } else if (id == ID_MOTION) {
+        look_set("motion", !window_motion);
     } else if (id == ID_GLASS_SAME) {
         look_set("glass", glass_own ? -1 : ui_theme_accent());
     } else if (id == ID_THEME_SAVE) {
@@ -1593,6 +1597,7 @@ static void draw_themes(canvas *c) {
     static const char *SHADES[] = {"Light", "Dark"};
     put(c, LEFT, 229, "Shade", C_TEXT);
     choices(c, CLEAR_X, 224, SHADES, 2, dark, ID_DARK);
+    tick(c, CLEAR_X + 190, 228, "Windows fade and slide", window_motion, 0, ID_MOTION);
 
     heading(c, 272, "Glass");
     put(c, LEFT, 309, "Colour", C_TEXT);
