@@ -79,7 +79,8 @@ static const char *HELP[][2] = {
     {"Alt + Tab", "Switch windows"},
     {"Alt + F4", "Close the window"},
     {"Super + D", "Show the desktop, and back"},
-    {"Super + 1 to 4", "Go to that desktop"},
+    {"Super + 1 to 9", "The program at that place on the taskbar"},
+    {"Ctrl + Super + 1 to 4", "Go to that desktop"},
     {"Super + Shift + 1 to 4", "Send the window to that desktop"},
     {"Ctrl + Super + left/right", "The desktop before or after"},
     {"Super + E", "Files"},
@@ -161,8 +162,13 @@ static int desktop_key(int key) {
         return 1;
     }
     static const char SHIFTED[] = "!@#$";
+    if (key >= '1' && key <= '9' && !(mods & (MOD_SHIFT | MOD_CTRL))) {
+        tasks_build();
+        task_use(key - '1', 1);
+        return 1;
+    }
     for (int i = 0; i < DESKS; i++) {
-        if (key == '1' + i && !(mods & MOD_SHIFT)) show_desk(i);
+        if (key == '1' + i && (mods & MOD_CTRL)) show_desk(i);
         else if ((key == '1' + i || key == SHIFTED[i]) && window) move_to_desk(focused, i);
     }
     if (key < 32 && key > 0) key += 'a' - 1; /* (Ctrl held too) */

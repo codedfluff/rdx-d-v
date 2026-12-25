@@ -29,7 +29,8 @@ What's in it:
     Restart and Shut down;
   - windows that snap to halves and quarters of the screen (drag to an edge,
     or Super+arrows), four virtual desktops, Alt+Tab with pictures of the
-    windows, and previews over the taskbar. Super+/ lists every shortcut;
+    windows; a taskbar with pinned programs (right-click to pin), one button
+    for all windows of a program, and pictures of them to click. Super+/ lists every shortcut;
   - network, volume and calendar panels by the clock, with past
     notifications (programs call `gui_notify`; scripts run `notify <text>`);
   - screenshots with Print Screen (Alt: the window, Super+Shift+S: a region),

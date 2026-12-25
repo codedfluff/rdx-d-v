@@ -75,9 +75,15 @@ static void describe(int x, int y, char *out, int max) {
         panel_rect(&px, &py, &pw, &ph);
         if (inside(x, y, px, py, pw, ph)) return;
     }
+    int cross;
+    if (peek_window_at(x, y, &cross) >= 0) return;
     if (y >= work_height()) {
         int start;
-        if (taskbar_hit(x, &start) >= 0) return; /* (it has a picture of the window) */
+        int task = taskbar_hit(x, &start);
+        if (task >= 0) { /* (one with windows has pictures of them) */
+            if (!tasks[task].count) snprintf(out, (size_t)max, "%s", program_label(tasks[task].program));
+            return;
+        }
         if (start) {
             if (!menu_open) snprintf(out, (size_t)max, "Start");
             return;

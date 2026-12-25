@@ -61,6 +61,7 @@ typedef struct {
     int fd; /* -1: slot free */
     unsigned char buf[sizeof(gui_message)];
     int have;
+    char program[32]; /* its name (MSG_PROGRAM), or "" */
 } Client;
 
 static Window windows[MAX_WINDOWS];
@@ -143,6 +144,8 @@ static void set_menu(int open);
 static void close_panel(void);
 static void close_popup(void);
 static void hide_peek(void);
+static void touch_peek(void);
+static void load_pins(void);
 static void remember_notification(const char *title, const char *text, int icon);
 
 /* Text programs get a terminal window of their own (see gui_launch). */
@@ -299,7 +302,7 @@ static void remove_window(int slot) {
     Window *w = &windows[slot];
     if (!w->used) return;
     forget_popup_window(slot);
-    hide_peek();
+    touch_peek(); /* (the pictures of its program's other windows move up) */
     touch_window(w);
     shm_close(w->content.pixels);
     shm_unlink(w->shm);
@@ -309,6 +312,7 @@ static void remove_window(int slot) {
         if (order[i] != slot) order[j++] = order[i];
     }
     window_count = j;
+    touch_peek();
     if (dragging == slot) dragging = -1;
     if (sizing == slot) sizing = -1;
     if (mouse_target == slot) mouse_target = -1;
@@ -601,6 +605,10 @@ static void handle_message(int client, const gui_message *m) {
     case MSG_UPDATE:
         if (slot >= 0 && shown(&windows[slot])) touched(windows[slot].x + m->a, windows[slot].y + m->b, m->c, m->d);
         break;
+    case MSG_PROGRAM:
+        memcpy(clients[client].program, m->text, sizeof(clients[client].program));
+        clients[client].program[sizeof(clients[client].program) - 1] = 0;
+        break;
     case MSG_HOVER:
         if (slot >= 0) windows[slot].hover = 1;
         break;
@@ -890,6 +898,7 @@ static void clock_text(char *out, int size, int seconds) {
 
 static void load_settings(void) {
     char text[512];
+    load_pins();
     background = DESKTOP_BACKGROUND_FIRST;
     lock_after = 0;
     if (gui_setting("background", text, sizeof(text)) == 0) background = atoi(text);
@@ -1016,7 +1025,7 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
 
 /* What a popup item does: start an app (ACT_APP + its index), or one of these. */
 enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_OPEN_ICON, ACT_REMOVE_ICON, ACT_LOCK, ACT_HELP, ACT_SNAP_LEFT, ACT_SNAP_RIGHT,
-       ACT_LOG_OUT, ACT_RESTART, ACT_SHUT_DOWN, ACT_DISPLAY,
+       ACT_LOG_OUT, ACT_RESTART, ACT_SHUT_DOWN, ACT_DISPLAY, ACT_NEW_WINDOW, ACT_PIN, ACT_CLOSE_ALL,
        ACT_DESK = 50, ACT_APP = 100 };
 
 #define POPUP_MAX 16
@@ -1027,6 +1036,7 @@ enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLO
 static int popup_x, popup_y, popup_count, popup_hover = -1;
 static int popup_window = -1; /* the window the menu is about */
 static int popup_icon = -1;   /* or the icon */
+static char popup_program[32]; /* or the program with this taskbar button */
 static const char *popup_label[POPUP_MAX];
 static int popup_action[POPUP_MAX]; /* ACT_NONE with no label: a separator */
 
@@ -1127,11 +1137,9 @@ static void popup_for_icon(int icon, int x, int y) {
     show_popup(x, y);
 }
 
-static void popup_for_window(int slot, int x, int y) {
+static void popup_window_items(int slot) {
     const Window *w = &windows[slot];
-    popup_count = 0;
     popup_window = slot;
-    popup_icon = -1;
     if (w->minimized) popup_add("Restore", ACT_RESTORE);
     else popup_add("Minimize", ACT_MINIMIZE);
     if (w->resizable) popup_add(w->maximized ? "Restore size" : "Maximize", ACT_MAXIMIZE);
@@ -1145,7 +1153,27 @@ static void popup_for_window(int slot, int x, int y) {
         if (i != w->desk) popup_add(TO_DESK[i], ACT_DESK + i);
     popup_add(NULL, ACT_NONE);
     popup_add("Close", ACT_CLOSE);
+}
+
+static void popup_for_window(int slot, int x, int y) {
+    popup_count = 0;
+    popup_icon = -1;
+    popup_window_items(slot);
     show_popup(x, y);
+}
+
+/* Over a taskbar button. */
+static void popup_for_task(const Task *t, int x) {
+    popup_count = 0;
+    popup_window = popup_icon = -1;
+    popup_program[0] = 0;
+    strncpy(popup_program, t->program, sizeof(popup_program) - 1);
+    popup_add(t->count ? "New window" : "Open", ACT_NEW_WINDOW);
+    popup_add(t->pinned ? "Unpin from the taskbar" : "Pin to the taskbar", ACT_PIN);
+    if (t->count) popup_add(NULL, ACT_NONE);
+    if (t->count == 1) popup_window_items(t->windows[0]);
+    else if (t->count) popup_add("Close all its windows", ACT_CLOSE_ALL);
+    show_popup(x, work_height() - 2);
 }
 
 /* (a window going away takes its menu with it) */
@@ -1162,6 +1190,14 @@ static void popup_choose(int item) {
         launch(APPS[action - ACT_APP].command);
     } else if (action >= ACT_LOG_OUT && action <= ACT_SHUT_DOWN) {
         quit = 1 + action - ACT_LOG_OUT; /* 1 log out, 2 restart, 3 shut down */
+    } else if (action == ACT_NEW_WINDOW) {
+        launch(popup_program);
+    } else if (action == ACT_PIN) {
+        pin_toggle(popup_program);
+    } else if (action == ACT_CLOSE_ALL) {
+        for (int i = 0; i < MAX_WINDOWS; i++)
+            if (windows[i].used && windows[i].desk == desk && !strncmp(window_program(&windows[i]), popup_program, sizeof(popup_program) - 1))
+                send_to(windows[i].client, MSG_CLOSE, windows[i].id, 0, 0, 0, NULL);
     } else if (action == ACT_DISPLAY) {
         launch("control desktop");
     } else if (action == ACT_OPEN_ICON && icon >= 0 && icon < icon_count()) {
@@ -1195,6 +1231,7 @@ static void popup_choose(int item) {
 
 static int popup_picture(int i) {
     switch (popup_action[i]) {
+    case ACT_NEW_WINDOW: return ui_icon_for_command(popup_program);
     case ACT_LOCK: return ICON_LOCK;
     case ACT_LOG_OUT: return ICON_LOG_OUT;
     case ACT_RESTART: return ICON_RESTART;
@@ -1500,8 +1537,8 @@ static int double_click(int what, int x, int y) {
 
 static void taskbar_click(int px, int middle) {
     int start;
-    int slot = taskbar_hit(px, &start);
-    hide_peek();
+    int task = taskbar_hit(px, &start);
+    if (task < 0) hide_peek();
     if (start) {
         set_menu(!menu_open);
         return;
@@ -1512,10 +1549,13 @@ static void taskbar_click(int px, int middle) {
         return;
     }
     close_panel();
-    if (slot < 0) return;
-    if (middle) send_to(windows[slot].client, MSG_CLOSE, windows[slot].id, 0, 0, 0, NULL);
-    else if (slot == focused && !windows[slot].minimized) minimize(slot);
-    else raise_window(slot);
+    if (task < 0) return;
+    taskbar_hit(px, &start); /* (closing the menu may have changed them) */
+    if (middle) launch(tasks[task].program); /* another window of it */
+    else {
+        if (tasks[task].count < 2) hide_peek();
+        task_use(task, 0);
+    }
 }
 
 static void window_press(int slot, int x, int y, int pressed, int now) {
@@ -1546,6 +1586,7 @@ static void window_press(int slot, int x, int y, int pressed, int now) {
 /* Tell the window under the pointer where it is, and the one it left. */
 static void tell_hover(int x, int y) {
     int slot = y < work_height() && !menu_open && !popup_open && !switching && toast_at(x, y) < 0 ? window_at(x, y) : -1, px, py, pw, ph;
+    if (peek_window_at(x, y, &px) >= 0) slot = -1;
     if (slot >= 0 && panel) {
         panel_rect(&px, &py, &pw, &ph);
         if (inside(x, y, px, py, pw, ph)) slot = -1;
@@ -1643,8 +1684,20 @@ static void mouse_event(const input_event *e) {
             buttons = now;
             return;
         }
+        if (peek_press(x, y, pressed)) {
+            buttons = now;
+            return;
+        }
         if (pressed & MOUSE_RIGHT) { /* menus: the background, a taskbar button, a title bar */
-            int start, slot = y >= work_height() ? taskbar_hit(x, &start) : window_at(x, y);
+            int start, slot = y >= work_height() ? -1 : window_at(x, y), task = y >= work_height() ? taskbar_hit(x, &start) : -1;
+            if (task >= 0) {
+                set_menu(0);
+                hide_peek();
+                taskbar_hit(x, &start);
+                popup_for_task(&tasks[task], x);
+                buttons = now;
+                return;
+            }
             if (y < work_height() && slot < 0) {
                 set_menu(0);
                 set_focus(-1);
@@ -1653,7 +1706,7 @@ static void mouse_event(const input_event *e) {
                 buttons = now;
                 return;
             }
-            if (slot >= 0 && (y >= work_height() || y < windows[slot].y)) {
+            if (slot >= 0 && y < windows[slot].y) {
                 set_menu(0);
                 popup_for_window(slot, x, y);
                 buttons = now;
@@ -1848,7 +1901,7 @@ int main(int argc, char **argv) {
                 who[n++] = i;
             }
         }
-        int ready = poll(watch, n, (peek_next >= 0 && peek < 0) || tip_at ? 60 : 250);
+        int ready = poll(watch, n, peek_waits() || tip_at ? 60 : 250);
         if (ready == EINTR) continue;
 
         /* The clock in the corner. */
@@ -1907,6 +1960,7 @@ int main(int argc, char **argv) {
                 if (fd >= 0 && slot >= 0) {
                     clients[slot].fd = fd;
                     clients[slot].have = 0;
+                    clients[slot].program[0] = 0;
                 } else if (fd >= 0) {
                     close(fd); /* too many programs */
                 }

@@ -232,6 +232,8 @@ static void draw_outline(canvas *v, int ox, int oy) {
 /* ---- the desktops ---- */
 
 static void show_desk(int which) {
+    close_popup();
+    hide_peek();
     if (which < 0 || which >= DESKS || which == desk) return;
     dragging = sizing = mouse_target = -1;
     if (focused >= 0) set_focus(-1);

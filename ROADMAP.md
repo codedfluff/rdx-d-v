@@ -129,9 +129,9 @@ RDX better by itself.
 
 ### Wave 3: a better taskbar and start menu
 
-- [ ] Pinned programs on the taskbar; Super+1 to 9 opens or switches to them (S-M)
-- [ ] Windows of one program grouped under one button, all their pictures on hover, close from the picture (M)
-- [ ] Right-click lists: recent files and tasks for each program (M)
+- [x] Pinned programs on the taskbar; Super+1 to 9 opens or switches to them (S-M)
+- [x] Windows of one program grouped under one button, all their pictures on hover, close from the picture (M)
+- [~] Right-click lists: new window, pin, close all done; recent files and tasks for each program to do (M)
 - [ ] Progress shown on the taskbar button (downloads, copying) (S)
 - [ ] Recent and most used programs and files in the start menu; pin and unpin there (S-M)
 - [ ] Search inside files, and answers for units, dates and time zones (M)

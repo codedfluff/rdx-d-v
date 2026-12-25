@@ -5,24 +5,92 @@
 #define TASK_W 170
 #define TASK_GAP 4
 
-/* A window's icon: its program's, going by its title. */
-static int window_icon(const Window *w) {
+/* The program a window belongs to: what it said when it connected or, for
+   one that did not, going by the window's title. */
+static const char *window_program(const Window *w) {
     static const struct { const char *start; const char *command; } TITLES[] = {
-        {"Terminal", "terminal"}, {"Files", "files"}, {"Open a file", "files"}, {"Save as", "files"}, {"Browser", "browser"}, {"Text editor", "notepad"}, {"Paint", "paint"},
-        {"Calculator", "calc"}, {"Mines", "mines"}, {"System monitor", "monitor"}, {"Task manager", "monitor"}, {"Control panel", "control"},
-        {"Kernel log", "logview"}, {"Log", "logview"}, {"Picture", "imgview"}, {"Image", "imgview"},
+        {"Terminal", "terminal"}, {"Files", "files"}, {"Browser", "browser"}, {"Text editor", "notepad"}, {"Paint", "paint"},
+        {"Calculator", "calc"}, {"Mines", "mines"}, {"System monitor", "monitor"}, {"Control panel", "control"},
     };
-    for (int pass = 0; pass < 2; pass++) /* (the start of the title before the rest of it) */
-        for (int i = 0; i < (int)(sizeof(TITLES) / sizeof(TITLES[0])); i++)
-            if (pass ? strstr(w->title, TITLES[i].start) != NULL : !strncmp(w->title, TITLES[i].start, strlen(TITLES[i].start)))
-                return ui_icon_for_command(TITLES[i].command);
-    return ICON_PROGRAM;
+    if (clients[w->client].program[0]) return clients[w->client].program;
+    for (int i = 0; i < (int)(sizeof(TITLES) / sizeof(TITLES[0])); i++)
+        if (!strncmp(w->title, TITLES[i].start, strlen(TITLES[i].start))) return TITLES[i].command;
+    return w->title;
 }
 
-/* This desktop's windows, in the order they were opened (so the buttons
-   stay where they are when windows come to the front). */
-static int task_list(int *list) {
-    int n = 0;
+static int window_icon(const Window *w) { return ui_icon_for_command(window_program(w)); }
+
+/* What a program is called. */
+static const char *program_label(const char *program) {
+    static const struct { const char *command, *label; } OTHERS[] = {{"imgview", "Pictures"}, {"logview", "Kernel log"}};
+    for (int i = 0; i < APP_COUNT; i++)
+        if (!strcmp(APPS[i].command, program)) return APPS[i].label;
+    for (int i = 0; i < 2; i++)
+        if (!strcmp(OTHERS[i].command, program)) return OTHERS[i].label;
+    return program;
+}
+
+/* ---- the buttons: first the pinned programs, then the others that have
+   windows on this desktop, in the order they were opened. All windows of a
+   program share its button. ---- */
+
+#define PINS_MAX 10
+#define PIN_W 42 /* a pinned program with no windows: only its icon */
+
+typedef struct {
+    const char *program;
+    int pinned, count;
+    int windows[MAX_WINDOWS]; /* slots, the first opened first */
+} Task;
+
+static char pins[PINS_MAX][32];
+static int pin_count;
+static Task tasks[MAX_WINDOWS + PINS_MAX];
+static int task_count;
+
+static void load_pins(void) {
+    char text[512], *p = text;
+    if (gui_setting("pins", text, sizeof(text)) != 0) strcpy(text, "browser files terminal");
+    pin_count = 0;
+    while (*p && pin_count < PINS_MAX) {
+        while (*p == ' ') p++;
+        char *end = p;
+        while (*end && *end != ' ') end++;
+        size_t n = (size_t)(end - p);
+        if (n && n < sizeof(pins[0]) && *p != '-') { /* ("-": none are pinned) */
+            memcpy(pins[pin_count], p, n);
+            pins[pin_count++][n] = 0;
+        }
+        p = end;
+    }
+}
+
+static int pinned(const char *program) {
+    for (int i = 0; i < pin_count; i++)
+        if (!strcmp(pins[i], program)) return i;
+    return -1;
+}
+
+static void pin_toggle(const char *program) {
+    int at = pinned(program);
+    if (at >= 0) {
+        pin_count--;
+        memmove(pins[at], pins[at + 1], (size_t)(pin_count - at) * sizeof(pins[0]));
+    } else {
+        if (pin_count == PINS_MAX || strlen(program) >= sizeof(pins[0]) || strchr(program, ' ')) return;
+        strcpy(pins[pin_count++], program);
+    }
+    char text[512] = "";
+    for (int i = 0; i < pin_count; i++) {
+        if (i) strcat(text, " ");
+        strcat(text, pins[i]);
+    }
+    gui_setting_set("pins", text[0] ? text : "-");
+    touch_taskbar();
+}
+
+static void tasks_build(void) {
+    int list[MAX_WINDOWS], n = 0;
     for (int i = 0; i < window_count; i++) {
         if (windows[order[i]].desk != desk) continue;
         int at = n++;
@@ -32,24 +100,55 @@ static int task_list(int *list) {
         }
         list[at] = order[i];
     }
-    return n;
+    task_count = 0;
+    for (int i = 0; i < pin_count; i++) {
+        tasks[task_count].program = pins[i];
+        tasks[task_count].pinned = 1;
+        tasks[task_count++].count = 0;
+    }
+    for (int i = 0; i < n; i++) {
+        const char *program = window_program(&windows[list[i]]);
+        int t = 0;
+        while (t < task_count && strcmp(tasks[t].program, program)) t++;
+        if (t == task_count) {
+            tasks[t].program = program;
+            tasks[t].pinned = tasks[t].count = 0;
+            task_count++;
+        }
+        tasks[t].windows[tasks[t].count++] = list[i];
+    }
 }
 
-static int task_width(int count) {
-    int room = tray_x() - (6 + START_W + 12), w = count ? room / count - TASK_GAP : TASK_W;
-    return w > TASK_W ? TASK_W : w < 30 ? 30 : w;
+static void task_rect(int task, int *x, int *w) {
+    int idle = 0;
+    for (int i = 0; i < task_count; i++) idle += !tasks[i].count;
+    int busy = task_count - idle, room = tray_x() - (6 + START_W + 12) - idle * (PIN_W + TASK_GAP), wide = busy ? room / busy - TASK_GAP : TASK_W;
+    if (wide > TASK_W) wide = TASK_W;
+    if (wide < 30) wide = 30;
+    *x = 6 + START_W + 12;
+    for (int i = 0; i < task; i++) *x += (tasks[i].count ? wide : PIN_W) + TASK_GAP;
+    *w = tasks[task].count ? wide : PIN_W;
 }
 
-static int task_x(int i, int width) { return 6 + START_W + 12 + i * (width + TASK_GAP); }
-
-/* The window whose taskbar button is at x, or -1; *start: the start button. */
+/* The button at x, or -1; *start: the start button. */
 static int taskbar_hit(int px, int *start) {
     *start = px < 6 + START_W;
     if (px >= tray_x()) return -1;
-    int list[MAX_WINDOWS], n = task_list(list), w = task_width(n);
-    for (int i = 0; i < n; i++)
-        if (px >= task_x(i, w) && px < task_x(i, w) + w) return list[i];
+    tasks_build();
+    for (int i = 0; i < task_count; i++) {
+        int x, w;
+        task_rect(i, &x, &w);
+        if (px >= x && px < x + w) return i;
+    }
     return -1;
+}
+
+/* Its window in front of the others. */
+static int task_top(const Task *t) {
+    for (int i = window_count - 1; i >= 0; i--)
+        for (int k = 0; k < t->count; k++)
+            if (order[i] == t->windows[k] && !windows[order[i]].minimized) return order[i];
+    return t->windows[t->count - 1];
 }
 
 static void draw_taskbar(canvas *v, int ox, int oy) {
@@ -58,24 +157,39 @@ static void draw_taskbar(canvas *v, int ox, int oy) {
     ui_box(v, ox, y0 + oy, screen.width, 1, 0, 0x40081426, 0x40081426);
     ui_box(v, ox, y0 + 1 + oy, screen.width, 1, 0, 0x90FFFFFF, 0x90FFFFFF);
     ui_box(v, ox, y0 + 2 + oy, screen.width, TASKBAR_H / 2 - 3, 0, 0xC8FFFFFF, 0xECFFFFFF);
-    int on_bar = pointer_y >= y0, start, over = on_bar ? taskbar_hit(pointer_x, &start) : (start = 0, -1);
+    int on_bar = pointer_y >= y0, start = 0, over = taskbar_hit(on_bar ? pointer_x : screen.width, &start);
     int orb = TASKBAR_H - 4, bx = 6 + (START_W - orb) / 2 + ox, by = y0 + 2 + oy;
     if (menu_open || start) ui_shadow(v, bx + 8, by + 8, orb - 16, orb - 16, 1, 0);
     ui_icon(v, bx, by, orb, ICON_RDX);
     if (menu_open || start) ui_box(v, bx + 1, by + 1, orb - 2, orb - 2, (orb - 2) / 2, menu_open ? 0xC8FFFFFF : 0xA8FFFFFF, 0xE8FFFFFF);
-    int list[MAX_WINDOWS], n = task_list(list), bw = task_width(n);
-    for (int i = 0; i < n; i++) {
-        const Window *w = &windows[list[i]];
-        int x = task_x(i, bw), active = list[i] == focused, lit = list[i] == over;
+    tasks_build();
+    for (int i = 0; i < task_count; i++) {
+        const Task *t = &tasks[i];
+        int x, bw, h = TASKBAR_H - 6, y = y0 + 3 + oy, icon = ui_icon_for_command(t->program);
+        task_rect(i, &x, &bw);
         if (x + bw > tray_x()) break;
-        if (active) draw_glow(v, x + ox, y0 + 3 + oy, bw, TASKBAR_H - 6, 1);
-        else if (lit) draw_glow(v, x + ox, y0 + 3 + oy, bw, TASKBAR_H - 6, 0);
-        else if (!w->minimized) {
-            ui_box(v, x + ox, y0 + 3 + oy, bw, TASKBAR_H - 6, 3, 0xD0FFFFFF, 0xF0FFFFFF);
-            ui_frame(v, x + ox, y0 + 3 + oy, bw, TASKBAR_H - 6, 3, 0xB0FFFFFF);
+        x += ox;
+        if (!t->count) {
+            if (i == over) draw_glow(v, x, y, bw, h, 0);
+            ui_icon(v, x + (bw - 24) / 2, y0 + 8 + oy, 24, icon);
+            continue;
         }
-        ui_icon(v, x + 7 + ox, y0 + 8 + oy, 24, window_icon(w));
-        if (bw > 60) text_on_glass(v, x + 38 + ox, y0 + (TASKBAR_H - 16) / 2 + oy, bw - 46, w->title, w->minimized ? UI_PALE : UI_LIGHT);
+        const Window *w = &windows[task_top(t)];
+        int active = 0;
+        for (int k = 0; k < t->count; k++) active |= t->windows[k] == focused;
+        if (t->count > 1) { /* like a pile: another edge behind */
+            bw -= 4;
+            ui_box(v, x + 5, y, bw - 1, h, 3, 0xD8FFFFFF, 0xF0FFFFFF);
+            ui_frame(v, x + 5, y, bw - 1, h, 3, 0xA0FFFFFF);
+        }
+        if (active) draw_glow(v, x, y, bw, h, 1);
+        else if (i == over) draw_glow(v, x, y, bw, h, 0);
+        else if (!w->minimized) {
+            ui_box(v, x, y, bw, h, 3, 0xD0FFFFFF, 0xF0FFFFFF);
+            ui_frame(v, x, y, bw, h, 3, 0xB0FFFFFF);
+        }
+        ui_icon(v, x + 7, y0 + 8 + oy, 24, icon);
+        if (bw > 60) text_on_glass(v, x + 38, y0 + (TASKBAR_H - 16) / 2 + oy, bw - 46, w->title, w->minimized ? UI_PALE : UI_LIGHT);
     }
     draw_tray(v, ox, oy);
 }
@@ -111,62 +225,163 @@ static void draw_small(canvas *v, const Window *w, int x, int y, int max_w, int 
     draw_rect(v, x - 1, y - 1, tw + 2, th + 2, 0x8FA3BA);
 }
 
-/* ---- the picture over a taskbar button the pointer rests on ---- */
+/* ---- the pictures over a taskbar button the pointer rests on: one for each
+   of its windows. A click brings that window forward, its x closes it. ---- */
 
 #define PEEK_W 236
 #define PEEK_H 176
 #define PEEK_AFTER 350 /* ms */
+#define PEEK_LEAVE 300 /* ms the pointer may be elsewhere, on its way to them */
 
-static int peek = -1;       /* the window shown */
-static int peek_next = -1;  /* the one the pointer is on */
-static u64 peek_at;
+static char peek[32];       /* the program whose windows are shown, or "" */
+static char peek_next[32];  /* the one the pointer is on */
+static u64 peek_at, peek_leave;
 
-static void peek_rect(int slot, int *x, int *y) {
-    int list[MAX_WINDOWS], n = task_list(list), w = task_width(n), i = 0;
-    while (i < n && list[i] != slot) i++;
-    *x = task_x(i, w) + w / 2 - PEEK_W / 2;
-    if (*x < 6) *x = 6;
-    if (*x > screen.width - PEEK_W - 6) *x = screen.width - PEEK_W - 6;
-    *y = work_height() - PEEK_H - 6;
+static int peek_waits(void) { return (peek_next[0] && !peek[0]) || peek_leave; }
+
+/* Which button they belong to (-1: none are shown), and where they are. */
+static int peek_rect(int *x, int *y, int *card) {
+    if (!peek[0]) return -1;
+    tasks_build();
+    for (int i = 0; i < task_count; i++) {
+        if (strncmp(tasks[i].program, peek, sizeof(peek) - 1) || !tasks[i].count) continue;
+        int bx, bw, n = tasks[i].count;
+        task_rect(i, &bx, &bw);
+        *card = n * PEEK_W > screen.width - 12 ? (screen.width - 12) / n : PEEK_W;
+        *x = bx + bw / 2 - n * *card / 2;
+        if (*x > screen.width - n * *card - 6) *x = screen.width - n * *card - 6;
+        if (*x < 6) *x = 6;
+        *y = work_height() - PEEK_H - 6;
+        return i;
+    }
+    return -1;
 }
 
 static void touch_peek(void) {
-    if (peek < 0) return;
-    int x, y;
-    peek_rect(peek, &x, &y);
-    touch_card(x, y, PEEK_W, PEEK_H);
+    int x, y, card, t = peek_rect(&x, &y, &card);
+    if (t >= 0) touch_card(x, y, card * tasks[t].count, PEEK_H);
 }
 
 static void hide_peek(void) {
     touch_peek();
-    peek = peek_next = -1;
+    peek[0] = peek_next[0] = 0;
+    peek_leave = 0;
+}
+
+static void show_peek(const char *program) {
+    touch_peek();
+    strncpy(peek, program, sizeof(peek) - 1);
+    strcpy(peek_next, peek);
+    peek_leave = 0;
+    touch_peek();
+}
+
+/* The window whose picture is at a place, or -1; *cross: on its x. */
+static int peek_window_at(int px, int py, int *cross) {
+    int x, y, card, t = peek_rect(&x, &y, &card);
+    *cross = 0;
+    if (t < 0 || !inside(px, py, x, y, card * tasks[t].count, PEEK_H)) return -1;
+    int i = (px - x) / card;
+    *cross = inside(px, py, x + (i + 1) * card - 28, y + 6, 20, 20);
+    return tasks[t].windows[i];
 }
 
 static void peek_hover(int px, int py) {
-    int start, slot = py >= work_height() && !menu_open && !popup_open && !panel ? taskbar_hit(px, &start) : -1;
-    if (slot == peek_next) return;
-    int was = peek >= 0;
+    if (menu_open || popup_open || panel) {
+        hide_peek();
+        return;
+    }
+    int cross, start;
+    if (peek_window_at(px, py, &cross) >= 0) {
+        peek_leave = 0;
+        touch_peek();
+        return;
+    }
+    int t = py >= work_height() ? taskbar_hit(px, &start) : -1;
+    if (t < 0 || !tasks[t].count) {
+        peek_next[0] = 0;
+        if (peek[0]) {
+            strcpy(peek_next, peek);
+            if (!peek_leave) peek_leave = uptime_ms() + PEEK_LEAVE;
+            touch_peek();
+        }
+        return;
+    }
+    peek_leave = 0;
+    if (!strncmp(peek_next, tasks[t].program, sizeof(peek_next) - 1)) return;
+    char program[32] = "";
+    strncpy(program, tasks[t].program, sizeof(program) - 1);
+    int was = peek[0] != 0;
     hide_peek();
-    peek_next = slot;
+    strcpy(peek_next, program);
     peek_at = uptime_ms() + (was ? 0 : PEEK_AFTER);
 }
 
 static void peek_tick(void) {
-    if (peek_next < 0 || peek == peek_next || uptime_ms() < peek_at || !windows[peek_next].used) return;
-    peek = peek_next;
-    touch_peek();
+    int x, y, card;
+    if (peek[0] && peek_rect(&x, &y, &card) < 0) hide_peek(); /* (its last window went) */
+    if (peek_leave && uptime_ms() > peek_leave) hide_peek();
+    if (peek_next[0] && !peek[0] && uptime_ms() >= peek_at) {
+        char program[32];
+        strcpy(program, peek_next);
+        show_peek(program);
+    }
+}
+
+/* A press at a place: 1 if it was on one of the pictures. */
+static int peek_press(int px, int py, int pressed) {
+    int cross, slot = peek_window_at(px, py, &cross);
+    if (slot < 0) return 0;
+    if ((pressed & MOUSE_MIDDLE) || ((pressed & MOUSE_LEFT) && cross)) {
+        send_to(windows[slot].client, MSG_CLOSE, windows[slot].id, 0, 0, 0, NULL);
+    } else if (pressed & MOUSE_LEFT) {
+        hide_peek();
+        raise_window(slot);
+    }
+    return 1;
 }
 
 static void draw_peek(canvas *v, int ox, int oy) {
-    if (peek < 0 || !windows[peek].used) return;
-    int x, y;
-    peek_rect(peek, &x, &y);
+    int x, y, card, cross, on = peek_window_at(pointer_x, pointer_y, &cross), t = peek_rect(&x, &y, &card);
+    if (t < 0) return;
     x += ox;
     y += oy;
-    draw_card(v, x, y, PEEK_W, PEEK_H);
-    ui_icon(v, x + 10, y + 8, 16, window_icon(&windows[peek]));
-    ui_text_fit(v, x + 32, y + 8, PEEK_W - 42, windows[peek].title, UI_SIZE, 0, UI_DARK);
-    draw_small(v, &windows[peek], x + 10, y + 32, PEEK_W - 20, PEEK_H - 42);
+    draw_card(v, x, y, card * tasks[t].count, PEEK_H);
+    for (int i = 0; i < tasks[t].count; i++, x += card) {
+        int slot = tasks[t].windows[i];
+        const Window *w = &windows[slot];
+        if (slot == on) draw_pick(v, x + 3, y + 3, card - 6, PEEK_H - 6);
+        ui_icon(v, x + 10, y + 8, 16, window_icon(w));
+        ui_text_fit(v, x + 32, y + 8, card - 42 - (slot == on ? 24 : 0), w->title, UI_SIZE, 0, UI_DARK);
+        if (slot == on) {
+            if (cross) ui_box(v, x + card - 28, y + 6, 20, 20, 3, 0xD9685C, 0xC04A3E);
+            ui_text(v, x + card - 23, y + 7, "\xC3\x97", 16, 0, cross ? 0xFFFFFF : UI_GREY);
+        }
+        draw_small(v, w, x + 10, y + 32, card - 20, PEEK_H - 42);
+    }
+}
+
+/* A click on a program's button, or Super with its number: start it, show or
+   minimize its one window, or choose among several. */
+static void task_use(int task, int by_key) {
+    if (task < 0 || task >= task_count) return;
+    const Task *t = &tasks[task];
+    if (!t->count) {
+        launch(t->program);
+    } else if (t->count == 1) {
+        int slot = t->windows[0];
+        if (slot == focused && !windows[slot].minimized) minimize(slot);
+        else raise_window(slot);
+    } else if (by_key) { /* the next one round: the one longest behind */
+        for (int i = 0; i < window_count; i++)
+            for (int k = 0; k < t->count; k++)
+                if (order[i] == t->windows[k]) {
+                    raise_window(order[i]);
+                    return;
+                }
+    } else {
+        show_peek(t->program);
+    }
 }
 
 /* ---------------------------------------------------------------- Alt+Tab */

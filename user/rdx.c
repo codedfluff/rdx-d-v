@@ -1212,6 +1212,10 @@ static char tail_text[256];
 
 const char *command_tail(void) { return tail_text; }
 
+static char own_name[32];
+
+const char *program_name(void) { return own_name; }
+
 /* The kernel jumps here with the command line as the only argument. */
 void _start(char *cmdline) {
     static char *argv[16];
@@ -1234,6 +1238,14 @@ void _start(char *cmdline) {
         }
         argv[argc++] = p;
         while (*p && *p != ' ') p++;
+    }
+    if (argc) {
+        const char *base = strrchr(argv[0], '/');
+        base = base ? base + 1 : argv[0];
+        size_t n = strlen(base);
+        if (n > 4 && !strcmp(base + n - 4, ".exe")) n -= 4;
+        if (n > sizeof(own_name) - 1) n = sizeof(own_name) - 1;
+        memcpy(own_name, base, n);
     }
     exit(main(argc, argv));
 }

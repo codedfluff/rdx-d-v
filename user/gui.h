@@ -50,6 +50,7 @@ typedef struct {
 #define DESKTOP_BACKGROUNDS 7
 #define DESKTOP_BACKGROUND_FIRST 6 /* the one used until another is chosen */
 #define MSG_HOVER 8    /* send this window MSG_MOUSE while no button is held, too */
+#define MSG_PROGRAM 9  /* text = the program's name (sent once, by gui_connect): its windows share a taskbar button */
 /* Desktop -> program */
 #define MSG_CREATED 16 /* a = width, b = height, text = shared memory name */
 #define MSG_KEY 17     /* a = key, exactly as getchar() would give it (or KEY_F1...); d = MOD_ bits held */

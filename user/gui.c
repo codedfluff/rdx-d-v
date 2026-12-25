@@ -15,7 +15,13 @@ static unsigned char partial[sizeof(gui_message)];
 static int partial_have;
 
 int gui_connect(void) {
-    if (connection < 0) connection = local_connect(GUI_SERVICE);
+    if (connection < 0 && (connection = local_connect(GUI_SERVICE)) >= 0) {
+        gui_message m;
+        memset(&m, 0, sizeof(m));
+        m.type = MSG_PROGRAM;
+        strncpy(m.text, program_name(), sizeof(m.text) - 1);
+        fd_write(connection, &m, sizeof(m));
+    }
     return connection;
 }
 

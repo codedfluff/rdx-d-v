@@ -59,6 +59,8 @@ const char *last_error(void);
 /* Everything on the command line after the program's name, exactly as it
    was typed (argv splits it at spaces; this keeps the spacing). */
 const char *command_tail(void);
+/* This program's name: "browser" for /browser.exe. */
+const char *program_name(void);
 
 /* ---- files and directories ---- */
 i64 file_list(int index, char *name, size_t max);     /* size; -2 if a directory; -1 past the end */
