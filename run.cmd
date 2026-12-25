@@ -4,7 +4,10 @@ rem   run.cmd            build + boot (QEMU window; kernel log shows here)
 rem   run.cmd nobuild    boot the last build without recompiling
 rem   run.cmd usb        give the virtual machine a USB keyboard instead of
 rem                      relying on the PS/2 one (what most real PCs look like)
+rem   run.cmd big        a stronger virtual machine: 4 GB of memory, 8 cores
+rem                      (otherwise 2 GB and 4 cores)
 rem Options can be combined: run.cmd nobuild usb
+rem For other sizes set RDX_MEM (such as 6G) and RDX_CORES (16 at most) first.
 rem
 rem Inside RDX, type "desktop" for the graphical desktop. The mouse is a
 rem virtual USB tablet, so it moves straight in and out of the window.
@@ -14,13 +17,19 @@ title RDX
 
 set "BUILD=1"
 set "USB="
+set "MEM=2G"
+set "CORES=4"
 for %%A in (%*) do (
     if /i "%%A"=="nobuild" set "BUILD=0"
     if /i "%%A"=="usb" set "USB=-device usb-kbd,bus=usb.0"
+    if /i "%%A"=="big" set "MEM=4G"
+    if /i "%%A"=="big" set "CORES=8"
 )
+if defined RDX_MEM set "MEM=%RDX_MEM%"
+if defined RDX_CORES set "CORES=%RDX_CORES%"
 
 if "%BUILD%"=="0" goto boot
-call build.cmd
+call "%~dp0build.cmd"
 if errorlevel 1 goto fail
 
 :boot
@@ -46,8 +55,8 @@ if not exist "%OVMF%" (
     goto fail
 )
 
-echo === Booting RDX in QEMU (close the QEMU window to stop) ===
-"%QEMU%" -machine q35 -accel whpx -accel tcg -m 2G -smp 4 ^
+echo === Booting RDX in QEMU with %MEM% of memory and %CORES% cores (close the QEMU window to stop) ===
+"%QEMU%" -machine q35 -accel whpx -accel tcg -m %MEM% -smp %CORES% ^
     -drive "if=pflash,format=raw,readonly=on,file=%OVMF%" ^
     -drive "format=raw,file=fat:rw:build\esp" ^
     -drive "format=raw,file=build\disk.img" ^

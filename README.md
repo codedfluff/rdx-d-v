@@ -122,6 +122,7 @@ Then:
 build.cmd        builds everything into build\
 run.cmd          builds and boots RDX in QEMU
 run.cmd nobuild  boots the last build
+run.cmd big      gives it 4 GB of memory and 8 cores (instead of 2 GB and 4)
 ```
 
 RDX starts the desktop when it boots. Use **RDX → Log out** for the text
