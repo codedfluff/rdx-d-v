@@ -43,10 +43,12 @@ typedef struct {
 
 /* The desktop's settings file, lines of name=value:
      background=N    the background picture, 0 to DESKTOP_BACKGROUNDS - 1
+     name=TEXT       who uses it, on the start menu and the lock screen
      lock=SALT:HASH  the lock screen's password (see gui_lock_set)
      lock_after=N    lock the screen after N minutes with no input (0: never) */
 #define DESKTOP_SETTINGS "/desktop.cfg"
-#define DESKTOP_BACKGROUNDS 6
+#define DESKTOP_BACKGROUNDS 7
+#define DESKTOP_BACKGROUND_FIRST 6 /* the one used until another is chosen */
 /* Desktop -> program */
 #define MSG_CREATED 16 /* a = width, b = height, text = shared memory name */
 #define MSG_KEY 17     /* a = key, exactly as getchar() would give it (or KEY_F1...); d = MOD_ bits held */

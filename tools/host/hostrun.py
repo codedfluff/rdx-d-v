@@ -42,7 +42,7 @@ def build():
     for src in sources:
         obj = os.path.join(OUT, os.path.splitext(os.path.basename(src))[0] + ".obj")
         objects.append(obj)
-        stamp = max([os.path.getmtime(src), newest_header] + ([os.path.getmtime(w) for w in web] if src.endswith("browser.c") else []))
+        stamp = max([os.path.getmtime(src), newest_header] + ([os.path.getmtime(w) for w in web] if src.endswith(("browser.c", "ui.c")) else []))
         if os.path.exists(obj) and os.path.getmtime(obj) > stamp:
             continue
         rebuilt = True

@@ -29,25 +29,15 @@
    if there is no screen, or if a desktop is running already. */
 #include "gui.h"
 #include "png.h"
+#include "ui.h"
 
 #define MAX_WINDOWS 32
 #define MAX_CLIENTS 24
 #define TITLE_H 26
-#define BORDER 1
-#define TASKBAR_H 36
+#define BORDER 4
+#define TASKBAR_H 40
+#define WINDOW_SHADOW 12
 #define GRIP 14
-
-#define COLOR_TITLE 0x2B3245
-#define COLOR_TITLE_FOCUS 0x3D5A99
-#define COLOR_BORDER 0x151922
-#define COLOR_TASKBAR 0x161A24
-#define COLOR_BUTTON 0x262C3B
-#define COLOR_BUTTON_HOVER 0x343C50
-#define COLOR_BUTTON_ACTIVE 0x3D5A99
-#define COLOR_TEXT 0xE6E9EF
-#define COLOR_DIM 0x8A92A6
-#define COLOR_MENU 0x1D2230
-#define COLOR_MENU_HOVER 0x3D5A99
 
 typedef struct {
     int used;
@@ -123,21 +113,22 @@ static void touch_taskbar(void) { touched(0, screen.height - TASKBAR_H, screen.w
 typedef struct {
     const char *label;
     const char *command;
-    char key;       /* its shortcut, with no window selected */
-    char letter;    /* on its icon */
-    unsigned color; /* the icon's */
+    char key;          /* its shortcut, with no window selected; 0: none */
+    int icon;          /* (see load_icons) */
+    const char *about; /* what it is for, shown when the pointer rests on it */
 } App;
 
-static const App APPS[] = {
-    {"Terminal", "terminal", 't', '>', 0x2E3440},
-    {"Files", "files", 'f', 'F', 0xD08C2E},
-    {"Web browser", "browser", 'b', 'W', 0x2E7DD0},
-    {"Text editor", "notepad", 'e', 'E', 0x4CA36A},
-    {"Paint", "paint", 'p', 'P', 0xD0507A},
-    {"Calculator", "calc", 'c', '=', 0x8E5BC4},
-    {"Mines", "mines", 'g', '*', 0x2E8B57},
-    {"System monitor", "monitor", 'm', 'M', 0xC4505B},
-    {"Control panel", "control", 's', 'C', 0x5B6B82},
+static App APPS[] = {
+    {"Web browser", "browser", 'b', ICON_BROWSER, "Look at web pages"},
+    {"Files", "files", 'f', ICON_FILES, "Open, move and copy files and folders"},
+    {"Terminal", "terminal", 't', ICON_TERMINAL, "Type commands to the shell"},
+    {"Text editor", "notepad", 'e', ICON_EDITOR, "Write notes and programs"},
+    {"Paint", "paint", 'p', ICON_PAINT, "Draw pictures"},
+    {"Calculator", "calc", 'c', ICON_CALCULATOR, "Work out sums"},
+    {"Mines", "mines", 'g', ICON_MINES, "Find the mines without setting one off"},
+    {"System monitor", "monitor", 'm', ICON_MONITOR, "What is running, and how much memory and processor it uses"},
+    {"Control panel", "control", 's', ICON_CONTROL, "Settings for the screen, network, sound, time and more"},
+    {"Trash", "files /Trash", 0, ICON_TRASH, "What was deleted; it can be put back"},
 };
 #define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))
 
@@ -150,10 +141,14 @@ static void set_menu(int open);
 static void close_panel(void);
 static void close_popup(void);
 static void hide_peek(void);
-static void remember_notification(const char *text);
+static void remember_notification(const char *title, const char *text, int icon);
 
 /* Text programs get a terminal window of their own (see gui_launch). */
 static void add_toast(const char *text);
+static void add_notice(const char *title, const char *text, int icon, const char *open);
+static void hide_tip(void);
+
+static char user_name[32]; /* on the start menu: the "name" setting */
 
 static void launch(const char *program) {
     if (gui_launch(program) < 0) {
@@ -181,21 +176,29 @@ static void outer_rect(const Window *w, int *x, int *y, int *width, int *height)
 static void touch_window(const Window *w) {
     int x, y, width, height;
     outer_rect(w, &x, &y, &width, &height);
-    touched(x, y, width, height);
+    touched(x - WINDOW_SHADOW, y - WINDOW_SHADOW, width + 2 * WINDOW_SHADOW, height + 2 * WINDOW_SHADOW);
 }
+
+static void touch_title(const Window *w) { touched(w->x - BORDER, w->y - TITLE_H - BORDER, w->w + 2 * BORDER, TITLE_H + BORDER); }
 
 static int inside(int px, int py, int x, int y, int w, int h) { return px >= x && py >= y && px < x + w && py < y + h; }
 
-/* The buttons at the right of a title bar: 0 close, 1 maximise, 2 minimise. */
-static int title_button(const Window *w, int which, int *x, int *y, int *size) {
-    *size = TITLE_H - 8;
-    int slot = which;
-    if (which == 2 && !w->resizable) slot = 1; /* (no maximise button: minimise moves over) */
-    if (which == 1 && !w->resizable) return 0;
-    *x = w->x + w->w - (*size + 4) * (slot + 1);
-    *y = w->y - TITLE_H + 4;
+/* The buttons at the right of a title bar, hanging from its top as on
+   Windows 7: 0 close, 1 maximise, 2 minimise. */
+static int title_button(const Window *w, int which, int *x, int *y, int *width, int *height) {
+    static const int WIDTHS[] = {45, 27, 27};
+    if (which == 1 && !w->resizable) return 0; /* (no maximise button: minimise moves over) */
+    *width = WIDTHS[which];
+    *height = 19;
+    *x = w->x + w->w - 1 - WIDTHS[0];
+    if (which) *x -= WIDTHS[1];
+    if (which == 2 && w->resizable) *x -= WIDTHS[2];
+    *y = w->y - TITLE_H - BORDER + 1;
     return 1;
 }
+
+/* How much of the title bar the title may fill. */
+static int title_room(const Window *w) { return w->w - 30 - 12 - 45 - (w->resizable ? 54 : 27); }
 
 static int on_grip(const Window *w, int px, int py) {
     return w->resizable && !w->maximized && inside(px, py, w->x + w->w - GRIP, w->y + w->h - GRIP, GRIP, GRIP);
@@ -434,6 +437,7 @@ static void resize_window(int slot, int x, int y, int width, int height) {
 }
 
 #include "desktop/snap.c"
+#include "desktop/look.c"
 
 /* ---------------------------------------------------------------- notifications */
 
@@ -445,8 +449,10 @@ static void resize_window(int slot, int x, int y, int width, int height) {
 #define TOAST_MS 6000
 
 typedef struct {
-    char lines[TOAST_LINES][44];
-    int line_count;
+    char title[48]; /* may be empty */
+    char lines[TOAST_LINES][100];
+    char open[120]; /* a file a click on it opens, or "" */
+    int line_count, icon;
     u64 until;
 } Toast;
 
@@ -454,17 +460,20 @@ static Toast toasts[TOASTS];
 static int toast_count;
 static char notify_text[MAX_CLIENTS][GUI_NOTIFY_MAX + 40]; /* pieces arriving */
 
-static int toast_h(const Toast *t) { return 16 + t->line_count * CHAR_HEIGHT; }
+static int toast_h(const Toast *t) {
+    int h = 22 + (t->title[0] ? 20 : 0) + t->line_count * 17;
+    return h < 56 ? 56 : h;
+}
 
 /* The whole stack's area (to redraw it). */
 static void touch_toasts(void) {
     int h = 0;
-    for (int i = 0; i < toast_count; i++) h += toast_h(&toasts[i]) + 8;
-    touched(screen.width - TOAST_W - 16, work_height() - h - 8, TOAST_W + 16, h + 8);
+    for (int i = 0; i < toast_count; i++) h += toast_h(&toasts[i]) + 10;
+    touched(screen.width - TOAST_W - 24, work_height() - h - 12, TOAST_W + 24, h + 12);
 }
 
-static void add_toast(const char *text) {
-    remember_notification(text);
+static void add_notice(const char *title, const char *text, int icon, const char *open) {
+    remember_notification(title, text, icon);
     touch_toasts();
     if (toast_count == TOASTS) { /* full: the oldest goes */
         memmove(&toasts[0], &toasts[1], sizeof(Toast) * (TOASTS - 1));
@@ -472,26 +481,31 @@ static void add_toast(const char *text) {
     }
     Toast *t = &toasts[toast_count++];
     memset(t, 0, sizeof(*t));
+    snprintf(t->title, sizeof(t->title), "%s", title);
+    if (open) snprintf(t->open, sizeof(t->open), "%s", open);
+    t->icon = icon;
     /* Word-wrapped into lines that fit. */
-    int room = (TOAST_W - 24) / CHAR_WIDTH;
-    if (room > 43) room = 43;
-    const char *p = text;
-    while (*p && t->line_count < TOAST_LINES) {
-        int n = 0;
-        while (p[n] && p[n] != '\n' && n < room) n++;
-        if (p[n] && p[n] != '\n' && n == room) { /* break at the last space, if there is one */
-            int k = n;
-            while (k > 0 && p[k] != ' ') k--;
-            if (k > 0) n = k;
-        }
-        memcpy(t->lines[t->line_count], p, (size_t)n);
-        t->lines[t->line_count++][n] = 0;
+    for (const char *p = text; *p && t->line_count < TOAST_LINES;) {
+        int n = ui_text_break(p, TOAST_W - 56 - 30, UI_SIZE, 0);
+        if (n > (int)sizeof(t->lines[0]) - 1) n = (int)sizeof(t->lines[0]) - 1;
+        memcpy(t->lines[t->line_count++], p, (size_t)n);
         p += n;
         while (*p == ' ' || *p == '\n') p++;
     }
-    if (!t->line_count) t->line_count = 1;
     t->until = uptime_ms() + TOAST_MS;
     touch_toasts();
+}
+
+/* A message by itself: with more than one line, the first is its title. */
+static void add_toast(const char *text) {
+    char title[48] = "";
+    const char *end = strchr(text, '\n');
+    int bad = !strncmp(text, "Could not", 9);
+    if (end && end - text < (int)sizeof(title)) {
+        snprintf(title, (size_t)(end - text) + 1, "%s", text);
+        text = end + 1;
+    }
+    add_notice(title, text, bad ? ICON_WARNING : ICON_INFO, NULL);
 }
 
 static void remove_toast(int i) {
@@ -500,8 +514,12 @@ static void remove_toast(int i) {
     toast_count--;
 }
 
+static int toast_at(int px, int py);
+
 static void expire_toasts(void) {
     u64 now = uptime_ms();
+    int read = toast_at(pointer_x, pointer_y); /* (one under the pointer is being read: it stays) */
+    if (read >= 0 && toasts[read].until < now + 1500) toasts[read].until = now + 1500;
     for (int i = 0; i < toast_count;) {
         if (now >= toasts[i].until) remove_toast(i);
         else i++;
@@ -511,7 +529,7 @@ static void expire_toasts(void) {
 /* Where toast i is (the newest is at the bottom). */
 static void toast_rect(int i, int *x, int *y, int *w, int *h) {
     int bottom = work_height() - 8;
-    for (int k = toast_count - 1; k > i; k--) bottom -= toast_h(&toasts[k]) + 8;
+    for (int k = toast_count - 1; k > i; k--) bottom -= toast_h(&toasts[k]) + 10;
     *w = TOAST_W;
     *h = toast_h(&toasts[i]);
     *x = screen.width - TOAST_W - 10;
@@ -527,16 +545,33 @@ static int toast_at(int px, int py) {
     return -1;
 }
 
+/* Its little cross, at the top right. */
+static int on_toast_cross(int i, int px, int py) {
+    int x, y, w, h;
+    toast_rect(i, &x, &y, &w, &h);
+    return inside(px, py, x + w - 26, y + 4, 22, 20);
+}
+
 static void draw_toasts(canvas *v, int ox, int oy) {
     for (int i = 0; i < toast_count; i++) {
+        const Toast *t = &toasts[i];
         int x, y, w, h;
         toast_rect(i, &x, &y, &w, &h);
-        fill_rect(v, x + 3 + ox, y + 3 + oy, w, h, 0x05070B);
-        fill_rect(v, x + ox, y + oy, w, h, 0x0E1118);
-        fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, h - 2, COLOR_MENU);
-        fill_rect(v, x + 1 + ox, y + 1 + oy, 4, h - 2, COLOR_BUTTON_ACTIVE);
-        for (int l = 0; l < toasts[i].line_count; l++)
-            draw_text(v, x + 14 + ox, y + 8 + l * CHAR_HEIGHT + oy, toasts[i].lines[l], COLOR_TEXT);
+        int lit = on_toast_cross(i, pointer_x, pointer_y);
+        x += ox;
+        y += oy;
+        draw_card(v, x, y, w, h);
+        ui_icon(v, x + 12, y + 12, 32, t->icon);
+        int ty = t->title[0] || t->line_count > 1 ? y + 11 : y + (h - 16) / 2;
+        if (t->title[0]) {
+            ui_text_fit(v, x + 56, ty, w - 86, t->title, UI_SIZE, 1, 0x1D4F91);
+            ty += 20;
+        }
+        for (int l = 0; l < t->line_count; l++) text_at(v, x + 56, ty + l * 17, t->lines[l], UI_DARK);
+        for (int k = 0; k < 7; k++) {
+            fill_rect(v, x + w - 19 + k, y + 10 + k, 2, 1, lit ? 0xC0392B : 0x8A98AA);
+            fill_rect(v, x + w - 13 - k, y + 10 + k, 2, 1, lit ? 0xC0392B : 0x8A98AA);
+        }
     }
 }
 
@@ -616,39 +651,7 @@ static void read_client(int client) {
 
 /* ---------------------------------------------------------------- drawing */
 
-/* Text drawn bigger: each pixel of the font becomes a scale x scale block. */
-static void draw_big(canvas *c, int x, int y, const char *text, int scale, unsigned color) {
-    canvas glyph = canvas_new(CHAR_WIDTH, CHAR_HEIGHT);
-    if (!glyph.pixels) return;
-    for (; *text; text++, x += CHAR_WIDTH * scale) {
-        fill_rect(&glyph, 0, 0, CHAR_WIDTH, CHAR_HEIGHT, 0);
-        draw_char(&glyph, 0, 0, *text, 1);
-        for (int gy = 0; gy < CHAR_HEIGHT; gy++)
-            for (int gx = 0; gx < CHAR_WIDTH; gx++)
-                if (glyph.pixels[gy * CHAR_WIDTH + gx]) fill_rect(c, x + gx * scale, y + gy * scale, scale, scale, color);
-    }
-    free(glyph.pixels);
-}
-
-static unsigned shade(unsigned color, int percent) {
-    int r = (int)(color >> 16 & 255) * percent / 100, g = (int)(color >> 8 & 255) * percent / 100, b = (int)(color & 255) * percent / 100;
-    if (r > 255) r = 255;
-    if (g > 255) g = 255;
-    if (b > 255) b = 255;
-    return (unsigned)(r << 16 | g << 8 | b);
-}
-
-/* A rounded-looking tile with the program's first letter. */
-static void draw_tile(canvas *c, int x, int y, int size, unsigned color, char letter) {
-    fill_rect(c, x + 2, y, size - 4, size, color);
-    fill_rect(c, x, y + 2, size, size - 4, color);
-    fill_rect(c, x + 2, y + 2, size - 4, (size - 4) / 2, shade(color, 115));
-    char text[2] = {letter, 0};
-    int scale = size >= 40 ? 2 : 1;
-    draw_big(c, x + (size - CHAR_WIDTH * scale) / 2, y + (size - CHAR_HEIGHT * scale) / 2, text, scale, 0xFFFFFF);
-}
-
-#define ICON_SIZE 44
+#define ICON_SIZE 48
 #define ICON_CELL_W 96
 #define ICON_CELL_H 82
 
@@ -691,39 +694,51 @@ static int ends_with_any_case(const char *s, const char *tail) {
     return 1;
 }
 
-/* An icon's name (made to fit under it), letter and colour. A file's
-   shows its kind: a folder, a program, a picture, a web page or text. */
-static void icon_look(int i, char *label, char *letter, unsigned *color) {
-    if (i < APP_COUNT) {
-        strcpy(label, APPS[i].label);
-        *letter = APPS[i].letter;
-        *color = APPS[i].color;
-        return;
-    }
+/* An icon's name, and its picture. */
+static const char *icon_label(int i) {
+    if (i < APP_COUNT) return APPS[i].label;
+    const char *path = shortcut[i - APP_COUNT], *name = strrchr(path, '/');
+    return name && name[1] ? name + 1 : path;
+}
+
+static int icon_picture(int i) {
+    if (i < APP_COUNT) return APPS[i].icon;
     const char *path = shortcut[i - APP_COUNT];
-    const char *name = strrchr(path, '/');
-    name = name && name[1] ? name + 1 : path;
-    int n = (int)strlen(name), room = ICON_CELL_W / CHAR_WIDTH;
-    if (n <= room) {
-        strcpy(label, name);
-    } else {
-        memcpy(label, name, (size_t)(room - 2));
-        strcpy(label + room - 2, "..");
-    }
-    *letter = (char)toupper((unsigned char)name[0]);
-    *color = 0x6F7A90; /* text */
-    if (file_stat(path, NULL, NULL) == 1) {
-        *letter = '/';
-        *color = 0x3D7DFF;
-    } else if (ends_with_any_case(name, ".exe")) {
-        *color = 0x30A46C;
-    } else if (ends_with_any_case(name, ".png") || ends_with_any_case(name, ".jpg") || ends_with_any_case(name, ".jpeg") ||
-               ends_with_any_case(name, ".gif") || ends_with_any_case(name, ".bmp") || ends_with_any_case(name, ".ppm")) {
-        *letter = '#';
-        *color = 0xB0569E;
-    } else if (ends_with_any_case(name, ".html") || ends_with_any_case(name, ".htm")) {
-        *letter = '@';
-        *color = 0x2E7DD0;
+    return ui_icon_for_file(path, file_stat(path, NULL, NULL) == 1);
+}
+
+/* In its cell at (x, y) of a canvas. */
+static void draw_icon(canvas *c, int i, int x, int y) {
+    const char *label = icon_label(i);
+    ui_icon(c, x + (ICON_CELL_W - ICON_SIZE) / 2, y + 2, ICON_SIZE, icon_picture(i));
+    int w = text_w(label), room = ICON_CELL_W - 6;
+    text_on_glass(c, x + (ICON_CELL_W - (w < room ? w : room)) / 2, y + ICON_SIZE + 7, room, label, UI_LIGHT);
+}
+
+/* The icon under the pointer, and the one clicked last, are lit up. */
+static int icon_lit = -1, icon_chosen = -1;
+
+static void touch_icon(int i) {
+    if (i < 0 || i >= icon_count()) return;
+    int x, y;
+    icon_cell(i, &x, &y);
+    touched(x, y - 2, ICON_CELL_W, ICON_CELL_H);
+}
+
+static void light_icon(int *which, int to) {
+    if (*which == to) return;
+    touch_icon(*which);
+    *which = to;
+    touch_icon(to);
+}
+
+static void draw_lit_icons(canvas *v, int ox, int oy) {
+    for (int k = 0; k < 2; k++) {
+        int i = k ? icon_lit : icon_chosen, x, y;
+        if (i < 0 || i >= icon_count() || (k && i == icon_chosen)) continue;
+        icon_cell(i, &x, &y);
+        ui_box(v, x + 1 + ox, y - 2 + oy, ICON_CELL_W - 2, ICON_CELL_H - 4, 4, k ? 0xD8FFFFFF : 0xC0CFE6FF, k ? 0xE8FFFFFF : 0xD0CFE6FF);
+        ui_frame(v, x + 1 + ox, y - 2 + oy, ICON_CELL_W - 2, ICON_CELL_H - 4, 4, 0x90FFFFFF);
     }
 }
 
@@ -763,6 +778,11 @@ static void place_anywhere(int i) {
 }
 
 static void load_icons(void) {
+    ui_icons_forget(); /* (the pictures in /Icons may be other ones now) */
+    for (int i = 0; i < APP_COUNT; i++) {
+        int found = strchr(APPS[i].command, ' ') ? 0 : ui_icon_for_command(APPS[i].command);
+        if (found) APPS[i].icon = found;
+    }
     shortcut_count = 0;
     for (int i = 0; i < MAX_ICONS; i++) icon_col[i] = icon_row[i] = -1;
     int newcomers = 0;
@@ -838,17 +858,6 @@ static int icon_at(int px, int py) {
 }
 
 
-/* The backgrounds (see DESKTOP_SETTINGS): a colour at the top fading to
-   one at the bottom, and the colour of the big RDX on it. */
-static const unsigned BACKGROUNDS[DESKTOP_BACKGROUNDS][3] = {
-    {0x121830, 0x3A2262, 0x2E3A5C}, /* midnight */
-    {0x0F3B5F, 0x1C7C8C, 0x2C6F8C}, /* ocean */
-    {0x13301F, 0x3E6B3A, 0x2F5A36}, /* forest */
-    {0x3B1E40, 0xC2664A, 0x8A4250}, /* sunset */
-    {0x1E2024, 0x4A4F59, 0x3A3E47}, /* graphite */
-    {0x4C6EA8, 0xD9A9B8, 0x8C9CC8}, /* dawn */
-};
-static int background;
 static int lock_after; /* minutes with no input before the screen locks; 0: never */
 static int clock24 = 1;          /* the clock: 24-hour, or 12-hour with am/pm */
 static int double_click_ms = 450; /* how quick two clicks must be to count as a double click */
@@ -874,12 +883,15 @@ static void clock_text(char *out, int size, int seconds) {
 
 static void load_settings(void) {
     char text[512];
-    background = 0;
+    background = DESKTOP_BACKGROUND_FIRST;
     lock_after = 0;
     if (gui_setting("background", text, sizeof(text)) == 0) background = atoi(text);
-    if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = 0;
+    if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = DESKTOP_BACKGROUND_FIRST;
     if (gui_setting("lock_after", text, sizeof(text)) == 0) lock_after = atoi(text);
     if (lock_after < 0) lock_after = 0;
+    if (gui_setting("name", text, sizeof(text)) != 0 || !text[0]) strcpy(text, "RDX user");
+    text[sizeof(user_name) - 1] = 0;
+    strcpy(user_name, text);
     clock24 = gui_setting("clock24", text, sizeof(text)) == 0 ? atoi(text) != 0 : 1;
     double_click_ms = gui_setting("double_click_ms", text, sizeof(text)) == 0 ? atoi(text) : 450;
     if (double_click_ms < 150 || double_click_ms > 1500) double_click_ms = 450;
@@ -889,35 +901,16 @@ static void load_settings(void) {
     if (wheel_speed < 1 || wheel_speed > 5) wheel_speed = 1;
 }
 
-static unsigned mix(unsigned a, unsigned b, int t) { /* t: 0..255 */
-    unsigned out = 0;
-    for (int shift = 0; shift <= 16; shift += 8) {
-        int x = (int)(a >> shift & 255), y = (int)(b >> shift & 255);
-        out |= (unsigned)(x + (y - x) * t / 255) << shift;
-    }
-    return out;
-}
-
 static void make_wallpaper(void) {
     if (!wallpaper.pixels) wallpaper = canvas_new(screen.width, screen.height);
     if (!wallpaper.pixels) return;
-    const unsigned *bg = BACKGROUNDS[background];
-    for (int y = 0; y < screen.height; y++) fill_rect(&wallpaper, 0, y, screen.width, 1, mix(bg[0], bg[1], y * 255 / screen.height));
-    int scale = screen.width >= 1000 ? 10 : 6;
-    int w = 3 * CHAR_WIDTH * scale;
-    draw_big(&wallpaper, (screen.width - w) / 2, work_height() / 2 - CHAR_HEIGHT * scale / 2 - 20, "RDX", scale, bg[2]);
-    /* The icons. */
+    make_background(&wallpaper);
+    int size = screen.height / 5;
+    ui_icon(&wallpaper, (screen.width - size) / 2, (work_height() - size) / 2 - 10, size, ICON_RDX);
     for (int i = 0; i < icon_count(); i++) {
         int x, y;
         icon_cell(i, &x, &y);
-        char label[SHORTCUT_MAX], letter;
-        unsigned color;
-        icon_look(i, label, &letter, &color);
-        draw_tile(&wallpaper, x + (ICON_CELL_W - ICON_SIZE) / 2, y + 4, ICON_SIZE, color, letter);
-        int tw = (int)strlen(label) * CHAR_WIDTH;
-        int tx = x + (ICON_CELL_W - tw) / 2;
-        draw_text(&wallpaper, tx + 1, y + ICON_SIZE + 11, label, 0x000000); /* (a shadow, to read on any background) */
-        draw_text(&wallpaper, tx, y + ICON_SIZE + 10, label, COLOR_TEXT);
+        draw_icon(&wallpaper, i, x, y);
     }
 }
 
@@ -938,26 +931,67 @@ static void draw_button_glyph(canvas *v, int x, int y, int size, int which, unsi
     }
 }
 
+static int window_icon(const Window *w); /* (tasks.c) */
+static int popup_open;
+
+/* Part of a canvas, to draw only in there: (*ox, *oy) then take screen
+   coordinates to it. */
+static canvas part_of(const canvas *v, int x, int y, int w, int h, int *ox, int *oy) {
+    int x0 = x + *ox < 0 ? 0 : x + *ox, y0 = y + *oy < 0 ? 0 : y + *oy, x1 = x + w + *ox, y1 = y + h + *oy;
+    if (x1 > v->width) x1 = v->width;
+    if (y1 > v->height) y1 = v->height;
+    canvas out = {v->pixels, 0, 0, v->stride};
+    if (x1 <= x0 || y1 <= y0) return out;
+    out.pixels = v->pixels + (size_t)y0 * (size_t)v->stride + x0;
+    out.width = x1 - x0;
+    out.height = y1 - y0;
+    *ox -= x0;
+    *oy -= y0;
+    return out;
+}
+
 static void draw_window(canvas *v, const Window *w, int ox, int oy) {
     int x, y, width, height;
     outer_rect(w, &x, &y, &width, &height);
-    int active = focused == (int)(w - windows);
-    fill_rect(v, x + ox, y + oy, width, height, COLOR_BORDER);
-    fill_rect(v, w->x + ox, w->y - TITLE_H + oy, w->w, TITLE_H, active ? COLOR_TITLE_FOCUS : COLOR_TITLE);
-    /* The title, cut short before the buttons. */
-    int room = (w->w - 16 - (TITLE_H - 4) * 3) / CHAR_WIDTH;
-    char title[40];
-    int n = 0;
-    for (; w->title[n] && n < room && n < 39; n++) title[n] = w->title[n];
-    title[n] = 0;
-    draw_text(v, w->x + 8 + ox, w->y - TITLE_H + (TITLE_H - CHAR_HEIGHT) / 2 + oy, title, active ? COLOR_TEXT : COLOR_DIM);
-    for (int b = 0; b < 3; b++) {
-        int bx, by, size;
-        if (!title_button(w, b, &bx, &by, &size)) continue;
-        int over = inside(pointer_x, pointer_y, bx, by, size, size);
-        unsigned bg = b == 0 ? (over ? 0xE04B3A : active ? 0xC0392B : 0x4A5268) : over ? COLOR_BUTTON_HOVER : active ? 0x4A69AA : 0x3A4257;
-        fill_rect(v, bx + ox, by + oy, size, size, bg);
-        draw_button_glyph(v, bx + ox, by + oy, size, b, COLOR_TEXT);
+    if (x + width + WINDOW_SHADOW + ox < 0 || y + height + WINDOW_SHADOW + oy < 0 || x - WINDOW_SHADOW + ox > v->width || y - WINDOW_SHADOW + oy > v->height) return;
+    int active = focused == (int)(w - windows), alone = !w->maximized && !w->snapped, r = alone ? 7 : 0;
+    if (alone) ui_shadow(v, x + ox, y + oy, width, height, active ? WINDOW_SHADOW : 7, active ? 130 : 80);
+    /* The glass: the title bar and the three other sides. */
+    unsigned top = active ? 0x58B4D4F5 : 0x40CBD8E6, bottom = active ? 0x7088B2DE : 0x58B5C6D9;
+    const int SIDES[4][4] = {{x, y, width, TITLE_H + BORDER}, {x, w->y, BORDER, w->h}, {w->x + w->w, w->y, BORDER, w->h}, {x, w->y + w->h, width, BORDER}};
+    for (int i = 0; i < 4; i++) {
+        int px = ox, py = oy;
+        canvas part = part_of(v, SIDES[i][0], SIDES[i][1], SIDES[i][2], SIDES[i][3], &px, &py);
+        if (part.width) draw_glass(&part, x, y, width, height, px, py, r, ROUND_TOP | ROUND_BOTTOM, top, bottom);
+    }
+    ui_box(v, x + 1 + ox, y + 1 + oy, width - 2, TITLE_H / 2, r ? r - 1 : 0, 0x70FFFFFF, 0xD0FFFFFF);
+    ui_frame(v, x + ox, y + oy, width, height, r, active ? 0x20132A45 : 0x505A6E86);
+    ui_frame(v, x + 1 + ox, y + 1 + oy, width - 2, height - 2, r ? r - 1 : 0, 0x60FFFFFF);
+    draw_rect(v, w->x - 1 + ox, w->y - 1 + oy, w->w + 2, w->h + 2, active ? 0x5F83AC : 0x93A5BA);
+    /* Its icon and title, with some white behind to read it by. */
+    int ty = w->y - TITLE_H + (TITLE_H - 16) / 2 - 1 + oy, room = title_room(w);
+    ui_icon(v, w->x + 3 + ox, ty, 16, window_icon(w));
+    if (room > 20) {
+        for (int k = 0; k < 4; k++)
+            ui_text_fit(v, w->x + 25 + (k == 0) - (k == 1) + ox, ty + (k == 2) - (k == 3), room, w->title, UI_SIZE, 0, 0x90FFFFFF);
+        ui_text_fit(v, w->x + 25 + ox, ty, room, w->title, UI_SIZE, 0, active ? 0x0B1E36 : 0x4C5D73);
+    }
+    for (int b = 2; b >= 0; b--) {
+        int bx, by, bw, bh;
+        if (!title_button(w, b, &bx, &by, &bw, &bh)) continue;
+        int over = inside(pointer_x, pointer_y, bx, by, bw, bh) && window_at(pointer_x, pointer_y) == (int)(w - windows);
+        unsigned from = b == 0 ? (over ? 0xF7A08C : active ? 0xE08A78 : 0x60C8D4E2) : over ? 0xD6EEFC : 0x60DCE8F5;
+        unsigned to = b == 0 ? (over ? 0xD8301A : active ? 0xB03320 : 0x60A3B5CA) : over ? 0x5FB2E6 : 0x608FAECF;
+        int px = ox, py = oy;
+        canvas part = part_of(v, bx, by, bw, bh, &px, &py); /* (round at the bottom only) */
+        if (!part.width) continue;
+        int left = b == 2 || (b == 1 && 0), corner = b == 0 || left ? 4 : 0;
+        ui_box(&part, bx + px - (left ? 0 : b == 0 ? 8 : 0), by - 8 + py, bw + (b == 0 ? 8 : left ? 8 : 0), bh + 8, corner, from, to);
+        ui_frame(&part, bx + px - (left ? 0 : b == 0 ? 8 : 0), by - 8 + py, bw + (b == 0 ? 8 : left ? 8 : 0), bh + 8, corner, 0x40203A5C);
+        ui_box(&part, bx + px, by + py, 1, bh - (b == 2 ? 4 : 0), 0, 0x60203A5C, 0x60203A5C);
+        ui_box(&part, bx + 1 + px, by + py, bw - 2, bh / 2 - 1, 0, 0x90FFFFFF, 0xC0FFFFFF);
+        draw_button_glyph(v, bx + (bw - 17) / 2 + 1 + ox, by + 2 + oy, 17, b, 0x40506A);
+        draw_button_glyph(v, bx + (bw - 17) / 2 + ox, by + 1 + oy, 17, b, 0xFFFFFF);
     }
     blit(v, w->x + ox, w->y + oy, &w->content, 0, 0, w->w, w->h);
     if (w->resizable && !w->maximized) { /* the grip: three short diagonals */
@@ -967,7 +1001,6 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
     }
 }
 
-static int popup_open;
 #include "desktop/tray.c"
 #include "desktop/tasks.c"
 #include "desktop/start.c"
@@ -976,10 +1009,11 @@ static int popup_open;
 
 /* What a popup item does: start an app (ACT_APP + its index), or one of these. */
 enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_OPEN_ICON, ACT_REMOVE_ICON, ACT_LOCK, ACT_HELP, ACT_SNAP_LEFT, ACT_SNAP_RIGHT,
+       ACT_LOG_OUT, ACT_RESTART, ACT_SHUT_DOWN, ACT_DISPLAY,
        ACT_DESK = 50, ACT_APP = 100 };
 
 #define POPUP_MAX 16
-#define POPUP_W 200
+#define POPUP_W 214
 #define POPUP_ITEM_H 26
 #define POPUP_SEPARATOR_H 9
 
@@ -1014,7 +1048,7 @@ static int popup_item_at(int px, int py) {
 static void touch_popup(void) {
     int x, y, w, h;
     popup_rect(&x, &y, &w, &h);
-    touched(x, y, w, h);
+    touch_card(x, y, w, h);
 }
 
 static void popup_add(const char *label, int action) {
@@ -1050,13 +1084,28 @@ static void popup_for_desktop(int x, int y) {
     popup_icon = -1;
     for (int i = 0; i < APP_COUNT && i < 4; i++) popup_add(APPS[i].label, ACT_APP + i); /* terminal, files, browser, editor */
     popup_add(NULL, ACT_NONE);
-    popup_add("Next wallpaper", ACT_WALLPAPER);
+    popup_add("Next background", ACT_WALLPAPER);
+    popup_add("Personalise", ACT_DISPLAY);
     popup_add("Show the desktop", ACT_SHOW_DESKTOP);
     popup_add("Keyboard shortcuts", ACT_HELP);
     popup_add("Lock the screen", ACT_LOCK);
     for (int i = 0; i < APP_COUNT; i++)
         if (strcmp(APPS[i].command, "control") == 0) popup_add("Control panel", ACT_APP + i);
     show_popup(x, y);
+}
+
+/* Next to the Shut down button; its bottom right corner is given. */
+static void popup_for_power(int right, int bottom) {
+    popup_count = 0;
+    popup_window = popup_icon = -1;
+    popup_add("Lock", ACT_LOCK);
+    popup_add("Log out", ACT_LOG_OUT);
+    popup_add("Restart", ACT_RESTART);
+    popup_add(NULL, ACT_NONE);
+    popup_add("Shut down", ACT_SHUT_DOWN);
+    int x, y, w, h;
+    popup_rect(&x, &y, &w, &h);
+    show_popup(right, bottom - h);
 }
 
 static void popup_for_icon(int icon, int x, int y) {
@@ -1101,8 +1150,13 @@ static void set_help(int open);
 static void popup_choose(int item) {
     int action = item >= 0 ? popup_action[item] : ACT_NONE, slot = popup_window, icon = popup_icon;
     close_popup();
+    if (action != ACT_NONE) set_menu(0);
     if (action >= ACT_APP) {
         launch(APPS[action - ACT_APP].command);
+    } else if (action >= ACT_LOG_OUT && action <= ACT_SHUT_DOWN) {
+        quit = 1 + action - ACT_LOG_OUT; /* 1 log out, 2 restart, 3 shut down */
+    } else if (action == ACT_DISPLAY) {
+        launch("control desktop");
     } else if (action == ACT_OPEN_ICON && icon >= 0 && icon < icon_count()) {
         open_icon(icon);
     } else if (action == ACT_REMOVE_ICON) {
@@ -1132,21 +1186,37 @@ static void popup_choose(int item) {
     }
 }
 
+static int popup_picture(int i) {
+    switch (popup_action[i]) {
+    case ACT_LOCK: return ICON_LOCK;
+    case ACT_LOG_OUT: return ICON_LOG_OUT;
+    case ACT_RESTART: return ICON_RESTART;
+    case ACT_SHUT_DOWN: return ICON_POWER;
+    case ACT_HELP: return ICON_HELP;
+    case ACT_WALLPAPER: return ICON_PICTURE;
+    case ACT_DISPLAY: return ICON_CONTROL;
+    case ACT_SHOW_DESKTOP: return ICON_COMPUTER;
+    case ACT_OPEN_ICON: return popup_icon >= 0 && popup_icon < icon_count() ? icon_picture(popup_icon) : ICON_NONE;
+    }
+    return popup_action[i] >= ACT_APP ? APPS[popup_action[i] - ACT_APP].icon : ICON_NONE;
+}
+
 static void draw_popup(canvas *v, int ox, int oy) {
     int x, y, w, h;
     popup_rect(&x, &y, &w, &h);
-    fill_rect(v, x + 3 + ox, y + 3 + oy, w, h, 0x05070B); /* a shadow */
-    fill_rect(v, x + ox, y + oy, w, h, 0x0E1118);
-    fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, h - 2, COLOR_MENU);
+    x += ox;
+    y += oy;
+    draw_card(v, x, y, w, h);
+    ui_box(v, x + 32, y + 4, 1, h - 8, 0, 0xE1E7EF, 0xE1E7EF);
     int iy = y + 4;
     for (int i = 0; i < popup_count; i++) {
         int ih = popup_item_h(i);
         if (!popup_label[i]) {
-            fill_rect(v, x + 8 + ox, iy + ih / 2 + oy, w - 16, 1, 0x343C50);
+            ui_box(v, x + 36, iy + ih / 2, w - 44, 1, 0, UI_LINE, UI_LINE);
         } else {
-            if (i == popup_hover) fill_rect(v, x + 4 + ox, iy + oy, w - 8, ih, COLOR_MENU_HOVER);
-            unsigned color = popup_action[i] == ACT_CLOSE ? 0xF0C8C8 : COLOR_TEXT;
-            draw_text(v, x + 14 + ox, iy + (ih - CHAR_HEIGHT) / 2 + oy, popup_label[i], color);
+            if (i == popup_hover) draw_pick(v, x + 3, iy, w - 6, ih);
+            ui_icon(v, x + 9, iy + (ih - 16) / 2, 16, popup_picture(i));
+            text_at(v, x + 42, iy + (ih - 16) / 2, popup_label[i], UI_DARK);
         }
         iy += ih;
     }
@@ -1211,15 +1281,10 @@ static void icon_drag_event(int x, int y, int released) {
 }
 
 static void draw_drop_outline(canvas *v, int ox, int oy) {
-    int x = 12 + icon_drop_col * ICON_CELL_W + ox, y = 14 + icon_drop_row * ICON_CELL_H + oy, w = ICON_CELL_W, h = ICON_CELL_H - 6;
-    fill_rect(v, x, y, w, h, 0x3D5A99); /* (a tint would be nicer; a solid box with a hole will do) */
-    fill_rect(v, x + 2, y + 2, w - 4, h - 4, 0x1D2230);
-    char label[SHORTCUT_MAX], letter;
-    unsigned color;
-    icon_look(icon_press, label, &letter, &color);
-    draw_tile(v, x + (w - ICON_SIZE) / 2, y + 4, ICON_SIZE, color, letter);
-    int tw = (int)strlen(label) * CHAR_WIDTH;
-    draw_text(v, x + (w - tw) / 2, y + ICON_SIZE + 10, label, COLOR_TEXT);
+    int x = 12 + icon_drop_col * ICON_CELL_W + ox, y = 14 + icon_drop_row * ICON_CELL_H + oy;
+    ui_box(v, x + 1, y - 2, ICON_CELL_W - 2, ICON_CELL_H - 4, 4, 0xA8CFE6FF, 0xC0CFE6FF);
+    ui_frame(v, x + 1, y - 2, ICON_CELL_W - 2, ICON_CELL_H - 4, 4, 0x50FFFFFF);
+    draw_icon(v, icon_press, x, y);
 }
 
 #include "desktop/shot.c"
@@ -1239,6 +1304,7 @@ static void lock_screen(void) {
     close_popup();
     close_panel();
     hide_peek();
+    hide_tip();
     switching = snipping = help_open = 0;
     dragging = sizing = mouse_target = icon_press = -1;
     icon_dragging = 0;
@@ -1283,40 +1349,40 @@ static void lock_key(int key) {
     touched(0, 0, screen.width, screen.height);
 }
 
-static void draw_centered(canvas *v, int y, const char *text, unsigned color, int ox, int oy) {
-    int w = (int)strlen(text) * CHAR_WIDTH;
-    draw_text(v, (screen.width - w) / 2 + ox, y + oy, text, color);
+static void draw_centered(canvas *v, int y, const char *text, int size, unsigned color, int ox, int oy) {
+    int x = (screen.width - ui_text_width(text, size, 0)) / 2 + ox;
+    ui_text(v, x + 1, y + 1 + oy, text, size, 0, 0x90000000);
+    ui_text(v, x, y + oy, text, size, 0, color);
 }
 
 static void draw_lock(canvas *v, int ox, int oy) {
-    const unsigned *bg = BACKGROUNDS[background];
-    int from = -oy, to = -oy + v->height; /* (only the rows being redrawn) */
-    if (from < 0) from = 0;
-    if (to > screen.height) to = screen.height;
-    for (int y = from; y < to; y++) fill_rect(v, ox, y + oy, screen.width, 1, shade(mix(bg[0], bg[1], y * 255 / screen.height), 60));
-    char now[20], hm[16], date[11];
+    if (glass.pixels) blit(v, 0, 0, &glass, -ox, -oy, v->width, v->height);
+    tint(v, 0, 0, v->width, v->height, 0x061222, 90);
+    char now[20], hm[16], date[60];
     format_time(local_time(), now);
     clock_text(hm, sizeof(hm), 0);
-    memcpy(date, now, 10);
-    date[10] = 0;
-    int scale = screen.width >= 1000 ? 9 : 6;
-    int ty = screen.height / 2 - CHAR_HEIGHT * scale - 30;
-    draw_big(v, (screen.width - (int)strlen(hm) * CHAR_WIDTH * scale) / 2 + ox, ty + oy, hm, scale, 0xFFFFFF);
-    int dy = ty + CHAR_HEIGHT * scale + 14;
-    draw_big(v, (screen.width - 10 * CHAR_WIDTH * 2) / 2 + ox, dy + oy, date, 2, 0xD8DEEA);
-    int y = dy + CHAR_HEIGHT * 2 + 44;
+    int month = atoi(now + 5);
+    snprintf(date, sizeof(date), "%d %s %d", atoi(now + 8), month >= 1 && month <= 12 ? MONTHS[month - 1] : "", atoi(now));
+    int middle = screen.height / 2;
+    draw_centered(v, middle - 250, hm, 92, UI_LIGHT, ox, oy);
+    draw_centered(v, middle - 136, date, 24, 0xE3ECF7, ox, oy);
+    ui_shadow(v, (screen.width - 96) / 2 + ox, middle - 80 + oy, 96, 96, 8, 110);
+    ui_icon(v, (screen.width - 96) / 2 + ox, middle - 80 + oy, 96, ICON_USER);
+    draw_centered(v, middle + 28, user_name, 20, UI_LIGHT, ox, oy);
+    int y = middle + 66;
     if (!lock_has_password) {
-        draw_centered(v, y, "Locked. Click or press a key to unlock.", 0xD8DEEA, ox, oy);
+        draw_centered(v, y, "Locked. Click or press a key to unlock.", 14, 0xE3ECF7, ox, oy);
         return;
     }
-    int bw = 320, bh = 36, bx = (screen.width - bw) / 2;
-    fill_rect(v, bx + ox, y + oy, bw, bh, lock_wrong ? 0xE06666 : 0x8FA3D0);
-    fill_rect(v, bx + 2 + ox, y + 2 + oy, bw - 4, bh - 4, 0x161B26);
-    for (int i = 0; i < lock_len && 16 + i * 16 < bw - 16; i++) fill_rect(v, bx + 14 + i * 16 + ox, y + bh / 2 - 4 + oy, 9, 9, 0xFFFFFF);
-    if (lock_len == 0) draw_text(v, bx + 14 + ox, y + (bh - CHAR_HEIGHT) / 2 + oy, "Password", 0x6B7590);
-    draw_centered(v, y + bh + 14, lock_wrong ? "That is not the password." : "Type the password, then press Enter.",
-                  lock_wrong ? 0xFFB0B0 : 0xD8DEEA, ox, oy);
+    int bw = 260, bh = 30, bx = (screen.width - bw) / 2;
+    ui_box(v, bx + ox, y + oy, bw, bh, 4, 0xFFFFFF, 0xF1F5FA);
+    ui_frame(v, bx + ox, y + oy, bw, bh, 4, lock_wrong ? 0xE05050 : 0x3C7FB1);
+    for (int i = 0; i < lock_len && 16 + i * 12 < bw - 16; i++) ui_box(v, bx + 12 + i * 12 + ox, y + bh / 2 - 4 + oy, 8, 8, 4, UI_DARK, UI_DARK);
+    if (lock_len == 0) text_at(v, bx + 12 + ox, y + 7 + oy, "Password", 0x8394A9);
+    draw_centered(v, y + bh + 14, lock_wrong ? "That is not the password." : "Type the password, then press Enter.", 14, lock_wrong ? 0xFFC9C9 : 0xE3ECF7, ox, oy);
 }
+
+#include "desktop/tips.c"
 
 /* Recompose the dirty part of the screen and copy it out. */
 static void redraw(void) {
@@ -1334,6 +1400,7 @@ static void redraw(void) {
         return;
     }
     blit(&v, 0, 0, &wallpaper, x0, y0, x1 - x0, y1 - y0);
+    draw_lit_icons(&v, -x0, -y0);
     for (int i = 0; i < window_count; i++)
         if (shown(&windows[order[i]])) draw_window(&v, &windows[order[i]], -x0, -y0);
     draw_zone(&v, -x0, -y0);
@@ -1346,6 +1413,7 @@ static void redraw(void) {
     if (panel) draw_panel(&v, -x0, -y0);
     draw_peek(&v, -x0, -y0);
     if (switching) draw_switcher(&v, -x0, -y0);
+    draw_tip(&v, -x0, -y0);
     if (help_open) draw_help(&v, -x0, -y0);
     if (snipping) draw_snip(&v, -x0, -y0);
     present(&screen, &frame, x0, y0, x1 - x0, y1 - y0);
@@ -1447,8 +1515,8 @@ static void window_press(int slot, int x, int y, int pressed, int now) {
     Window *w = &windows[slot];
     raise_window(slot);
     for (int b = 0; b < 3; b++) {
-        int bx, by, size;
-        if (!title_button(w, b, &bx, &by, &size) || !inside(x, y, bx, by, size, size)) continue;
+        int bx, by, bw, bh;
+        if (!title_button(w, b, &bx, &by, &bw, &bh) || !inside(x, y, bx, by, bw, bh)) continue;
         if (!(pressed & MOUSE_LEFT)) return;
         if (b == 0) send_to(w->client, MSG_CLOSE, w->id, 0, 0, 0, NULL);
         else if (b == 1) toggle_maximize(slot);
@@ -1482,11 +1550,14 @@ static void mouse_event(const input_event *e) {
     edge_at(x, y, &edges);
     pointer_edges = locked || snipping || menu_open || popup_open || panel || dragging >= 0 || mouse_target >= 0 ? 0 : sizing >= 0 ? size_edges : edges;
     touch_pointer();
-    if (before >= 0) touched(windows[before].x, windows[before].y - TITLE_H, windows[before].w, TITLE_H);
-    if (after >= 0 && after != before) touched(windows[after].x, windows[after].y - TITLE_H, windows[after].w, TITLE_H);
-    if (after >= 0) touched(windows[after].x, windows[after].y - TITLE_H, windows[after].w, TITLE_H);
+    if (before >= 0) touch_title(&windows[before]);
+    if (after >= 0 && after != before) touch_title(&windows[after]);
+    if (after >= 0) touch_title(&windows[after]);
+    light_icon(&icon_lit, after < 0 && y < work_height() && !locked && !menu_open && !popup_open && !snipping ? icon_at(x, y) : -1);
+    if (toast_count && toast_at(x, y) >= 0) touch_toasts(); /* (the little cross) */
     if (y >= work_height() || bar_lit) touch_taskbar(); /* (its buttons light up too) */
     bar_lit = y >= work_height();
+    if (pressed) hide_tip();
     if (locked) {
         if (pressed && !lock_has_password) unlock();
         buttons = now;
@@ -1509,6 +1580,7 @@ static void mouse_event(const input_event *e) {
         return;
     }
     peek_hover(x, y);
+    tip_moved();
     if (menu_open) menu_hover(x, y);
     if (popup_open) {
         int item = popup_item_at(x, y);
@@ -1526,8 +1598,11 @@ static void mouse_event(const input_event *e) {
         icon_drag_event(x, y, released & MOUSE_LEFT);
     } else if (pressed) {
         int toast = toast_at(x, y);
-        if (toast >= 0) { /* a click puts a notification away */
+        if (toast >= 0) { /* a click puts a notification away, and opens what it is about */
+            char open[120];
+            strcpy(open, on_toast_cross(toast, x, y) ? "" : toasts[toast].open);
             remove_toast(toast);
+            if (open[0]) gui_open(open);
             buttons = now;
             return;
         }
@@ -1578,11 +1653,13 @@ static void mouse_event(const input_event *e) {
             int slot = window_at(x, y), grab;
             int by_edge = pressed & MOUSE_LEFT ? edge_at(x, y, &grab) : -1;
             if (by_edge >= 0) {
+                light_icon(&icon_chosen, -1);
                 raise_window(by_edge);
                 size_start(by_edge, grab);
             } else if (slot < 0) {
                 set_focus(-1); /* the background: keys become shortcuts */
                 int icon = icon_at(x, y);
+                light_icon(&icon_chosen, icon);
                 if (icon >= 0 && (pressed & MOUSE_LEFT)) {
                     if (double_click(icon, x, y)) {
                         open_icon(icon);
@@ -1593,6 +1670,7 @@ static void mouse_event(const input_event *e) {
                     }
                 }
             } else {
+                light_icon(&icon_chosen, -1);
                 window_press(slot, x, y, pressed, now);
             }
         }
@@ -1608,6 +1686,11 @@ static void mouse_event(const input_event *e) {
 /* The wheel scrolls the window under the pointer (focused or not). */
 static void wheel_event(const input_event *e) {
     if (locked) return;
+    if (menu_open) {
+        menu_scroll_by(e->dy);
+        menu_hover(e->x, e->y);
+        return;
+    }
     if (e->y >= work_height()) { /* over the volume: louder and quieter; over the desktops: through them */
         int what = tray_hit(e->x);
         if (what == TRAY_VOLUME) volume_key(e->dy < 0 ? KEY_VOLUME_UP : KEY_VOLUME_DOWN);
@@ -1622,6 +1705,7 @@ static void wheel_event(const input_event *e) {
 }
 
 static void key_event(int key) {
+    hide_tip();
     if (locked) {
         lock_key(key);
         return;
@@ -1663,7 +1747,7 @@ static void key_event(int key) {
         return;
     }
     for (int i = 0; i < APP_COUNT; i++)
-        if (key == APPS[i].key) launch(APPS[i].command);
+        if (key && key == APPS[i].key) launch(APPS[i].command);
 }
 
 /* ---------------------------------------------------------------- main */
@@ -1740,7 +1824,7 @@ int main(int argc, char **argv) {
                 who[n++] = i;
             }
         }
-        int ready = poll(watch, n, peek_next >= 0 && peek < 0 ? 60 : 250);
+        int ready = poll(watch, n, (peek_next >= 0 && peek < 0) || tip_at ? 60 : 250);
         if (ready == EINTR) continue;
 
         /* The clock in the corner. */
@@ -1770,6 +1854,7 @@ int main(int argc, char **argv) {
         }
         expire_toasts();
         peek_tick();
+        tip_tick();
         if (panel_until && uptime_ms() > panel_until) close_panel();
         if (ready <= 0) continue;
 

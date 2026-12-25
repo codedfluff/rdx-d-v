@@ -11,8 +11,11 @@ static void save_shot(int x, int y, int w, int h) {
     now[10] = '-';
     mkdir(SHOTS_FOLDER);
     snprintf(path, sizeof(path), SHOTS_FOLDER "/Screenshot-%s.png", now);
-    if (png_save(path, &frame, x, y, w, h) == 0) snprintf(text, sizeof(text), "Saved in Pictures:\n%s", path + strlen(SHOTS_FOLDER) + 1);
-    else snprintf(text, sizeof(text), "Could not save the screenshot: %s", last_error());
+    if (png_save(path, &frame, x, y, w, h) == 0) {
+        add_notice("Screenshot saved", path, ICON_PICTURE, path);
+        return;
+    }
+    snprintf(text, sizeof(text), "Could not save the screenshot: %s", last_error());
     add_toast(text);
 }
 
@@ -62,7 +65,7 @@ static void draw_snip(canvas *v, int ox, int oy) {
         draw_rect(v, x - 1 + ox, y - 1 + oy, w + 2, h + 2, 0xFFFFFF);
     } else {
         tint(v, ox, oy, screen.width, screen.height, 0, 120);
-        draw_text(v, (screen.width - 48 * CHAR_WIDTH) / 2 + ox, 40 + oy, "Drag over the part to keep (Esc: never mind)", 0xFFFFFF);
+        text_middle(v, ox, screen.width, 40 + oy, "Drag over the part to keep (Esc: never mind)", UI_LIGHT);
     }
 }
 
@@ -96,19 +99,18 @@ static const char *HELP[][2] = {
 
 static void set_help(int open) {
     help_open = open;
-    touched((screen.width - HELP_W) / 2, (work_height() - HELP_H) / 2, HELP_W + 6, HELP_H + 6);
+    touch_card((screen.width - HELP_W) / 2, (work_height() - HELP_H) / 2, HELP_W, HELP_H);
 }
 
 static void draw_help(canvas *v, int ox, int oy) {
     int x = (screen.width - HELP_W) / 2 + ox, y = (work_height() - HELP_H) / 2 + oy;
-    tint(v, x + 5, y + 5, HELP_W, HELP_H, 0, 110);
-    fill_rect(v, x, y, HELP_W, HELP_H, 0x0E1118);
-    fill_rect(v, x + 1, y + 1, HELP_W - 2, HELP_H - 2, COLOR_MENU);
-    draw_text(v, x + 20, y + 16, "Keyboard shortcuts", COLOR_TEXT);
-    fill_rect(v, x + 20, y + 40, HELP_W - 40, 1, 0x343C50);
+    draw_card(v, x, y, HELP_W, HELP_H);
+    ui_icon(v, x + 18, y + 10, 24, ICON_HELP);
+    ui_text(v, x + 52, y + 14, "Keyboard shortcuts", 15, 1, UI_DARK);
+    ui_box(v, x + 20, y + 42, HELP_W - 40, 1, 0, UI_LINE, UI_LINE);
     for (int i = 0; i < HELP_COUNT; i++) {
-        draw_text(v, x + 20, y + 52 + i * 24, HELP[i][0], 0x9FB8F0);
-        draw_text(v, x + 250, y + 52 + i * 24, HELP[i][1], COLOR_TEXT);
+        text_at(v, x + 20, y + 52 + i * 24, HELP[i][0], UI_ACCENT);
+        text_at(v, x + 250, y + 52 + i * 24, HELP[i][1], UI_DARK);
     }
 }
 

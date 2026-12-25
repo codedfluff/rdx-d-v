@@ -794,7 +794,8 @@ try:
         click_at(755, 53)     # the first terminal's close box
         time.sleep(1.0)
         click_at(38, 783)     # the RDX button: the start menu...
-        click_at(148, 738)    # ...and Log out in it
+        click_at(450, 730)    # ...the arrow beside Shut down in it...
+        click_at(533, 667)    # ...and Log out in that menu
         check("logging out returns to the console",
               wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5))
         check("typing in the terminal window reaches its shell",
@@ -845,10 +846,15 @@ try:
         type_keys("\x11")                   # Ctrl+Q: asks about the change...
         type_keys("\r")                     # ...Enter: save it, then close
         time.sleep(0.5)
+        click_at(38, 783)                   # the start menu: Documents, at the right,
+        click_at(342, 410)                  # makes the folder the first time
+        time.sleep(1.0)
         click_at(38, 783)
-        click_at(148, 738)
-        wait_for("desktop: logged out", 10)
+        type_keys("log out\r")              # found by the search
+        check("the start menu's search finds Log out", wait_for("desktop: logged out", 10))
         wait_for("rdx> ", 5)
+        check("the start menu's places: Documents is made when first opened",
+              run("ls /", "Documents") and wait_for("rdx> ", 5) and run("rm -r /Documents", "rdx> "))
         check("Files: new folders, the Trash, and undo",
               run("ls /", "Kept") and wait_for("rdx> ", 5) and run("ls /Trash", "Gone") and wait_for("rdx> ", 5)
               and run("cat /Trash/.origins", "Gone\t/Gone") and wait_for("rdx> ", 5)

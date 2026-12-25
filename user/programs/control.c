@@ -1255,16 +1255,17 @@ static int background, autostart = 1, lock_after, has_password;
 static const unsigned BACKGROUNDS[DESKTOP_BACKGROUNDS][2] = {
     {0x121830, 0x3A2262}, {0x0F3B5F, 0x1C7C8C}, {0x13301F, 0x3E6B3A},
     {0x3B1E40, 0xC2664A}, {0x1E2024, 0x4A4F59}, {0x4C6EA8, 0xD9A9B8},
+    {0x0A3C78, 0x3F9BD0},
 };
-static const char *BACKGROUND_NAMES[DESKTOP_BACKGROUNDS] = {"Midnight", "Ocean", "Forest", "Sunset", "Graphite", "Dawn"};
+static const char *BACKGROUND_NAMES[DESKTOP_BACKGROUNDS] = {"Midnight", "Ocean", "Forest", "Sunset", "Graphite", "Dawn", "Harmony"};
 static const int AFTER[] = {0, 5, 15, 30};
 static const char *AFTER_NAMES[] = {"Never", "5 min", "15 min", "30 min"};
 #define AFTER_COUNT 4
 
 static void load_desktop(void) {
     char text[64];
-    background = gui_setting("background", text, sizeof(text)) == 0 ? atoi(text) : 0;
-    if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = 0;
+    background = gui_setting("background", text, sizeof(text)) == 0 ? atoi(text) : DESKTOP_BACKGROUND_FIRST;
+    if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = DESKTOP_BACKGROUND_FIRST;
     lock_after = gui_setting("lock_after", text, sizeof(text)) == 0 ? atoi(text) : 0;
     has_password = gui_lock_has_password();
     /* startup.rc: is there a "set DESKTOP=off"? */
@@ -1342,7 +1343,7 @@ static unsigned mix(unsigned a, unsigned b, int t) {
 static void draw_desktop(canvas *c) {
     heading(c, 22, "Background");
     for (int i = 0; i < DESKTOP_BACKGROUNDS; i++) {
-        int x = LEFT + i * 96, y = 56;
+        int x = LEFT + i * 82, y = 56;
         if (i == background) fill_rect(c, x - 3, y - 3, 78, 54, C_ACCENT);
         for (int k = 0; k < 48; k++) fill_rect(c, x, y + k, 72, 1, mix(BACKGROUNDS[i][0], BACKGROUNDS[i][1], k * 255 / 48));
         int tw = (int)strlen(BACKGROUND_NAMES[i]) * CHAR_WIDTH;

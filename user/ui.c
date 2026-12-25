@@ -1,0 +1,527 @@
+/* ui.c - smooth text, icons, rounded boxes and shadows (see ui.h). */
+#include "ui.h"
+#include "image.h"
+#include "inflate.h"
+
+/* The browser's font renderer, without the parts for fonts from pages. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+static unsigned char *woff2_to_sfnt(const unsigned char *d, size_t len, size_t *out_len) {
+    (void)d, (void)len, (void)out_len;
+    return NULL;
+}
+#include "web/font.c"
+#pragma clang diagnostic pop
+
+/* ---------------------------------------------------------------- text */
+
+/* The baseline of a line of this size, from its top: 12 for 13 pixels. */
+static int baseline_of(int size) { return (size * 15 + 8) / 16; }
+
+static int text_part(canvas *c, int x, int y, const char *text, int len, int size, int bold, unsigned color) {
+    font_draw(c, x, y + baseline_of(size), text, len, FACE_SANS, bold, 0, size * 64, color);
+    return font_width(FACE_SANS, bold, 0, size * 64, text, len);
+}
+
+int ui_text(canvas *c, int x, int y, const char *text, int size, int bold, unsigned color) {
+    return text_part(c, x, y, text, (int)strlen(text), size, bold, color);
+}
+
+int ui_text_width(const char *text, int size, int bold) { return font_width(FACE_SANS, bold, 0, size * 64, text, (int)strlen(text)); }
+
+/* How many bytes fit, whole characters. */
+static int fitting(const char *text, int len, int room, int size, int bold) {
+    int low = 0, high = len;
+    while (low < high) {
+        int half = (low + high + 1) / 2;
+        if (font_width(FACE_SANS, bold, 0, size * 64, text, half) <= room) low = half;
+        else high = half - 1;
+    }
+    while (low > 0 && low < len && ((unsigned char)text[low] & 0xC0) == 0x80) low--;
+    return low;
+}
+
+int ui_text_fit(canvas *c, int x, int y, int room, const char *text, int size, int bold, unsigned color) {
+    int len = (int)strlen(text);
+    if (ui_text_width(text, size, bold) <= room) return text_part(c, x, y, text, len, size, bold, color);
+    int dots = ui_text_width("...", size, bold);
+    if (room < dots) return 0;
+    int n = fitting(text, len, room - dots, size, bold);
+    while (n > 0 && text[n - 1] == ' ') n--;
+    int w = text_part(c, x, y, text, n, size, bold, color);
+    return w + text_part(c, x + w, y, "...", 3, size, bold, color);
+}
+
+int ui_text_break(const char *text, int room, int size, int bold) {
+    int len = 0;
+    while (text[len] && text[len] != '\n') len++;
+    int n = fitting(text, len, room, size, bold);
+    if (n < len) {
+        int k = n;
+        while (k > 0 && text[k] != ' ') k--;
+        if (k > 0) n = k;
+    }
+    return n || !len ? n : 1;
+}
+
+/* ---------------------------------------------------------------- shapes */
+
+static float root(float v) {
+    if (v <= 0) return 0;
+    __asm__("sqrtss %0, %0" : "+x"(v));
+    return v;
+}
+
+static inline unsigned over(unsigned under, unsigned color, unsigned alpha) { /* alpha: 0 to 255 */
+    unsigned a = alpha + (alpha >> 7), rb = under & 0xFF00FF, g = under & 0x00FF00;
+    rb += ((color & 0xFF00FF) - rb) * a >> 8;
+    g += ((color & 0x00FF00) - g) * a >> 8;
+    return (rb & 0xFF00FF) | (g & 0x00FF00);
+}
+
+static unsigned between(unsigned a, unsigned b, int at, int of) { /* (transparency too) */
+    unsigned out = 0;
+    if (of < 1) of = 1;
+    for (int shift = 0; shift <= 24; shift += 8) {
+        int p = (int)(a >> shift & 255), q = (int)(b >> shift & 255);
+        out |= (unsigned)(p + (q - p) * at / of) << shift;
+    }
+    return out;
+}
+
+int ui_corner(int px, int py, int w, int h, int r) {
+    int dx = px < r ? r - 1 - px : px >= w - r ? px - (w - r) : -1, dy = py < r ? r - 1 - py : py >= h - r ? py - (h - r) : -1;
+    if (dx < 0 || dy < 0) return 255;
+    float fx = (float)dx + 0.5f, fy = (float)dy + 0.5f, in = (float)r - root(fx * fx + fy * fy) + 0.5f;
+    return in >= 1 ? 255 : in <= 0 ? 0 : (int)(in * 255);
+}
+
+void ui_box(canvas *c, int x, int y, int w, int h, int r, unsigned top, unsigned bottom) {
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    int x0 = x < 0 ? 0 : x, x1 = x + w > c->width ? c->width : x + w;
+    int y0 = y < 0 ? 0 : y, y1 = y + h > c->height ? c->height : y + h;
+    for (int j = y0; j < y1; j++) {
+        unsigned color = between(top, bottom, j - y, h - 1), alpha = 255 - (color >> 24);
+        unsigned *row = c->pixels + (size_t)j * (size_t)c->stride;
+        int round = j - y < r || j - y >= h - r;
+        color &= 0xFFFFFF;
+        for (int i = x0; i < x1; i++) {
+            unsigned a = alpha;
+            if (round && (i - x < r || i - x >= w - r)) a = a * (unsigned)ui_corner(i - x, j - y, w, h, r) / 255;
+            row[i] = a >= 255 ? color : over(row[i], color, a);
+        }
+    }
+}
+
+void ui_frame(canvas *c, int x, int y, int w, int h, int r, unsigned color) {
+    unsigned alpha = 255 - (color >> 24);
+    int x0 = x < 0 ? 0 : x, x1 = x + w > c->width ? c->width : x + w;
+    int y0 = y < 0 ? 0 : y, y1 = y + h > c->height ? c->height : y + h;
+    color &= 0xFFFFFF;
+    for (int j = y0; j < y1; j++) {
+        int py = j - y, edge = py < r || py >= h - r || py == 0 || py == h - 1;
+        unsigned *row = c->pixels + (size_t)j * (size_t)c->stride;
+        for (int i = x0; i < x1; i++) {
+            int px = i - x;
+            if (!edge && px == 1 && x + w - 1 > i) { /* (the middle of a side: only its two ends) */
+                i = x + w - 2;
+                continue;
+            }
+            int outer = ui_corner(px, py, w, h, r);
+            int inner = px > 0 && py > 0 && px < w - 1 && py < h - 1 ? ui_corner(px - 1, py - 1, w - 2, h - 2, r > 0 ? r - 1 : 0) : 0;
+            if (outer > inner) row[i] = over(row[i], color, alpha * (unsigned)(outer - inner) / 255);
+        }
+    }
+}
+
+void ui_shadow(canvas *c, int x, int y, int w, int h, int spread, int strength) {
+    int x0 = x - spread < 0 ? 0 : x - spread, x1 = x + w + spread > c->width ? c->width : x + w + spread;
+    int y0 = y - spread < 0 ? 0 : y - spread, y1 = y + h + spread > c->height ? c->height : y + h + spread;
+    for (int j = y0; j < y1; j++) {
+        unsigned *row = c->pixels + (size_t)j * (size_t)c->stride;
+        int dy = j < y ? y - j : j >= y + h ? j - (y + h) + 1 : 0;
+        for (int i = x0; i < x1; i++) {
+            if (!dy && i >= x && i < x + w) { /* (inside: nothing) */
+                i = x + w - 1;
+                continue;
+            }
+            int dx = i < x ? x - i : i >= x + w ? i - (x + w) + 1 : 0;
+            float d = dx && dy ? root((float)(dx * dx + dy * dy)) : (float)(dx + dy), left = 1 - d / (float)(spread + 1);
+            if (left > 0) row[i] = over(row[i], 0, (unsigned)((float)strength * left * left));
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- icons */
+
+/* Each is a list of shapes on a 64 x 64 square, painted in order, each
+   fading from colour a at its top to b at its bottom. */
+enum { END, BOX /* x y w h radius */, OVAL /* middle, radii */, POLY /* up to 6 points, ended by a repeat of -1 */, LINE /* from, to, width */,
+       RING /* middle, radius, width */, ARC /* RING, then the part left out: a wedge up to this far each side of the top (0..1) */ };
+
+typedef struct {
+    int kind;
+    unsigned a, b;
+    float p[13];
+} Shape;
+
+#define WHITE 0xFFFFFF
+#define PAPER {BOX, 0xB0000000, 0xB0000000, {13, 6, 41, 55, 3}}, {POLY, 0x8FA0B5, 0x7489A3, {11, 3, 41, 3, 53, 15, 53, 60, 11, 60, -1, -1}}, \
+              {POLY, 0xFFFFFF, 0xE8EEF5, {12, 4, 40, 4, 52, 16, 52, 59, 12, 59, -1, -1}}, {POLY, 0xDCE5EF, 0xB3C2D3, {40, 4, 52, 16, 40, 16, -1, -1}}
+#define FOLDER_BACK(dark, light) {BOX, 0xB0000000, 0xB0000000, {5, 15, 56, 42, 4}}, {BOX, dark, dark, {5, 9, 26, 16, 4}}, {BOX, dark, dark, {5, 14, 54, 41, 4}}, \
+              {BOX, WHITE, 0xE4EAF2, {10, 17, 44, 26, 2}}
+#define FOLDER_FRONT(light, dark) {BOX, dark, dark, {4, 23, 56, 34, 4}}, {BOX, light, dark, {5, 24, 54, 32, 3}}, {BOX, 0x90FFFFFF, 0xF0FFFFFF, {6, 25, 52, 9, 3}}
+#define FOLDER_SHAPES FOLDER_BACK(0xD89A2B, 0), FOLDER_FRONT(0xFFE08A, 0xF0B540)
+#define DISC(top, bottom, edge) {OVAL, 0xA0000000, 0xA0000000, {32, 34, 28, 28}}, {OVAL, edge, edge, {32, 32, 28, 28}}, {OVAL, top, bottom, {32, 32, 26, 26}}
+#define TILE(top, bottom, edge) {BOX, 0xA0000000, 0xA0000000, {6, 8, 54, 54, 9}}, {BOX, edge, edge, {5, 5, 54, 54, 9}}, {BOX, top, bottom, {6, 6, 52, 52, 8}}
+
+static const Shape SHAPES[ICON_BUILT_IN][24] = {
+    [ICON_NONE] = {{END, 0, 0, {0}}},
+    [ICON_RDX] = {{OVAL, 0xC0000000, 0xC0000000, {32, 33, 31, 30}}, {OVAL, 0x9CC9F2, 0x0B2A55, {32, 32, 30, 30}}, {OVAL, 0x3F86D0, 0x0C2F66, {32, 32, 28, 28}},
+        {OVAL, 0xFF6BD0FF, 0x406BD0FF, {32, 46, 20, 12}},
+        {POLY, 0xBDF3FF, 0x4FC8F2, {32, 12, 49, 21.5f, 32, 31, 15, 21.5f, -1, -1}}, {POLY, 0xFF9CC4, 0xD83A7E, {14, 24, 30.5f, 33.2f, 30.5f, 52, 14, 42.5f, -1, -1}},
+        {POLY, 0xFFD777, 0xF29A2E, {50, 24, 33.5f, 33.2f, 33.5f, 52, 50, 42.5f, -1, -1}}, {OVAL, 0x70FFFFFF, 0xF8FFFFFF, {32, 17, 23, 13}}},
+    [ICON_TERMINAL] = {{BOX, 0xA0000000, 0xA0000000, {4, 11, 57, 46, 5}}, {BOX, 0xC9D3DF, 0x7F8EA3, {3, 8, 58, 47, 5}}, {BOX, 0x3A4252, 0x10141C, {5, 16, 54, 37, 2}},
+        {OVAL, 0xE8604F, 0xE8604F, {9, 12, 1.8f, 1.8f}}, {OVAL, 0xF0B63E, 0xF0B63E, {15, 12, 1.8f, 1.8f}}, {OVAL, 0x55B95F, 0x55B95F, {21, 12, 1.8f, 1.8f}},
+        {LINE, 0x7CF29A, 0x7CF29A, {12, 25, 20, 32, 4}}, {LINE, 0x7CF29A, 0x7CF29A, {20, 32, 12, 39, 4}}, {LINE, WHITE, WHITE, {25, 41, 38, 41, 4}},
+        {POLY, 0xC0FFFFFF, 0xF0FFFFFF, {5, 16, 59, 16, 59, 22, 5, 38, -1, -1}}},
+    [ICON_FILES] = {FOLDER_BACK(0xD89A2B, 0), {BOX, 0x7FB8EE, 0x3E7FC6, {14, 13, 36, 20, 2}}, {BOX, 0xF2F7FC, 0xD5E2F0, {17, 17, 30, 14, 1}}, FOLDER_FRONT(0xFFE08A, 0xF0B540),
+        {BOX, 0x5A9BDD, 0x2D6DB5, {19, 44, 26, 17, 4}}, {BOX, 0xD9ECFB, 0xA9D0F0, {23, 47, 18, 9, 2}}},
+    [ICON_BROWSER] = {DISC(0x8FD2FA, 0x1E62B8, 0x174C92), {POLY, 0x9BE08A, 0x49A84E, {16, 18, 30, 12, 34, 22, 26, 32, 17, 30, 11, 24, -1}},
+        {POLY, 0x7DD070, 0x3E9A48, {36, 30, 50, 26, 55, 34, 48, 47, 40, 50, 37, 40, -1}}, {POLY, 0x7DD070, 0x3E9A48, {20, 40, 28, 42, 27, 52, 21, 50, -1, -1}},
+        {RING, 0x90FFFFFF, 0x90FFFFFF, {32, 32, 17, 1.4f}}, {LINE, 0x90FFFFFF, 0x90FFFFFF, {32, 7, 32, 57, 1.4f}}, {LINE, 0x90FFFFFF, 0x90FFFFFF, {7, 32, 57, 32, 1.4f}},
+        {OVAL, 0x60FFFFFF, 0xF8FFFFFF, {32, 18, 21, 11}}},
+    [ICON_EDITOR] = {PAPER, {BOX, 0x5AA7E8, 0x2F78C2, {12, 4, 28, 7, 0}}, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 24, 46, 24, 2}}, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 31, 44, 31, 2}},
+        {LINE, 0x9FB2C8, 0x9FB2C8, {18, 38, 38, 38, 2}}, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 45, 30, 45, 2}}, {LINE, 0x9A5A12, 0x9A5A12, {54, 28, 36, 50, 9}},
+        {LINE, 0xFFC94F, 0xF29B21, {54, 28, 38, 47.5f, 7}}, {LINE, 0xF4DDB8, 0xF4DDB8, {37, 49, 34.5f, 52, 5}}, {LINE, 0x2A2F38, 0x2A2F38, {33.5f, 53, 33, 54, 3}},
+        {LINE, 0xE66A7A, 0xE66A7A, {56, 25.5f, 57, 24.3f, 7}}},
+    [ICON_PAINT] = {{OVAL, 0xA0000000, 0xA0000000, {31, 36, 28, 23}}, {OVAL, 0x9A6632, 0x7A4A1E, {31, 34, 28, 23}}, {OVAL, 0xF3CF9A, 0xD79B58, {31, 33, 27, 22}},
+        {OVAL, 0x9A6632, 0x9A6632, {38, 45, 6, 5}}, {OVAL, 0xE8EEF5, 0xCBD6E2, {38, 45.6f, 5, 4}}, {OVAL, 0xF26257, 0xC5352B, {14, 32, 5.5f, 5}}, {OVAL, 0xFFD54D, 0xE8A91D, {22, 21, 5.5f, 5}},
+        {OVAL, 0x67CC6B, 0x3B9A45, {35, 18, 5.5f, 5}}, {OVAL, 0x57A9F0, 0x2C6EC0, {19, 44, 5.5f, 5}}, {LINE, 0x6B3F18, 0x6B3F18, {59, 7, 43, 28, 5}},
+        {LINE, 0x4A7DC0, 0x2C5594, {58.5f, 7.5f, 45, 25.5f, 3.4f}}, {LINE, 0xC9D3DF, 0xC9D3DF, {45, 25, 42, 29, 5}}, {POLY, 0xB072D8, 0x7B3FB0, {45, 32, 39, 28, 32, 37, 40, 36, -1, -1}}},
+    [ICON_CALCULATOR] = {{BOX, 0xA0000000, 0xA0000000, {12, 6, 43, 56, 5}}, {BOX, 0x6B7A90, 0x3A465A, {11, 3, 42, 57, 5}}, {BOX, 0xA9B7CA, 0x5F6F87, {12, 4, 40, 55, 4}},
+        {BOX, 0xD9F2D0, 0xA6D59B, {16, 9, 32, 12, 2}}, {LINE, 0x2F5A33, 0x2F5A33, {40, 12, 40, 18, 2.4f}}, {LINE, 0x2F5A33, 0x2F5A33, {45, 12, 45, 18, 2.4f}},
+        {BOX, WHITE, 0xD5DDE8, {16, 26, 8, 7, 2}}, {BOX, WHITE, 0xD5DDE8, {28, 26, 8, 7, 2}}, {BOX, 0xFFC163, 0xEE8A20, {40, 26, 8, 7, 2}}, {BOX, WHITE, 0xD5DDE8, {16, 36, 8, 7, 2}},
+        {BOX, WHITE, 0xD5DDE8, {28, 36, 8, 7, 2}}, {BOX, 0xFFC163, 0xEE8A20, {40, 36, 8, 7, 2}}, {BOX, WHITE, 0xD5DDE8, {16, 46, 20, 7, 2}}, {BOX, 0x79B8F5, 0x2E74C4, {40, 46, 8, 7, 2}}},
+    [ICON_MINES] = {TILE(0xD6E6F6, 0x8FB2D6, 0x5B7FA6), {LINE, 0x20262F, 0x20262F, {32, 14, 32, 52, 4}}, {LINE, 0x20262F, 0x20262F, {13, 33, 51, 33, 4}},
+        {LINE, 0x20262F, 0x20262F, {18.5f, 19.5f, 45.5f, 46.5f, 4}}, {LINE, 0x20262F, 0x20262F, {45.5f, 19.5f, 18.5f, 46.5f, 4}}, {OVAL, 0x596475, 0x0E1116, {32, 33, 14, 14}},
+        {OVAL, 0x40FFFFFF, 0xC0FFFFFF, {27, 27.5f, 4.5f, 4}}, {OVAL, 0xFF6B55, 0xD42A1C, {36, 37, 3, 3}}},
+    [ICON_MONITOR] = {{BOX, 0xA0000000, 0xA0000000, {4, 9, 57, 40, 4}}, {BOX, 0xDCE4ED, 0x8493A8, {3, 6, 58, 41, 4}}, {BOX, 0x123B2A, 0x071A13, {6, 9, 52, 34, 2}},
+        {LINE, 0x80337A55, 0x80337A55, {6, 20, 58, 20, 1}}, {LINE, 0x80337A55, 0x80337A55, {6, 31, 58, 31, 1}}, {LINE, 0x80337A55, 0x80337A55, {23, 9, 23, 43, 1}},
+        {LINE, 0x80337A55, 0x80337A55, {41, 9, 41, 43, 1}}, {LINE, 0x7CF29A, 0x7CF29A, {8, 34, 18, 32, 2.6f}}, {LINE, 0x7CF29A, 0x7CF29A, {18, 32, 26, 16, 2.6f}},
+        {LINE, 0x7CF29A, 0x7CF29A, {26, 16, 34, 36, 2.6f}}, {LINE, 0x7CF29A, 0x7CF29A, {34, 36, 42, 24, 2.6f}}, {LINE, 0x7CF29A, 0x7CF29A, {42, 24, 56, 28, 2.6f}},
+        {BOX, 0xA9B7CA, 0x76869C, {26, 47, 12, 7, 0}}, {BOX, 0xDCE4ED, 0x8493A8, {17, 53, 30, 5, 2}}},
+    [ICON_CONTROL] = {{BOX, 0xA0000000, 0xA0000000, {4, 9, 57, 46, 5}}, {BOX, 0x5E8FC6, 0x2C5A93, {3, 6, 58, 47, 5}}, {BOX, 0xD9EAFB, 0x9CC5EC, {5, 8, 54, 43, 3}},
+        {LINE, WHITE, WHITE, {13, 18, 33, 18, 4}}, {LINE, WHITE, WHITE, {13, 29, 27, 29, 4}}, {LINE, WHITE, WHITE, {13, 40, 24, 40, 4}}, {OVAL, 0x5FC26A, 0x34913F, {26, 18, 4.5f, 4.5f}},
+        {OVAL, 0xFFC163, 0xEE8A20, {17, 29, 4.5f, 4.5f}}, {OVAL, 0xF27A6B, 0xCB3A2B, {21, 40, 4.5f, 4.5f}}, {LINE, 0x4B5A70, 0x4B5A70, {43, 25, 43, 57, 8}},
+        {LINE, 0x4B5A70, 0x4B5A70, {27, 41, 59, 41, 8}}, {LINE, 0x4B5A70, 0x4B5A70, {31.7f, 29.7f, 54.3f, 52.3f, 8}}, {LINE, 0x4B5A70, 0x4B5A70, {54.3f, 29.7f, 31.7f, 52.3f, 8}},
+        {OVAL, 0xB9C5D4, 0x6F8098, {43, 41, 13.5f, 13.5f}}, {OVAL, 0xF1F5FA, 0xD4DEE9, {43, 41, 5.5f, 5.5f}}},
+    [ICON_PROGRAM] = {{BOX, 0xA0000000, 0xA0000000, {6, 10, 54, 46, 4}}, {BOX, 0x4B7FB8, 0x2C5A93, {5, 7, 54, 46, 4}}, {BOX, 0x7FB8EE, 0x3E7FC6, {6, 8, 52, 9, 3}},
+        {BOX, WHITE, 0xE4ECF5, {7, 18, 50, 33, 2}}, {BOX, 0xF27A6B, 0xCB3A2B, {49, 10, 6, 5, 1}}, {BOX, 0x7FB8EE, 0x3E7FC6, {12, 23, 16, 11, 2}}, {BOX, 0x8FD48A, 0x4AA652, {12, 37, 16, 9, 2}},
+        {LINE, 0x9FB2C8, 0x9FB2C8, {34, 26, 51, 26, 2.4f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {34, 33, 48, 33, 2.4f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {34, 40, 51, 40, 2.4f}}},
+    [ICON_CONSOLE] = {{BOX, 0xA0000000, 0xA0000000, {6, 10, 54, 46, 4}}, {BOX, 0x8E9DB2, 0x5D6B80, {5, 7, 54, 46, 4}}, {BOX, 0x3A4252, 0x161B24, {7, 15, 50, 36, 2}},
+        {LINE, 0xD5DEE9, 0xD5DEE9, {13, 24, 19, 29, 3}}, {LINE, 0xD5DEE9, 0xD5DEE9, {19, 29, 13, 34, 3}}, {LINE, 0xD5DEE9, 0xD5DEE9, {23, 36, 33, 36, 3}}},
+    [ICON_FOLDER] = {FOLDER_SHAPES},
+    [ICON_DOCUMENTS] = {FOLDER_BACK(0xD89A2B, 0), {LINE, 0x8FA8C6, 0x8FA8C6, {16, 20, 46, 20, 2}}, FOLDER_FRONT(0xFFE08A, 0xF0B540), {BOX, 0x7A8CA3, 0x7A8CA3, {33, 30, 24, 30, 2}},
+        {BOX, WHITE, 0xE4ECF5, {34, 31, 22, 28, 1}}, {LINE, 0x5A9BDD, 0x5A9BDD, {38, 38, 52, 38, 2.2f}}, {LINE, 0x5A9BDD, 0x5A9BDD, {38, 44, 52, 44, 2.2f}}, {LINE, 0x5A9BDD, 0x5A9BDD, {38, 50, 47, 50, 2.2f}}},
+    [ICON_PICTURES] = {FOLDER_SHAPES, {BOX, 0x7A8CA3, 0x7A8CA3, {25, 33, 34, 26, 2}}, {BOX, WHITE, WHITE, {26, 34, 32, 24, 1}}, {BOX, 0x9AD4FA, 0xD8F0FF, {28, 36, 28, 20, 0}},
+        {OVAL, 0xFFE27A, 0xFFC43A, {49, 41, 3, 3}}, {POLY, 0x6FC46A, 0x3B9A45, {28, 56, 38, 42, 48, 56, -1, -1}}, {POLY, 0x55AE5A, 0x2F8740, {42, 56, 49, 47, 56, 54, 56, 56, -1, -1}}},
+    [ICON_MUSIC] = {FOLDER_SHAPES, {LINE, 0x2C5A93, 0x2C5A93, {38, 34, 38, 53, 3.4f}}, {LINE, 0x2C5A93, 0x2C5A93, {55, 30, 55, 49, 3.4f}}, {LINE, 0x2C5A93, 0x2C5A93, {38, 34.5f, 55, 30.5f, 6}},
+        {OVAL, 0x5A9BDD, 0x2C5A93, {34, 54, 6, 4.5f}}, {OVAL, 0x5A9BDD, 0x2C5A93, {51, 50, 6, 4.5f}}},
+    [ICON_DOWNLOADS] = {FOLDER_SHAPES, {OVAL, 0x2B7D36, 0x2B7D36, {45, 45, 15, 15}}, {OVAL, 0x86DB80, 0x3FA24A, {45, 45, 14, 14}}, {LINE, WHITE, WHITE, {45, 37, 45, 48, 5}},
+        {POLY, WHITE, WHITE, {36.5f, 45, 53.5f, 45, 45, 54, -1, -1}}},
+    [ICON_COMPUTER] = {{BOX, 0xA0000000, 0xA0000000, {4, 9, 57, 40, 4}}, {BOX, 0xDCE4ED, 0x8493A8, {3, 6, 58, 41, 4}}, {BOX, 0x7CC3F5, 0x1D5AA8, {6, 9, 52, 34, 2}},
+        {POLY, 0xA0FFFFFF, 0xE8FFFFFF, {6, 9, 44, 9, 24, 43, 6, 43, -1, -1}}, {BOX, 0xA9B7CA, 0x76869C, {26, 47, 12, 7, 0}}, {BOX, 0xDCE4ED, 0x8493A8, {16, 53, 32, 5, 2}}},
+#define CAN {POLY, 0xA0000000, 0xA0000000, {13, 18, 53, 18, 48, 62, 18, 62, -1, -1}}, {POLY, 0x7E8EA3, 0x5D6B80, {11, 16, 53, 16, 48, 60, 16, 60, -1, -1}}, \
+            {POLY, 0xE6F0F8, 0xAFC1D3, {13, 18, 51, 18, 46.5f, 58.5f, 17.5f, 58.5f, -1, -1}}, {LINE, 0x8CA0B6, 0x8CA0B6, {23, 25, 25, 52, 2.4f}}, {LINE, 0x8CA0B6, 0x8CA0B6, {32, 25, 32, 52, 2.4f}}, \
+            {LINE, 0x8CA0B6, 0x8CA0B6, {41, 25, 39, 52, 2.4f}}
+#define CAN_RIM {BOX, 0x7E8EA3, 0x5D6B80, {8, 11, 48, 8, 4}}, {BOX, 0xF4F8FC, 0xBCCBDA, {9, 12, 46, 6, 3}}
+    [ICON_TRASH] = {CAN, CAN_RIM, {BOX, 0x7E8EA3, 0x7E8EA3, {25, 6, 14, 6, 2}}, {BOX, 0xE6F0F8, 0xBCCBDA, {27, 8, 10, 4, 1}}},
+    [ICON_TRASH_FULL] = {{POLY, 0xFFFFFF, 0xD5E0EC, {16, 14, 20, 4, 32, 7, 33, 16, -1, -1}}, {POLY, 0xFFE9A8, 0xF0C25A, {30, 15, 34, 3, 48, 6, 47, 16, -1, -1}}, CAN, CAN_RIM},
+    [ICON_FILE] = {PAPER},
+    [ICON_TEXT] = {PAPER, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 17, 34, 17, 2.2f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 25, 46, 25, 2.2f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 33, 44, 33, 2.2f}},
+        {LINE, 0x9FB2C8, 0x9FB2C8, {18, 41, 46, 41, 2.2f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 49, 36, 49, 2.2f}}},
+    [ICON_CODE] = {PAPER, {LINE, 0x2E74C4, 0x2E74C4, {25, 27, 18, 35, 3.6f}}, {LINE, 0x2E74C4, 0x2E74C4, {18, 35, 25, 43, 3.6f}}, {LINE, 0x2E74C4, 0x2E74C4, {39, 27, 46, 35, 3.6f}},
+        {LINE, 0x2E74C4, 0x2E74C4, {46, 35, 39, 43, 3.6f}}, {LINE, 0xEE8A20, 0xEE8A20, {35, 24, 29, 46, 3.2f}}},
+    [ICON_SCRIPT] = {PAPER, {BOX, 0x3A4252, 0x161B24, {16, 24, 32, 24, 3}}, {LINE, 0x7CF29A, 0x7CF29A, {21, 30, 26, 35, 3}}, {LINE, 0x7CF29A, 0x7CF29A, {26, 35, 21, 40, 3}}, {LINE, WHITE, WHITE, {30, 42, 40, 42, 3}}},
+    [ICON_PICTURE] = {{BOX, 0xA0000000, 0xA0000000, {5, 11, 56, 45, 3}}, {BOX, 0x8FA0B5, 0x7489A3, {4, 8, 56, 45, 3}}, {BOX, WHITE, 0xF1F5FA, {5, 9, 54, 43, 2}}, {BOX, 0x7CC3F5, 0xD8F0FF, {9, 13, 46, 35, 0}},
+        {OVAL, 0xFFE98A, 0xFFC43A, {44, 22, 5, 5}}, {POLY, 0x7FD07A, 0x3B9A45, {9, 48, 24, 24, 40, 48, -1, -1}}, {POLY, 0x55AE5A, 0x2F8740, {30, 48, 43, 33, 55, 44, 55, 48, -1, -1}}},
+    [ICON_WEB] = {PAPER, {OVAL, 0x174C92, 0x174C92, {32, 36, 15, 15}}, {OVAL, 0x8FD2FA, 0x1E62B8, {32, 36, 14, 14}}, {POLY, 0x9BE08A, 0x49A84E, {22, 30, 32, 25, 34, 33, 25, 39, -1, -1}},
+        {POLY, 0x7DD070, 0x3E9A48, {34, 38, 44, 35, 42, 44, 35, 48, -1, -1}}},
+    [ICON_SOUND] = {PAPER, {LINE, 0xC2417A, 0xC2417A, {26, 26, 26, 46, 3.4f}}, {LINE, 0xC2417A, 0xC2417A, {42, 22, 42, 42, 3.4f}}, {LINE, 0xC2417A, 0xC2417A, {26, 26.5f, 42, 22.5f, 6}},
+        {OVAL, 0xF07FAE, 0xC2417A, {22, 47, 6, 4.5f}}, {OVAL, 0xF07FAE, 0xC2417A, {38, 43, 6, 4.5f}}},
+    [ICON_VIDEO] = {{BOX, 0xA0000000, 0xA0000000, {5, 12, 56, 43, 3}}, {BOX, 0x4A5567, 0x20262F, {4, 9, 56, 43, 3}}, {BOX, 0x8FC4F2, 0x2C5A93, {13, 12, 38, 37, 1}}, {BOX, WHITE, WHITE, {6, 13, 5, 5, 1}},
+        {BOX, WHITE, WHITE, {6, 23, 5, 5, 1}}, {BOX, WHITE, WHITE, {6, 33, 5, 5, 1}}, {BOX, WHITE, WHITE, {6, 43, 5, 5, 1}}, {BOX, WHITE, WHITE, {53, 13, 5, 5, 1}}, {BOX, WHITE, WHITE, {53, 23, 5, 5, 1}},
+        {BOX, WHITE, WHITE, {53, 33, 5, 5, 1}}, {BOX, WHITE, WHITE, {53, 43, 5, 5, 1}}, {POLY, WHITE, 0xDCE8F4, {26, 20, 43, 30.5f, 26, 41, -1, -1}}},
+    [ICON_FONT] = {PAPER, {LINE, 0x2C5A93, 0x2C5A93, {20, 49, 32, 20, 4.4f}}, {LINE, 0x2C5A93, 0x2C5A93, {32, 20, 44, 49, 4.4f}}, {LINE, 0x2C5A93, 0x2C5A93, {25, 39, 39, 39, 4}}},
+    [ICON_SETTINGS_FILE] = {PAPER, {LINE, 0x6F8098, 0x6F8098, {32, 23, 32, 49, 6}}, {LINE, 0x6F8098, 0x6F8098, {19, 36, 45, 36, 6}}, {LINE, 0x6F8098, 0x6F8098, {22.8f, 26.8f, 41.2f, 45.2f, 6}},
+        {LINE, 0x6F8098, 0x6F8098, {41.2f, 26.8f, 22.8f, 45.2f, 6}}, {OVAL, 0xA9B7CA, 0x6F8098, {32, 36, 11, 11}}, {OVAL, WHITE, WHITE, {32, 36, 4.5f, 4.5f}}},
+    [ICON_CERTIFICATE] = {PAPER, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 22, 46, 22, 2.2f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 29, 40, 29, 2.2f}}, {POLY, 0xD8483A, 0xB02C20, {33, 44, 45, 44, 45, 57, 39, 52, 33, 57, -1, -1}},
+        {OVAL, 0xFFDF7E, 0xE8A021, {39, 41, 8.5f, 8.5f}}, {OVAL, 0xFFF2C4, 0xFFD25A, {39, 41, 4.5f, 4.5f}}},
+    [ICON_USER] = {{BOX, 0xF4F8FC, 0x9FB4CC, {2, 2, 60, 60, 7}}, {BOX, 0x9AD0F5, 0x2A6DB8, {5, 5, 54, 54, 4}}, {OVAL, 0xF8FBFF, 0xDCE8F4, {32, 53, 20, 10}}, {BOX, 0xE6EFF8, 0xC5D8EC, {12, 53, 40, 6, 0}},
+        {OVAL, 0xFFFFFF, 0xD3E2F1, {32, 27, 12, 13.5f}}, {BOX, 0xA9BDD4, 0x9FB4CC, {5, 59, 54, 2.5f, 0}}},
+    [ICON_SEARCH] = {{LINE, 0x5C6B80, 0x5C6B80, {40, 40, 55, 55, 9}}, {RING, 0x5C6B80, 0x5C6B80, {27, 27, 17, 6}}, {OVAL, 0xB0BFE3FB, 0xB0BFE3FB, {27, 27, 14, 14}}},
+    [ICON_POWER] = {DISC(0xF58A76, 0xC02B1B, 0x8E1E12), {ARC, WHITE, WHITE, {32, 34, 13, 5, 0.45f}}, {LINE, WHITE, WHITE, {32, 16, 32, 31, 5}}, {OVAL, 0x80FFFFFF, 0xF8FFFFFF, {32, 19, 21, 11}}},
+    [ICON_LOCK] = {{RING, 0x7E8EA3, 0x7E8EA3, {32, 24, 12, 6}}, {BOX, 0x7E8EA3, 0x7E8EA3, {17, 24, 6, 10, 0}}, {BOX, 0x7E8EA3, 0x7E8EA3, {41, 24, 6, 10, 0}}, {BOX, 0xB87A14, 0xB87A14, {12, 30, 40, 29, 4}},
+        {BOX, 0xFFDF7E, 0xEAA326, {13, 31, 38, 27, 3}}, {OVAL, 0x7A4E0C, 0x7A4E0C, {32, 41, 4, 4}}, {LINE, 0x7A4E0C, 0x7A4E0C, {32, 42, 32, 50, 4}}},
+    [ICON_LOG_OUT] = {{BOX, 0x4B7FB8, 0x2C5A93, {8, 6, 30, 52, 3}}, {BOX, 0xD9EAFB, 0x9CC5EC, {11, 9, 24, 46, 1}}, {LINE, 0x2B7D36, 0x2B7D36, {24, 32, 45, 32, 10}}, {POLY, 0x2B7D36, 0x2B7D36, {42, 19, 60, 32, 42, 45, -1, -1}},
+        {LINE, 0x86DB80, 0x3FA24A, {25, 32, 45, 32, 6.5f}}, {POLY, 0x86DB80, 0x3FA24A, {44, 23, 57, 32, 44, 41, -1, -1}}},
+    [ICON_RESTART] = {DISC(0x9BE08A, 0x3B9A45, 0x24702D), {ARC, WHITE, WHITE, {32, 33, 13, 5, 0.55f}}, {POLY, WHITE, WHITE, {37, 12, 52, 20, 38, 29, -1, -1}}, {OVAL, 0x90FFFFFF, 0xF8FFFFFF, {32, 19, 21, 11}}},
+    [ICON_HELP] = {DISC(0x8FC9F7, 0x1E62B8, 0x174C92), {ARC, WHITE, WHITE, {32, 25, 8, 5, -0.4f}}, {LINE, WHITE, WHITE, {38, 30.5f, 32, 36, 5}}, {LINE, WHITE, WHITE, {32, 35, 32, 39, 5}}, {OVAL, WHITE, WHITE, {32, 47, 3.2f, 3.2f}},
+        {OVAL, 0x90FFFFFF, 0xF8FFFFFF, {32, 19, 21, 11}}},
+    [ICON_INFO] = {DISC(0x8FC9F7, 0x1E62B8, 0x174C92), {OVAL, WHITE, WHITE, {32, 18, 4, 4}}, {LINE, WHITE, WHITE, {32, 29, 32, 46, 7}}, {OVAL, 0x90FFFFFF, 0xF8FFFFFF, {32, 19, 21, 11}}},
+    [ICON_WARNING] = {{POLY, 0xA0000000, 0xA0000000, {32, 8, 61, 59, 5, 59, -1, -1}}, {POLY, 0xB87A14, 0xB87A14, {32, 4, 61, 57, 3, 57, -1, -1}}, {POLY, 0xFFE98A, 0xF2AE22, {32, 8, 57.5f, 55, 6.5f, 55, -1, -1}},
+        {LINE, 0x3A2A08, 0x3A2A08, {32, 24, 32, 39, 6}}, {OVAL, 0x3A2A08, 0x3A2A08, {32, 48, 3.4f, 3.4f}}},
+    [ICON_LOG] = {PAPER, {OVAL, 0x3FA24A, 0x3FA24A, {19, 22, 2.6f, 2.6f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {25, 22, 46, 22, 2.2f}}, {OVAL, 0x3FA24A, 0x3FA24A, {19, 32, 2.6f, 2.6f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {25, 32, 42, 32, 2.2f}},
+        {OVAL, 0xEE8A20, 0xEE8A20, {19, 42, 2.6f, 2.6f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {25, 42, 46, 42, 2.2f}}, {OVAL, 0xD8483A, 0xD8483A, {19, 52, 2.6f, 2.6f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {25, 52, 38, 52, 2.2f}}},
+};
+
+/* Is a point inside a shape? */
+static int within(const Shape *s, float x, float y) {
+    const float *p = s->p;
+    switch (s->kind) {
+    case BOX: {
+        float dx = x < p[0] + p[4] ? p[0] + p[4] - x : x > p[0] + p[2] - p[4] ? x - p[0] - p[2] + p[4] : 0;
+        float dy = y < p[1] + p[4] ? p[1] + p[4] - y : y > p[1] + p[3] - p[4] ? y - p[1] - p[3] + p[4] : 0;
+        return dx * dx + dy * dy <= p[4] * p[4];
+    }
+    case OVAL: {
+        float dx = (x - p[0]) / p[2], dy = (y - p[1]) / p[3];
+        return dx * dx + dy * dy <= 1;
+    }
+    case RING:
+    case ARC: {
+        float dx = x - p[0], dy = y - p[1], d = dx * dx + dy * dy, in = p[2] - p[3] / 2, out = p[2] + p[3] / 2;
+        if (d < in * in || d > out * out) return 0;
+        if (s->kind == RING) return 1;
+        if (p[4] < 0) return !(dy > 0 && dx < -p[4] * p[2]); /* (a question mark's hook: open at the bottom left) */
+        return !(dy < 0 && dx < p[4] * p[2] && -dx < p[4] * p[2]);
+    }
+    case LINE: {
+        float vx = p[2] - p[0], vy = p[3] - p[1], len = vx * vx + vy * vy, t = len > 0 ? ((x - p[0]) * vx + (y - p[1]) * vy) / len : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        float dx = x - p[0] - t * vx, dy = y - p[1] - t * vy;
+        return dx * dx + dy * dy <= p[4] * p[4] / 4;
+    }
+    case POLY: {
+        int n = 0, in = 0;
+        while (n < 6 && p[2 * n] >= 0) n++;
+        for (int i = 0, j = n - 1; i < n; j = i++) {
+            float xi = p[2 * i], yi = p[2 * i + 1], xj = p[2 * j], yj = p[2 * j + 1];
+            if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) in = !in;
+        }
+        return in;
+    }
+    }
+    return 0;
+}
+
+static void bounds(const Shape *s, float *x0, float *y0, float *x1, float *y1) {
+    const float *p = s->p;
+    if (s->kind == BOX) {
+        *x0 = p[0], *y0 = p[1], *x1 = p[0] + p[2], *y1 = p[1] + p[3];
+    } else if (s->kind == OVAL) {
+        *x0 = p[0] - p[2], *y0 = p[1] - p[3], *x1 = p[0] + p[2], *y1 = p[1] + p[3];
+    } else if (s->kind == RING || s->kind == ARC) {
+        float r = p[2] + p[3] / 2;
+        *x0 = p[0] - r, *y0 = p[1] - r, *x1 = p[0] + r, *y1 = p[1] + r;
+    } else {
+        int n = s->kind == LINE ? 2 : 6;
+        *x0 = *y0 = 1000, *x1 = *y1 = -1000;
+        for (int i = 0; i < n && p[2 * i] >= 0; i++) {
+            float x = p[2 * i], y = p[2 * i + 1], half = s->kind == LINE ? p[4] / 2 : 0;
+            if (x - half < *x0) *x0 = x - half;
+            if (x + half > *x1) *x1 = x + half;
+            if (y - half < *y0) *y0 = y - half;
+            if (y + half > *y1) *y1 = y + half;
+        }
+    }
+}
+
+/* Paint a colour with some alpha onto a pixel that may be see-through
+   itself (0xAARRGGBB, AA 255 solid). */
+static unsigned paint_on(unsigned under, unsigned color, unsigned alpha) {
+    unsigned ua = under >> 24, out = alpha + ua * (255 - alpha) / 255;
+    if (!out) return 0;
+    unsigned made = out << 24;
+    for (int shift = 0; shift <= 16; shift += 8)
+        made |= ((color >> shift & 255) * alpha + (under >> shift & 255) * ua * (255 - alpha) / 255) / out << shift;
+    return made;
+}
+
+static void render_shapes(unsigned *out, int size, const Shape *list, int max) {
+    float unit = 64.0f / (float)size;
+    for (int k = 0; k < max && list[k].kind != END; k++) {
+        const Shape *s = &list[k];
+        float fx0, fy0, fx1, fy1;
+        bounds(s, &fx0, &fy0, &fx1, &fy1);
+        int x0 = (int)(fx0 / unit), y0 = (int)(fy0 / unit), x1 = (int)(fx1 / unit) + 1, y1 = (int)(fy1 / unit) + 1;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > size) x1 = size;
+        if (y1 > size) y1 = size;
+        for (int y = y0; y < y1; y++) {
+            float at = (((float)y + 0.5f) * unit - fy0) / (fy1 - fy0 > 0 ? fy1 - fy0 : 1);
+            unsigned color = between(s->a, s->b, (int)((at < 0 ? 0 : at > 1 ? 1 : at) * 256), 256), alpha = 255 - (color >> 24);
+            for (int x = x0; x < x1; x++) {
+                int hits = 0;
+                for (int j = 0; j < 4; j++)
+                    for (int i = 0; i < 4; i++) hits += within(s, ((float)x + (float)i * 0.25f + 0.125f) * unit, ((float)y + (float)j * 0.25f + 0.125f) * unit);
+                if (hits) out[y * size + x] = paint_on(out[y * size + x], color & 0xFFFFFF, alpha * (unsigned)hits / 16);
+            }
+        }
+    }
+}
+
+/* ---- pictures from /Icons ---- */
+
+#define ICON_FILES_MAX 48
+static struct {
+    char name[40];
+    image picture; /* (no pixels: there is none) */
+} own_icons[ICON_FILES_MAX];
+static int own_count;
+
+static int own_icon(const char *name) {
+    for (int i = 0; i < own_count; i++)
+        if (!strcmp(own_icons[i].name, name)) return own_icons[i].picture.pixels ? ICON_BUILT_IN + i : 0;
+    if (own_count == ICON_FILES_MAX || strlen(name) >= sizeof(own_icons[0].name)) return 0;
+    strcpy(own_icons[own_count].name, name);
+    char path[80], error[100];
+    snprintf(path, sizeof(path), "/Icons/%s.png", name);
+    size_t len = 0;
+    unsigned char *data = (unsigned char *)read_all(path, &len);
+    image *made = &own_icons[own_count++].picture;
+    if (!data || image_decode(data, len, made, error) != 0) made->pixels = NULL;
+    free(data);
+    return made->pixels ? ICON_BUILT_IN + own_count - 1 : 0;
+}
+
+/* A picture made to fit size x size, each pixel the average of what it covers. */
+static void render_picture(unsigned *out, int size, const image *img) {
+    int most = img->width > img->height ? img->width : img->height, w = img->width * size / most, h = img->height * size / most;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    int left = (size - w) / 2, top = (size - h) / 2;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            int sx0 = x * img->width / w, sx1 = (x + 1) * img->width / w, sy0 = y * img->height / h, sy1 = (y + 1) * img->height / h;
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            if (sy1 <= sy0) sy1 = sy0 + 1;
+            u64 a = 0, r = 0, g = 0, b = 0, n = 0;
+            for (int j = sy0; j < sy1; j++)
+                for (int i = sx0; i < sx1; i++) {
+                    unsigned p = img->pixels[(size_t)j * (size_t)img->width + (size_t)i], pa = p >> 24;
+                    a += pa;
+                    r += (p >> 16 & 255) * pa;
+                    g += (p >> 8 & 255) * pa;
+                    b += (p & 255) * pa;
+                    n++;
+                }
+            if (a) out[(top + y) * size + left + x] = (unsigned)(a / n) << 24 | (unsigned)(r / a) << 16 | (unsigned)(g / a) << 8 | (unsigned)(b / a);
+        }
+    }
+}
+
+/* ---- drawn icons are kept, by size ---- */
+
+#define KEPT_ICONS 192
+static struct {
+    int icon, size;
+    unsigned *pixels;
+} kept[KEPT_ICONS];
+static int kept_next;
+
+void ui_icons_forget(void) {
+    for (int i = 0; i < KEPT_ICONS; i++) {
+        free(kept[i].pixels);
+        kept[i].pixels = NULL;
+    }
+    for (int i = 0; i < own_count; i++)
+        if (own_icons[i].picture.pixels) image_free(&own_icons[i].picture);
+    own_count = 0;
+}
+
+static const unsigned *icon_pixels(int icon, int size) {
+    for (int i = 0; i < KEPT_ICONS; i++)
+        if (kept[i].pixels && kept[i].icon == icon && kept[i].size == size) return kept[i].pixels;
+    unsigned *made = calloc((size_t)size * (size_t)size, sizeof(unsigned));
+    if (!made) return NULL;
+    if (icon < ICON_BUILT_IN) render_shapes(made, size, SHAPES[icon], 24);
+    else render_picture(made, size, &own_icons[icon - ICON_BUILT_IN].picture);
+    free(kept[kept_next].pixels);
+    kept[kept_next].icon = icon;
+    kept[kept_next].size = size;
+    kept[kept_next].pixels = made;
+    kept_next = (kept_next + 1) % KEPT_ICONS;
+    return made;
+}
+
+void ui_icon(canvas *c, int x, int y, int size, int icon) {
+    if (size < 1 || size > 512 || icon <= ICON_NONE || icon >= ICON_BUILT_IN + own_count) return;
+    if (x >= c->width || y >= c->height || x + size <= 0 || y + size <= 0) return;
+    const unsigned *from = icon_pixels(icon, size);
+    if (!from) return;
+    for (int j = y < 0 ? -y : 0; j < size && y + j < c->height; j++) {
+        unsigned *row = c->pixels + (size_t)(y + j) * (size_t)c->stride;
+        for (int i = x < 0 ? -x : 0; i < size && x + i < c->width; i++) {
+            unsigned p = from[j * size + i], a = p >> 24;
+            if (a == 255) row[x + i] = p & 0xFFFFFF;
+            else if (a) row[x + i] = over(row[x + i], p & 0xFFFFFF, a);
+        }
+    }
+}
+
+/* ---- which icon ---- */
+
+static int ending_is(const char *s, const char *tail) {
+    size_t n = strlen(s), m = strlen(tail);
+    if (n < m) return 0;
+    for (size_t i = 0; i < m; i++)
+        if (tolower((unsigned char)s[n - m + i]) != tail[i]) return 0;
+    return 1;
+}
+
+int ui_icon_for_command(const char *command) {
+    static const struct { const char *name; int icon; } PROGRAMS[] = {
+        {"terminal", ICON_TERMINAL}, {"files", ICON_FILES}, {"browser", ICON_BROWSER}, {"notepad", ICON_EDITOR}, {"paint", ICON_PAINT},
+        {"calc", ICON_CALCULATOR}, {"mines", ICON_MINES}, {"monitor", ICON_MONITOR}, {"control", ICON_CONTROL}, {"settings", ICON_CONTROL},
+        {"imgview", ICON_PICTURE}, {"logview", ICON_LOG}, {"desktop", ICON_RDX}, {"about", ICON_RDX}, {"play", ICON_SOUND}, {"volume", ICON_SOUND},
+    };
+    char name[60];
+    int n = 0;
+    while (*command == '"' || *command == ' ') command++;
+    for (; *command && *command != ' ' && *command != '"'; command++) {
+        if (*command == '/') n = 0;
+        else if (n < (int)sizeof(name) - 1) name[n++] = (char)tolower((unsigned char)*command);
+    }
+    name[n] = 0;
+    if (ending_is(name, ".exe")) name[n - 4] = 0;
+    int own = own_icon(name);
+    if (own) return own;
+    for (int i = 0; i < (int)(sizeof(PROGRAMS) / sizeof(PROGRAMS[0])); i++)
+        if (!strcmp(PROGRAMS[i].name, name)) return PROGRAMS[i].icon;
+    return ICON_CONSOLE;
+}
+
+int ui_icon_for_file(const char *path, int folder) {
+    static const struct { const char *path; int icon; } PLACES[] = {
+        {"/Documents", ICON_DOCUMENTS}, {"/Pictures", ICON_PICTURES}, {"/Music", ICON_MUSIC}, {"/Downloads", ICON_DOWNLOADS}, {"/Trash", ICON_TRASH}, {"/", ICON_COMPUTER},
+    };
+    static const struct { const char *tail; int icon; } KINDS[] = {
+        {".txt", ICON_TEXT}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
+        {".png", ICON_PICTURE}, {".jpg", ICON_PICTURE}, {".jpeg", ICON_PICTURE}, {".gif", ICON_PICTURE}, {".bmp", ICON_PICTURE}, {".ppm", ICON_PICTURE},
+        {".html", ICON_WEB}, {".htm", ICON_WEB}, {".wav", ICON_SOUND}, {".mp3", ICON_SOUND}, {".mp4", ICON_VIDEO}, {".webm", ICON_VIDEO},
+        {".ttf", ICON_FONT}, {".cfg", ICON_SETTINGS_FILE}, {".pem", ICON_CERTIFICATE}, {".log", ICON_LOG},
+    };
+    if (folder) {
+        for (int i = 0; i < (int)(sizeof(PLACES) / sizeof(PLACES[0])); i++)
+            if (!strcmp(PLACES[i].path, path)) return PLACES[i].icon;
+        return ICON_FOLDER;
+    }
+    if (ending_is(path, ".exe")) return ui_icon_for_command(path);
+    for (int i = 0; i < (int)(sizeof(KINDS) / sizeof(KINDS[0])); i++)
+        if (ending_is(path, KINDS[i].tail)) return KINDS[i].icon;
+    return ICON_FILE;
+}

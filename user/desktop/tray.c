@@ -127,14 +127,16 @@ static void draw_network(canvas *v, int x, int y, unsigned color) { /* a screen 
 
 #define PAST_MAX 6
 static struct {
-    char text[GUI_NOTIFY_MAX + 4];
+    char text[GUI_NOTIFY_MAX + 52];
     char when[12];
+    int icon;
 } past[PAST_MAX]; /* newest first */
 static int past_count, past_unread;
 
-static void remember_notification(const char *text) {
+static void remember_notification(const char *title, const char *text, int icon) {
     memmove(&past[1], &past[0], sizeof(past[0]) * (PAST_MAX - 1));
-    snprintf(past[0].text, sizeof(past[0].text), "%s", text);
+    snprintf(past[0].text, sizeof(past[0].text), title[0] && text[0] ? "%s: %s" : "%s%s", title, text);
+    past[0].icon = icon;
     for (char *p = past[0].text; *p; p++)
         if (*p == '\n') *p = ' ';
     clock_text(past[0].when, sizeof(past[0].when), 0);
@@ -161,7 +163,7 @@ static void touch_panel(void) {
     if (!panel) return;
     int x, y, w, h;
     panel_rect(&x, &y, &w, &h);
-    touched(x, y, w + 4, h + 4);
+    touch_card(x, y, w, h);
 }
 
 static void close_panel(void) {
@@ -220,67 +222,58 @@ static const char *MONTHS[] = {"January", "February", "March", "April", "May", "
 static void draw_panel(canvas *v, int ox, int oy) {
     int x, y, w, h;
     panel_rect(&x, &y, &w, &h);
-    tint(v, x + 4 + ox, y + 4 + oy, w, h, 0, 110);
-    fill_rect(v, x + ox, y + oy, w, h, 0x0E1118);
-    fill_rect(v, x + 1 + ox, y + 1 + oy, w - 2, h - 2, COLOR_MENU);
     x += ox;
     y += oy;
+    draw_card(v, x, y, w, h);
     char text[60];
     if (panel == TRAY_VOLUME) {
         if (!sound_card) {
-            draw_text(v, x + 16, y + 34, "No sound card", COLOR_DIM);
+            text_at(v, x + 16, y + 34, "No sound card", UI_GREY);
             return;
         }
         snprintf(text, sizeof(text), "Volume %d%%", volume);
-        draw_text(v, x + 16, y + 12, text, COLOR_TEXT);
-        fill_rect(v, x + w - 84, y + 8, 70, 24, muted ? 0x8C3A3A : COLOR_BUTTON);
-        draw_text(v, x + w - 84 + (muted ? 11 : 19), y + 12, muted ? "Unmute" : "Mute", COLOR_TEXT);
+        text_at(v, x + 16, y + 12, text, UI_DARK);
+        draw_card_button(v, x + w - 84, y + 8, 70, 24, muted ? "Unmute" : "Mute", muted);
         int bar = w - 32, at = bar * volume / 100;
-        fill_rect(v, x + 16, y + 54, bar, 6, 0x10141D);
-        fill_rect(v, x + 16, y + 54, at, 6, muted ? COLOR_DIM : 0x6C93E8);
-        fill_rect(v, x + 16 + at - 4, y + 47, 9, 20, COLOR_TEXT);
+        ui_box(v, x + 16, y + 54, bar, 6, 3, 0xC9D4E1, 0xE1E8F0);
+        if (at > 5) ui_box(v, x + 16, y + 54, at, 6, 3, muted ? 0xAAB6C4 : 0x6DB4EE, muted ? 0x93A1B2 : 0x2C78C4);
+        ui_box(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0xFFFFFF, 0xD0DAE6);
+        ui_frame(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0x4F6F96);
     } else if (panel == TRAY_NETWORK) {
-        for (int i = 0; i < net_lines; i++) draw_text(v, x + 16, y + 14 + i * 20, net_text[i], i ? COLOR_DIM : COLOR_TEXT);
-        fill_rect(v, x + 16, y + h - 40, w - 32, 28, COLOR_BUTTON);
-        draw_text(v, x + (w - 16 * CHAR_WIDTH) / 2, y + h - 34, "Network settings", COLOR_TEXT);
+        for (int i = 0; i < net_lines; i++) ui_text(v, x + 16, y + 14 + i * 20, net_text[i], UI_SIZE, !i, i ? UI_GREY : UI_DARK);
+        draw_card_button(v, x + 16, y + h - 40, w - 32, 28, "Network settings", 0);
     } else {
         char now[20];
         format_time(local_time(), now);
         int year = atoi(now), month = atoi(now + 5), today = atoi(now + 8);
         snprintf(text, sizeof(text), "%s %d", MONTHS[cal_month - 1], cal_year);
-        draw_text(v, x + (w - (int)strlen(text) * CHAR_WIDTH) / 2, y + 14, text, COLOR_TEXT);
-        fill_rect(v, x + 12, y + 9, 26, 26, COLOR_BUTTON);
-        draw_text(v, x + 21, y + 14, "<", COLOR_TEXT);
-        fill_rect(v, x + w - 38, y + 9, 26, 26, COLOR_BUTTON);
-        draw_text(v, x + w - 29, y + 14, ">", COLOR_TEXT);
+        ui_text(v, x + (w - ui_text_width(text, 14, 1)) / 2, y + 13, text, 14, 1, UI_DARK);
+        draw_card_button(v, x + 12, y + 9, 26, 26, "<", 0);
+        draw_card_button(v, x + w - 38, y + 9, 26, 26, ">", 0);
         static const char *NAMES[] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
-        for (int i = 0; i < 7; i++) draw_text(v, x + 18 + i * 39, y + 46, NAMES[i], COLOR_DIM);
+        for (int i = 0; i < 7; i++) text_middle(v, x + 13 + i * 39, 39, y + 46, NAMES[i], UI_GREY);
+        ui_box(v, x + 14, y + 64, w - 28, 1, 0, UI_LINE, UI_LINE);
         int first = weekday(cal_year, cal_month, 1), days = days_in(cal_year, cal_month);
         for (int day = 1; day <= days; day++) {
-            int cell = first + day - 1, cx = x + 10 + cell % 7 * 39, cy = y + 68 + cell / 7 * 26;
-            if (day == today && cal_month == month && cal_year == year) fill_rect(v, cx + 2, cy - 1, 30, 24, COLOR_BUTTON_ACTIVE);
-            snprintf(text, sizeof(text), "%2d", day);
-            draw_text(v, cx + 9, cy + 3, text, cell % 7 >= 5 ? 0xB9C2D6 : COLOR_TEXT);
+            int cell = first + day - 1, cx = x + 13 + cell % 7 * 39, cy = y + 68 + cell / 7 * 26;
+            if (day == today && cal_month == month && cal_year == year) draw_pick(v, cx + 4, cy - 1, 31, 24);
+            snprintf(text, sizeof(text), "%d", day);
+            text_middle(v, cx, 39, cy + 3, text, cell % 7 >= 5 ? 0x8A5A6A : UI_DARK);
         }
         int ny = y + 230;
-        fill_rect(v, x + 12, ny, w - 24, 1, 0x343C50);
-        draw_text(v, x + 16, ny + 10, past_count ? "Notifications" : "No notifications", past_count ? COLOR_TEXT : COLOR_DIM);
-        if (past_count) draw_text(v, x + w - 56, ny + 10, "Clear", 0x9FB8F0);
+        ui_box(v, x + 12, ny, w - 24, 1, 0, UI_LINE, UI_LINE);
+        text_at(v, x + 16, ny + 10, past_count ? "Notifications" : "No notifications", past_count ? UI_DARK : UI_GREY);
+        if (past_count) text_right(v, x + w - 16, ny + 10, "Clear", UI_ACCENT);
         for (int i = 0; i < past_count; i++) {
-            int py = ny + 32 + i * 38, room = (w - 32) / CHAR_WIDTH, n = (int)strlen(past[i].text);
-            draw_text(v, x + w - 16 - (int)strlen(past[i].when) * CHAR_WIDTH, py, past[i].when, COLOR_DIM);
-            int top = room - (int)strlen(past[i].when) - 1, cut = n;
-            if (n > top) { /* two lines, broken at a space */
-                for (cut = top; cut > 0 && past[i].text[cut] != ' '; cut--) {}
-                if (!cut) cut = top;
-            }
-            memcpy(text, past[i].text, (size_t)cut);
-            text[cut] = 0;
-            draw_text(v, x + 16, py, text, COLOR_TEXT);
+            int py = ny + 32 + i * 38, room = w - 58 - text_w(past[i].when), cut = ui_text_break(past[i].text, room, UI_SIZE, 0);
+            ui_icon(v, x + 14, py + 4, 20, past[i].icon);
+            text_right(v, x + w - 16, py, past[i].when, UI_GREY);
+            char line[sizeof(past[i].text)];
+            snprintf(line, (size_t)cut + 1, "%s", past[i].text);
+            text_at(v, x + 42, py, line, UI_DARK);
             const char *rest = past[i].text + cut;
             while (*rest == ' ') rest++;
-            snprintf(text, (size_t)room + 1, "%s", rest);
-            draw_text(v, x + 16, py + 16, text, 0xB9C2D6);
+            ui_text_fit(v, x + 42, py + 16, w - 58, rest, UI_SIZE, 0, UI_GREY);
         }
     }
 }
@@ -332,16 +325,16 @@ static int panel_press(int px, int py) {
 }
 
 static void draw_tray(canvas *v, int ox, int oy) {
-    int y = work_height() + oy, x = screen.width + ox - TRAY_STRIP;
+    int y = work_height() + oy, x = screen.width + ox - TRAY_STRIP, mid = y + TASKBAR_H / 2;
     int over = pointer_y >= work_height() ? tray_hit(pointer_x) : TRAY_NOTHING;
-    fill_rect(v, x + 3, y + 4, 1, TASKBAR_H - 8, 0x3A4257);
-    if (over == TRAY_SHOW) fill_rect(v, x + 4, y + 1, TRAY_STRIP - 4, TASKBAR_H - 1, COLOR_BUTTON_HOVER);
+    ui_box(v, x + 1, y + 1, TRAY_STRIP - 1, TASKBAR_H - 1, 0, over == TRAY_SHOW ? 0x80FFFFFF : 0xD0FFFFFF, over == TRAY_SHOW ? 0xB0FFFFFF : 0xE8FFFFFF);
+    ui_box(v, x, y + 1, 1, TASKBAR_H - 1, 0, 0x60081426, 0x60081426);
     x -= TRAY_CLOCK_W;
-    if (over == TRAY_CLOCK || panel == TRAY_CLOCK) fill_rect(v, x, y + 2, TRAY_CLOCK_W, TASKBAR_H - 4, COLOR_BUTTON);
+    if (over == TRAY_CLOCK || panel == TRAY_CLOCK) draw_glow(v, x, y + 3, TRAY_CLOCK_W - 2, TASKBAR_H - 6, panel == TRAY_CLOCK);
     /* The time (in the time zone set in the Control panel) and the date. */
     char now[20], text[24];
     clock_text(text, sizeof(text), 0);
-    draw_text(v, x + TRAY_CLOCK_W - 8 - (int)strlen(text) * CHAR_WIDTH, y + 3, text, COLOR_TEXT);
+    text_on_glass(v, x + (TRAY_CLOCK_W - text_w(text)) / 2, y + 5, TRAY_CLOCK_W, text, UI_LIGHT);
     format_time(local_time(), now);
     int year = atoi(now), month = atoi(now + 5), day = atoi(now + 8);
     static const char *DAY_NAMES[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
@@ -350,23 +343,23 @@ static void draw_tray(canvas *v, int ox, int oy) {
         size_t n = strlen(text);
         memcpy(text + n, MONTHS[month - 1], 3);
         text[n + 3] = 0;
-        draw_text(v, x + TRAY_CLOCK_W - 8 - (int)strlen(text) * CHAR_WIDTH, y + 18, text, COLOR_DIM);
+        text_on_glass(v, x + (TRAY_CLOCK_W - text_w(text)) / 2, y + 20, TRAY_CLOCK_W, text, UI_LIGHT);
     }
-    if (past_unread) fill_rect(v, x + 4, y + 7, 7, 7, 0xF0B24A);
+    if (past_unread) ui_box(v, x + 5, y + 6, 8, 8, 4, 0xFFD777, 0xF0962A);
     x -= TRAY_ICON_W;
-    if (over == TRAY_VOLUME || panel == TRAY_VOLUME) fill_rect(v, x, y + 2, TRAY_ICON_W, TASKBAR_H - 4, COLOR_BUTTON);
-    draw_speaker(v, x + 6, y + 10, COLOR_TEXT);
+    if (over == TRAY_VOLUME || panel == TRAY_VOLUME) draw_glow(v, x, y + 3, TRAY_ICON_W, TASKBAR_H - 6, panel == TRAY_VOLUME);
+    draw_speaker(v, x + 7, mid - 8, UI_LIGHT);
     x -= TRAY_ICON_W;
-    if (over == TRAY_NETWORK || panel == TRAY_NETWORK) fill_rect(v, x, y + 2, TRAY_ICON_W, TASKBAR_H - 4, COLOR_BUTTON);
-    draw_network(v, x + 8, y + 11, COLOR_TEXT);
+    if (over == TRAY_NETWORK || panel == TRAY_NETWORK) draw_glow(v, x, y + 3, TRAY_ICON_W, TASKBAR_H - 6, panel == TRAY_NETWORK);
+    draw_network(v, x + 8, mid - 7, UI_LIGHT);
     x -= DESKS * TRAY_DESK_W;
     for (int i = 0; i < DESKS; i++) {
         int used = 0;
         for (int k = 0; k < window_count; k++) used |= windows[order[k]].desk == i;
         int cx = x + i * TRAY_DESK_W;
-        fill_rect(v, cx + 1, y + 9, TRAY_DESK_W - 2, TASKBAR_H - 18, i == desk ? COLOR_BUTTON_ACTIVE : over == TRAY_DESK + i ? COLOR_BUTTON_HOVER : COLOR_BUTTON);
+        if (i == desk || over == TRAY_DESK + i) draw_glow(v, cx + 1, mid - 10, TRAY_DESK_W - 2, 20, i == desk);
         char digit[2] = {(char)('1' + i), 0};
-        draw_text(v, cx + (TRAY_DESK_W - CHAR_WIDTH) / 2, y + (TASKBAR_H - CHAR_HEIGHT) / 2, digit, i == desk || used ? COLOR_TEXT : 0x5E677C);
+        text_on_glass(v, cx + (TRAY_DESK_W - text_w(digit)) / 2, mid - 8, TRAY_DESK_W, digit, i == desk || used ? UI_LIGHT : 0x9FB3CC);
     }
 }
 

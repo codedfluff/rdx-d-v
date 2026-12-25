@@ -1,27 +1,22 @@
 /* desktop/tasks.c - the taskbar's window buttons, the small live pictures
    of windows, and Alt+Tab (part of desktop.c). */
 
-#define START_W 64
+#define START_W 48
 #define TASK_W 170
 #define TASK_GAP 4
 
-/* A window's letter and colour: its program's, going by its title. */
-static void window_look(const Window *w, char *letter, unsigned *color) {
+/* A window's icon: its program's, going by its title. */
+static int window_icon(const Window *w) {
     static const struct { const char *start; const char *command; } TITLES[] = {
         {"Terminal", "terminal"}, {"Files", "files"}, {"Browser", "browser"}, {"Text editor", "notepad"}, {"Paint", "paint"},
         {"Calculator", "calc"}, {"Mines", "mines"}, {"System monitor", "monitor"}, {"Task manager", "monitor"}, {"Control panel", "control"},
+        {"Kernel log", "logview"}, {"Log", "logview"}, {"Picture", "imgview"}, {"Image", "imgview"},
     };
-    for (int i = 0; i < (int)(sizeof(TITLES) / sizeof(TITLES[0])); i++) {
-        if (strncmp(w->title, TITLES[i].start, strlen(TITLES[i].start)) && !strstr(w->title, TITLES[i].start)) continue;
-        for (int k = 0; k < APP_COUNT; k++) {
-            if (strcmp(APPS[k].command, TITLES[i].command)) continue;
-            *letter = APPS[k].letter;
-            *color = APPS[k].color;
-            return;
-        }
-    }
-    *letter = w->title[0] ? (char)toupper((unsigned char)w->title[0]) : '?';
-    *color = 0x4F7A8C;
+    for (int pass = 0; pass < 2; pass++) /* (the start of the title before the rest of it) */
+        for (int i = 0; i < (int)(sizeof(TITLES) / sizeof(TITLES[0])); i++)
+            if (pass ? strstr(w->title, TITLES[i].start) != NULL : !strncmp(w->title, TITLES[i].start, strlen(TITLES[i].start)))
+                return ui_icon_for_command(TITLES[i].command);
+    return ICON_PROGRAM;
 }
 
 /* This desktop's windows, in the order they were opened (so the buttons
@@ -59,28 +54,28 @@ static int taskbar_hit(int px, int *start) {
 
 static void draw_taskbar(canvas *v, int ox, int oy) {
     int y0 = work_height();
-    fill_rect(v, ox, y0 + oy, screen.width, TASKBAR_H, COLOR_TASKBAR);
-    fill_rect(v, ox, y0 + oy, screen.width, 1, 0x2E3445);
+    draw_glass(v, 0, y0, screen.width, TASKBAR_H, ox, oy, 0, 0, 0x60355F92, 0x480A1A2E);
+    ui_box(v, ox, y0 + oy, screen.width, 1, 0, 0x40081426, 0x40081426);
+    ui_box(v, ox, y0 + 1 + oy, screen.width, 1, 0, 0x90FFFFFF, 0x90FFFFFF);
+    ui_box(v, ox, y0 + 2 + oy, screen.width, TASKBAR_H / 2 - 3, 0, 0xC8FFFFFF, 0xECFFFFFF);
     int on_bar = pointer_y >= y0, start, over = on_bar ? taskbar_hit(pointer_x, &start) : (start = 0, -1);
-    fill_rect(v, 6 + ox, y0 + 4 + oy, START_W, TASKBAR_H - 8, menu_open ? COLOR_BUTTON_ACTIVE : start ? COLOR_BUTTON_HOVER : 0x2D3A5C);
-    draw_text(v, 6 + (START_W - 3 * CHAR_WIDTH) / 2 + ox, y0 + (TASKBAR_H - CHAR_HEIGHT) / 2 + oy, "RDX", COLOR_TEXT);
+    int orb = TASKBAR_H - 4, bx = 6 + (START_W - orb) / 2 + ox, by = y0 + 2 + oy;
+    if (menu_open || start) ui_shadow(v, bx + 8, by + 8, orb - 16, orb - 16, 1, 0);
+    ui_icon(v, bx, by, orb, ICON_RDX);
+    if (menu_open || start) ui_box(v, bx + 1, by + 1, orb - 2, orb - 2, (orb - 2) / 2, menu_open ? 0xC8FFFFFF : 0xA8FFFFFF, 0xE8FFFFFF);
     int list[MAX_WINDOWS], n = task_list(list), bw = task_width(n);
     for (int i = 0; i < n; i++) {
         const Window *w = &windows[list[i]];
-        int x = task_x(i, bw);
+        int x = task_x(i, bw), active = list[i] == focused, lit = list[i] == over;
         if (x + bw > tray_x()) break;
-        int active = list[i] == focused;
-        fill_rect(v, x + ox, y0 + 4 + oy, bw, TASKBAR_H - 8, active ? 0x33415F : list[i] == over ? COLOR_BUTTON_HOVER : w->minimized ? 0x1A1E29 : COLOR_BUTTON);
-        if (!w->minimized) fill_rect(v, x + (active ? 0 : bw / 3) + ox, y0 + TASKBAR_H - 6 + oy, active ? bw : bw / 3, 2, active ? 0x7FA6F0 : 0x5E6F94);
-        char letter;
-        unsigned color;
-        window_look(w, &letter, &color);
-        draw_tile(v, x + 5 + ox, y0 + 8 + oy, 20, color, letter);
-        char label[24];
-        int room = (bw - 36) / CHAR_WIDTH, k = 0;
-        for (; w->title[k] && k < room && k < 23; k++) label[k] = w->title[k];
-        label[k] = 0;
-        draw_text(v, x + 31 + ox, y0 + (TASKBAR_H - CHAR_HEIGHT) / 2 + oy, label, w->minimized ? COLOR_DIM : COLOR_TEXT);
+        if (active) draw_glow(v, x + ox, y0 + 3 + oy, bw, TASKBAR_H - 6, 1);
+        else if (lit) draw_glow(v, x + ox, y0 + 3 + oy, bw, TASKBAR_H - 6, 0);
+        else if (!w->minimized) {
+            ui_box(v, x + ox, y0 + 3 + oy, bw, TASKBAR_H - 6, 3, 0xD0FFFFFF, 0xF0FFFFFF);
+            ui_frame(v, x + ox, y0 + 3 + oy, bw, TASKBAR_H - 6, 3, 0xB0FFFFFF);
+        }
+        ui_icon(v, x + 7 + ox, y0 + 8 + oy, 24, window_icon(w));
+        if (bw > 60) text_on_glass(v, x + 38 + ox, y0 + (TASKBAR_H - 16) / 2 + oy, bw - 46, w->title, w->minimized ? UI_PALE : UI_LIGHT);
     }
     draw_tray(v, ox, oy);
 }
@@ -113,7 +108,7 @@ static void draw_small(canvas *v, const Window *w, int x, int y, int max_w, int 
             out[x + i] = (a[sx] >> 2 & 0x3F3F3F) + (a[sx2] >> 2 & 0x3F3F3F) + (b[sx] >> 2 & 0x3F3F3F) + (b[sx2] >> 2 & 0x3F3F3F);
         }
     }
-    draw_rect(v, x - 1, y - 1, tw + 2, th + 2, 0x3A4257);
+    draw_rect(v, x - 1, y - 1, tw + 2, th + 2, 0x8FA3BA);
 }
 
 /* ---- the picture over a taskbar button the pointer rests on ---- */
@@ -139,7 +134,7 @@ static void touch_peek(void) {
     if (peek < 0) return;
     int x, y;
     peek_rect(peek, &x, &y);
-    touched(x, y, PEEK_W + 4, PEEK_H + 4);
+    touch_card(x, y, PEEK_W, PEEK_H);
 }
 
 static void hide_peek(void) {
@@ -168,12 +163,9 @@ static void draw_peek(canvas *v, int ox, int oy) {
     peek_rect(peek, &x, &y);
     x += ox;
     y += oy;
-    tint(v, x + 4, y + 4, PEEK_W, PEEK_H, 0, 110);
-    fill_rect(v, x, y, PEEK_W, PEEK_H, 0x0E1118);
-    fill_rect(v, x + 1, y + 1, PEEK_W - 2, PEEK_H - 2, COLOR_MENU);
-    char title[28];
-    snprintf(title, sizeof(title), "%s", windows[peek].title);
-    draw_text(v, x + 10, y + 8, title, COLOR_TEXT);
+    draw_card(v, x, y, PEEK_W, PEEK_H);
+    ui_icon(v, x + 10, y + 8, 16, window_icon(&windows[peek]));
+    ui_text_fit(v, x + 32, y + 8, PEEK_W - 42, windows[peek].title, UI_SIZE, 0, UI_DARK);
     draw_small(v, &windows[peek], x + 10, y + 32, PEEK_W - 20, PEEK_H - 42);
 }
 
@@ -204,7 +196,7 @@ static void switch_rect(int *x, int *y, int *w, int *h) {
 static void touch_switcher(void) {
     int x, y, w, h;
     switch_rect(&x, &y, &w, &h);
-    touched(x, y, w + 6, h + 6);
+    touch_card(x, y, w, h);
 }
 
 static void switch_key(int key) {
@@ -243,22 +235,16 @@ static void draw_switcher(canvas *v, int ox, int oy) {
     switch_rect(&x, &y, &w, &h);
     x += ox;
     y += oy;
-    tint(v, x + 5, y + 5, w, h, 0, 110);
-    fill_rect(v, x, y, w, h, 0x0E1118);
-    fill_rect(v, x + 1, y + 1, w - 2, h - 2, COLOR_MENU);
+    draw_card(v, x, y, w, h);
     int left = x + (w - columns * CARD_W) / 2;
     for (int i = 0; i < switch_count; i++) {
         const Window *win = &windows[switch_list[i]];
         if (!win->used) continue;
         int cx = left + i % columns * CARD_W, cy = y + 10 + i / columns * CARD_H;
-        if (i == switch_pick) fill_rect(v, cx + 3, cy + 1, CARD_W - 6, CARD_H - 4, COLOR_MENU_HOVER);
-        char letter, label[24];
-        unsigned color;
-        window_look(win, &letter, &color);
-        draw_tile(v, cx + 10, cy + 7, 18, color, letter);
-        snprintf(label, sizeof(label), "%s", win->title);
-        draw_text(v, cx + 34, cy + 8, label, win->minimized && i != switch_pick ? COLOR_DIM : COLOR_TEXT);
+        if (i == switch_pick) draw_pick(v, cx + 3, cy + 1, CARD_W - 6, CARD_H - 4);
+        ui_icon(v, cx + 10, cy + 6, 20, window_icon(win));
+        ui_text_fit(v, cx + 36, cy + 8, CARD_W - 48, win->title, UI_SIZE, 0, win->minimized && i != switch_pick ? UI_GREY : UI_DARK);
         draw_small(v, win, cx + 12, cy + 32, CARD_W - 24, CARD_H - 46);
     }
-    draw_text(v, x + (w - 51 * CHAR_WIDTH) / 2, y + h - 26, "Tab: next   Shift+Tab: back   let go of Alt: choose", COLOR_DIM);
+    text_middle(v, x, w, y + h - 26, "Tab: next   Shift+Tab: back   let go of Alt: choose", UI_GREY);
 }
