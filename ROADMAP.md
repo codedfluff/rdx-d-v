@@ -96,25 +96,89 @@ from Settings (`settings` opens it at the Desktop page).
 - Not planned: Wi-Fi (vendor firmware, a driver per chip and WPA2 make it
   XL), GPU acceleration.
 
-## 4. Desktop and everyday apps
+## 4. The desktop
 
-- [x] Files: copy, cut, paste, rename, new folder, Trash, search, sorting, icon view (M)
-- [x] Start menu search (S)
-- [ ] Recent files in the start menu (S)
+The look: glass, soft shadows, real icons and smooth text, in the spirit of
+Windows 7, with the good parts of Linux desktops (virtual desktops, tiling
+keys, search that does everything). The big plan, in waves; each wave leaves
+RDX better by itself.
+
+### Wave 1: the desktop itself
+
+- [x] Smooth text, icons and glass for every program to draw with (`user/ui.h`) (M)
+- [x] Two-column start menu: programs with icons, "All programs", places, search, power menu (M)
+- [x] Start menu search: programs, settings, files, sums, Lock / Log out / Restart / Shut down (S)
+- [x] Icons on the desktop, taskbar, title bars, Alt+Tab and menus; `/Icons/NAME.png` replaces any of them (M)
+- [x] Hover details: icons, files (size, date), tray, clock, title buttons, menu entries (S)
+- [x] Notifications with an icon, title and a close cross; they wait while pointed at and open what they are about (S)
 - [x] Status area by the clock: network, volume, past notifications (M)
 - [x] Screenshots with Print Screen, saved as PNG (S)
-- [ ] Smooth (anti-aliased) fonts across the desktop (M-L)
-- [ ] Light and dark themes, accent colours (S-M)
-- [ ] Browser: tabs, bookmarks, history, downloads (M)
+- [x] Your name on the start menu and lock screen (S)
+
+### Wave 2: every program gets the new look
+
+- [~] Shared controls in `ui.h`: buttons, text boxes, picks in lists, scroll bars, cards, hover details done; tabs, tick boxes, menus to do (M)
+- [x] Files: the new icons and text, hover details, thumbnails of pictures, a details strip, an address bar with clickable folders (M)
+- [ ] Control panel: icons per page, the new controls, a search box, a Sound page (M)
+- [ ] Task manager, text editor, calculator, paint, mines, log and picture viewer (M)
+- [ ] Browser: toolbar and tabs in the same style (S-M)
+- [ ] Terminal: smooth monospaced text, any size (S-M)
+- [~] Hover inside programs: `gui_want_hover` and `ui_tip`; used by Files, the others to follow (S)
+- [ ] One set of Open and Save windows for all programs (M)
+
+### Wave 3: a better taskbar and start menu
+
+- [ ] Pinned programs on the taskbar; Super+1 to 9 opens or switches to them (S-M)
+- [ ] Windows of one program grouped under one button, all their pictures on hover, close from the picture (M)
+- [ ] Right-click lists: recent files and tasks for each program (M)
+- [ ] Progress shown on the taskbar button (downloads, copying) (S)
+- [ ] Recent and most used programs and files in the start menu; pin and unpin there (S-M)
+- [ ] Search inside files, and answers for units, dates and time zones (M)
+- [ ] Peek: resting on "Show the desktop" makes the windows see-through (S)
+- [ ] Quick settings panel: volume, network, night light, do not disturb (S-M)
+
+### Wave 4: making it yours
+
+- [ ] Themes: glass colour, light and dark, accent colour, saved as one file (M)
+- [ ] Your own picture as background, slide shows, and a picture for your name (S-M)
+- [ ] Sounds for notifications, log in and errors, with a switch (S)
+- [ ] Small gadgets on the desktop: clock, processor meter, notes, calendar (M)
+- [ ] Windows that fade and slide when opened, minimised and closed, with a switch (M)
+- [ ] Night light (warmer colours in the evening), larger text and icons (M)
+- [ ] Mouse pointer themes, and pointers for sizing and text (S)
+
+### Wave 5: getting work done
+
+- [ ] Clipboard history (Super+V), with pictures as well as text (S-M)
+- [ ] Drag files between windows, onto programs and onto the taskbar (M)
+- [ ] Snap layouts: thirds and quarters, and an offer of what goes beside (M)
+- [ ] An overview of every window and desktop (Super+Tab) (M)
+- [ ] Windows and desktops back as they were after a restart (M)
+- [ ] Do not disturb, and notifications grouped by program with buttons (S-M)
+- [ ] Choose which program opens which kind of file ("Open with") (S)
+- [ ] A welcome tour at the first start, and a help program (S-M)
+
+## 5. Everyday apps
+
+- [x] Files: copy, cut, paste, rename, new folder, Trash, search, sorting, icon view (M)
+- [~] Browser: YouTube's home and search pages load; videos there wait for a sign-in YouTube asks for (L)
+- [ ] Browser: tabs, bookmarks, history, downloads with progress (M)
+- [~] Video and sound together, tried inside RDX (M)
+- [ ] Music player with playlists; a sound recorder needs microphone input (M)
+- [ ] Picture viewer: zoom, turn, next and previous, crop (S-M)
+- [ ] Paint: layers of undo, shapes, text, picking colours, PNG (M)
 - [ ] Calendar, clock with alarms and timers, sticky notes (S each)
 - [ ] Original games: a card game, snake, a falling-blocks game (S each)
-- [ ] zip and tar (M); PDF viewer and a spreadsheet (L each)
+- [ ] zip and tar, opened like folders in Files (M)
+- [ ] Mail reader (L); PDF viewer and a spreadsheet (L each)
 
-## 5. System and security
+## 6. System and security
 
 - [ ] User accounts: a login screen, home folders, file permissions (L)
 - [ ] Firewall for incoming connections (M)
 - [ ] App permissions, like the browser's rule that pages cannot read files (L)
+- [ ] Restore points: go back to how files and settings were (L)
 - [ ] Updates over HTTPS with a signature check (L)
 - [ ] Disk encryption (XL): until then the lock screen guards the desktop, not the files
-- [ ] Accessibility: large text, high contrast, keyboard control of every window (M)
+- [ ] Accessibility: large text, high contrast, a magnifier, keyboard control of every window (M)
+- [ ] Several windows drawn at once by all processors, for big screens (M-L)

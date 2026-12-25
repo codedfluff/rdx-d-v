@@ -65,7 +65,7 @@ static int hit_count;
 enum {
     ID_NONE,
     ID_DHCP, ID_FIXED, ID_APPLY, ID_RENEW, ID_TEST,
-    ID_AUTOSTART, ID_LOCK_SET, ID_LOCK_REMOVE,
+    ID_AUTOSTART, ID_LOCK_SET, ID_LOCK_REMOVE, ID_NAME_SET,
     ID_DELAY_DOWN, ID_DELAY_UP, ID_RATE_DOWN, ID_RATE_UP, ID_SPEED_DOWN, ID_SPEED_UP, ID_DCLICK_TEST,
     ID_ZONE_DOWN, ID_ZONE_UP, ID_CLOCK24, ID_CLOCK12, ID_TIME_SET, ID_SYNC, ID_SYNC_START, ID_EJECT,
     ID_RESTART, ID_SHUT_DOWN, ID_LOCK_NOW, ID_MODE_AUTO, ID_KLOG,
@@ -169,15 +169,17 @@ typedef struct {
 static Field net_field[NET_FIELDS];
 static const char *NET_LABELS[NET_FIELDS] = {"Address", "Mask", "Gateway", "DNS server"};
 static Field password = {"", 0, 1};
-static Field date_box, time_box, try_box;
+static Field date_box, time_box, try_box, name_box;
 static int focus = -1; /* a field number (ID_FIELD + n), or -1 */
 #define FOCUS_DATE 5
 #define FOCUS_TIME 6
 #define FOCUS_TRY 7
+#define FOCUS_NAME 8
 #define FOCUS_PASSWORD 9
 
 static Field *focused_field(void) {
     if (focus == FOCUS_PASSWORD) return &password;
+    if (focus == FOCUS_NAME) return &name_box;
     if (focus == FOCUS_DATE) return &date_box;
     if (focus == FOCUS_TIME) return &time_box;
     if (focus == FOCUS_TRY) return &try_box;
@@ -1268,6 +1270,7 @@ static void load_desktop(void) {
     if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = DESKTOP_BACKGROUND_FIRST;
     lock_after = gui_setting("lock_after", text, sizeof(text)) == 0 ? atoi(text) : 0;
     has_password = gui_lock_has_password();
+    if (gui_setting("name", text, sizeof(text)) == 0) set_field(&name_box, text);
     /* startup.rc: is there a "set DESKTOP=off"? */
     char *rc = slurp("/startup.rc");
     autostart = 1;
@@ -1312,6 +1315,12 @@ static void save_autostart(void) {
     else say(C_ACCENT, autostart ? "The desktop will start when RDX boots" : "RDX will boot to the text console");
     free(rc);
     free(out);
+}
+
+static void set_name(void) {
+    if (gui_setting_set("name", name_box.text) < 0) say(C_BAD, "Could not save the name");
+    else say(C_GOOD, "That name is on the start menu and the lock screen now");
+    gui_settings_changed();
 }
 
 static void set_password(void) {
@@ -1373,9 +1382,11 @@ static void draw_desktop(canvas *c) {
         draw_text(c, x + (80 - tw) / 2, 341, AFTER_NAMES[i], on ? 0xFFFFFF : C_TEXT);
         hit(x, 336, 80, 26, ID_AFTER + i);
     }
-    draw_text(c, LEFT, 374, "Lock now: Lock in the start menu, or right-click the desktop.", C_DIM);
-    draw_text(c, LEFT, 394, "Only a salted hash of the password is kept. The lock guards the", C_DIM);
-    draw_text(c, LEFT, 412, "desktop, not the disk: the files on it are not encrypted.", C_DIM);
+    draw_text(c, LEFT, 379, "Your name:", C_TEXT);
+    draw_field(c, LEFT + 100, 374, 210, &name_box, FOCUS_NAME, 1);
+    button(c, LEFT + 320, 374, 60, "Set", ID_NAME_SET, 1);
+    draw_text(c, LEFT, 414, "Only a salted hash of the password is kept. The lock guards the", C_DIM);
+    draw_text(c, LEFT, 432, "desktop, not the disk: the files on it are not encrypted.", C_DIM);
 }
 
 /* ---------------------------------------------------------------- the window */
@@ -1482,6 +1493,7 @@ static void click(int x, int y) {
             autostart = !autostart;
             save_autostart();
             break;
+        case ID_NAME_SET: set_name(); break;
         case ID_LOCK_SET: set_password(); break;
         case ID_EJECT: eject(); break;
         case ID_MODE_AUTO: choose_mode("auto"); break;
@@ -1506,7 +1518,7 @@ static int key(int k) {
     if (k == CTRL('Q')) return 0;
     if (k == '\t') { /* the next box on this page */
         if (page == PAGE_NETWORK && net_choice == 1) focus = focus < 0 || focus >= NET_FIELDS - 1 ? 0 : focus + 1;
-        else if (page == PAGE_DESKTOP) focus = FOCUS_PASSWORD;
+        else if (page == PAGE_DESKTOP) focus = focus == FOCUS_PASSWORD ? FOCUS_NAME : FOCUS_PASSWORD;
         else if (page == PAGE_TIME) focus = focus == FOCUS_DATE ? FOCUS_TIME : FOCUS_DATE;
         else if (page == PAGE_INPUT) focus = FOCUS_TRY;
         return 1;
@@ -1517,7 +1529,8 @@ static int key(int k) {
         return 1;
     }
     if (k == '\n' || k == '\r') {
-        if (focus == FOCUS_PASSWORD) set_password();
+        if (focus == FOCUS_NAME) set_name();
+        else if (focus == FOCUS_PASSWORD) set_password();
         else if (page == PAGE_NETWORK) apply_network();
         else if (page == PAGE_TIME) set_time_from_boxes();
         return 1;

@@ -525,3 +525,90 @@ int ui_icon_for_file(const char *path, int folder) {
         if (ending_is(path, KINDS[i].tail)) return KINDS[i].icon;
     return ICON_FILE;
 }
+
+/* ---------------------------------------------------------------- controls */
+
+void ui_card(canvas *c, int x, int y, int w, int h) {
+    ui_shadow(c, x, y, w, h, 9, 100);
+    ui_box(c, x, y, w, h, 6, 0xFFFFFF, 0xF1F5FA);
+    ui_frame(c, x, y, w, h, 6, 0x7F95B0);
+}
+
+void ui_pick(canvas *c, int x, int y, int w, int h, int strong) {
+    ui_box(c, x, y, w, h, 3, strong ? 0xDDEEFC : 0xF6FAFE, strong ? 0xC1DFF8 : 0xE8F2FC);
+    ui_frame(c, x, y, w, h, 3, strong ? 0x86B9E4 : 0xC3DDF3);
+}
+
+void ui_button(canvas *c, int x, int y, int w, int h, const char *label, int state) {
+    int lit = state & UI_LIT, danger = state & UI_DANGER, off = state & UI_OFF;
+    unsigned top = off ? 0xF4F6F9 : danger ? 0xE4705F : lit ? 0xEAF6FD : 0xF9FBFD, bottom = off ? 0xECEFF4 : danger ? 0xB93222 : lit ? 0xB6DDF7 : 0xDBE4EE;
+    ui_box(c, x, y, w, h, 3, top, bottom);
+    ui_frame(c, x, y, w, h, 3, off ? 0xC9D1DC : danger ? 0x8E2317 : lit ? 0x3C7FB1 : 0x8D9DB2);
+    int tw = ui_text_width(label, UI_SIZE, 0);
+    ui_text_fit(c, x + (tw < w - 8 ? (w - tw) / 2 : 4), y + (h - 16) / 2, w - 8, label, UI_SIZE, 0, off ? 0xA3AEBD : danger ? 0xFFFFFF : UI_INK);
+}
+
+void ui_toolbar(canvas *c, int x, int y, int w, int h) {
+    ui_box(c, x, y, w, h, 0, 0xF8FBFE, 0xDCE7F3);
+    ui_box(c, x, y + h - 1, w, 1, 0, 0xA9BBD0, 0xA9BBD0);
+}
+
+void ui_field(canvas *c, int x, int y, int w, int h, const char *text, int caret, const char *hint) {
+    ui_box(c, x, y, w, h, 3, 0xFFFFFF, 0xFFFFFF);
+    ui_frame(c, x, y, w, h, 3, caret >= 0 ? 0x3C7FB1 : 0x9FB2C8);
+    int ty = y + (h - 16) / 2, n = (int)strlen(text), from = 0, at = 0;
+    char part[256];
+    if (caret > n) caret = n;
+    for (; caret >= 0; from++) { /* (the end of a long text, so that the caret shows) */
+        int len = caret - from < 255 ? caret - from : 255;
+        memcpy(part, text + from, (size_t)len);
+        part[len] = 0;
+        at = ui_text_width(part, UI_SIZE, 0);
+        if (at <= w - 18 || from >= caret) break;
+    }
+    if (*text) ui_text_fit(c, x + 8, ty, w - 14, text + from, UI_SIZE, 0, UI_INK);
+    else if (hint) ui_text_fit(c, x + 8, ty, w - 14, hint, UI_SIZE, 0, 0x8394A9);
+    if (caret >= 0) ui_box(c, x + 8 + at, ty, 1, 16, 0, UI_INK, UI_INK);
+}
+
+void ui_scrollbar(canvas *c, int x, int y, int w, int h, int at, int shown, int all) {
+    if (all <= shown || shown <= 0) return;
+    int size = (int)((i64)h * shown / all);
+    if (size < 28) size = h < 28 ? h : 28;
+    ui_box(c, x, y, w, h, 0, 0xEFF3F8, 0xEFF3F8);
+    int ty = y + (int)((i64)(h - size) * at / (all - shown));
+    ui_box(c, x + 1, ty, w - 2, size, 3, 0xC6D2E0, 0xACBCCF);
+    ui_frame(c, x + 1, ty, w - 2, size, 3, 0x8FA2B9);
+}
+
+void ui_tip(canvas *c, int x, int y, const char *text) {
+    char line[200];
+    int w = 0, h = 8;
+    for (int pass = 0; pass < 2; pass++) {
+        int ly = y + 4;
+        for (const char *p = text; *p; ly += 16) {
+            int n = ui_text_break(p, 340, 12, 0);
+            if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1;
+            memcpy(line, p, (size_t)n);
+            line[n] = 0;
+            if (pass) ui_text(c, x + 8, ly, line, 12, 0, 0x3C4A5E);
+            else {
+                int lw = ui_text_width(line, 12, 0);
+                if (lw > w) w = lw;
+                h += 16;
+            }
+            p += n;
+            if (*p == '\n' || *p == ' ') p++;
+        }
+        if (pass) return;
+        w += 16;
+        int below = y + 22;
+        x += 6;
+        if (x + w > c->width - 4) x = c->width - 4 - w;
+        if (x < 2) x = 2;
+        y = below + h > c->height - 4 ? y - h - 6 : below;
+        ui_shadow(c, x, y, w, h, 5, 80);
+        ui_box(c, x, y, w, h, 3, 0xFFFFFF, 0xE4EBF4);
+        ui_frame(c, x, y, w, h, 3, 0x767F8C);
+    }
+}

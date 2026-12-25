@@ -56,3 +56,28 @@ int ui_icon_for_command(const char *command);
 int ui_icon_for_file(const char *path, int folder);
 /* Look for the pictures in /Icons again. */
 void ui_icons_forget(void);
+
+/* ---- controls, so that programs look alike ---- */
+
+#define UI_INK 0x1B2A3D        /* text */
+#define UI_FAINT 0x66768C      /* less important text */
+#define UI_RULE 0xD3DCE7       /* lines between things */
+#define UI_BLUE 0x1D5FA8       /* titles, links, what is chosen */
+#define UI_PANEL 0xF1F5FA      /* the background beside white lists */
+
+/* A light card with a shadow (9 pixels around it): menus and boxes. */
+void ui_card(canvas *c, int x, int y, int w, int h);
+/* Behind the item of a list that is chosen (strong) or pointed at. */
+void ui_pick(canvas *c, int x, int y, int w, int h, int strong);
+/* A button; `state` is made of these. */
+enum { UI_LIT = 1, UI_OFF = 2, UI_DANGER = 4 };
+void ui_button(canvas *c, int x, int y, int w, int h, const char *label, int state);
+/* The bar at the top of a window with tools on it. */
+void ui_toolbar(canvas *c, int x, int y, int w, int h);
+/* A box to type in: the text, and the caret at byte `caret` (-1: it does
+   not have the keyboard). `hint` is shown while it is empty (or NULL). */
+void ui_field(canvas *c, int x, int y, int w, int h, const char *text, int caret, const char *hint);
+/* A scroll bar: `shown` of `all` things, from the first at `at`. */
+void ui_scrollbar(canvas *c, int x, int y, int w, int h, int at, int shown, int all);
+/* What something is, by the pointer at (x, y); more lines after '\n'. */
+void ui_tip(canvas *c, int x, int y, const char *text);

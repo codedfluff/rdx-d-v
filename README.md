@@ -19,11 +19,14 @@ What's in it:
 - **Shell:** pipes, redirection, variables, background jobs, and about 80
   command-line programs.
 - **Desktop:** RDX boots into a graphical desktop with:
-  - a start menu, desktop icons (drag them anywhere), a taskbar and a
-    clock, and right-click menus on the desktop, icons, title bars and
+  - a look of glass, shadows, icons and smooth text (`user/ui.h`, for any
+    program to use); a picture `/Icons/NAME.png` gives a program its own icon;
+  - a two-column start menu, desktop icons (drag them anywhere), a taskbar and
+    a clock, hover details nearly everywhere, and right-click menus on the desktop, icons, title bars and
     taskbar buttons;
   - search in the start menu (press the Super/Windows key and type): programs,
-    Control panel pages, files, and sums such as `12*7.5`;
+    Control panel pages, files, sums such as `12*7.5`, and Lock, Log out,
+    Restart and Shut down;
   - windows that snap to halves and quarters of the screen (drag to an edge,
     or Super+arrows), four virtual desktops, Alt+Tab with pictures of the
     windows, and previews over the taskbar. Super+/ lists every shortcut;
@@ -38,7 +41,7 @@ What's in it:
     threads of each program, and a button to end one;
   - shortcuts to your own files and folders on the desktop ("Put on the
     desktop" in Files; right-click an icon to remove it);
-  - a lock screen (start menu > Lock), with an optional password and
+  - a lock screen (start menu > the arrow by Shut down > Lock), with an optional password and
     locking after a few idle minutes, both set in Settings. With a
     password set, the desktop also starts locked. Only a salted hash of
     the password is kept. The lock guards the desktop, not the disk: the

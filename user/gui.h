@@ -49,6 +49,7 @@ typedef struct {
 #define DESKTOP_SETTINGS "/desktop.cfg"
 #define DESKTOP_BACKGROUNDS 7
 #define DESKTOP_BACKGROUND_FIRST 6 /* the one used until another is chosen */
+#define MSG_HOVER 8    /* send this window MSG_MOUSE while no button is held, too */
 /* Desktop -> program */
 #define MSG_CREATED 16 /* a = width, b = height, text = shared memory name */
 #define MSG_KEY 17     /* a = key, exactly as getchar() would give it (or KEY_F1...); d = MOD_ bits held */
@@ -98,6 +99,10 @@ int gui_resized(gui_window *w, const gui_message *m);
 /* Show what has been drawn in this part of the window. */
 void gui_update(gui_window *w, int x, int y, int width, int height);
 void gui_set_title(gui_window *w, const char *title);
+/* Ask for MSG_MOUSE when the pointer moves over the window with no button
+   held, too (to light up what is under it); once with a, b = -1, -1 when
+   it leaves. */
+void gui_want_hover(gui_window *w);
 /* Tell the desktop its settings file changed. */
 void gui_settings_changed(void);
 

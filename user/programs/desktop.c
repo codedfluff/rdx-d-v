@@ -46,6 +46,7 @@ typedef struct {
     int x, y;     /* top left of the content area, on the screen */
     int w, h;     /* content size */
     int resizable;
+    int hover; /* it wants to know where the pointer is with no button held */
     int minimized;
     int desk;    /* the desktop it is on */
     int snapped; /* the half or quarter of the screen it fills (ZONE_...) */
@@ -77,6 +78,7 @@ static int pointer_x, pointer_y, buttons;
 static int dragging = -1, drag_dx, drag_dy; /* window being moved by its title bar */
 static int sizing = -1, size_w, size_h;     /* window being resized by its grip (the outline's size) */
 static int mouse_target = -1;               /* window that got a button press, until release */
+static int hovered = -1;                    /* window told that the pointer is on it (see MSG_HOVER) */
 static int menu_open;                       /* the start menu is showing */
 static int mods;                            /* MOD_ keys held */
 #define DESKS 4
@@ -281,6 +283,7 @@ static void minimize(int slot) {
     if (dragging == slot) dragging = -1;
     if (sizing == slot) sizing = -1;
     if (mouse_target == slot) mouse_target = -1;
+    if (hovered == slot) hovered = -1;
     if (focused == slot) {
         focused = -1;
         send_to(w->client, MSG_FOCUS, w->id, 0, 0, 0, NULL);
@@ -309,6 +312,7 @@ static void remove_window(int slot) {
     if (dragging == slot) dragging = -1;
     if (sizing == slot) sizing = -1;
     if (mouse_target == slot) mouse_target = -1;
+    if (hovered == slot) hovered = -1;
     if (focused == slot) {
         focused = -1;
         int next = top_visible();
@@ -596,6 +600,9 @@ static void handle_message(int client, const gui_message *m) {
         break;
     case MSG_UPDATE:
         if (slot >= 0 && shown(&windows[slot])) touched(windows[slot].x + m->a, windows[slot].y + m->b, m->c, m->d);
+        break;
+    case MSG_HOVER:
+        if (slot >= 0) windows[slot].hover = 1;
         break;
     case MSG_TITLE:
         if (slot >= 0) {
@@ -1536,6 +1543,22 @@ static void window_press(int slot, int x, int y, int pressed, int now) {
     }
 }
 
+/* Tell the window under the pointer where it is, and the one it left. */
+static void tell_hover(int x, int y) {
+    int slot = y < work_height() && !menu_open && !popup_open && !switching && toast_at(x, y) < 0 ? window_at(x, y) : -1, px, py, pw, ph;
+    if (slot >= 0 && panel) {
+        panel_rect(&px, &py, &pw, &ph);
+        if (inside(x, y, px, py, pw, ph)) slot = -1;
+    }
+    if (slot >= 0) {
+        const Window *w = &windows[slot];
+        if (!w->hover || !inside(x, y, w->x, w->y, w->w, w->h)) slot = -1;
+    }
+    if (hovered >= 0 && hovered != slot) send_to(windows[hovered].client, MSG_MOUSE, windows[hovered].id, -1, -1, 0, NULL);
+    hovered = slot;
+    if (slot >= 0) send_to(windows[slot].client, MSG_MOUSE, windows[slot].id, x - windows[slot].x, y - windows[slot].y, 0, NULL);
+}
+
 static int bar_lit; /* the pointer is on the taskbar */
 
 static void mouse_event(const input_event *e) {
@@ -1681,6 +1704,7 @@ static void mouse_event(const input_event *e) {
         if (!now) mouse_target = -1;
     }
     buttons = now;
+    if (!now) tell_hover(x, y);
 }
 
 /* The wheel scrolls the window under the pointer (focused or not). */

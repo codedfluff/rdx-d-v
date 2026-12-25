@@ -239,6 +239,14 @@ void gui_set_title(gui_window *w, const char *title) {
     send_message(&m);
 }
 
+void gui_want_hover(gui_window *w) {
+    gui_message m;
+    memset(&m, 0, sizeof(m));
+    m.type = MSG_HOVER;
+    m.window = w->id;
+    send_message(&m);
+}
+
 /* The clipboard: a length (4 bytes) and then the text, in shared memory. */
 static unsigned char *clipboard;
 

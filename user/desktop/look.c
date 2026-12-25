@@ -66,19 +66,12 @@ static void draw_glass(canvas *v, int x, int y, int w, int h, int ox, int oy, in
 /* A light card with a shadow: what menus, panels and notifications are on.
    (Here (x, y) is on the canvas.) */
 #define CARD_SHADOW 9
-static void draw_card(canvas *v, int x, int y, int w, int h) {
-    ui_shadow(v, x, y, w, h, CARD_SHADOW, 100);
-    ui_box(v, x, y, w, h, 6, 0xFFFFFF, 0xF1F5FA);
-    ui_frame(v, x, y, w, h, 6, 0x7F95B0);
-}
+static void draw_card(canvas *v, int x, int y, int w, int h) { ui_card(v, x, y, w, h); }
 
 static void touch_card(int x, int y, int w, int h) { touched(x - CARD_SHADOW, y - CARD_SHADOW, w + 2 * CARD_SHADOW, h + 2 * CARD_SHADOW); }
 
 /* What is picked in a list on a card. */
-static void draw_pick(canvas *v, int x, int y, int w, int h) {
-    ui_box(v, x, y, w, h, 3, 0xEAF4FD, 0xCDE5F9);
-    ui_frame(v, x, y, w, h, 3, 0x92C0E6);
-}
+static void draw_pick(canvas *v, int x, int y, int w, int h) { ui_pick(v, x, y, w, h, 1); }
 
 /* A button on a card. */
 static void draw_card_button(canvas *v, int x, int y, int w, int h, const char *label, int lit) {

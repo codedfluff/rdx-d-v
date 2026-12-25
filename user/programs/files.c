@@ -20,26 +20,18 @@
 #include "fileops.h"
 #include "gui.h"
 #include "image.h"
+#include "ui.h"
 
 #define TOP 42
 #define SIDE 150
 #define HEAD 26
-#define STATUS 26
+#define STATUS 50 /* about what is chosen */
 #define ROW 24
 #define CELL_W 112
 #define CELL_H 104
 #define MAX_ENTRIES 4000
 
-#define BG 0xFFFFFF
-#define BAR_BG 0x2B3245
-#define BUTTON 0x3D4560
-#define SIDE_BG 0xEEF0F5
-#define TEXT 0x1C2030
-#define DIM 0x6A7287
-#define LINE 0xD5D9E2
-#define SELECT 0xCFE0FF
-#define ACCENT 0x3D5A99
-#define FOLDER 0xE0A030
+#define TARGET 0xF6D9A0 /* where dragged files would go */
 
 typedef struct {
     char name[128]; /* (in a search: the path from the folder searched) */
@@ -57,7 +49,7 @@ static int count, cursor = -1, anchor, scroll; /* scroll: rows */
 static int icons, hidden;                      /* icon view; files starting with a dot are shown */
 static int sort_by, sort_down;                 /* 0 name, 1 size, 2 kind, 3 modified */
 static char status[160];
-static int mods, pointer_x, pointer_y;
+static int mods, pointer_x = -1, pointer_y = -1; /* (-1: the pointer is elsewhere) */
 
 static char back[32][PATH_ROOM], ahead[32][PATH_ROOM];
 static int back_count, ahead_count;
@@ -67,9 +59,8 @@ static int back_count, ahead_count;
 static char (*undo_from)[PATH_ROOM], (*undo_to)[PATH_ROOM];
 static int undo_count;
 
-static const struct { const char *label, *path; unsigned color; } PLACES[] = {
-    {"Documents", "/Documents", 0x4C8BD0}, {"Pictures", "/Pictures", 0xB0569E}, {"Music", "/Music", 0xD0507A},
-    {"Downloads", "/Downloads", 0x4CA36A}, {"System", "/", 0x5B6B82},           {"Trash", TRASH, 0x8A92A6},
+static const struct { const char *label, *path; } PLACES[] = {
+    {"Documents", "/Documents"}, {"Pictures", "/Pictures"}, {"Music", "/Music"}, {"Downloads", "/Downloads"}, {"Computer", "/"}, {"Trash", TRASH},
 };
 #define PLACE_COUNT (int)(sizeof(PLACES) / sizeof(PLACES[0]))
 
@@ -103,11 +94,6 @@ static const char *kind_of(const Entry *e) {
     for (int i = 0; i < (int)(sizeof(KINDS) / sizeof(KINDS[0])); i++)
         if (has_ending(e->name, KINDS[i][0])) return KINDS[i][1];
     return "File";
-}
-
-static unsigned color_of(const Entry *e) {
-    const char *k = kind_of(e);
-    return e->folder ? FOLDER : k[0] == 'P' && k[1] == 'r' ? 0x30A46C : k[0] == 'P' ? 0xB0569E : k[0] == 'W' ? 0x2E7DD0 : k[0] == 'S' && k[1] == 'o' ? 0xD0507A : 0x8A94AA;
 }
 
 static int compare_names(const char *a, const char *b) {
@@ -827,55 +813,51 @@ static int drop_target(char *out) {
     return 0;
 }
 
-static void text_in(int x, int y, const char *text, int room, unsigned color) { /* the middle left out if it is too long */
-    char line[160];
-    int n = room / CHAR_WIDTH;
-    if (n > 158) n = 158;
-    if (n < 3) return;
-    snprintf(line, (size_t)n + 1, "%s", text);
-    int len = (int)strlen(text), end = (n - 2) / 2;
-    if (len > n) snprintf(line + n - end - 2, sizeof(line) - (size_t)(n - end - 2), "..%s", text + len - end);
-    draw_text(c, x, y, line, color);
+static void text_in(int x, int y, const char *text, int room, unsigned color) { ui_text_fit(c, x, y, room, text, UI_SIZE, 0, color); }
+static int text_w(const char *text) { return ui_text_width(text, UI_SIZE, 0); }
+
+static int icon_of(const Entry *e) {
+    char path[PATH_ROOM];
+    path_of(e, path);
+    return ui_icon_for_file(path, e->folder);
 }
 
-static void draw_kind(const Entry *e, int x, int y, int size) {
-    unsigned color = color_of(e);
-    if (e->folder) {
-        fill_rect(c, x, y + size / 8, size / 2, size / 6 + 1, 0xC98C22);
-        fill_rect(c, x, y + size / 4, size, size - size / 4 - size / 10, color);
-        return;
-    }
-    int w = size * 3 / 4, fold = size / 4;
-    x += (size - w) / 2;
-    fill_rect(c, x, y, w - fold, fold, color);
-    fill_rect(c, x, y + fold, w, size - fold, color);
-    for (int i = 0; i < fold; i++) fill_rect(c, x + w - fold, y + i, i, 1, 0xC9CFDC);
-    for (int i = 0; i < 3 && size > 20; i++) fill_rect(c, x + w / 5, y + fold + size / 8 + i * size / 6, w * 3 / 5, size / 20 + 1, 0xFFFFFF);
+static void time_text(u64 modified, char *out) { /* (no seconds) */
+    format_time(modified + (u64)(time_zone_minutes() * 60), out);
+    out[16] = 0;
 }
 
-static void button(int x, int w, const char *label, int on) {
-    fill_rect(c, x, 8, w, TOP - 16, on ? BUTTON : 0x323A4E);
-    draw_text(c, x + (w - (int)strlen(label) * CHAR_WIDTH) / 2, 13, label, on ? 0xFFFFFF : 0x7A8296);
+
+/* Back and forward: round, with an arrow. */
+static void arrow_button(int x, int back, int on) {
+    int y = (TOP - 28) / 2, lit = pointer_y < TOP && pointer_x >= x && pointer_x < x + 28;
+    ui_box(c, x, y, 28, 28, 14, on ? (lit ? 0x6FB4F0 : 0x5A9BDC) : 0xE3EAF2, on ? (lit ? 0x2468B4 : 0x1D4F91) : 0xD0DAE6);
+    ui_frame(c, x, y, 28, 28, 14, on ? 0x173F75 : 0xB4C1D0);
+    unsigned ink = on ? 0xFFFFFF : 0xF7FAFD;
+    for (int i = 0; i < 7; i++) fill_rect(c, back ? x + 7 + i : x + 20 - i, y + 14 - i, 1, 2 * i, ink);
+    fill_rect(c, back ? x + 13 : x + 8, y + 12, 8, 4, ink);
 }
 
 #define SEARCH_W 190
 #define VIEW_W 56
 static int search_x(void) { return W - SEARCH_W - 10; }
 static int view_x(void) { return search_x() - VIEW_W - 8; }
-static int col_size(void) { return W - 420; }
+static int col_size(void) { return W - 390; }
 
 /* The parts of the path in the top bar: where part k is; 0 past the last. */
 static int crumb(int k, int *x, int *w, char *path) {
-    *x = 124;
+    *x = 144;
     strcpy(path, "/");
-    *w = CHAR_WIDTH * 6 + 8;
+    *w = text_w("Computer") + 12;
     if (k == 0) return 1;
     const char *p = here + 1;
     for (int i = 1; *p; i++) {
         const char *end = strchr(p, '/');
         int n = end ? (int)(end - p) : (int)strlen(p);
         *x += *w + 14;
-        *w = n * CHAR_WIDTH + 8;
+        char part[PATH_ROOM];
+        snprintf(part, (size_t)n + 1, "%s", p);
+        *w = text_w(part) + 12;
         if (i == k) {
             memcpy(path, here, (size_t)(p - here + n));
             path[p - here + n] = 0;
@@ -889,51 +871,118 @@ static int crumb(int k, int *x, int *w, char *path) {
 
 static void draw_box(void) {
     int x = (W - BOX_W) / 2, y = (H - BOX_H) / 2;
-    fill_rect(c, x + 4, y + 4, BOX_W, BOX_H, 0x9AA1B2);
-    fill_rect(c, x, y, BOX_W, BOX_H, 0xF7F8FB);
-    draw_rect(c, x, y, BOX_W, BOX_H, ACCENT);
+    ui_card(c, x, y, BOX_W, BOX_H);
     static const char *TITLES[] = {"", "Rename", "New folder", "New text file", "Delete for good?", "Empty the Trash?", "About"};
-    draw_text(c, x + 18, y + 14, TITLES[box], ACCENT);
+    ui_text(c, x + 18, y + 14, TITLES[box], 15, 1, UI_BLUE);
     const char *yes = box == BOX_RENAME ? "Rename" : box == BOX_DELETE || box == BOX_EMPTY ? "Delete" : box == BOX_ABOUT ? "OK" : "Make";
     if (box == BOX_ABOUT) {
-        for (int i = 0; i < box_line_count; i++) text_in(x + 18, y + 44 + i * 20, box_lines[i], BOX_W - 36, TEXT);
+        for (int i = 0; i < box_line_count; i++) text_in(x + 18, y + 44 + i * 20, box_lines[i], BOX_W - 36, UI_INK);
     } else if (box == BOX_DELETE || box == BOX_EMPTY) {
         char line[80];
         int n = box == BOX_EMPTY ? count : chosen_count();
         snprintf(line, sizeof(line), "%d item%s will be gone. This cannot be undone.", n, n == 1 ? "" : "s");
-        draw_text(c, x + 18, y + 50, line, TEXT);
+        text_in(x + 18, y + 50, line, BOX_W - 36, UI_INK);
     } else {
-        fill_rect(c, x + 18, y + 44, BOX_W - 36, 28, 0xFFFFFF);
-        draw_rect(c, x + 18, y + 44, BOX_W - 36, 28, 0x9AA3B8);
-        int from = box_cursor > 44 ? box_cursor - 44 : 0;
-        text_in(x + 24, y + 50, box_text + from, BOX_W - 48, TEXT);
-        fill_rect(c, x + 24 + (box_cursor - from) * CHAR_WIDTH, y + 49, 2, 18, ACCENT);
+        ui_field(c, x + 18, y + 44, BOX_W - 36, 28, box_text, box_cursor, NULL);
     }
-    int by = y + BOX_H - 40;
-    fill_rect(c, x + BOX_W - 108, by, 90, 28, box == BOX_DELETE || box == BOX_EMPTY ? 0xC0392B : ACCENT);
-    draw_text(c, x + BOX_W - 63 - (int)strlen(yes) * 4, by + 6, yes, 0xFFFFFF);
-    if (box != BOX_ABOUT) {
-        fill_rect(c, x + BOX_W - 208, by, 90, 28, 0xDDE1EA);
-        draw_text(c, x + BOX_W - 163 - 24, by + 6, "Cancel", TEXT);
+    int by = y + BOX_H - 40, lit = pointer_y >= by && pointer_y < by + 28 && pointer_x >= x + BOX_W - 208 && pointer_x < x + BOX_W - 18 ? 1 + (pointer_x >= x + BOX_W - 108) : 0;
+    ui_button(c, x + BOX_W - 108, by, 90, 28, yes, box == BOX_DELETE || box == BOX_EMPTY ? UI_DANGER : lit == 2 ? UI_LIT : 0);
+    if (box != BOX_ABOUT) ui_button(c, x + BOX_W - 208, by, 90, 28, "Cancel", lit == 1 && pointer_x < x + BOX_W - 118 ? UI_LIT : 0);
+}
+
+static void draw_menu(void) {
+    int h = menu_count * MENU_ROW + 8;
+    ui_card(c, menu_x, menu_y, MENU_W, h);
+    for (int i = 0; i < menu_count; i++) {
+        int y = menu_y + 4 + i * MENU_ROW;
+        if (i == menu_hover) ui_pick(c, menu_x + 3, y, MENU_W - 6, MENU_ROW, 1);
+        text_in(menu_x + 16, y + 5, menu[i].label, MENU_W - 24, menu[i].what == DO_DELETE || menu[i].what == DO_EMPTY ? 0xB03020 : UI_INK);
+    }
+}
+
+static int resting; /* the pointer has stayed where it is: say what is there */
+
+/* What is under the pointer, in words. */
+static void draw_tip(void) {
+    if (!resting || pointer_x < 0 || menu_open || box || carrying || band) return;
+    int i = item_at(pointer_x, pointer_y), p = place_at(pointer_x, pointer_y);
+    char text[400] = "", when[24], size[24];
+    if (i >= 0) {
+        const Entry *e = &entries[i];
+        size_text(size, sizeof(size), e->size);
+        if (e->modified) time_text(e->modified, when);
+        snprintf(text, sizeof(text), "%s\n%s%s%s%s%s", e->name, kind_of(e), e->folder ? "" : ", ", e->folder ? "" : size, e->modified ? "\nChanged: " : "", e->modified ? when : "");
+    } else if (p >= 0) {
+        snprintf(text, sizeof(text), "%s", !strcmp(PLACES[p].path, "/") ? "Every file and folder" : !strcmp(PLACES[p].path, TRASH) ? "What was deleted; it can be put back" : PLACES[p].path);
+    } else if (pointer_x >= 0 && pointer_y < TOP && pointer_x < 136) {
+        snprintf(text, sizeof(text), "%s", pointer_x < 40 ? "Back (Alt+Left)" : pointer_x < 74 ? "Forward (Alt+Right)" : "The folder this one is in (Backspace)");
+    } else if (pointer_x >= 0 && pointer_y < TOP && pointer_x >= view_x() && pointer_x < search_x()) {
+        snprintf(text, sizeof(text), "%s", icons ? "Show a list with sizes and dates" : "Show big icons, and pictures of pictures");
+    }
+    if (text[0]) ui_tip(c, pointer_x, pointer_y, text);
+}
+
+/* The bottom: what is chosen, or this folder. */
+static void draw_details(void) {
+    char text[160], size[24];
+    int y = H - STATUS, chosen = chosen_count(), one = -1;
+    i64 bytes = 0;
+    ui_box(c, 0, y, W, STATUS, 0, 0xF3F8FD, 0xD9E5F2);
+    ui_box(c, 0, y, W, 1, 0, 0xB4C4D6, 0xB4C4D6);
+    for (int i = 0; i < count; i++)
+        if (entries[i].chosen) {
+            bytes += entries[i].size;
+            one = i;
+        }
+    size_text(size, sizeof(size), bytes);
+    int room = W - 240;
+    if (chosen == 1) {
+        const Entry *e = &entries[one];
+        char when[24] = "";
+        if (e->modified) time_text(e->modified, when);
+        ui_icon(c, 12, y + 9, 32, icon_of(e));
+        ui_text_fit(c, 56, y + 8, room, path_name(e->name), UI_SIZE, 1, UI_INK);
+        snprintf(text, sizeof(text), "%s%s%s%s%s", kind_of(e), e->folder ? "" : "     ", e->folder ? "" : size, when[0] ? "     Changed " : "", when);
+    } else {
+        ui_icon(c, 12, y + 9, 32, chosen ? ICON_FILE : ui_icon_for_file(here, 1));
+        if (chosen) snprintf(text, sizeof(text), "%d of %d chosen", chosen, count);
+        else snprintf(text, sizeof(text), "%s", strcmp(here, "/") ? path_name(here) : "Computer");
+        ui_text_fit(c, 56, y + 8, room, text, UI_SIZE, 1, UI_INK);
+        if (chosen) snprintf(text, sizeof(text), "%s", size);
+        else snprintf(text, sizeof(text), "%d item%s", count, count == 1 ? "" : "s");
+    }
+    text_in(56, y + 26, status[0] ? status : text, room, status[0] ? UI_BLUE : UI_FAINT);
+    sys_info sys;
+    if (sysinfo(&sys) == 0 && sys.disk_capacity) {
+        size_text(size, sizeof(size), (i64)(sys.disk_capacity - sys.disk_used));
+        snprintf(text, sizeof(text), "%s free", size);
+        text_in(W - 24 - 120, y + 8, text, 130, UI_FAINT);
+        int used = (int)(sys.disk_used * 120 / sys.disk_capacity);
+        ui_box(c, W - 144, y + 28, 120, 10, 2, 0xFFFFFF, 0xEEF2F7);
+        if (used > 1) ui_box(c, W - 144, y + 28, used > 120 ? 120 : used, 10, 2, used > 108 ? 0xE98A7C : 0x7CC1F0, used > 108 ? 0xC23B2A : 0x2C84C8);
+        ui_frame(c, W - 144, y + 28, 120, 10, 2, 0x8FA2B9);
     }
 }
 
 static void draw(void) {
     char text[160], path[PATH_ROOM];
     c = &win->pixels;
-    fill_rect(c, 0, 0, W, H, BG);
+    fill_rect(c, 0, 0, W, H, 0xFFFFFF);
 
     /* The entries. */
     char onto[PATH_ROOM] = "";
     if (carrying) drop_target(onto);
+    int over = menu_open || box || band || carrying ? -1 : item_at(pointer_x, pointer_y);
     if (!icons) {
-        fill_rect(c, SIDE, TOP, W - SIDE, HEAD, 0xF4F5F9);
-        fill_rect(c, SIDE, TOP + HEAD - 1, W - SIDE, 1, LINE);
-        const char *names[] = {"Name", "Size", "Kind", "Modified"};
-        int at[] = {SIDE + 34, col_size(), col_size() + 84, col_size() + 204};
+        ui_box(c, SIDE, TOP, W - SIDE, HEAD, 0, 0xFFFFFF, 0xF1F5FA);
+        ui_box(c, SIDE, TOP + HEAD - 1, W - SIDE, 1, 0, UI_RULE, UI_RULE);
+        const char *names[] = {"Name", "Size", "Kind", "Changed"};
+        int at[] = {SIDE + 38, col_size(), col_size() + 84, col_size() + 204};
         for (int i = 0; i < 4; i++) {
-            snprintf(text, sizeof(text), "%s%s", names[i], sort_by == i ? (sort_down ? " v" : " ^") : "");
-            draw_text(c, at[i], TOP + 5, text, sort_by == i ? ACCENT : DIM);
+            text_in(at[i], TOP + 5, names[i], 100, sort_by == i ? UI_BLUE : UI_FAINT);
+            if (i) fill_rect(c, at[i] - 10, TOP + 4, 1, HEAD - 9, UI_RULE);
+            for (int k = 0; k < 4 && sort_by == i; k++) /* which way it is sorted */
+                fill_rect(c, at[i] + text_w(names[i]) + 11 - (sort_down ? 3 - k : k), TOP + 10 + k, 1 + 2 * (sort_down ? 3 - k : k), 1, UI_BLUE);
         }
     }
     for (int i = scroll * per_row(); i < count; i++) {
@@ -941,121 +990,87 @@ static void draw(void) {
         int x, y, w, h;
         if (!item_rect(i, &x, &y, &w, &h)) break;
         path_of(e, path);
-        int target = onto[0] && !strcmp(onto, path);
-        if (e->chosen || target) fill_rect(c, x, y, w, h - (icons ? 4 : 0), target ? 0xF6D9A0 : SELECT);
-        if (i == cursor && !e->chosen) draw_rect(c, x, y, w, h - (icons ? 4 : 0), 0xB9C7E6);
+        int target = onto[0] && !strcmp(onto, path), bh = h - (icons ? 4 : 1);
+        if (target) ui_box(c, x + 3, y, w - 6, bh, 3, TARGET, TARGET);
+        else if (e->chosen || i == over) ui_pick(c, x + 3, y, w - 6, bh, e->chosen);
+        if (i == cursor && !e->chosen) ui_frame(c, x + 3, y, w - 6, bh, 3, 0xA9C8E6);
         if (icons) {
             int k = is_picture(e) ? small_find(path, e->modified) : -1;
             if (k >= 0 && small[k].pixels) {
                 canvas s = {small[k].pixels, small[k].w, small[k].h, small[k].w};
                 int sx = x + (w - s.width) / 2, sy = y + 8 + (SMALL_H - s.height) / 2;
+                ui_shadow(c, sx - 3, sy - 3, s.width + 6, s.height + 6, 3, 60);
+                fill_rect(c, sx - 3, sy - 3, s.width + 6, s.height + 6, 0xFFFFFF);
                 blit(c, sx, sy, &s, 0, 0, s.width, s.height);
-                draw_rect(c, sx - 1, sy - 1, s.width + 2, s.height + 2, 0xB4BCCB);
             } else {
-                draw_kind(e, x + (w - 48) / 2, y + 14, 48);
+                ui_icon(c, x + (w - 56) / 2, y + 12, 56, icon_of(e));
             }
             const char *name = path_name(e->name);
-            int n = (int)strlen(name) * CHAR_WIDTH;
-            text_in(n < w - 8 ? x + (w - n) / 2 : x + 4, y + 76, name, w - 8, TEXT);
+            int n = text_w(name);
+            text_in(n < w - 12 ? x + (w - n) / 2 : x + 6, y + 76, name, w - 12, UI_INK);
             continue;
         }
-        draw_kind(e, x + 10, y + 4, 16);
-        text_in(x + 34, y + 4, e->name, col_size() - x - 44, TEXT);
+        ui_icon(c, x + 11, y + 2, 20, icon_of(e));
+        text_in(x + 38, y + 4, e->name, col_size() - x - 54, UI_INK);
         if (!e->folder) {
             size_text(text, sizeof(text), e->size);
-            draw_text(c, col_size(), y + 4, text, DIM);
+            text_in(col_size(), y + 4, text, 76, UI_FAINT);
         }
-        draw_text(c, col_size() + 84, y + 4, kind_of(e), DIM);
+        text_in(col_size() + 84, y + 4, kind_of(e), 112, UI_FAINT);
         if (e->modified) {
-            format_time(e->modified + (u64)(time_zone_minutes() * 60), text);
-            text[16] = 0; /* (no seconds) */
-            draw_text(c, col_size() + 204, y + 4, text, DIM);
+            time_text(e->modified, text);
+            text_in(col_size() + 204, y + 4, text, 160, UI_FAINT);
         }
     }
-    if (!count) draw_text(c, SIDE + 24, list_top() + 16, query[0] ? "Nothing found" : in_trash() ? "The Trash is empty" : "This folder is empty", DIM);
-    if (rows_all() > rows_shown() && rows_shown() > 0) { /* how far down */
-        int room = H - STATUS - list_top(), size = room * rows_shown() / rows_all();
-        if (size < 24) size = 24;
-        fill_rect(c, W - 8, list_top(), 8, room, 0xEEF0F5);
-        fill_rect(c, W - 7, list_top() + (room - size) * scroll / (rows_all() - rows_shown()), 6, size, 0xA9B2C6);
-    }
+    draw_details(); /* (over the last row, which may be cut) */
+    if (!count) text_in(SIDE + 24, list_top() + 16, query[0] ? "Nothing found" : in_trash() ? "The Trash is empty" : "This folder is empty", 300, UI_FAINT);
+    ui_scrollbar(c, W - 10, list_top(), 10, H - STATUS - list_top(), scroll, rows_shown(), rows_all());
     if (band) {
         int x = band_x < pointer_x ? band_x : pointer_x, y = band_y < pointer_y ? band_y : pointer_y;
-        draw_rect(c, x, y, apart(pointer_x, band_x) + 1, apart(pointer_y, band_y) + 1, ACCENT);
+        int w = apart(pointer_x, band_x) + 1, h = apart(pointer_y, band_y) + 1;
+        ui_box(c, x, y, w, h, 0, 0xB05AA0E0, 0xB05AA0E0);
+        ui_frame(c, x, y, w, h, 0, 0x3C7FB1);
     }
 
     /* The places. */
-    fill_rect(c, 0, TOP, SIDE, H - TOP, SIDE_BG);
-    fill_rect(c, SIDE - 1, TOP, 1, H - TOP, LINE);
-    draw_text(c, 14, TOP + 12, "Places", DIM);
+    ui_box(c, 0, TOP, SIDE, H - TOP - STATUS, 0, UI_PANEL, UI_PANEL);
+    ui_box(c, SIDE - 1, TOP, 1, H - TOP - STATUS, 0, UI_RULE, UI_RULE);
+    ui_text(c, 14, TOP + 11, "Places", UI_SIZE, 1, UI_BLUE);
+    int over_place = menu_open || box ? -1 : place_at(pointer_x, pointer_y);
     for (int i = 0; i < PLACE_COUNT; i++) {
-        int y = TOP + 34 + i * 30, target = onto[0] && !strcmp(onto, PLACES[i].path);
-        if (target || !strcmp(here, PLACES[i].path)) fill_rect(c, 0, y, SIDE - 1, 30, target ? 0xF6D9A0 : 0xD5DEF2);
-        fill_rect(c, 14, y + 9, 12, 12, PLACES[i].color);
-        draw_text(c, 36, y + 7, PLACES[i].label, TEXT);
+        int y = TOP + 34 + i * 30, target = onto[0] && !strcmp(onto, PLACES[i].path), on = !strcmp(here, PLACES[i].path);
+        if (target) ui_box(c, 5, y, SIDE - 11, 28, 3, TARGET, TARGET);
+        else if (on || i == over_place) ui_pick(c, 5, y, SIDE - 11, 28, on);
+        ui_icon(c, 12, y + 4, 20, ui_icon_for_file(PLACES[i].path, 1));
+        text_in(40, y + 6, PLACES[i].label, SIDE - 50, UI_INK);
     }
 
-    /* The top bar. */
-    fill_rect(c, 0, 0, W, TOP, BAR_BG);
-    button(8, 30, "<", back_count > 0);
-    button(42, 30, ">", ahead_count > 0);
-    button(76, 36, "Up", strcmp(here, "/") != 0);
+    /* The top bar: back, forward, up, where this is, how it is shown, search. */
+    ui_toolbar(c, 0, 0, W, TOP);
+    arrow_button(8, 1, back_count > 0);
+    arrow_button(42, 0, ahead_count > 0);
+    ui_button(c, 78, 8, 40, TOP - 16, "Up", !strcmp(here, "/") ? UI_OFF : pointer_x >= 0 && pointer_y < TOP && pointer_x >= 78 && pointer_x < 118 ? UI_LIT : 0);
+    ui_box(c, 126, 8, view_x() - 134, TOP - 16, 3, 0xFFFFFF, 0xFFFFFF);
+    ui_frame(c, 126, 8, view_x() - 134, TOP - 16, 3, 0x9FB2C8);
     int x, w;
     for (int k = 0; crumb(k, &x, &w, path); k++) {
-        if (k) draw_text(c, x - 11, 13, ">", 0x7A8296);
-        draw_text(c, x + 4, 13, k ? path_name(path) : "System", !strcmp(path, here) ? 0xFFFFFF : 0xB4BED4);
+        if (pointer_x >= 0 && pointer_y < TOP && pointer_x >= x && pointer_x < x + w && !menu_open && !box) ui_pick(c, x, 10, w, TOP - 20, 0);
+        for (int i = 0; i < 4 && k; i++) fill_rect(c, x - 9 + i, TOP / 2 - 4 + i, 1, 8 - 2 * i, 0x7E8FA5);
+        ui_text(c, x + 6, 13, k ? path_name(path) : "Computer", UI_SIZE, 0, !strcmp(path, here) ? UI_INK : UI_BLUE);
     }
-    button(view_x(), VIEW_W, icons ? "List" : "Icons", 1);
-    fill_rect(c, search_x(), 8, SEARCH_W, TOP - 16, searching ? 0xFFFFFF : 0x3A4257);
-    if (query[0] || searching) {
-        draw_text(c, search_x() + 8, 13, query, searching ? TEXT : 0xFFFFFF);
-        if (searching) fill_rect(c, search_x() + 8 + (int)strlen(query) * CHAR_WIDTH, 12, 2, 18, ACCENT);
-    } else {
-        draw_text(c, search_x() + 8, 13, "Search", 0x9AA5BD);
-    }
-
-    /* The bottom line. */
-    fill_rect(c, 0, H - STATUS, W, STATUS, 0xE3E6EE);
-    int chosen = chosen_count();
-    if (status[0]) {
-        snprintf(text, sizeof(text), "%s", status);
-    } else if (chosen) {
-        i64 bytes = 0;
-        char size[24];
-        for (int i = 0; i < count; i++)
-            if (entries[i].chosen) bytes += entries[i].size;
-        size_text(size, sizeof(size), bytes);
-        snprintf(text, sizeof(text), "%d of %d chosen, %s", chosen, count, size);
-    } else {
-        snprintf(text, sizeof(text), "%d item%s", count, count == 1 ? "" : "s");
-    }
-    text_in(12, H - STATUS + 5, text, W - 210, TEXT);
-    sys_info sys;
-    if (sysinfo(&sys) == 0 && sys.disk_capacity) {
-        char size[24];
-        size_text(size, sizeof(size), (i64)(sys.disk_capacity - sys.disk_used));
-        snprintf(text, sizeof(text), "%s free", size);
-        draw_text(c, W - 12 - (int)strlen(text) * CHAR_WIDTH, H - STATUS + 5, text, DIM);
-    }
+    ui_button(c, view_x(), 8, VIEW_W, TOP - 16, icons ? "List" : "Icons", pointer_x >= 0 && pointer_y < TOP && pointer_x >= view_x() && pointer_x < view_x() + VIEW_W ? UI_LIT : 0);
+    ui_field(c, search_x(), 8, SEARCH_W, TOP - 16, query, searching ? (int)strlen(query) : -1, "Search this folder");
+    if (!query[0]) ui_icon(c, search_x() + SEARCH_W - 22, 13, 16, ICON_SEARCH);
 
     if (carrying) { /* what is being dragged, at the pointer */
-        snprintf(text, sizeof(text), "%s %d", mods & MOD_CTRL ? "Copy" : "Move", chosen);
-        int tw = (int)strlen(text) * CHAR_WIDTH + 12;
-        fill_rect(c, pointer_x + 12, pointer_y + 12, tw, 22, ACCENT);
-        draw_text(c, pointer_x + 18, pointer_y + 15, text, 0xFFFFFF);
+        int chosen = chosen_count();
+        snprintf(text, sizeof(text), "%s %d item%s", mods & MOD_CTRL ? "Copy" : "Move", chosen, chosen == 1 ? "" : "s");
+        if (cursor >= 0 && cursor < count) ui_icon(c, pointer_x - 8, pointer_y - 8, 32, icon_of(&entries[cursor]));
+        ui_tip(c, pointer_x, pointer_y, text);
     }
-    if (menu_open) {
-        int h = menu_count * MENU_ROW + 8;
-        fill_rect(c, menu_x + 3, menu_y + 3, MENU_W, h, 0x9AA1B2);
-        fill_rect(c, menu_x, menu_y, MENU_W, h, 0xFBFCFE);
-        draw_rect(c, menu_x, menu_y, MENU_W, h, 0x9AA3B8);
-        for (int i = 0; i < menu_count; i++) {
-            int y = menu_y + 4 + i * MENU_ROW;
-            if (i == menu_hover) fill_rect(c, menu_x + 3, y, MENU_W - 6, MENU_ROW, SELECT);
-            draw_text(c, menu_x + 14, y + 5, menu[i].label, menu[i].what == DO_DELETE || menu[i].what == DO_EMPTY ? 0xC0392B : TEXT);
-        }
-    }
+    if (menu_open) draw_menu();
     if (box) draw_box();
+    draw_tip();
     gui_update(win, 0, 0, W, H);
 }
 
@@ -1189,7 +1204,7 @@ static void left_press(int x, int y) {
         int cx, cw;
         if (x < 40) go_back();
         else if (x < 74) go_ahead();
-        else if (x < 114) go_up();
+        else if (x < 122) go_up();
         else if (x >= search_x()) searching = 1;
         else if (x >= view_x()) {
             icons = !icons;
@@ -1292,6 +1307,15 @@ static void mouse_event(int x, int y, int buttons, int was) {
     }
 }
 
+/* What the pointer is on, as one number: moving on it changes nothing. */
+static int under_pointer(void) {
+    if (pointer_x < 0) return 0;
+    if (menu_open) return 1 + menu_hover;
+    if (pointer_y < TOP) return 100000 + pointer_x / 2;
+    if (pointer_x < SIDE) return 200 + place_at(pointer_x, pointer_y);
+    return 1000 + item_at(pointer_x, pointer_y);
+}
+
 int main(int argc, char **argv) {
     GUI_PROGRAM();
     if (gui_connect() < 0) {
@@ -1304,6 +1328,7 @@ int main(int argc, char **argv) {
     if (!entries || !undo_from || !undo_to) return 1;
     win = gui_window_new_resizable(W, H, "Files");
     if (!win) return 1;
+    gui_want_hover(win);
     W = win->width;
     H = win->height;
     char set[8];
@@ -1316,13 +1341,21 @@ int main(int argc, char **argv) {
     }
     draw();
     int buttons = 0;
-    u64 seen = fingerprint();
+    u64 seen = fingerprint(), moved_at = 0; /* (when the pointer moved last; 0: nothing to say until it does) */
     gui_message m;
     for (;;) {
         int more = small_work();
         if (more) draw();
-        int got = gui_next(&m, more ? 0 : 1500);
+        int wait = !resting && moved_at ? 100 : 1500;
+        int got = gui_next(&m, more ? 0 : wait);
         if (got < 0) return 0;
+        if (got == 0 && !resting && moved_at) {
+            if (uptime_ms() - moved_at >= 600) {
+                resting = 1;
+                draw();
+            }
+            continue;
+        }
         if (got == 0) { /* did another program change something here? */
             u64 now = more ? seen : fingerprint();
             if (now != seen && !box && !carrying && !band && !menu_open) {
@@ -1342,11 +1375,21 @@ int main(int argc, char **argv) {
             keep_scroll();
         } else if (m.type == MSG_KEY) {
             mods = m.d;
+            resting = 0;
+            moved_at = 0;
             if (key_event(m.a)) break;
         } else if (m.type == MSG_MOUSE) {
             mods = m.d;
+            int was = under_pointer(), rested = resting, idle = !m.c && !buttons && !box;
             mouse_event(m.a, m.b, m.c, buttons);
             buttons = m.c;
+            moved_at = uptime_ms();
+            if (idle && under_pointer() == was) {
+                if (!rested) continue; /* (nothing looks different) */
+                moved_at = 0;          /* (it has been said) */
+                continue;
+            }
+            resting = 0;
         } else if (m.type != MSG_FOCUS && m.type != MSG_RESIZED) {
             continue;
         }
