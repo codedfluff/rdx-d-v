@@ -30,6 +30,7 @@
 #include "gui.h"
 #include "png.h"
 #include "ui.h"
+#include "image.h"
 #include "worldtime.h"
 
 #define MAX_WINDOWS 32
@@ -944,6 +945,9 @@ static int night; /* night light: 1 on, 2 in the evenings */
 
 static void load_settings(void) {
     char text[512];
+    if (gui_setting("wallpaper", text, sizeof(text)) != 0) text[0] = 0;
+    text[sizeof(own_path) - 1] = 0;
+    strcpy(own_path, text);
     load_pins();
     night = gui_setting("night", text, sizeof(text)) == 0 ? atoi(text) : 0;
     quiet = gui_setting("quiet", text, sizeof(text)) == 0 ? atoi(text) : 0;
@@ -970,7 +974,7 @@ static void make_wallpaper(void) {
     if (!wallpaper.pixels) return;
     make_background(&wallpaper);
     int size = screen.height / 5;
-    ui_icon(&wallpaper, (screen.width - size) / 2, (work_height() - size) / 2 - 10, size, ICON_RDX);
+    if (!own_picture.pixels) ui_icon(&wallpaper, (screen.width - size) / 2, (work_height() - size) / 2 - 10, size, ICON_RDX);
     for (int i = 0; i < icon_count(); i++) {
         int x, y;
         icon_cell(i, &x, &y);
@@ -1300,6 +1304,8 @@ static void popup_choose(int item) {
         char text[32];
         snprintf(text, sizeof(text), "%d", background);
         gui_setting_set("background", text);
+        gui_setting_set("wallpaper", NULL);
+        own_path[0] = 0;
         make_wallpaper();
         touched(0, 0, screen.width, screen.height);
     } else if (action == ACT_LOCK) {
@@ -1425,7 +1431,12 @@ static void draw_drop_outline(canvas *v, int ox, int oy) {
     draw_icon(v, icon_press, x, y);
 }
 
+#include "desktop/clips.c"
+static void set_overview(int open);
 #include "desktop/shot.c"
+
+static void draw_centered(canvas *v, int y, const char *text, int size, unsigned color, int ox, int oy);
+#include "desktop/overview.c"
 
 /* ---------------------------------------------------------------- the lock screen */
 
@@ -1443,7 +1454,7 @@ static void lock_screen(void) {
     close_panel();
     hide_peek();
     hide_tip();
-    switching = snipping = help_open = 0;
+    switching = snipping = help_open = clips_open = overview = 0;
     dragging = sizing = mouse_target = icon_press = -1;
     icon_dragging = 0;
     locked = 1;
@@ -1573,6 +1584,7 @@ static void redraw(void) {
             ui_box(&v, ox - x0, oy - y0, ow, oh, 6, 0xE8FFFFFF, 0xF4FFFFFF);
             ui_frame(&v, ox - x0, oy - y0, ow, oh, 6, 0x60FFFFFF);
         }
+    if (overview) draw_overview(&v, -x0, -y0);
     draw_zone(&v, -x0, -y0);
     draw_outline(&v, -x0, -y0);
     draw_taskbar(&v, -x0, -y0);
@@ -1584,6 +1596,7 @@ static void redraw(void) {
     draw_peek(&v, -x0, -y0);
     if (switching) draw_switcher(&v, -x0, -y0);
     draw_tip(&v, -x0, -y0);
+    if (clips_open) draw_clips(&v, -x0, -y0);
     if (help_open) draw_help(&v, -x0, -y0);
     if (snipping) draw_snip(&v, -x0, -y0);
     show_part( x0, y0, x1 - x0, y1 - y0);
@@ -1769,6 +1782,17 @@ static void mouse_event(const input_event *e) {
         buttons = now;
         return;
     }
+    if (overview && y >= work_height() && pressed) set_overview(0); /* (and the taskbar gets it) */
+    if (overview) {
+        ov_mouse(x, y, pressed, released);
+        buttons = now;
+        return;
+    }
+    if (clips_open) {
+        clips_mouse(x, y, pressed);
+        buttons = now;
+        return;
+    }
     peek_hover(x, y);
     tip_moved();
     if (menu_open) menu_hover(x, y);
@@ -1892,7 +1916,7 @@ static void mouse_event(const input_event *e) {
 
 /* The wheel scrolls the window under the pointer (focused or not). */
 static void wheel_event(const input_event *e) {
-    if (locked) return;
+    if (locked || overview) return;
     if (menu_open) {
         menu_scroll_by(e->dy);
         menu_hover(e->x, e->y);
@@ -1933,6 +1957,14 @@ static void key_event(int key) {
         if (key == KEY_ESCAPE) return;
     }
     if (desktop_key(key)) return;
+    if (overview) {
+        ov_key(key);
+        return;
+    }
+    if (clips_open) {
+        clips_key(key);
+        return;
+    }
     if (popup_open && key == 27) {
         close_popup();
         return;
@@ -2065,6 +2097,7 @@ int main(int argc, char **argv) {
             fill_rect(&whole, 0, 0, screen.width, screen.height, 0);
             show_part( 0, 0, screen.width, screen.height);
         }
+        clips_look();
         expire_toasts();
         peek_tick();
         tip_tick();

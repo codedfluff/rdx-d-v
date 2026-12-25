@@ -4,8 +4,8 @@
 
    Type to write; arrows, Home, End, Page Up/Down and a click move the
    cursor. Drag to select (Ctrl+A selects everything); Ctrl+C copies,
-   Ctrl+X cuts, Ctrl+V (or a right click) pastes, with the clipboard all
-   programs share. Ctrl+Z undoes, Ctrl+Y redoes. The buttons at the top
+   Ctrl+X cuts, Ctrl+V pastes, with the clipboard all
+   programs share; a right click has them in a menu. Ctrl+Z undoes, Ctrl+Y redoes. The buttons at the top
    (or Ctrl+N, Ctrl+O, Ctrl+S) start a new text, open a file and save.
    Opening, and saving a text with no name yet, show the folders and files
    to choose from; Save as gives the text another name.
@@ -813,6 +813,14 @@ static int key(int k) {
     int moves = k == KEY_LEFT || k == KEY_RIGHT || k == KEY_UP || k == KEY_DOWN || k == KEY_HOME || k == KEY_END || k == KEY_PAGE_UP || k == KEY_PAGE_DOWN;
     int extend = moves && (mods & MOD_SHIFT);
     if (extend && anchor < 0) anchor = cursor;
+    if ((k == KEY_LEFT || k == KEY_RIGHT) && has_selection() && !(mods & (MOD_SHIFT | MOD_CTRL))) { /* to that end of the selection */
+        int from, to;
+        selection(&from, &to);
+        cursor = k == KEY_LEFT ? from : to;
+        anchor = -1;
+        keep_cursor_in_view();
+        return 1;
+    }
     if (k == '\t' && has_selection()) {
         int from, to;
         selection(&from, &to);
@@ -1031,6 +1039,26 @@ static int click(int x, int y) {
     return 1;
 }
 
+static void right_click(int x, int y) {
+    static const int KEYS[] = {CTRL('Z'), CTRL('Y'), 0, CTRL('X'), CTRL('C'), CTRL('V'), 0, CTRL('A'), CTRL('F')};
+    int at = offset_at(x, y), from, to;
+    selection(&from, &to);
+    if (!has_selection() || at < from || at > to) { /* (on the selection it stays) */
+        cursor = at;
+        anchor = -1;
+        draw();
+    }
+    char some[2];
+    int chosen = has_selection();
+    const gui_menu_item items[] = {
+        {"Undo", "Ctrl+Z", 0, !undo_count}, {"Redo", "Ctrl+Y", 0, !redo_count}, {NULL, NULL, 0, 0},
+        {"Cut", "Ctrl+X", 0, !chosen}, {"Copy", "Ctrl+C", 0, !chosen}, {"Paste", "Ctrl+V", 0, !gui_clipboard_get(some, 2)}, {NULL, NULL, 0, 0},
+        {"Select all", "Ctrl+A", 0, 0}, {"Find", "Ctrl+F", 0, 0},
+    };
+    int choice = gui_menu(win, x, y, items, (int)(sizeof(items) / sizeof(items[0])));
+    if (choice >= 0) key(KEYS[choice]);
+}
+
 int main(int argc, char **argv) {
     GUI_PROGRAM();
     if (gui_connect() < 0) {
@@ -1089,8 +1117,10 @@ int main(int argc, char **argv) {
                 hot = under(m.a, m.b);
                 draw();
             }
-            if ((pressed & MOUSE_RIGHT) && !asking) { /* (right click: paste) */
-                paste();
+            if ((pressed & MOUSE_RIGHT) && !asking && m.b >= text_top() && m.b < win->height - STATUS_H) {
+                right_click(m.a, m.b);
+                buttons = 0;
+                if (closing) break;
                 draw();
             }
         } else if (m.type == MSG_RESIZED) {

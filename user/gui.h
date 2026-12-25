@@ -54,7 +54,8 @@ typedef struct {
 #define MSG_PROGRESS 10 /* a = how far this window's work is, 0 to 100 (-1: none), on its taskbar button */
 /* Desktop -> program */
 #define MSG_CREATED 16 /* a = width, b = height, text = shared memory name */
-#define MSG_KEY 17     /* a = key, exactly as getchar() would give it (or KEY_F1...); d = MOD_ bits held */
+#define MSG_KEY 17     /* a = key, exactly as getchar() would give it (or KEY_F1...); d = MOD_ bits held;
+                          b = 1: the desktop asks to paste (a is Ctrl+V) */
 #define MSG_MOUSE 18   /* a, b = x, y inside the window; c = buttons held (MOUSE_...); d = MOD_ bits held */
 #define MSG_CLOSE 19   /* the close button was clicked */
 #define MSG_FOCUS 20   /* a = 1 the window now has the keyboard, 0 it lost it */

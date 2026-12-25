@@ -171,6 +171,28 @@ static void act(int button) {
     if (button == OPEN) open_other();
 }
 
+static void as_background(void) {
+    char path[260];
+    if (!img.pixels || getcwd(path, 128) < 0) return;
+    if (path[1]) strcat(path, "/");
+    strcat(path, name);
+    if (strlen(path) < 200 && gui_setting_set("wallpaper", path) == 0) gui_settings_changed();
+    else gui_notify("Could not make it the background");
+}
+
+static void menu(int x, int y) {
+    int none = !img.pixels;
+    const gui_menu_item items[] = {
+        {"Use as the background", "b", ICON_PICTURE, none}, {"Turn", "r", 0, none}, {NULL, NULL, 0, 0},
+        {"All of it", "0", 0, none}, {"Actual size", "1", 0, none}, {NULL, NULL, 0, 0},
+        {"Next picture", NULL, 0, name_count < 2}, {"The one before", NULL, 0, name_count < 2}, {"Open", "o", ICON_FOLDER, 0},
+    };
+    static const int ACTS[] = {-1, TURN, -1, FIT, ACTUAL, -1, NEXT, BACK, OPEN};
+    int choice = gui_menu(win, x, y, items, 9);
+    if (choice == 0) as_background();
+    else if (choice > 0) act(ACTS[choice]);
+}
+
 /* Returns whether all of the picture can be seen. */
 static int draw(void) {
     int ww = win->width, wh = win->height, vh = wh - BAR, all_seen = 1;
@@ -325,6 +347,7 @@ int main(int argc, char **argv) {
             if (m.a == '0') act(FIT);
             if (m.a == '1') act(ACTUAL);
             if (m.a == 'r') turn();
+            if (m.a == 'b') as_background();
             if (m.a == 'o' || m.a == CTRL('O')) open_other();
             if (m.a == KEY_PAGE_UP || (m.a == KEY_LEFT && all_seen)) go(-1);
             else if (m.a == KEY_LEFT) pan_x += 40;
@@ -339,7 +362,10 @@ int main(int argc, char **argv) {
             buttons = m.c;
             if (!buttons) dragging = 0;
             hot = dragging ? -1 : under(m.a, m.b);
-            if (pressed & MOUSE_LEFT) {
+            if (pressed & MOUSE_RIGHT) {
+                menu(m.a, m.b);
+                buttons = 0, hot = -1;
+            } else if (pressed & MOUSE_LEFT) {
                 if (hot >= 0) act(hot);
                 if (hot == OPEN) buttons = 0, hot = -1; /* (let go of over the other window) */
                 else dragging = m.b < win->height - BAR;

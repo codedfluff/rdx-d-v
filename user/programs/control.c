@@ -110,7 +110,7 @@ enum {
     ID_DEVICE = 200,     /* + row */
     ID_MODE = 300,       /* + screen mode */
     ID_FOUND = 400,      /* + row of what the search found */
-    ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST,
+    ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST, ID_OWN_PICTURE,
 };
 
 static void hit(int x, int y, int w, int h, int id) {
@@ -1341,6 +1341,7 @@ static void time_click(int id) {
 /* ---------------------------------------------------------------- Desktop */
 
 static int background, autostart = 1, lock_after, has_password;
+static char own_picture[200]; /* the background, if it is not one of these: */
 static const unsigned BACKGROUNDS[DESKTOP_BACKGROUNDS][2] = {
     {0x121830, 0x3A2262}, {0x0F3B5F, 0x1C7C8C}, {0x13301F, 0x3E6B3A},
     {0x3B1E40, 0xC2664A}, {0x1E2024, 0x4A4F59}, {0x4C6EA8, 0xD9A9B8},
@@ -1353,6 +1354,7 @@ static const char *AFTER_NAMES[] = {"Never", "5 min", "15 min", "30 min"};
 
 static void load_desktop(void) {
     char text[64];
+    if (gui_setting("wallpaper", own_picture, sizeof(own_picture)) != 0) own_picture[0] = 0;
     background = gui_setting("background", text, sizeof(text)) == 0 ? atoi(text) : DESKTOP_BACKGROUND_FIRST;
     if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = DESKTOP_BACKGROUND_FIRST;
     lock_after = gui_setting("lock_after", text, sizeof(text)) == 0 ? atoi(text) : 0;
@@ -1431,7 +1433,7 @@ static void draw_desktop(canvas *c) {
     heading(c, 22, "Background");
     int step = (ROOM + 10) / DESKTOP_BACKGROUNDS, bw = step - 10;
     for (int i = 0; i < DESKTOP_BACKGROUNDS; i++) {
-        int x = LEFT + i * step, y = 54, on = i == background, over = lit(ID_BACKGROUND + i);
+        int x = LEFT + i * step, y = 54, on = i == background && !own_picture[0], over = lit(ID_BACKGROUND + i);
         if (on || over) ui_pick(c, x - 4, y - 4, bw + 8, 78, on);
         ui_box(c, x, y, bw, 48, 2, BACKGROUNDS[i][0], BACKGROUNDS[i][1]);
         ui_frame(c, x, y, bw, 48, 2, 0x5D6B80);
@@ -1439,6 +1441,8 @@ static void draw_desktop(canvas *c) {
         ui_text(c, x + (bw - ui_text_width(name, 12, 0)) / 2, y + 54, name, 12, 0, on ? UI_BLUE : C_DIM);
         hit(x - 4, y - 4, bw + 8, 78, ID_BACKGROUND + i);
     }
+
+    button(c, LEFT + ROOM - 130, 14, 130, own_picture[0] ? "Another picture" : "Your own picture", ID_OWN_PICTURE, 1);
 
     heading(c, 150, "Start-up");
     tick(c, LEFT, 182, "Start the desktop when RDX boots", autostart, 0, ID_AUTOSTART);
@@ -1620,7 +1624,20 @@ static void click(int x, int y) {
         char text[16];
         snprintf(text, sizeof(text), "%d", background);
         if (gui_setting_set("background", text) < 0) say(C_BAD, "Could not save the background");
-        else gui_settings_changed();
+        else {
+            own_picture[0] = 0;
+            gui_setting_set("wallpaper", NULL);
+            gui_settings_changed();
+        }
+    } else if (id == ID_OWN_PICTURE) {
+        char path[256] = "/Pictures/";
+        if (!gui_choose_file(win, draw, 0, " .png .jpg .jpeg .gif .bmp .ppm", path, sizeof(path))) return;
+        if (strlen(path) >= sizeof(own_picture) || gui_setting_set("wallpaper", path) < 0) {
+            say(C_BAD, "Could not use that picture");
+        } else {
+            strcpy(own_picture, path);
+            gui_settings_changed();
+        }
     } else if (id >= ID_FIELD && id < ID_FIELD + 10) {
         focus = id - ID_FIELD;
     } else if (page == PAGE_INPUT && id != ID_NONE) {

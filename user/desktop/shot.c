@@ -78,12 +78,14 @@ static const char *HELP[][2] = {
     {"Super + arrows", "Snap the window: halves, quarters, all"},
     {"Alt + Tab", "Switch windows"},
     {"Alt + F4", "Close the window"},
+    {"Super + Tab", "All windows and desktops"},
     {"Super + D", "Show the desktop, and back"},
     {"Super + 1 to 9", "The program at that place on the taskbar"},
     {"Ctrl + Super + 1 to 4", "Go to that desktop"},
     {"Super + Shift + 1 to 4", "Send the window to that desktop"},
     {"Ctrl + Super + left/right", "The desktop before or after"},
     {"Super + A", "Quick settings"},
+    {"Super + V", "What was copied lately, to paste again"},
     {"Super + E", "Files"},
     {"Super + T, Ctrl + Alt + T", "Terminal"},
     {"Super + B", "Web browser"},
@@ -172,10 +174,15 @@ static int desktop_key(int key) {
         if (key == '1' + i && (mods & MOD_CTRL)) show_desk(i);
         else if ((key == '1' + i || key == SHIFTED[i]) && window) move_to_desk(focused, i);
     }
+    if (key == '\t' && !(mods & MOD_CTRL)) {
+        set_overview(1);
+        return 1;
+    }
     if (key < 32 && key > 0) key += 'a' - 1; /* (Ctrl held too) */
     switch (tolower(key)) {
     case 'd': case 'm': show_desktop(); break;
     case 'a': open_panel(TRAY_QUICK); break;
+    case 'v': set_clips(!clips_open); break;
     case 'e': launch("files"); break;
     case 't': launch("terminal"); break;
     case 'b': launch("browser"); break;

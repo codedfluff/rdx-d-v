@@ -131,6 +131,35 @@ static unsigned mix(unsigned a, unsigned b, int t) { /* t: 0..255 */
    middle, and bands of light sweeping across it, worked out for every
    eighth pixel each way (they are smooth) and stretched. */
 #define COARSE 8
+/* A picture of the user's own instead (the "wallpaper" setting): it covers
+   the screen, and what does not fit is left out evenly. Read again only
+   when the setting names another one. */
+static char own_path[200], own_shown[200];
+static canvas own_picture;
+
+static void load_own_picture(void) {
+    if (!strcmp(own_path, own_shown)) return;
+    strcpy(own_shown, own_path);
+    free(own_picture.pixels);
+    own_picture.pixels = NULL;
+    if (!own_path[0]) return;
+    size_t len;
+    char why[120];
+    image img;
+    char *data = read_all(own_path, &len);
+    if (data && image_decode((unsigned char *)data, len, &img, why) == 0) {
+        own_picture = canvas_new(screen.width, screen.height);
+        int w = screen.width, h = (int)((i64)img.height * w / img.width);
+        if (h < screen.height) h = screen.height, w = (int)((i64)img.width * h / img.height);
+        if (own_picture.pixels) {
+            fill_rect(&own_picture, 0, 0, screen.width, screen.height, 0x1D4F91);
+            image_draw(&own_picture, &img, (screen.width - w) / 2, (screen.height - h) / 2, w, h);
+        }
+        image_free(&img);
+    }
+    free(data);
+}
+
 static void make_background(canvas *to) {
     int fw = screen.width / COARSE + 2, fh = screen.height / COARSE + 2;
     unsigned *small = malloc(sizeof(unsigned) * (size_t)fw * (size_t)fh * 2);
@@ -152,7 +181,19 @@ static void make_background(canvas *to) {
             small[y * fw + x] = mix(0, c, (int)(edge * 255));
         }
     }
-    stretch(to, small, fw, fh, COARSE);
+    load_own_picture();
+    if (own_picture.pixels) { /* (and the small one is made from it) */
+        blit(to, 0, 0, &own_picture, 0, 0, screen.width, screen.height);
+        for (int y = 0; y < fh; y++)
+            for (int x = 0; x < fw; x++) {
+                int sx = x * COARSE, sy = y * COARSE;
+                if (sx >= screen.width) sx = screen.width - 1;
+                if (sy >= screen.height) sy = screen.height - 1;
+                small[y * fw + x] = own_picture.pixels[(size_t)sy * (size_t)own_picture.stride + sx] & 0xFFFFFF;
+            }
+    } else {
+        stretch(to, small, fw, fh, COARSE);
+    }
     /* The same blurred, for the glass (twice over 5 x 5 of the small picture). */
     unsigned *other = small + (size_t)fw * (size_t)fh;
     for (int pass = 0; pass < 2; pass++) {

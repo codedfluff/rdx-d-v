@@ -141,7 +141,7 @@ RDX better by itself.
 ### Wave 4: making it yours
 
 - [ ] Themes: glass colour, light and dark, accent colour, saved as one file (M)
-- [ ] Your own picture as background, slide shows, and a picture for your name (S-M)
+- [~] Your own picture as background done (picture viewer or Control panel); slide shows, and a picture for your name to do (S-M)
 - [ ] Sounds for notifications, log in and errors, with a switch (S)
 - [ ] Small gadgets on the desktop: clock, processor meter, notes, calendar (M)
 - [ ] Windows that fade and slide when opened, minimised and closed, with a switch (M)
@@ -150,10 +150,10 @@ RDX better by itself.
 
 ### Wave 5: getting work done
 
-- [ ] Clipboard history (Super+V), with pictures as well as text (S-M)
+- [~] Clipboard history (Super+V) for text and files done; pictures to do (S-M)
 - [ ] Drag files between windows, onto programs and onto the taskbar (M)
 - [ ] Snap layouts: thirds and quarters, and an offer of what goes beside (M)
-- [ ] An overview of every window and desktop (Super+Tab) (M)
+- [x] An overview of every window and desktop (Super+Tab); drag a window onto a desktop (M)
 - [ ] Windows and desktops back as they were after a restart (M)
 - [ ] Do not disturb, and notifications grouped by program with buttons (S-M)
 - [ ] Choose which program opens which kind of file ("Open with") (S)

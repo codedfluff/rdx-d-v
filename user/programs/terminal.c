@@ -498,6 +498,10 @@ int main(int argc, char **argv) {
             int got, closing = 0;
             while ((got = gui_poll(&m)) > 0) {
                 if (m.type == MSG_KEY) {
+                    if (m.a == CTRL('V') && m.b == 1) { /* (chosen from what was copied lately) */
+                        paste(master);
+                        continue;
+                    }
                     if (m.a > KEY_SWITCH_BACK) continue; /* (F1 and the like: text programs do not know them) */
                     if ((m.d & MOD_CTRL) && !(m.d & MOD_ALT) && (m.a == '+' || m.a == '=' || m.a == '-' || m.a == '0')) {
                         text_size(master, m.a == '0' ? CHAR_WIDTH : m.a == '-' ? cell_w - 1 : cell_w + 1);
