@@ -743,9 +743,10 @@ static void read_client(int client) {
 
 /* ---------------------------------------------------------------- drawing */
 
-#define ICON_SIZE 48
-#define ICON_CELL_W 96
-#define ICON_CELL_H 82
+static int icon_size = 48; /* 32, 48 or 64 (the icons setting) */
+#define ICON_SIZE icon_size
+#define ICON_CELL_W (icon_size + 48 + 10 * ui_text_size())
+#define ICON_CELL_H (icon_size + 34)
 
 /* The icons: the programs, then files and folders put on the desktop
    (with the "To desktop" button in Files). Each sits in a cell of a grid
@@ -973,7 +974,9 @@ static void clock_text(char *out, int size, int seconds) {
     }
 }
 
-static int motion_on;
+static int motion_on, zoom, pointer_size;
+static void set_zoom(int percent);
+static void zoom_step(int way);
 static void gadgets_load(void);
 static int night; /* night light: 1 on, 2 in the evenings */
 
@@ -991,6 +994,14 @@ static void load_settings(void) {
     sounds_on = gui_setting("sounds", text, sizeof(text)) == 0 ? atoi(text) : 1;
     motion_on = gui_setting("motion", text, sizeof(text)) == 0 ? atoi(text) : 1;
     gadgets_load();
+    int size = gui_setting("icons", text, sizeof(text)) == 0 ? atoi(text) : 48;
+    icon_size = size == 32 || size == 64 ? size : 48;
+    size = gui_setting("pointer_size", text, sizeof(text)) == 0 ? atoi(text) : 1;
+    pointer_size = size < 1 || size > 3 ? 1 : size;
+    static int zoom_was; /* (the keys change it too, without the setting) */
+    size = gui_setting("zoom", text, sizeof(text)) == 0 ? atoi(text) : 100;
+    if (size != zoom_was) set_zoom(size);
+    zoom_was = size;
     quiet = gui_setting("quiet", text, sizeof(text)) == 0 ? atoi(text) : 0;
     background = DESKTOP_BACKGROUND_FIRST;
     lock_after = 0;
@@ -1012,10 +1023,11 @@ static void load_settings(void) {
 
 /* Every window draws itself again, in the colours there are now. */
 static void tell_theme(void) {
-    static int told_dark = -1, told_accent;
-    if (told_dark == ui_theme_dark() && told_accent == ui_theme_accent()) return;
+    static int told_dark = -1, told_accent, told_text;
+    if (told_dark == ui_theme_dark() && told_accent == ui_theme_accent() && told_text == ui_text_size()) return;
     told_dark = ui_theme_dark();
     told_accent = ui_theme_accent();
+    told_text = ui_text_size();
     for (int i = 0; i < MAX_WINDOWS; i++)
         if (windows[i].used) send_to(windows[i].client, MSG_THEME, windows[i].id, 0, 0, 0, NULL);
 }
@@ -1619,22 +1631,7 @@ static int night_on(void) {
     return night == 1 || (night == 2 && (hour >= 19 || hour < 7));
 }
 
-/* Copy part of the frame to the screen: warmer at night (less blue). */
-static void show_part(int x, int y, int w, int h) {
-    if (!night_on()) {
-        present(&screen, &frame, x, y, w, h);
-        return;
-    }
-    int swapped = screen.format != 0;
-    for (int row = y; row < y + h; row++) {
-        const unsigned *from = frame.pixels + (size_t)row * (size_t)frame.stride + x;
-        unsigned *to = screen.pixels + (size_t)row * (size_t)screen.stride + x;
-        for (int i = 0; i < w; i++) {
-            unsigned c = from[i], r = c >> 16 & 255, g = (c >> 8 & 255) * 236 >> 8, b = (c & 255) * 196 >> 8;
-            to[i] = swapped ? b << 16 | g << 8 | r : r << 16 | g << 8 | b;
-        }
-    }
-}
+#include "desktop/magnify.c"
 
 static void redraw(void) {
     if (!dirty_any) return;
@@ -1702,9 +1699,12 @@ static const char *ARROW[] = {
    the way the edge moves (EDGE_ bits; 0: the ordinary arrow). */
 static int pointer_edges;
 
-static void touch_pointer(void) { touched(pointer_x - 9, pointer_y - 9, 22, 28); }
+static void touch_pointer(void) { touched(pointer_x - 9 * pointer_size, pointer_y - 9 * pointer_size, 22 * pointer_size, 28 * pointer_size); }
 
-static void dot(int x, int y, int size, unsigned color) {
+static void dot(int x, int y, int size, unsigned color) { /* (placed for a pointer of the usual size) */
+    x = pointer_x + (x - pointer_x) * pointer_size;
+    y = pointer_y + (y - pointer_y) * pointer_size;
+    size *= pointer_size;
     for (int j = y; j < y + size; j++)
         for (int i = x; i < x + size; i++)
             if (i >= 0 && j >= 0 && i < screen.width && j < screen.height) screen.pixels[(size_t)j * (size_t)screen.stride + i] = color;
@@ -1740,9 +1740,7 @@ static void draw_pointer(void) {
     for (int row = 0; row < ARROW_ROWS; row++) {
         for (int col = 0; ARROW[row][col]; col++) {
             char p = ARROW[row][col];
-            int x = pointer_x + col, y = pointer_y + row;
-            if (p == ' ' || x >= screen.width || y >= screen.height) continue;
-            screen.pixels[(size_t)y * (size_t)screen.stride + x] = p == '1' ? 0x000000 : 0xFFFFFF;
+            if (p != ' ') dot(pointer_x + col, pointer_y + row, 1, p == '1' ? 0x000000 : 0xFFFFFF);
         }
     }
 }

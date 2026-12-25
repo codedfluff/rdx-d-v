@@ -73,6 +73,8 @@ What's in it:
     calendar and a note to write on (right-click the desktop; drag them);
   - windows that fade in, shrink into the taskbar and come back out of it
     (a switch in Control panel, Themes);
+  - larger text, icons and pointer, and a magnifier for the whole screen
+    (Super and + or -; Control panel, Easier to see);
   - files can be dragged from window to window, onto programs, the taskbar,
     the Trash and the desktop (Ctrl copies; resting on a taskbar button
     brings its window up; Esc lets go);

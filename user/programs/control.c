@@ -48,16 +48,17 @@ static gui_window *win;
 static char note[120];       /* a message at the bottom, until the next click or key */
 static unsigned note_color;
 
-enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_USB, PAGE_STORAGE, PAGE_DISPLAY, PAGE_POWER, PAGE_INPUT, PAGE_SOUND, PAGE_TIME, PAGE_DESKTOP, PAGE_THEMES, PAGES };
-static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "USB", "Storage", "Display", "Power", "Mouse and keyboard", "Sound", "Date and time", "Desktop", "Themes"};
-static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "usb", "storage", "display", "power", "input", "sound", "time", "desktop", "themes"};
-static const int PAGE_ICONS[PAGES] = {ICON_COMPUTER, ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_POWER, ICON_MOUSE, ICON_SPEAKER, ICON_CLOCK, ICON_PICTURE, ICON_PAINT};
+enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_USB, PAGE_STORAGE, PAGE_DISPLAY, PAGE_POWER, PAGE_INPUT, PAGE_SOUND, PAGE_TIME, PAGE_DESKTOP, PAGE_THEMES, PAGE_SEEING, PAGES };
+static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "USB", "Storage", "Display", "Power", "Mouse and keyboard", "Sound", "Date and time", "Desktop", "Themes", "Easier to see"};
+static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "usb", "storage", "display", "power", "input", "sound", "time", "desktop", "themes", "seeing"};
+static const int PAGE_ICONS[PAGES] = {ICON_COMPUTER, ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_POWER, ICON_MOUSE, ICON_SPEAKER, ICON_CLOCK, ICON_PICTURE, ICON_PAINT, ICON_SEARCH};
 static const char *PAGE_ABOUT[PAGES] = {
     "The version, processors, memory and disk", "The adapter, its address, and whether the internet can be reached",
     "The hardware in this computer and its drivers", "What is plugged in, and safe removal", "Disks, and how full the RDX disk is",
     "How many pixels the screen shows", "Shut down, restart, and the screen going black", "Layout, key repeat, pointer and wheel",
     "How loud RDX is, and a test sound", "The time zone, the clock, and time from the internet", "Background, start-up, your name and the lock screen",
-    "Colours, light or dark, and the glass of the windows"};
+    "Colours, light or dark, and the glass of the windows",
+    "Larger text, icons and pointer, and a magnifier"};
 static int page;
 
 /* What the search box finds: settings, by what people call them. */
@@ -76,6 +77,8 @@ static const struct { const char *name, *words; int page; } SETTINGS[] = {
     {"Internet time", "sync ntp clock", PAGE_TIME}, {"Background", "wallpaper desktop picture colour theme", PAGE_DESKTOP},
     {"Themes", "look appearance style save open", PAGE_THEMES}, {"Dark colours", "night black mode light theme", PAGE_THEMES},
     {"Accent colour", "color blue green theme highlight", PAGE_THEMES}, {"Window animations", "motion fade slide effects", PAGE_THEMES}, {"Glass", "transparent clear windows taskbar colour aero", PAGE_THEMES},
+    {"Text size", "larger bigger letters font read small eyes", PAGE_SEEING}, {"Icon size", "larger bigger desktop icons small", PAGE_SEEING},
+    {"Pointer size", "larger bigger mouse cursor arrow", PAGE_SEEING}, {"Magnifier", "zoom larger bigger screen", PAGE_SEEING},
     {"Start the desktop at boot", "startup console autostart", PAGE_DESKTOP}, {"Lock screen password", "security lock", PAGE_DESKTOP},
     {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP},
 };
@@ -118,7 +121,7 @@ enum {
     ID_ACCENT = 620,     /* + colour */
     ID_GLASS = 640,      /* + colour */
     ID_DARK = 660,       /* + 0 light, 1 dark */
-    ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN, ID_MOTION,
+    ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN, ID_MOTION, 
 };
 
 static void hit(int x, int y, int w, int h, int id) {
@@ -1478,6 +1481,42 @@ static void draw_desktop(canvas *c) {
     ui_paragraph(c, LEFT, 414, ROOM, "Only a salted hash of the password is kept. The lock guards the desktop, not the disk: the files on it are not encrypted.", UI_SIZE, C_DIM);
 }
 
+/* ---------------------------------------------------------------- Easier to see */
+
+/* Each a row of choices for one setting. */
+#define ID_SEEING 5000 /* + 10 * row + choice */
+static const struct { const char *name, *setting, *names[5]; int values[5], count, usual; } SEEING[] = {
+    {"Text", "textsize", {"Usual", "Larger", "Largest"}, {0, 1, 2}, 3, 0},
+    {"Desktop icons", "icons", {"Small", "Usual", "Large"}, {32, 48, 64}, 3, 48},
+    {"Pointer", "pointer_size", {"Usual", "Large", "Larger"}, {1, 2, 3}, 3, 1},
+    {"Magnifier", "zoom", {"Off", "150%", "200%", "300%", "400%"}, {100, 150, 200, 300, 400}, 5, 100},
+};
+#define SEEING_COUNT (int)(sizeof(SEEING) / sizeof(SEEING[0]))
+static int seeing[SEEING_COUNT];
+
+static void load_seeing(void) {
+    char text[32];
+    for (int i = 0; i < SEEING_COUNT; i++) seeing[i] = gui_setting(SEEING[i].setting, text, sizeof(text)) == 0 ? atoi(text) : SEEING[i].usual;
+}
+
+static void draw_seeing(canvas *c) {
+    heading(c, 22, "Sizes");
+    for (int i = 0; i < SEEING_COUNT; i++) {
+        const char *names[5];
+        int chosen = -1, y = i == 3 ? 220 : 60 + i * 38;
+        for (int k = 0; k < SEEING[i].count; k++) {
+            names[k] = SEEING[i].names[k];
+            if (SEEING[i].values[k] == seeing[i]) chosen = k;
+        }
+        if (i == 3) heading(c, 184, "Magnifier");
+        put(c, LEFT, y + 5, i == 3 ? "Magnify" : SEEING[i].name, C_TEXT);
+        choices(c, LEFT + 112, y, names, SEEING[i].count, chosen, ID_SEEING + 10 * i);
+    }
+    ui_paragraph(c, LEFT, 262, ROOM, "The whole screen gets larger, around the pointer: move it to look elsewhere. With the keyboard: Super and + for more, Super and - for less, Super and 0 to turn it off.", UI_SIZE, C_DIM);
+    heading(c, 344, "In one program");
+    ui_paragraph(c, LEFT, 376, ROOM, "The terminal and the text editor have a size of their own: Ctrl and + or -. For web pages there is the magnifier.", UI_SIZE, C_DIM);
+}
+
 /* ---------------------------------------------------------------- Themes */
 
 /* The ones that come with RDX, in the order of their backgrounds. */
@@ -1544,6 +1583,10 @@ static void theme_click(int id) {
         look_set("glass", id - ID_GLASS);
     } else if (id == ID_DARK || id == ID_DARK + 1) {
         look_set("dark", id - ID_DARK);
+    } else if (id >= ID_SEEING && id < ID_SEEING + 10 * SEEING_COUNT) {
+        int row = (id - ID_SEEING) / 10, value = SEEING[row].values[(id - ID_SEEING) % 10];
+        look_set(SEEING[row].setting, value == SEEING[row].usual ? -1 : value);
+        load_seeing();
     } else if (id == ID_MOTION) {
         look_set("motion", !window_motion);
     } else if (id == ID_GLASS_SAME) {
@@ -1695,7 +1738,7 @@ static void draw(void) {
     page_top = HEAD;
     canvas below = {all->pixels + (size_t)HEAD * (size_t)all->stride, all->width, all->height - HEAD, all->stride}, *c = &below;
     static void (*const DRAW[PAGES])(canvas *) = {draw_system, draw_network, draw_devices, draw_usb, draw_storage, draw_display,
-                                                  draw_power, draw_input, draw_sound, draw_time, draw_desktop, draw_themes};
+                                                  draw_power, draw_input, draw_sound, draw_time, draw_desktop, draw_themes, draw_seeing};
     DRAW[page](c);
     if (note[0]) {
         ui_surface(c, SIDE, H - 34, W - SIDE, 34, 0, 0xF8FBFE, 0xE4EDF6);
@@ -1718,6 +1761,8 @@ static void show_page(int p) {
         read_devices();
     } else if (p == PAGE_DESKTOP) {
         load_desktop();
+    } else if (p == PAGE_SEEING) {
+        load_seeing();
     } else if (p == PAGE_THEMES) {
         load_themes();
     } else if (p == PAGE_DISPLAY) {

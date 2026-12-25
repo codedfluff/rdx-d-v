@@ -18,16 +18,23 @@ static unsigned char *woff2_to_sfnt(const unsigned char *d, size_t len, size_t *
 /* The baseline of a line of this size, from its top: 12 for 13 pixels. */
 static int baseline_of(int size) { return (size * 15 + 8) / 16; }
 
+/* A size as the person wants it, in 1/64 pixels. */
+static int wanted(int size) {
+    static const int MORE[] = {100, 110, 121};
+    return size * 64 * MORE[ui_text_size()] / 100;
+}
+
 static int text_part(canvas *c, int x, int y, const char *text, int len, int size, int bold, unsigned color) {
-    font_draw(c, x, y + baseline_of(size), text, len, FACE_SANS, bold, 0, size * 64, color);
-    return font_width(FACE_SANS, bold, 0, size * 64, text, len);
+    int is = wanted(size), more = (is - size * 64) * 3 / 8; /* (larger both up and down) */
+    font_draw(c, x, y + baseline_of(size) + (more + 32) / 64, text, len, FACE_SANS, bold, 0, is, color);
+    return font_width(FACE_SANS, bold, 0, is, text, len);
 }
 
 int ui_text(canvas *c, int x, int y, const char *text, int size, int bold, unsigned color) {
     return text_part(c, x, y, text, (int)strlen(text), size, bold, color);
 }
 
-int ui_text_width(const char *text, int size, int bold) { return font_width(FACE_SANS, bold, 0, size * 64, text, (int)strlen(text)); }
+int ui_text_width(const char *text, int size, int bold) { return font_width(FACE_SANS, bold, 0, wanted(size), text, (int)strlen(text)); }
 
 void ui_mono(canvas *c, int x, int y, const char *text, int len, int cell, int bold, unsigned color) {
     int size = cell * 10665 / 100; /* (the font's characters are 0.6 of its size wide) */
@@ -40,7 +47,7 @@ static int fitting(const char *text, int len, int room, int size, int bold) {
     int low = 0, high = len;
     while (low < high) {
         int half = (low + high + 1) / 2;
-        if (font_width(FACE_SANS, bold, 0, size * 64, text, half) <= room) low = half;
+        if (font_width(FACE_SANS, bold, 0, wanted(size), text, half) <= room) low = half;
         else high = half - 1;
     }
     while (low > 0 && low < len && ((unsigned char)text[low] & 0xC0) == 0x80) low--;
@@ -623,7 +630,7 @@ int ui_paragraph(canvas *c, int x, int y, int room, const char *text, int size, 
         memcpy(line, text, (size_t)n);
         line[n] = 0;
         ui_text(c, x, y, line, size, 0, color);
-        y += 17;
+        y += 17 + ui_text_size();
         text += n;
         while (*text == ' ' || *text == '\n') text++;
     }

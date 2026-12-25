@@ -20,7 +20,7 @@ static const struct { const char *name; short hue, strength; } COLORS[UI_COLORS]
     {"Red", 2, 95}, {"Pink", 328, 90}, {"Purple", 266, 90}, {"Graphite", 214, 16},
 };
 
-static int ready, accent, dark;
+static int ready, accent, dark, text_size;
 
 /* What was worked out already: programs ask for the same few again and again. */
 static struct { unsigned from, to; int known; } kept[256];
@@ -35,6 +35,7 @@ static int number(const char *name, int least, int most, int otherwise) {
 void ui_theme_read(void) {
     accent = number("accent", 0, UI_COLORS - 1, 0);
     dark = number("dark", 0, 1, 0);
+    text_size = number("textsize", 0, 2, 0);
     memset(kept, 0, sizeof(kept));
     ready = 1;
 }
@@ -42,6 +43,11 @@ void ui_theme_read(void) {
 int ui_theme_dark(void) {
     if (!ready) ui_theme_read();
     return dark;
+}
+
+int ui_text_size(void) {
+    if (!ready) ui_theme_read();
+    return text_size;
 }
 
 int ui_theme_accent(void) {

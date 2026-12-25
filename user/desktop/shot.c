@@ -95,6 +95,7 @@ static const char *HELP[][2] = {
     {"Print Screen", "Save a picture of the screen"},
     {"Alt + Print Screen", "Save a picture of the window"},
     {"Super + Shift + S", "Save a part of the screen"},
+    {"Super + plus, minus, 0", "Magnify the screen: more, less, off"},
     {"Super + /", "This list"},
 };
 #define HELP_COUNT (int)(sizeof(HELP) / sizeof(HELP[0]))
@@ -193,6 +194,9 @@ static int desktop_key(int key) {
         if (mods & MOD_SHIFT) snip_start();
         else set_menu(1);
         break;
+    case '+': case '=': zoom_step(1); break;
+    case '-': case '_': zoom_step(-1); break;
+    case '0': zoom_step(0); break;
     case '/': case '?': set_help(!help_open); break;
     }
     return 1; /* (nothing typed with Super held is for a window) */

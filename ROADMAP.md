@@ -146,7 +146,7 @@ RDX better by itself.
 - [x] Small gadgets on the desktop: clock, processor meter, notes, calendar (M)
 - [x] Windows that fade and slide when opened, minimised and closed, with a switch (M)
 - [x] Night light (warmer colours in the evening) (S)
-- [ ] Larger text and icons (M)
+- [x] Larger text, icons and pointer, and a magnifier (M)
 - [ ] Mouse pointer themes, and pointers for sizing and text (S)
 
 ### Wave 5: getting work done

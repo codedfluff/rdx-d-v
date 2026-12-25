@@ -347,7 +347,7 @@ static void draw_menu(canvas *v, int ox, int oy) {
     ui_edge(v, lx + 10, sy, sw, 28, 3, menu_query[0] ? 0x3C7FB1 : 0x9FB2C8);
     int typed = 0;
     if (menu_query[0]) typed = ui_text(v, lx + 18, sy + 6, menu_query, UI_SIZE, 0, UI_DARK);
-    else ui_text(v, lx + 22, sy + 6, "Search programs, files and settings", UI_SIZE, 0, ui_theme(0x8394A9));
+    else ui_text(v, lx + 22, sy + 6, ui_text_size() ? "Search" : "Search programs, files and settings", UI_SIZE, 0, ui_theme(0x8394A9));
     ui_box(v, lx + 19 + typed, sy + 6, 1, 16, 0, UI_DARK, UI_DARK);
     ui_icon(v, lx + 10 + sw - 23, sy + 6, 16, ICON_SEARCH);
 
