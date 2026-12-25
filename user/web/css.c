@@ -369,6 +369,7 @@ static int parse_color(const char *v, unsigned *out) {
     if (strncasecmp(v, "light-dark(", 11) == 0) return parse_color(v + 11, out);
     if (strncasecmp(v, "transparent", 11) == 0) return 2;
     for (size_t i = 0; i < sizeof(NAMED_COLORS) / sizeof(NAMED_COLORS[0]); i++) {
+        if (NAMED_COLORS[i].name[0] != (v[0] | 32)) continue;
         size_t n = strlen(NAMED_COLORS[i].name);
         if (strncasecmp(v, NAMED_COLORS[i].name, n) == 0 && !is_alpha(v[n])) {
             *out = NAMED_COLORS[i].rgb;

@@ -404,7 +404,7 @@ static int next_attribute(const char *attrs, int len, int i, AttrSpan *s) {
 static int find_attribute(const char *attrs, int len, const char *name, int from, AttrSpan *s) {
     int n = (int)strlen(name);
     for (; next_attribute(attrs, len, from, s); from = s->end)
-        if (s->name_len == n && strncasecmp(attrs + s->name, name, (size_t)n) == 0) return 1;
+        if (s->name_len == n && (attrs[s->name] | 32) == (name[0] | 32) && strncasecmp(attrs + s->name, name, (size_t)n) == 0) return 1;
     return 0;
 }
 

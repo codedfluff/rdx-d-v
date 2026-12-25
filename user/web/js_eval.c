@@ -1130,6 +1130,7 @@ static int read_variable(JsStr *name, Frame *f, Value *out) {
         Prop *p = own_prop(where->object, name);
         if (p && (p->flags & P_ACCESSOR)) return get_from(where->object, name, v_obj(where->object), out);
     }
+    str_shared(*slot);
     *out = *slot;
     return C_NORMAL;
 }
@@ -2081,8 +2082,10 @@ static int eval_call(Ast *n, Frame *f, Value *out) {
 /* (Cases of eval with big locals live in functions of their own: eval's
    own stack frame is paid for at every level of every expression.) */
 
+static int eval_unused(Ast *n, Frame *f, Value *out);
+
 /* a, b, c, ...: a left-leaning chain, walked without recursion */
-__attribute__((noinline)) static int eval_seq(Ast *n, Frame *f, Value *out) {
+__attribute__((noinline)) static int eval_seq(Ast *n, Frame *f, Value *out, int unused) {
     Ast *chain[256];
     int k = 0;
     Ast *x = n;
@@ -2091,9 +2094,40 @@ __attribute__((noinline)) static int eval_seq(Ast *n, Frame *f, Value *out) {
         x = x->a;
     }
     Value ignored;
-    TRY(eval(x, f, &ignored));
-    for (int i = k - 1; i > 0; i--) TRY(eval(chain[i]->b, f, &ignored));
-    return eval(chain[0]->b, f, out);
+    TRY(eval_unused(x, f, &ignored));
+    for (int i = k - 1; i > 0; i--) TRY(eval_unused(chain[i]->b, f, &ignored));
+    return unused ? eval_unused(chain[0]->b, f, out) : eval(chain[0]->b, f, out);
+}
+
+/* variable += b, its value not used: a long text grows in its place (see
+   str_grow). Returns -1, with nothing done, if this is not such a case. */
+__attribute__((noinline)) static int append_to_variable(Ast *n, Frame *f, Value *out) {
+    Env *where;
+    JsStr *name = n->a->str, *piece;
+    Value *slot = lookup(f->env, name, &where);
+    if (!slot || where->object || slot->t != V_STR || slot->u.s->len < 128 || where->consts[slot - where->vals]) return -1;
+    JsStr *old = slot->u.s;
+    int len = old->len;
+    Value b;
+    TRY(eval(n->b, f, &b));
+    TRY(to_primitive(b, 'd', &b));
+    TRY(to_string(b, &piece));
+    slot = env_slot(where, name); /* (the scope may have moved) */
+    if (!slot) return write_variable(name, v_str(str_concat(old, piece)), f);
+    *slot = *out = v_str(str_grow(old, len, piece));
+    return C_NORMAL;
+}
+
+/* An expression whose value nothing looks at (but, for the last statement
+   of a script or eval, what ran it: that calls str_shared). */
+static int eval_unused(Ast *n, Frame *f, Value *out) {
+    if (n->type == N_ASSIGN && n->a->type == N_IDENT && n->op == ('+' | '=' << 8)) {
+        int r = append_to_variable(n, f, out);
+        if (r != -1) return r;
+    } else if (n->type == N_SEQ) {
+        return eval_seq(n, f, out, 1);
+    }
+    return eval(n, f, out);
 }
 
 /* tag`a ${b} c`: the tag is called with the pieces (the same array each time
@@ -2421,7 +2455,7 @@ static int eval(Ast *n, Frame *f, Value *out) {
         TRY(eval(n->a, f, &t));
         return eval(to_boolean(t) ? n->b : n->c, f, out);
     }
-    case N_SEQ: return eval_seq(n, f, out);
+    case N_SEQ: return eval_seq(n, f, out, 0);
     case N_ASSIGN: {
         Ast *t = n->a;
         if (n->op == '=') {
@@ -2632,7 +2666,7 @@ static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label) {
     js_exec_line = n->line;
     TRY(check_limits());
     switch (n->type) {
-    case N_EXPR: return eval(n->a, f, out);
+    case N_EXPR: return eval_unused(n->a, f, out);
     case N_VAR: {
         for (Ast *d = n->list; d; d = d->next) {
             if (!d->b) {
@@ -2648,6 +2682,7 @@ static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label) {
     case N_FUNCDECL: /* hoisted; one in a block is also a variable of the function around it */
         if ((n->flags & F_LEXICAL) && !f->strict && f->env != f->var_env && !f->env->object) {
             Value *fn = env_slot(f->env, n->a->str), *var = lookup(f->var_env, n->a->str, NULL);
+            if (fn) str_shared(*fn);
             if (fn && var) *var = *fn;
         }
         return C_NORMAL;
@@ -2709,12 +2744,12 @@ static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label) {
             if (stop) return r;
             if (per_iteration) { /* a fresh copy of the loop variables, for closures made in the body */
                 Env *next = env_new(f->env);
-                for (int i = 0; i < lf.env->n; i++) env_define(next, lf.env->names[i], lf.env->vals[i], lf.env->consts[i]);
+                for (int i = 0; i < lf.env->n; i++) str_shared(lf.env->vals[i]), env_define(next, lf.env->names[i], lf.env->vals[i], lf.env->consts[i]);
                 lf.env = next;
             }
             if (n->c) {
                 Value ignored;
-                TRY(eval(n->c, &lf, &ignored));
+                TRY(eval_unused(n->c, &lf, &ignored));
             }
             TRY(check_limits());
         }

@@ -96,7 +96,7 @@ static Value v_obj(JsObj *o) {
 typedef struct Gc {
     struct Gc *next;
     unsigned char kind, mark, perm;
-    unsigned char builtin; /* (made before the page's scripts: for BROWSER_MISSING) */
+    unsigned char builtin; /* (made before the page's scripts: for BROWSER_MISSING); of a string: 2 = STR_OWN */
     unsigned size; /* bytes, for recognising pointers into it */
 } Gc;
 
@@ -236,6 +236,22 @@ static JsStr *str_new(const char *s, int len) {
     r->index = -2;
     return r;
 }
+
+/* Scripts build long texts piece by piece (text += c). Copying it all each
+   time would make mountains of garbage, so the result of such an addition
+   has room at its end, and is marked as its variable's own: no other value
+   refers to it. The next addition then goes into that room. Whatever reads
+   the variable takes the mark away (str_shared), as the text may not
+   change any more once something else has it. */
+#define STR_OWN 2
+
+static void str_shared(Value v) {
+    if (v.t == V_STR && v.u.s->gc.builtin == STR_OWN) v.u.s->gc.builtin = 0;
+}
+
+/* The first `len` bytes of a, then b, as a variable's own string: in a's
+   place if that is allowed and there is room. */
+static JsStr *str_grow(JsStr *a, int len, JsStr *b);
 
 static JsStr *str_c(const char *s) { return str_new(s, (int)strlen(s)); }
 
@@ -453,6 +469,28 @@ static JsStr *str_concat(JsStr *a, JsStr *b) {
     memcpy(r->s + a->len, b->s, (size_t)b->len);
     r->s[r->len] = 0;
     return r;
+}
+
+static JsStr *str_grow(JsStr *a, int len, JsStr *b) {
+    if (a->len != len) a = str_new(a->s, len); /* (it grew while b was worked out) */
+    int total = len + b->len, ascii = str_is_ascii(b) && str_is_ascii(a);
+    if (total < 256 || total > (1 << 28) || (half_begins(b->s, b->len) && half_ends(a->s, a->len))) return str_concat(a, b);
+    if (a->gc.builtin != STR_OWN || (size_t)total > a->gc.size - sizeof(JsStr)) {
+        JsStr *r = js_alloc(sizeof(JsStr) + (size_t)total + (size_t)total / 2, K_STR);
+        if (js_oom && (Gc *)r == (Gc *)oom_scratch) return r;
+        memcpy(r->s, a->s, (size_t)len);
+        r->index = -2;
+        r->gc.builtin = STR_OWN;
+        a = r;
+    }
+    memcpy(a->s + len, b->s, (size_t)b->len);
+    a->s[total] = 0;
+    a->len = total;
+    a->hash = 0;
+    a->units = ascii ? total + 1 : 0;
+    free(a->wide);
+    a->wide = NULL;
+    return a;
 }
 
 static int str_eq(const JsStr *a, const JsStr *b) {

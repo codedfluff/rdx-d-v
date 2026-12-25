@@ -538,6 +538,7 @@ static void next_token(void) {
                                    "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=",
                                    "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**", NULL};
     for (int i = 0; puncts[i]; i++) {
+        if (puncts[i][0] != c) continue;
         int n = (int)strlen(puncts[i]);
         if (L.pos + n <= L.len && memcmp(L.src + L.pos, puncts[i], (size_t)n) == 0) {
             /* "?." followed by a digit is "?" then ".5" */

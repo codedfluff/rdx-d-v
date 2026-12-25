@@ -4273,7 +4273,7 @@ __attribute__((noinline)) static void js_gc_during(void) {
 static int gc_runs;
 
 static void js_maybe_gc(void) {
-    if (heap_since_gc > 8 * 1024 * 1024) {
+    if (heap_since_gc > gc_trigger / 2) { /* (going through a big page takes long: not for a few megabytes) */
         js_gc();
         gc_runs++;
         if (getenv("BROWSER_TIMING")) printf("[gc] collection %d: %d objects alive\n", gc_runs, (int)heap_live);

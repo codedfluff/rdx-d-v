@@ -492,6 +492,7 @@ static int run_eval(Value code, Frame g, Value *out) {
     *out = v_undef();
     int r = C_NORMAL;
     for (Ast *s = first; s && r == C_NORMAL; s = s->next) r = exec(s, &g, out);
+    str_shared(*out);
     return r == C_THROW ? r : C_NORMAL;
 }
 
