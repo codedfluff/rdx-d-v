@@ -259,9 +259,9 @@ static const char *sign_of(const char *label) {
 
 static void draw(void) {
     canvas *cv = &win->pixels;
-    ui_box(cv, 0, 0, W, H, 0, 0xF1F5FA, 0xDCE5F0);
-    ui_box(cv, GAP, GAP + 2, W - 2 * GAP, DISPLAY_H - GAP - 4, 4, 0xFFFFFF, 0xF1F7FD);
-    ui_frame(cv, GAP, GAP + 2, W - 2 * GAP, DISPLAY_H - GAP - 4, 4, 0x9FB2C8);
+    ui_surface(cv, 0, 0, W, H, 0, 0xF1F5FA, 0xDCE5F0);
+    ui_surface(cv, GAP, GAP + 2, W - 2 * GAP, DISPLAY_H - GAP - 4, 4, 0xFFFFFF, 0xF1F7FD);
+    ui_edge(cv, GAP, GAP + 2, W - 2 * GAP, DISPLAY_H - GAP - 4, 4, 0x9FB2C8);
     char sum[100] = "", shown[32];
     for (const char *p = history; *p; p++) { /* (a sign has a space before it; a minus of a number has not) */
         char one[2] = {*p, 0};
@@ -272,7 +272,7 @@ static void draw(void) {
     shown_number(shown, sizeof(shown));
     int size = 34;
     while (size > 14 && ui_text_width(shown, size, 0) > W - 36) size -= 2;
-    ui_text(cv, W - 18 - ui_text_width(shown, size, 0), DISPLAY_H - 12 - size * 5 / 4, shown, size, 0, error ? 0xB93222 : UI_INK);
+    ui_text(cv, W - 18 - ui_text_width(shown, size, 0), DISPLAY_H - 12 - size * 5 / 4, shown, size, 0, error ? ui_theme(0xB93222) : UI_INK);
     for (int r = 0; r < ROWS; r++)
         for (int c = 0; c < COLS; c++) {
             int x, y, w, h;
@@ -280,9 +280,10 @@ static void draw(void) {
             const char *l = LABELS[r][c], *sign = sign_of(l);
             int lit = r == hot_r && c == hot_c, down = r == pressed_r && c == pressed_c, equal = l[0] == '=', digit_key = r > 0 && c < 3 && l[0] != '<';
             unsigned top = equal ? (lit ? 0x6FB1EA : 0x5B9FDD) : lit ? 0xEAF6FD : digit_key ? 0xFFFFFF : 0xEEF3F9;
-            unsigned bottom = equal ? UI_BLUE : lit ? 0xB6DDF7 : digit_key ? 0xEDF2F8 : 0xD3DEEA;
-            ui_box(cv, x, y, w, h, 4, down ? bottom : top, down ? top : bottom);
-            ui_frame(cv, x, y, w, h, 4, equal ? 0x174C85 : lit ? 0x3C7FB1 : 0x9DADC1);
+            unsigned bottom = equal ? 0x1D5FA8 : lit ? 0xB6DDF7 : digit_key ? 0xEDF2F8 : 0xD3DEEA;
+            if (equal) ui_box(cv, x, y, w, h, 4, ui_accent(down ? bottom : top), ui_accent(down ? top : bottom));
+            else ui_surface(cv, x, y, w, h, 4, down ? bottom : top, down ? top : bottom);
+            ui_frame(cv, x, y, w, h, 4, equal ? ui_accent(0x174C85) : ui_theme(lit ? 0x3C7FB1 : 0x9DADC1));
             ui_text(cv, x + (w - ui_text_width(sign, 20, 0)) / 2, y + (h - 24) / 2 + down, sign, 20, 0, equal ? 0xFFFFFF : digit_key ? UI_INK : UI_BLUE);
         }
     gui_update(win, 0, 0, W, H);
@@ -346,6 +347,7 @@ int main(void) {
         int got = gui_next(&m, -1);
         if (got < 0) return 0;
         if (got == 0) continue;
+        if (m.type == MSG_THEME) draw();
         if (m.type == MSG_CLOSE) break;
         if (m.type == MSG_KEY) {
             if (!key(m.a)) break;

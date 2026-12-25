@@ -146,6 +146,6 @@ static void draw_clips(canvas *v, int ox, int oy) {
             ui_text_fit(v, x + 40, ry + (clip_lines(p) || lines ? 5 : 13) + lines * 17, CLIPS_W - 80, line, UI_SIZE, 0, lines ? UI_FAINT : UI_DARK);
         }
         ui_icon(v, x + 14, ry + 13, 18, files ? ICON_FILES : !strncmp(clips[i].text, "http", 4) ? ICON_WEB : ICON_TEXT);
-        ui_text(v, x + CLIPS_W - 25, ry + 12, "\xC3\x97", 16, 0, i == clip_at(pointer_x, pointer_y) && pointer_x >= clips_x + CLIPS_W - 32 ? 0xC02B1B : UI_FAINT);
+        ui_text(v, x + CLIPS_W - 25, ry + 12, "\xC3\x97", 16, 0, i == clip_at(pointer_x, pointer_y) && pointer_x >= clips_x + CLIPS_W - 32 ? ui_theme(0xC02B1B) : UI_FAINT);
     }
 }

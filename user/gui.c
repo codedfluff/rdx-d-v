@@ -1,5 +1,6 @@
 /* gui.c - the client side of the RDX desktop (see gui.h). */
 #include "gui.h"
+#include "ui.h"
 #include "tls.h" /* (sha256, for the lock screen's password) */
 
 static int connection = -1;
@@ -141,6 +142,7 @@ static int receive(gui_message *m, int wait) {
                 if (wait) return 0;
                 continue;
             }
+            if (m->type == MSG_THEME) ui_theme_read(); /* (so what is drawn from now on is in them) */
             return 1;
         }
     }
@@ -399,10 +401,13 @@ int gui_setting(const char *name, char *out, int max) {
     return found;
 }
 
-int gui_setting_set(const char *name, const char *value) {
-    size_t len = 0, n = strlen(name), v = value ? strlen(value) : 0;
+int gui_setting_set(const char *name, const char *value) { return gui_settings_set(&name, &value, 1); }
+
+int gui_settings_set(const char *const *names, const char *const *values, int count) {
+    size_t len = 0, more = 4;
+    for (int i = 0; i < count; i++) more += strlen(names[i]) + (values[i] ? strlen(values[i]) : 0) + 2;
     char *text = read_all(DESKTOP_SETTINGS, &len);
-    char *out = malloc(len + n + v + 4);
+    char *out = malloc(len + more);
     if (!out) {
         free(text);
         return -1;
@@ -411,7 +416,9 @@ int gui_setting_set(const char *name, const char *value) {
     for (char *line = text; line && *line;) {
         char *end = strchr(line, '\n');
         size_t l = end ? (size_t)(end - line) : strlen(line);
-        if (l && !is_setting(line, name)) { /* (the others stay as they are) */
+        int changed = 0;
+        for (int i = 0; i < count; i++) changed |= is_setting(line, names[i]);
+        if (l && !changed) { /* (the others stay as they are) */
             memcpy(out + at, line, l);
             at += l;
             out[at++] = '\n';
@@ -419,14 +426,8 @@ int gui_setting_set(const char *name, const char *value) {
         if (!end) break;
         line = end + 1;
     }
-    if (value) {
-        memcpy(out + at, name, n);
-        at += n;
-        out[at++] = '=';
-        memcpy(out + at, value, v);
-        at += v;
-        out[at++] = '\n';
-    }
+    for (int i = 0; i < count; i++)
+        if (values[i]) at += (size_t)snprintf(out + at, len + more - at, "%s=%s\n", names[i], values[i]);
     free(text);
     i64 wrote = file_write(DESKTOP_SETTINGS, out, at);
     free(out);
@@ -508,6 +509,8 @@ int gui_open(const char *path) {
         program = "browser";
     else if (has_ending(path, ".wav") || has_ending(path, ".mp4") || has_ending(path, ".m4a") || has_ending(path, ".m4v") || has_ending(path, ".mov"))
         program = "media";
+    else if (has_ending(path, ".theme"))
+        program = "control";
     snprintf(line, sizeof(line), strchr(path, ' ') ? "%s \"%s\"" : "%s %s", program, path);
     return gui_launch(line);
 }

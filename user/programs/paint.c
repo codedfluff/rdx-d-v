@@ -334,7 +334,7 @@ static void draw_toolbar(void) {
         int x = COLOR_X + i * COLOR_STEP;
         if (palette[i] == colour || hot == ON_COLOR + i) ui_pick(c, x - 1, 45, 24, 24, palette[i] == colour);
         ui_box(c, x + 2, 48, 18, 18, 3, palette[i], palette[i]);
-        ui_frame(c, x + 2, 48, 18, 18, 3, 0x6B7B90);
+        ui_edge(c, x + 2, 48, 18, 18, 3, 0x6B7B90);
     }
     ui_text(c, SLIDER_X - 34, 49, "Size", UI_SIZE, 0, UI_INK);
     ui_slider(c, SLIDER_X, 47, SLIDER_W, brush - 1, 39, hot == ON_SLIDER ? UI_LIT : 0);
@@ -481,6 +481,8 @@ static int run_in_window(const char *path) {
             if (!key(m.a)) break;
         } else if (m.type == MSG_MOUSE) {
             pointer(m.a, m.b, m.c);
+        } else if (m.type == MSG_THEME) {
+            fit_window();
         }
     }
     gui_window_close(win);

@@ -355,8 +355,8 @@ static void clock_words(long long us, char *out, size_t max) {
 static void draw_bar(const Now *n) {
     canvas *c = &win->pixels;
     int y = win->height - BAR_H, x, by, w, h;
-    ui_box(c, 0, y, win->width, BAR_H, 0, 0xF8FBFE, 0xD6E2EF);
-    ui_box(c, 0, y, win->width, 1, 0, 0x9DB2C9, 0x9DB2C9);
+    ui_surface(c, 0, y, win->width, BAR_H, 0, 0xF8FBFE, 0xD6E2EF);
+    ui_surface(c, 0, y, win->width, 1, 0, 0x9DB2C9, 0x9DB2C9);
     char text[24];
     clock_words(n->time, text, sizeof(text));
     ui_text(c, PLACE_X - 10 - ui_text_width(text, 12, 0), y + 8, text, 12, 0, UI_INK);
@@ -376,11 +376,11 @@ static void draw_bar(const Now *n) {
         } else if (i == PLAY) {
             triangle(c, mx - 4, my - 9, 10, 0, 0xFFFFFF);
         } else if (i == NEXT) {
-            triangle(c, mx - 6, my - 6, 7, 0, 0x3A5270);
-            fill_rect(c, mx + 3, my - 6, 3, 13, 0x3A5270);
+            triangle(c, mx - 6, my - 6, 7, 0, ui_theme(0x3A5270));
+            fill_rect(c, mx + 3, my - 6, 3, 13, ui_theme(0x3A5270));
         } else if (i == PREVIOUS) {
-            triangle(c, mx - 1, my - 6, 7, 1, 0x3A5270);
-            fill_rect(c, mx - 6, my - 6, 3, 13, 0x3A5270);
+            triangle(c, mx - 1, my - 6, 7, 1, ui_theme(0x3A5270));
+            fill_rect(c, mx - 6, my - 6, 3, 13, ui_theme(0x3A5270));
         }
     }
     ui_icon(c, win->width - 118, y + 38, 16, ICON_SPEAKER);
@@ -391,8 +391,8 @@ static void draw_list(void) {
     canvas *c = &win->pixels;
     int x = stage_w(), h = win->height - BAR_H;
     if (x == win->width) return;
-    ui_box(c, x, 0, LIST_W, h, 0, 0xF6F9FC, 0xEEF3F9);
-    ui_box(c, x, 0, 1, h, 0, 0xB4C5D8, 0xB4C5D8);
+    ui_surface(c, x, 0, LIST_W, h, 0, 0xF6F9FC, 0xEEF3F9);
+    ui_surface(c, x, 0, 1, h, 0, 0xB4C5D8, 0xB4C5D8);
     ui_icon(c, x + 10, 8, 18, ICON_MUSIC);
     ui_text_fit(c, x + 34, 9, LIST_W - 44, folder, UI_SIZE, 1, UI_BLUE);
     if (!item_count) ui_paragraph(c, x + 12, 40, LIST_W - 24, "No music or videos here. Open finds them anywhere; WAV, MP4 and M4A files can be played.", UI_SIZE, UI_FAINT);

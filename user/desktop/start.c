@@ -300,13 +300,13 @@ static void draw_menu(canvas *v, int ox, int oy) {
     menu_rect(&x, &y, &w, &h);
     ui_shadow(v, x + ox, y + oy, w, h, 11, 120);
     draw_glass(v, x, y, w, h, ox, oy, 8, ROUND_TOP | ROUND_BOTTOM, 0x50264A74, 0x400A1B30);
-    ui_box(v, x + 1 + ox, y + 1 + oy, w - 2, 60, 7, 0xA0FFFFFF, 0xF8FFFFFF); /* (the light on it) */
+    ui_box(v, x + 1 + ox, y + 1 + oy, w - 2, 60, 7, gloss(0xA0FFFFFF), gloss(0xF8FFFFFF)); /* (the light on it) */
     ui_frame(v, x + ox, y + oy, w, h, 8, 0x30081426);
     ui_frame(v, x + 1 + ox, y + 1 + oy, w - 2, h - 2, 7, 0x90FFFFFF);
 
     /* The programs, or what was found. */
     int lx = x + MENU_PAD + ox, ly = y + MENU_PAD + oy, lh = h - 2 * MENU_PAD;
-    ui_box(v, lx, ly, MENU_LEFT_W, lh, 4, 0xFFFFFF, 0xF6F9FC);
+    ui_surface(v, lx, ly, MENU_LEFT_W, lh, 4, 0xFFFFFF, 0xF6F9FC);
     ui_frame(v, lx, ly, MENU_LEFT_W, lh, 4, 0x203A5574);
     int top = ly + 4, rows = found_count - menu_scroll < MENU_ROWS ? found_count - menu_scroll : MENU_ROWS;
     int bar = found_count > MENU_ROWS ? 10 : 0;
@@ -325,7 +325,7 @@ static void draw_menu(canvas *v, int ox, int oy) {
     if (bar) {
         int all = MENU_ROWS * MENU_ITEM_H, size = all * MENU_ROWS / found_count;
         if (size < 24) size = 24;
-        ui_box(v, lx + MENU_LEFT_W - 10, top + (all - size) * menu_scroll / (found_count - MENU_ROWS), 6, size, 3, 0xB9C7D8, 0xA3B4C8);
+        ui_surface(v, lx + MENU_LEFT_W - 10, top + (all - size) * menu_scroll / (found_count - MENU_ROWS), 6, size, 3, 0xB9C7D8, 0xA3B4C8);
     }
     if (!found_count) text_at(v, lx + 16, top + 12, menu_query[0] ? "Nothing found. Enter searches the web." : "No files opened yet.", UI_GREY);
     int ay = top + MENU_ROWS * MENU_ITEM_H + 4;
@@ -333,7 +333,7 @@ static void draw_menu(canvas *v, int ox, int oy) {
     if (!menu_query[0]) {
         if (menu_lit == MENU_ON_ALL) draw_pick(v, lx + 4, ay + 2, MENU_LEFT_W - 8, MENU_ALL_H - 4);
         for (int i = 0; i < 5; i++) /* a little arrow: into the list, or back */
-            ui_box(v, lx + (menu_all || menu_recent ? 23 - i : 19 + i), ay + 11 + i, 1, 9 - 2 * i, 0, 0x4A5F7A, 0x4A5F7A);
+            ui_surface(v, lx + (menu_all || menu_recent ? 23 - i : 19 + i), ay + 11 + i, 1, 9 - 2 * i, 0, 0x4A5F7A, 0x4A5F7A);
         text_at(v, lx + 46, ay + 8, menu_all || menu_recent ? "Back" : "All programs", UI_DARK);
     } else {
         char count[40];
@@ -343,11 +343,11 @@ static void draw_menu(canvas *v, int ox, int oy) {
 
     /* What is typed. */
     int sy = ly + lh - MENU_SEARCH_H + 4, sw = MENU_LEFT_W - 20;
-    ui_box(v, lx + 10, sy, sw, 28, 3, 0xFFFFFF, 0xFFFFFF);
-    ui_frame(v, lx + 10, sy, sw, 28, 3, menu_query[0] ? 0x3C7FB1 : 0x9FB2C8);
+    ui_surface(v, lx + 10, sy, sw, 28, 3, 0xFFFFFF, 0xFFFFFF);
+    ui_edge(v, lx + 10, sy, sw, 28, 3, menu_query[0] ? 0x3C7FB1 : 0x9FB2C8);
     int typed = 0;
     if (menu_query[0]) typed = ui_text(v, lx + 18, sy + 6, menu_query, UI_SIZE, 0, UI_DARK);
-    else ui_text(v, lx + 22, sy + 6, "Search programs, files and settings", UI_SIZE, 0, 0x8394A9);
+    else ui_text(v, lx + 22, sy + 6, "Search programs, files and settings", UI_SIZE, 0, ui_theme(0x8394A9));
     ui_box(v, lx + 19 + typed, sy + 6, 1, 16, 0, UI_DARK, UI_DARK);
     ui_icon(v, lx + 10 + sw - 23, sy + 6, 16, ICON_SEARCH);
 

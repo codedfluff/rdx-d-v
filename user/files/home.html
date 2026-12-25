@@ -1,6 +1,14 @@
 <!DOCTYPE html>
 <html>
-<head><title>RDX Browser</title></head>
+<head><title>RDX Browser</title>
+<style>
+.note { background-color: #e8f4ea; padding: 6px 10px }
+@media (prefers-color-scheme: dark) {
+  body { background: #1f2328; color: #e3e8ee }
+  a { color: #7db8ff }
+  .note { background-color: #22382a }
+}
+</style></head>
 <body>
 <h1>Welcome to the RDX Browser</h1>
 <p>This browser was written from scratch for RDX: it fetches pages over
@@ -10,7 +18,7 @@ HTTP and <b>HTTPS</b> with RDX's own TCP/IP stack and its own TLS
 sizes. It shows <b>pictures</b> (PNG, JPEG, GIF), fills in and sends
 <b>forms</b>, and runs the page's <b>JavaScript</b>.</p>
 
-<p style="background-color:#e8f4ea; padding:6px 10px">
+<p class="note">
 <b>Note on https:</b> connections are encrypted, and each site's
 certificate is checked against the authorities in <code>/roots.pem</code>,
 so the browser knows it is talking to the real site. The status bar names

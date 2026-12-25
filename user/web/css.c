@@ -15,6 +15,7 @@ enum { VA_BASELINE, VA_MIDDLE, VA_TOP, VA_BOTTOM, VA_TEXT_TOP, VA_TEXT_BOTTOM, V
 static int layout_viewport_w, layout_viewport_h; /* a frame's size (0 in the window: the usual) */
 #pragma clang section bss="" data=""
 static int window_view_w = 808, window_view_h = 526; /* the page's part of the browser window */
+static int css_dark; /* prefers-color-scheme: the desktop's theme is dark */
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 #define VIEW_W (layout_viewport_w ? layout_viewport_w : window_view_w) /* the page width, for vw units and @media */
 #define VIEW_H (layout_viewport_h ? layout_viewport_h : window_view_h)

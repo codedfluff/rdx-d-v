@@ -62,13 +62,43 @@ int ui_icon_for_file(const char *path, int folder);
 /* Look for the pictures in /Icons again. */
 void ui_icons_forget(void);
 
+/* ---- themes ----
+
+   Draw in the design's colours, dark text on white with blue where
+   something matters, through these: they give the colour to use in the
+   theme the person chose (another accent colour, dark). When it changes,
+   every window gets MSG_THEME (gui.h): draw it all again. */
+
+/* For text, lines and what is behind them. */
+unsigned ui_theme(unsigned design);
+/* For a coloured thing with white on it: the accent colour, but no darker
+   or lighter in the dark. */
+unsigned ui_accent(unsigned design);
+/* ui_box and ui_frame in the design's colours. */
+void ui_surface(canvas *c, int x, int y, int w, int h, int r, unsigned top, unsigned bottom);
+void ui_edge(canvas *c, int x, int y, int w, int h, int r, unsigned color);
+
+#define UI_COLORS 9 /* the colours an accent (or the glass) can have: 0 is the design's blue */
+const char *ui_color_name(int color);
+unsigned ui_tint(unsigned design, int color); /* a blue as that colour, as bright as it was */
+unsigned ui_shade(unsigned design);           /* a colour in the dark */
+int ui_theme_accent(void);
+int ui_theme_dark(void);
+void ui_theme_read(void); /* the settings again (gui_next does it at MSG_THEME) */
+/* Use a theme: lines of name=value. Settings that are not about looks are
+   left out; what it does not name goes back to how RDX comes. 0, or -1. */
+int ui_theme_apply(const char *text);
+/* Write the one in use to a file. 0, or -1. */
+int ui_theme_save(const char *path);
+
 /* ---- controls, so that programs look alike ---- */
 
-#define UI_INK 0x1B2A3D        /* text */
-#define UI_FAINT 0x66768C      /* less important text */
-#define UI_RULE 0xD3DCE7       /* lines between things */
-#define UI_BLUE 0x1D5FA8       /* titles, links, what is chosen */
-#define UI_PANEL 0xF1F5FA      /* the background beside white lists */
+#define UI_INK ui_theme(0x1B2A3D)   /* text */
+#define UI_FAINT ui_theme(0x66768C) /* less important text */
+#define UI_RULE ui_theme(0xD3DCE7)  /* lines between things */
+#define UI_BLUE ui_theme(0x1D5FA8)  /* titles, links, what is chosen (the accent colour) */
+#define UI_PANEL ui_theme(0xF1F5FA) /* the background beside white lists */
+#define UI_PAPER ui_theme(0xFFFFFF) /* the background of lists and text */
 
 /* A light card with a shadow (9 pixels around it): menus and boxes. */
 void ui_card(canvas *c, int x, int y, int w, int h);

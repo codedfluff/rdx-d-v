@@ -21,7 +21,7 @@
 #define MAX_H 16
 
 #define C_FLAG 0xD93A3F
-#define C_MINE 0x1A1D26
+#define C_MINE ui_theme(0x1A1D26)
 #define BEST_FILE "/mines.cfg"
 
 static const struct {
@@ -169,14 +169,14 @@ static void draw_mine(canvas *c, int x, int y) {
     draw_line(c, cx, cy - 8, cx, cy + 8, 2, C_MINE);
     draw_line(c, cx - 5, cy - 5, cx + 5, cy + 5, 2, C_MINE);
     draw_line(c, cx - 5, cy + 5, cx + 5, cy - 5, 2, C_MINE);
-    ui_box(c, cx - 6, cy - 6, 13, 13, 6, 0x59637A, 0x12151C);
-    ui_box(c, cx - 3, cy - 4, 4, 4, 2, 0xE8EDF5, 0xE8EDF5);
+    ui_surface(c, cx - 6, cy - 6, 13, 13, 6, 0x59637A, 0x12151C);
+    ui_surface(c, cx - 3, cy - 4, 4, 4, 2, 0xE8EDF5, 0xE8EDF5);
 }
 
 static void draw_flag(canvas *c, int x, int y) {
     int px = x + CELL / 2 - 4, py = y + CELL / 2 - 8;
-    ui_box(c, px - 3, py + 14, 10, 3, 1, 0x1B2A3D, 0x1B2A3D); /* its foot */
-    ui_box(c, px + 1, py, 2, 15, 0, 0x1B2A3D, 0x1B2A3D);      /* the pole */
+    ui_surface(c, px - 3, py + 14, 10, 3, 1, 0x1B2A3D, 0x1B2A3D); /* its foot */
+    ui_surface(c, px + 1, py, 2, 15, 0, 0x1B2A3D, 0x1B2A3D);      /* the pole */
     for (int i = 0; i < 9; i++) {
         int w = i < 5 ? 2 + 2 * i : 2 + 2 * (8 - i);
         ui_box(c, px + 3, py + i, w, 1, 0, C_FLAG, C_FLAG);
@@ -187,7 +187,7 @@ static void draw_cell(canvas *c, int x, int y) {
     int px = MARGIN + x * CELL, py = TOP + y * CELL, size = CELL;
     int lost = over == -1;
     if (open_[y][x] || (lost && mine[y][x] && !flag[y][x])) {
-        unsigned color = x == boom_x && y == boom_y ? 0xF7A09A : 0xF6F9FC;
+        unsigned color = x == boom_x && y == boom_y ? ui_theme(0xF7A09A) : ui_theme(0xF6F9FC);
         fill_rect(c, px, py, size, size, color);
         fill_rect(c, px, py, size, 1, UI_RULE);
         fill_rect(c, px, py, 1, size, UI_RULE);
@@ -196,19 +196,19 @@ static void draw_cell(canvas *c, int x, int y) {
         } else {
             int n = around(x, y);
             char s[2] = {(char)('0' + n), 0};
-            if (n) ui_text(c, px + (size - ui_text_width(s, 17, 1)) / 2 + 1, py + (size - 20) / 2, s, 17, 1, NUMBER_COLORS[n]);
+            if (n) ui_text(c, px + (size - ui_text_width(s, 17, 1)) / 2 + 1, py + (size - 20) / 2, s, 17, 1, ui_theme(NUMBER_COLORS[n]));
         }
         return;
     }
     int lit = hot == ON_CELL + y * MAX_W + x && !over;
-    fill_rect(c, px, py, size, size, 0xE4ECF5);
-    ui_box(c, px + 1, py + 1, size - 1, size - 1, 3, lit ? 0xD6ECFB : 0xB9D7F1, lit ? 0x8FC6EE : 0x6FA3D6);
-    ui_frame(c, px + 1, py + 1, size - 1, size - 1, 3, lit ? 0x3C7FB1 : 0x4F7FB0);
+    fill_rect(c, px, py, size, size, ui_theme(0xE4ECF5));
+    ui_surface(c, px + 1, py + 1, size - 1, size - 1, 3, lit ? 0xD6ECFB : 0xB9D7F1, lit ? 0x8FC6EE : 0x6FA3D6);
+    ui_edge(c, px + 1, py + 1, size - 1, size - 1, 3, lit ? 0x3C7FB1 : 0x4F7FB0);
     if (flag[y][x]) {
         draw_flag(c, px, py);
         if (lost && !mine[y][x]) { /* a wrong mark */
-            draw_line(c, px + 5, py + 5, px + size - 5, py + size - 5, 2, 0x1B2A3D);
-            draw_line(c, px + 5, py + size - 5, px + size - 5, py + 5, 2, 0x1B2A3D);
+            draw_line(c, px + 5, py + 5, px + size - 5, py + size - 5, 2, ui_theme(0x1B2A3D));
+            draw_line(c, px + 5, py + size - 5, px + size - 5, py + 5, 2, ui_theme(0x1B2A3D));
         }
     }
 }
@@ -228,9 +228,9 @@ static int under(int x, int y) {
 static void draw(void) {
     canvas *c = &win->pixels;
     int W = width(), bottom = height() - BOTTOM;
-    ui_box(c, 0, 0, W, TOP, 0, 0xF8FBFE, 0xDCE7F3);
-    ui_box(c, 0, bottom, W, BOTTOM, 0, 0xF1F5FA, 0xDCE7F3);
-    fill_rect(c, 0, TOP, W, bottom - TOP, 0xDCE7F3);
+    ui_surface(c, 0, 0, W, TOP, 0, 0xF8FBFE, 0xDCE7F3);
+    ui_surface(c, 0, bottom, W, BOTTOM, 0, 0xF1F5FA, 0xDCE7F3);
+    fill_rect(c, 0, TOP, W, bottom - TOP, ui_theme(0xDCE7F3));
     /* The top: mines left, the new-game button, the time. */
     char text[32];
     ui_icon(c, MARGIN, 14, 24, ICON_MINES);
@@ -244,7 +244,7 @@ static void draw(void) {
     ui_button(c, button_x(), 12, 88, 28, over == 1 ? "You won!" : over == -1 ? "Try again" : "New game", (over ? UI_ON : 0) | (hot == ON_NEW ? UI_LIT : 0));
     for (int y = 0; y < fh; y++)
         for (int x = 0; x < fw; x++) draw_cell(c, x, y);
-    ui_frame(c, MARGIN - 1, TOP - 1, fw * CELL + 2, fh * CELL + 2, 0, 0x7F95B0);
+    ui_edge(c, MARGIN - 1, TOP - 1, fw * CELL + 2, fh * CELL + 2, 0, 0x7F95B0);
     /* The bottom: the best time, and the sizes. */
     static const char *SIZES[3] = {"Small", "Medium", "Large"};
     snprintf(text, sizeof(text), best[level] ? "Best %d s" : "", best[level]);
@@ -319,6 +319,7 @@ int main(int argc, char **argv) {
             draw();
             continue;
         }
+        if (m.type == MSG_THEME) draw();
         if (m.type == MSG_CLOSE) break;
         if (m.type == MSG_KEY) {
             int k = m.a;

@@ -547,7 +547,7 @@ int ui_icon_for_file(const char *path, int folder) {
         {".txt", ICON_TEXT}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
         {".png", ICON_PICTURE}, {".jpg", ICON_PICTURE}, {".jpeg", ICON_PICTURE}, {".gif", ICON_PICTURE}, {".bmp", ICON_PICTURE}, {".ppm", ICON_PICTURE},
         {".html", ICON_WEB}, {".htm", ICON_WEB}, {".wav", ICON_SOUND}, {".mp3", ICON_SOUND}, {".m4a", ICON_SOUND}, {".mov", ICON_VIDEO}, {".m4v", ICON_VIDEO}, {".mp4", ICON_VIDEO}, {".webm", ICON_VIDEO},
-        {".ttf", ICON_FONT}, {".cfg", ICON_SETTINGS_FILE}, {".pem", ICON_CERTIFICATE}, {".log", ICON_LOG},
+        {".ttf", ICON_FONT}, {".cfg", ICON_SETTINGS_FILE}, {".theme", ICON_PAINT}, {".pem", ICON_CERTIFICATE}, {".log", ICON_LOG},
     };
     if (folder) {
         for (int i = 0; i < (int)(sizeof(PLACES) / sizeof(PLACES[0])); i++)
@@ -564,54 +564,54 @@ int ui_icon_for_file(const char *path, int folder) {
 
 void ui_card(canvas *c, int x, int y, int w, int h) {
     ui_shadow(c, x, y, w, h, 9, 100);
-    ui_box(c, x, y, w, h, 6, 0xFFFFFF, 0xF1F5FA);
-    ui_frame(c, x, y, w, h, 6, 0x7F95B0);
+    ui_surface(c, x, y, w, h, 6, 0xFFFFFF, 0xF1F5FA);
+    ui_edge(c, x, y, w, h, 6, 0x7F95B0);
 }
 
 void ui_pick(canvas *c, int x, int y, int w, int h, int strong) {
-    ui_box(c, x, y, w, h, 3, strong ? 0xDDEEFC : 0xF6FAFE, strong ? 0xC1DFF8 : 0xE8F2FC);
-    ui_frame(c, x, y, w, h, 3, strong ? 0x86B9E4 : 0xC3DDF3);
+    ui_surface(c, x, y, w, h, 3, strong ? 0xDDEEFC : 0xF6FAFE, strong ? 0xC1DFF8 : 0xE8F2FC);
+    ui_edge(c, x, y, w, h, 3, strong ? 0x86B9E4 : 0xC3DDF3);
 }
 
 void ui_button(canvas *c, int x, int y, int w, int h, const char *label, int state) {
     int lit = state & UI_LIT, danger = state & UI_DANGER, off = state & UI_OFF, on = state & UI_ON;
-    unsigned top = off ? 0xF4F6F9 : danger ? 0xE4705F : on ? (lit ? 0x6FB1EA : 0x5B9FDD) : lit ? 0xEAF6FD : 0xF9FBFD;
-    unsigned bottom = off ? 0xECEFF4 : danger ? 0xB93222 : on ? UI_BLUE : lit ? 0xB6DDF7 : 0xDBE4EE;
-    ui_box(c, x, y, w, h, 3, top, bottom);
-    ui_frame(c, x, y, w, h, 3, off ? 0xC9D1DC : danger ? 0x8E2317 : on ? 0x174C85 : lit ? 0x3C7FB1 : 0x8D9DB2);
+    if (danger && !off) ui_surface(c, x, y, w, h, 3, 0xE4705F, 0xB93222);
+    else if (on && !off) ui_box(c, x, y, w, h, 3, ui_accent(lit ? 0x6FB1EA : 0x5B9FDD), ui_accent(0x1D5FA8));
+    else ui_surface(c, x, y, w, h, 3, off ? 0xF4F6F9 : lit ? 0xEAF6FD : 0xF9FBFD, off ? 0xECEFF4 : lit ? 0xB6DDF7 : 0xDBE4EE);
+    ui_frame(c, x, y, w, h, 3, off ? ui_theme(0xC9D1DC) : danger ? 0x8E2317 : on ? ui_accent(0x174C85) : ui_theme(lit ? 0x3C7FB1 : 0x8D9DB2));
     int tw = ui_text_width(label, UI_SIZE, 0);
-    ui_text_fit(c, x + (tw < w - 8 ? (w - tw) / 2 : 4), y + (h - 16) / 2, w - 8, label, UI_SIZE, 0, off ? 0xA3AEBD : danger || on ? 0xFFFFFF : UI_INK);
+    ui_text_fit(c, x + (tw < w - 8 ? (w - tw) / 2 : 4), y + (h - 16) / 2, w - 8, label, UI_SIZE, 0, off ? ui_theme(0xA3AEBD) : danger || on ? 0xFFFFFF : UI_INK);
 }
 
 int ui_tick(canvas *c, int x, int y, const char *label, int on, int round, int state) {
     int lit = state & UI_LIT, off = state & UI_OFF, r = round ? 8 : 3;
-    ui_box(c, x, y + 1, 16, 16, r, lit ? 0xEAF6FD : 0xFFFFFF, lit ? 0xCDE8FA : 0xEDF2F8);
-    ui_frame(c, x, y + 1, 16, 16, r, off ? 0xC9D1DC : lit ? 0x3C7FB1 : 0x7F90A6);
-    unsigned mark = off ? 0xA3AEBD : UI_BLUE;
-    if (on && round) ui_box(c, x + 4, y + 5, 8, 8, 4, off ? mark : 0x5B9FDD, mark);
+    ui_surface(c, x, y + 1, 16, 16, r, lit ? 0xEAF6FD : 0xFFFFFF, lit ? 0xCDE8FA : 0xEDF2F8);
+    ui_edge(c, x, y + 1, 16, 16, r, off ? 0xC9D1DC : lit ? 0x3C7FB1 : 0x7F90A6);
+    unsigned mark = ui_theme(off ? 0xA3AEBD : 0x1D5FA8);
+    if (on && round) ui_box(c, x + 4, y + 5, 8, 8, 4, off ? mark : ui_theme(0x5B9FDD), mark);
     if (on && !round) { /* a tick: down from the left, then up to the right */
         for (int i = 0; i < 4; i++) ui_box(c, x + 3 + i, y + 8 + i, 2, 3, 0, mark, mark);
         for (int i = 0; i < 6; i++) ui_box(c, x + 6 + i, y + 11 - i, 2, 3, 0, mark, mark);
     }
-    return 24 + ui_text(c, x + 24, y + 1, label, UI_SIZE, 0, off ? 0xA3AEBD : UI_INK);
+    return 24 + ui_text(c, x + 24, y + 1, label, UI_SIZE, 0, off ? ui_theme(0xA3AEBD) : UI_INK);
 }
 
 void ui_slider(canvas *c, int x, int y, int w, int at, int all, int state) {
     int off = state & UI_OFF, lit = state & UI_LIT;
     at = at < 0 || all <= 0 ? 0 : at > all ? all : at;
     int k = (w - 12) * at / (all > 0 ? all : 1);
-    ui_box(c, x, y + 7, w, 6, 3, 0xD5DEE9, 0xEDF2F8);
-    ui_frame(c, x, y + 7, w, 6, 3, 0xA9BBD0);
-    if (k > 0 && !off) ui_box(c, x + 1, y + 8, k + 4, 4, 2, 0x7DB8EA, UI_BLUE);
-    ui_box(c, x + k, y, 12, 20, 3, off ? 0xF4F6F9 : lit ? 0xEAF6FD : 0xFFFFFF, off ? 0xECEFF4 : lit ? 0x9BD0F3 : 0xD3DEEA);
-    ui_frame(c, x + k, y, 12, 20, 3, off ? 0xC9D1DC : lit ? 0x3C7FB1 : 0x7F90A6);
+    ui_surface(c, x, y + 7, w, 6, 3, 0xD5DEE9, 0xEDF2F8);
+    ui_edge(c, x, y + 7, w, 6, 3, 0xA9BBD0);
+    if (k > 0 && !off) ui_box(c, x + 1, y + 8, k + 4, 4, 2, ui_accent(0x7DB8EA), ui_accent(0x2C78C4));
+    ui_surface(c, x + k, y, 12, 20, 3, off ? 0xF4F6F9 : lit ? 0xEAF6FD : 0xFFFFFF, off ? 0xECEFF4 : lit ? 0x9BD0F3 : 0xD3DEEA);
+    ui_edge(c, x + k, y, 12, 20, 3, off ? 0xC9D1DC : lit ? 0x3C7FB1 : 0x7F90A6);
 }
 
 void ui_meter(canvas *c, int x, int y, int w, int h, u64 used, u64 all, unsigned color) {
     int full = all ? (int)((u64)(w - 2) * (used > all ? all : used) / all) : 0;
-    ui_box(c, x, y, w, h, 3, 0xDDE5EE, 0xF1F5FA);
-    if (full > 2) ui_box(c, x + 1, y + 1, full, h - 2, 2, between(color, 0xFFFFFF, 90, 256), color);
-    ui_frame(c, x, y, w, h, 3, 0x9FB2C8);
+    ui_surface(c, x, y, w, h, 3, 0xDDE5EE, 0xF1F5FA);
+    if (full > 2) ui_box(c, x + 1, y + 1, full, h - 2, 2, between(color, ui_accent(0xFFFFFF), 90, 256), color);
+    ui_edge(c, x, y, w, h, 3, 0x9FB2C8);
 }
 
 int ui_paragraph(canvas *c, int x, int y, int room, const char *text, int size, unsigned color) {
@@ -631,8 +631,8 @@ int ui_paragraph(canvas *c, int x, int y, int room, const char *text, int size, 
 }
 
 void ui_graph(canvas *c, int x, int y, int w, int h, const int *history, int count, unsigned color, const char *title, const char *value) {
-    ui_box(c, x, y, w, h, 3, 0xFFFFFF, 0xF1F6FB);
-    for (int k = 1; k < 4; k++) ui_box(c, x, y + h * k / 4, w, 1, 0, 0xE1E8F0, 0xE1E8F0);
+    ui_surface(c, x, y, w, h, 3, 0xFFFFFF, 0xF1F6FB);
+    for (int k = 1; k < 4; k++) ui_surface(c, x, y + h * k / 4, w, 1, 0, 0xE1E8F0, 0xE1E8F0);
     for (int px = 1; px < w - 1; px++) { /* a filled line through the samples */
         int at = px * (count - 1) * 256 / (w - 2), i = at >> 8, part = at & 255;
         int v = i + 1 < count ? history[i] * (256 - part) + history[i + 1] * part : history[count - 1] * 256;
@@ -640,20 +640,20 @@ void ui_graph(canvas *c, int x, int y, int w, int h, const int *history, int cou
         ui_box(c, x + px, y + h - 1 - bh, 1, bh, 0, 0x60000000 | color, 0xB0000000 | color);
         ui_box(c, x + px, y + h - 2 - bh, 1, 2, 0, color, color);
     }
-    ui_frame(c, x, y, w, h, 3, 0x9FB2C8);
+    ui_edge(c, x, y, w, h, 3, 0x9FB2C8);
     int vw = ui_text_width(value, UI_SIZE, 1);
     ui_text_fit(c, x + 10, y + 6, w - vw - 30, title, UI_SIZE, 0, UI_INK);
     ui_text(c, x + w - 10 - vw, y + 6, value, UI_SIZE, 1, color);
 }
 
 void ui_toolbar(canvas *c, int x, int y, int w, int h) {
-    ui_box(c, x, y, w, h, 0, 0xF8FBFE, 0xDCE7F3);
-    ui_box(c, x, y + h - 1, w, 1, 0, 0xA9BBD0, 0xA9BBD0);
+    ui_surface(c, x, y, w, h, 0, 0xF8FBFE, 0xDCE7F3);
+    ui_surface(c, x, y + h - 1, w, 1, 0, 0xA9BBD0, 0xA9BBD0);
 }
 
 void ui_field(canvas *c, int x, int y, int w, int h, const char *text, int caret, const char *hint) {
-    ui_box(c, x, y, w, h, 3, 0xFFFFFF, 0xFFFFFF);
-    ui_frame(c, x, y, w, h, 3, caret >= 0 ? 0x3C7FB1 : 0x9FB2C8);
+    ui_surface(c, x, y, w, h, 3, 0xFFFFFF, 0xFFFFFF);
+    ui_edge(c, x, y, w, h, 3, caret >= 0 ? 0x3C7FB1 : 0x9FB2C8);
     int ty = y + (h - 16) / 2, n = (int)strlen(text), from = 0, at = 0;
     char part[256];
     if (caret > n) caret = n;
@@ -665,7 +665,7 @@ void ui_field(canvas *c, int x, int y, int w, int h, const char *text, int caret
         if (at <= w - 18 || from >= caret) break;
     }
     if (*text) ui_text_fit(c, x + 8, ty, w - 14, text + from, UI_SIZE, 0, UI_INK);
-    else if (hint) ui_text_fit(c, x + 8, ty, w - 14, hint, UI_SIZE, 0, 0x8394A9);
+    else if (hint) ui_text_fit(c, x + 8, ty, w - 14, hint, UI_SIZE, 0, ui_theme(0x8394A9));
     if (caret >= 0) ui_box(c, x + 8 + at, ty, 1, 16, 0, UI_INK, UI_INK);
 }
 
@@ -673,10 +673,10 @@ void ui_scrollbar(canvas *c, int x, int y, int w, int h, int at, int shown, int 
     if (all <= shown || shown <= 0) return;
     int size = (int)((i64)h * shown / all);
     if (size < 28) size = h < 28 ? h : 28;
-    ui_box(c, x, y, w, h, 0, 0xEFF3F8, 0xEFF3F8);
+    ui_surface(c, x, y, w, h, 0, 0xEFF3F8, 0xEFF3F8);
     int ty = y + (int)((i64)(h - size) * at / (all - shown));
-    ui_box(c, x + 1, ty, w - 2, size, 3, 0xC6D2E0, 0xACBCCF);
-    ui_frame(c, x + 1, ty, w - 2, size, 3, 0x8FA2B9);
+    ui_surface(c, x + 1, ty, w - 2, size, 3, 0xC6D2E0, 0xACBCCF);
+    ui_edge(c, x + 1, ty, w - 2, size, 3, 0x8FA2B9);
 }
 
 void ui_tip(canvas *c, int x, int y, const char *text) {
@@ -689,7 +689,7 @@ void ui_tip(canvas *c, int x, int y, const char *text) {
             if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1;
             memcpy(line, p, (size_t)n);
             line[n] = 0;
-            if (pass) ui_text(c, x + 8, ly, line, 12, 0, 0x3C4A5E);
+            if (pass) ui_text(c, x + 8, ly, line, 12, 0, ui_theme(0x3C4A5E));
             else {
                 int lw = ui_text_width(line, 12, 0);
                 if (lw > w) w = lw;
@@ -706,7 +706,7 @@ void ui_tip(canvas *c, int x, int y, const char *text) {
         if (x < 2) x = 2;
         y = below + h > c->height - 4 ? y - h - 6 : below;
         ui_shadow(c, x, y, w, h, 5, 80);
-        ui_box(c, x, y, w, h, 3, 0xFFFFFF, 0xE4EBF4);
-        ui_frame(c, x, y, w, h, 3, 0x767F8C);
+        ui_surface(c, x, y, w, h, 3, 0xFFFFFF, 0xE4EBF4);
+        ui_edge(c, x, y, w, h, 3, 0x767F8C);
     }
 }

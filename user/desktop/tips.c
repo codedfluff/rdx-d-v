@@ -172,13 +172,13 @@ static void draw_tip(canvas *v, int ox, int oy) {
     if (!tip[0]) return;
     int x = tip_x + ox, y = tip_y + oy, ly = y + 4;
     ui_shadow(v, x, y, tip_w, tip_h, 5, 80);
-    ui_box(v, x, y, tip_w, tip_h, 3, 0xFFFFFF, 0xE4EBF4);
-    ui_frame(v, x, y, tip_w, tip_h, 3, 0x767F8C);
+    ui_surface(v, x, y, tip_w, tip_h, 3, 0xFFFFFF, 0xE4EBF4);
+    ui_edge(v, x, y, tip_w, tip_h, 3, 0x767F8C);
     for (const char *p = tip; *p; ly += 16) {
         int n = ui_text_break(p, TIP_ROOM, 12, 0);
         char line[sizeof(tip)];
         snprintf(line, (size_t)n + 1, "%s", p);
-        ui_text(v, x + 8, ly, line, 12, 0, 0x3C4A5E);
+        ui_text(v, x + 8, ly, line, 12, 0, ui_theme(0x3C4A5E));
         p += n;
         if (*p == '\n' || *p == ' ') p++;
     }

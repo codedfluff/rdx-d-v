@@ -45,7 +45,8 @@ typedef struct {
      background=N    the background picture, 0 to DESKTOP_BACKGROUNDS - 1
      name=TEXT       who uses it, on the start menu and the lock screen
      lock=SALT:HASH  the lock screen's password (see gui_lock_set)
-     lock_after=N    lock the screen after N minutes with no input (0: never) */
+     lock_after=N    lock the screen after N minutes with no input (0: never)
+     accent, dark, glass, clear: the theme (theme.c) */
 #define DESKTOP_SETTINGS "/desktop.cfg"
 #define DESKTOP_BACKGROUNDS 7
 #define DESKTOP_BACKGROUND_FIRST 6 /* the one used until another is chosen */
@@ -60,6 +61,7 @@ typedef struct {
 #define MSG_CLOSE 19   /* the close button was clicked */
 #define MSG_FOCUS 20   /* a = 1 the window now has the keyboard, 0 it lost it */
 #define MSG_RESIZED 21 /* a = width, b = height, text = its new pixels' name: call gui_resized, then draw it all */
+#define MSG_THEME 23   /* other colours were chosen (ui.h, themes): draw everything again */
 #define MSG_WHEEL 22   /* a, b = x, y inside the window; c = steps the wheel turned (> 0: scroll down) */
 
 typedef struct {
@@ -126,6 +128,9 @@ int gui_setting(const char *name, char *out, int max);
 /* Change one setting, keeping the others (value NULL: remove it). 0, or
    -1 if the file could not be written. Then call gui_settings_changed. */
 int gui_setting_set(const char *name, const char *value);
+
+/* Several at once, with the file written once. */
+int gui_settings_set(const char *const *names, const char *const *values, int count);
 
 /* The lock screen's password. Only a salted hash is kept (the lock
    setting). gui_lock_set("") removes it (the lock screen then opens with

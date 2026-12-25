@@ -83,11 +83,11 @@ static void clamp_scroll(void) {
 
 
 static unsigned color_of(const char *m) {
-    if (strncmp(m, "[crash]", 7) == 0 || strncmp(m, "[disk]", 6) == 0) return 0xB93222;
+    if (strncmp(m, "[crash]", 7) == 0 || strncmp(m, "[disk]", 6) == 0) return ui_theme(0xB93222);
     if (strncmp(m, "[net]", 5) == 0) return UI_BLUE;
-    if (strncmp(m, "[usb]", 5) == 0) return 0xA85B00;
-    if (strncmp(m, "[settings]", 10) == 0) return 0x7A3FB0;
-    if (strstr(m, "[ ok ]")) return 0x1E7B45;
+    if (strncmp(m, "[usb]", 5) == 0) return ui_theme(0xA85B00);
+    if (strncmp(m, "[settings]", 10) == 0) return ui_theme(0x7A3FB0);
+    if (strstr(m, "[ ok ]")) return ui_theme(0x1E7B45);
     return UI_INK;
 }
 
@@ -104,7 +104,7 @@ static int under(int px, int py) {
 static void draw(void) {
     canvas *c = &win->pixels;
     int w = win->width, h = win->height, x = 8;
-    fill_rect(c, 0, 0, w, h, 0xFFFFFF);
+    fill_rect(c, 0, 0, w, h, ui_theme(0xFFFFFF));
     ui_toolbar(c, 0, 0, w, TOP);
     for (int i = 0; i < KINDS; i++) {
         ui_button(c, x, 9, kind_w(i), 26, KIND_NAMES[i], (i == kind ? UI_ON : 0) | (i == hot ? UI_LIT : 0));
@@ -121,14 +121,14 @@ static void draw(void) {
         for (const char *p = line; p < m && n < (int)sizeof(stamp) - 1; p++)
             if (*p != '[' && *p != ']' && *p != ' ') stamp[n++] = *p;
         stamp[n] = 0;
-        ui_text(c, TIME_W - 8 - ui_text_width(stamp, 12, 0), y, stamp, 12, 0, 0x8394A9);
+        ui_text(c, TIME_W - 8 - ui_text_width(stamp, 12, 0), y, stamp, 12, 0, ui_theme(0x8394A9));
         ui_text_fit(c, TIME_W + 4, y, w - TIME_W - 22, m, UI_SIZE, 0, color_of(m));
     }
     ui_box(c, TIME_W - 2, TOP, 1, h - TOP - FOOT, 0, UI_RULE, UI_RULE);
     if (shown_count == 0) ui_text(c, TIME_W + 4, TOP + 6, line_count ? "No lines match." : "The log is empty (or /proc/log cannot be read).", UI_SIZE, 0, UI_FAINT);
     ui_scrollbar(c, w - 12, TOP, 12, h - TOP - FOOT, scroll, rows(), shown_count);
-    ui_box(c, 0, h - FOOT, w, FOOT, 0, 0xF8FBFE, 0xE4EDF6);
-    ui_box(c, 0, h - FOOT, w, 1, 0, 0xB4C5D8, 0xB4C5D8);
+    ui_surface(c, 0, h - FOOT, w, FOOT, 0, 0xF8FBFE, 0xE4EDF6);
+    ui_surface(c, 0, h - FOOT, w, 1, 0, 0xB4C5D8, 0xB4C5D8);
     char status[120];
     snprintf(status, sizeof(status), "%d of %d lines, %s", shown_count, line_count, follow ? "following new ones" : "press End to follow new ones");
     ui_text(c, 10, h - 21, status, UI_SIZE, 0, UI_FAINT);

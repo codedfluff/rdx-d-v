@@ -143,6 +143,7 @@ static App APPS[] = {
 #define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))
 
 static void load_settings(void);
+static void tell_theme(void);
 static void load_icons(void);
 static void make_wallpaper(void);
 static void lock_screen(void);
@@ -421,7 +422,7 @@ static void create_window(int client, const gui_message *m) {
     w->content.pixels = pixels;
     w->content.width = w->content.stride = w->w;
     w->content.height = w->h;
-    fill_rect(&w->content, 0, 0, w->w, w->h, 0xFFFFFF);
+    fill_rect(&w->content, 0, 0, w->w, w->h, UI_PAPER);
     /* Cascade new windows down and to the right, within the screen: the
        first place in the cascade where no other window's corner already is,
        so a new window never hides exactly behind or on top of another. */
@@ -467,7 +468,7 @@ static void resize_window(int slot, int x, int y, int width, int height) {
             return;
         }
         canvas now = {pixels, width, height, width};
-        fill_rect(&now, 0, 0, width, height, 0xFFFFFF);
+        fill_rect(&now, 0, 0, width, height, UI_PAPER);
         blit(&now, 0, 0, &old, 0, 0, old.width < width ? old.width : width, old.height < height ? old.height : height);
         shm_close(old.pixels);
         shm_unlink(old_name); /* (the program still has it until it takes the new one) */
@@ -615,13 +616,13 @@ static void draw_toasts(canvas *v, int ox, int oy) {
         ui_icon(v, x + 12, y + 12, 32, t->icon);
         int ty = t->title[0] || t->line_count > 1 ? y + 11 : y + (h - 16) / 2;
         if (t->title[0]) {
-            ui_text_fit(v, x + 56, ty, w - 86, t->title, UI_SIZE, 1, 0x1D4F91);
+            ui_text_fit(v, x + 56, ty, w - 86, t->title, UI_SIZE, 1, ui_theme(0x1D4F91));
             ty += 20;
         }
         for (int l = 0; l < t->line_count; l++) text_at(v, x + 56, ty + l * 17, t->lines[l], UI_DARK);
         for (int k = 0; k < 7; k++) {
-            fill_rect(v, x + w - 19 + k, y + 10 + k, 2, 1, lit ? 0xC0392B : 0x8A98AA);
-            fill_rect(v, x + w - 13 - k, y + 10 + k, 2, 1, lit ? 0xC0392B : 0x8A98AA);
+            fill_rect(v, x + w - 19 + k, y + 10 + k, 2, 1, lit ? ui_theme(0xC0392B) : ui_theme(0x8A98AA));
+            fill_rect(v, x + w - 13 - k, y + 10 + k, 2, 1, lit ? ui_theme(0xC0392B) : ui_theme(0x8A98AA));
         }
     }
 }
@@ -677,6 +678,7 @@ static void handle_message(int client, const gui_message *m) {
         break;
     case MSG_SETTINGS:
         load_settings();
+        tell_theme();
         load_icons();
         make_wallpaper();
         touched(0, 0, screen.width, screen.height);
@@ -949,6 +951,10 @@ static int night; /* night light: 1 on, 2 in the evenings */
 
 static void load_settings(void) {
     char text[512];
+    ui_theme_read();
+    glass_color = gui_setting("glass", text, sizeof(text)) == 0 ? atoi(text) : ui_theme_accent();
+    glass_clear = gui_setting("clear", text, sizeof(text)) == 0 ? atoi(text) : 50;
+    if (glass_clear < 0 || glass_clear > 100) glass_clear = 50;
     if (gui_setting("wallpaper", text, sizeof(text)) != 0) text[0] = 0;
     text[sizeof(own_path) - 1] = 0;
     strcpy(own_path, text);
@@ -972,6 +978,22 @@ static void load_settings(void) {
     blank_after = gui_setting("blank_after", text, sizeof(text)) == 0 ? atoi(text) : 0;
     if (blank_after < 0) blank_after = 0;
     if (wheel_speed < 1 || wheel_speed > 5) wheel_speed = 1;
+}
+
+/* Every window draws itself again, in the colours there are now. */
+static void tell_theme(void) {
+    static int told_dark = -1, told_accent;
+    if (told_dark == ui_theme_dark() && told_accent == ui_theme_accent()) return;
+    told_dark = ui_theme_dark();
+    told_accent = ui_theme_accent();
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].used) send_to(windows[i].client, MSG_THEME, windows[i].id, 0, 0, 0, NULL);
+}
+
+static void theme_changed(void) {
+    load_settings();
+    tell_theme();
+    touched(0, 0, screen.width, screen.height);
 }
 
 static void make_wallpaper(void) {
@@ -1037,24 +1059,29 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
         canvas part = part_of(v, SIDES[i][0], SIDES[i][1], SIDES[i][2], SIDES[i][3], &px, &py);
         if (part.width) draw_glass(&part, x, y, width, height, px, py, r, ROUND_TOP | ROUND_BOTTOM, top, bottom);
     }
-    ui_box(v, x + 1 + ox, y + 1 + oy, width - 2, TITLE_H / 2, r ? r - 1 : 0, 0x70FFFFFF, 0xD0FFFFFF);
+    ui_box(v, x + 1 + ox, y + 1 + oy, width - 2, TITLE_H / 2, r ? r - 1 : 0, gloss(0x70FFFFFF), gloss(0xD0FFFFFF));
     ui_frame(v, x + ox, y + oy, width, height, r, active ? 0x20132A45 : 0x505A6E86);
-    ui_frame(v, x + 1 + ox, y + 1 + oy, width - 2, height - 2, r ? r - 1 : 0, 0x60FFFFFF);
-    draw_rect(v, w->x - 1 + ox, w->y - 1 + oy, w->w + 2, w->h + 2, active ? 0x5F83AC : 0x93A5BA);
+    ui_frame(v, x + 1 + ox, y + 1 + oy, width - 2, height - 2, r ? r - 1 : 0, gloss(0x60FFFFFF));
+    draw_rect(v, w->x - 1 + ox, w->y - 1 + oy, w->w + 2, w->h + 2, ui_theme(active ? 0x5F83AC : 0x93A5BA));
     /* Its icon and title, with some white behind to read it by. */
     int ty = w->y - TITLE_H + (TITLE_H - 16) / 2 - 1 + oy, room = title_room(w);
     ui_icon(v, w->x + 3 + ox, ty, 16, window_icon(w));
     if (room > 20) {
+        if (glass_clear > 50) { /* (clearer glass: more behind the title) */
+            int tw = ui_text_width(w->title, UI_SIZE, 0);
+            for (int k = 0; k < 3; k++)
+                ui_box(v, w->x + 21 + k + ox, ty - 1 + k, (tw < room ? tw : room) + 8 - 2 * k, 18 - 2 * k, 7 - k, ui_theme((unsigned)(280 - glass_clear) << 24 | 0xFFFFFF), ui_theme((unsigned)(280 - glass_clear) << 24 | 0xFFFFFF));
+        }
         for (int k = 0; k < 4; k++)
-            ui_text_fit(v, w->x + 25 + (k == 0) - (k == 1) + ox, ty + (k == 2) - (k == 3), room, w->title, UI_SIZE, 0, 0x90FFFFFF);
-        ui_text_fit(v, w->x + 25 + ox, ty, room, w->title, UI_SIZE, 0, active ? 0x0B1E36 : 0x4C5D73);
+            ui_text_fit(v, w->x + 25 + (k == 0) - (k == 1) + ox, ty + (k == 2) - (k == 3), room, w->title, UI_SIZE, 0, ui_theme(0x90FFFFFF));
+        ui_text_fit(v, w->x + 25 + ox, ty, room, w->title, UI_SIZE, 0, ui_theme(active ? 0x0B1E36 : 0x4C5D73));
     }
     for (int b = 2; b >= 0; b--) {
         int bx, by, bw, bh;
         if (!title_button(w, b, &bx, &by, &bw, &bh)) continue;
         int over = inside(pointer_x, pointer_y, bx, by, bw, bh) && window_at(pointer_x, pointer_y) == (int)(w - windows);
-        unsigned from = b == 0 ? (over ? 0xF7A08C : active ? 0xE08A78 : 0x60C8D4E2) : over ? 0xD6EEFC : 0x60DCE8F5;
-        unsigned to = b == 0 ? (over ? 0xD8301A : active ? 0xB03320 : 0x60A3B5CA) : over ? 0x5FB2E6 : 0x608FAECF;
+        unsigned from = b == 0 ? (over ? 0xF7A08C : active ? 0xE08A78 : ui_theme(0x60C8D4E2)) : over ? ui_accent(0xD6EEFC) : ui_theme(0x60DCE8F5);
+        unsigned to = b == 0 ? (over ? 0xD8301A : active ? 0xB03320 : ui_theme(0x60A3B5CA)) : over ? ui_accent(0x5FB2E6) : ui_theme(0x608FAECF);
         int px = ox, py = oy;
         canvas part = part_of(v, bx, by, bw, bh, &px, &py); /* (round at the bottom only) */
         if (!part.width) continue;
@@ -1062,7 +1089,7 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
         ui_box(&part, bx + px - (left ? 0 : b == 0 ? 8 : 0), by - 8 + py, bw + (b == 0 ? 8 : left ? 8 : 0), bh + 8, corner, from, to);
         ui_frame(&part, bx + px - (left ? 0 : b == 0 ? 8 : 0), by - 8 + py, bw + (b == 0 ? 8 : left ? 8 : 0), bh + 8, corner, 0x40203A5C);
         ui_box(&part, bx + px, by + py, 1, bh - (b == 2 ? 4 : 0), 0, 0x60203A5C, 0x60203A5C);
-        ui_box(&part, bx + 1 + px, by + py, bw - 2, bh / 2 - 1, 0, 0x90FFFFFF, 0xC0FFFFFF);
+        ui_box(&part, bx + 1 + px, by + py, bw - 2, bh / 2 - 1, 0, gloss(0x90FFFFFF), gloss(0xC0FFFFFF));
         draw_button_glyph(v, bx + (bw - 17) / 2 + 1 + ox, by + 2 + oy, 17, b, 0x40506A);
         draw_button_glyph(v, bx + (bw - 17) / 2 + ox, by + 1 + oy, 17, b, 0xFFFFFF);
     }
@@ -1356,7 +1383,7 @@ static void draw_popup(canvas *v, int ox, int oy) {
     x += ox;
     y += oy;
     draw_card(v, x, y, w, h);
-    ui_box(v, x + 32, y + 4, 1, h - 8, 0, 0xE1E7EF, 0xE1E7EF);
+    ui_surface(v, x + 32, y + 4, 1, h - 8, 0, 0xE1E7EF, 0xE1E7EF);
     int iy = y + 4;
     for (int i = 0; i < popup_count; i++) {
         int ih = popup_item_h(i);
@@ -1529,10 +1556,10 @@ static void draw_lock(canvas *v, int ox, int oy) {
         return;
     }
     int bw = 260, bh = 30, bx = (screen.width - bw) / 2;
-    ui_box(v, bx + ox, y + oy, bw, bh, 4, 0xFFFFFF, 0xF1F5FA);
-    ui_frame(v, bx + ox, y + oy, bw, bh, 4, lock_wrong ? 0xE05050 : 0x3C7FB1);
+    ui_surface(v, bx + ox, y + oy, bw, bh, 4, 0xFFFFFF, 0xF1F5FA);
+    ui_frame(v, bx + ox, y + oy, bw, bh, 4, lock_wrong ? 0xE05050 : ui_accent(0x3C7FB1));
     for (int i = 0; i < lock_len && 16 + i * 12 < bw - 16; i++) ui_box(v, bx + 12 + i * 12 + ox, y + bh / 2 - 4 + oy, 8, 8, 4, UI_DARK, UI_DARK);
-    if (lock_len == 0) text_at(v, bx + 12 + ox, y + 7 + oy, "Password", 0x8394A9);
+    if (lock_len == 0) text_at(v, bx + 12 + ox, y + 7 + oy, "Password", ui_theme(0x8394A9));
     draw_centered(v, y + bh + 14, lock_wrong ? "That is not the password." : "Type the password, then press Enter.", 14, lock_wrong ? 0xFFC9C9 : 0xE3ECF7, ox, oy);
 }
 

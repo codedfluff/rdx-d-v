@@ -197,7 +197,7 @@ static void menu(int x, int y) {
 static int draw(void) {
     int ww = win->width, wh = win->height, vh = wh - BAR, all_seen = 1;
     canvas *c = &win->pixels, area = {c->pixels, ww, vh, c->stride};
-    ui_box(c, 0, 0, ww, vh, 0, 0xE9EFF6, 0xD3DDE9);
+    ui_surface(c, 0, 0, ww, vh, 0, 0xE9EFF6, 0xD3DDE9);
     if (img.pixels) {
         if (fitting) { /* as big as fits (never bigger than it is) */
             int zw = (ww - 16) * 100 / img.width, zh = (vh - 16) * 100 / img.height;
@@ -229,8 +229,8 @@ static int draw(void) {
         int tw = ui_text_width(error, UI_SIZE, 0);
         ui_text_fit(c, tw < ww - 20 ? (ww - tw) / 2 : 10, vh / 2 + 8, ww - 20, error, UI_SIZE, 0, UI_INK);
     }
-    ui_box(c, 0, vh, ww, BAR, 0, 0xF8FBFE, 0xDCE7F3);
-    ui_box(c, 0, vh, ww, 1, 0, 0xA9BBD0, 0xA9BBD0);
+    ui_surface(c, 0, vh, ww, BAR, 0, 0xF8FBFE, 0xDCE7F3);
+    ui_surface(c, 0, vh, ww, 1, 0, 0xA9BBD0, 0xA9BBD0);
     for (int i = 0; i < BUTTONS; i++)
         ui_button(c, button_x(i), vh + 8, BUTTON[i].w, 26, BUTTON[i].label, (hot == i ? UI_LIT : 0) | (i <= NEXT && name_count < 2 ? UI_OFF : 0));
     char line[160];

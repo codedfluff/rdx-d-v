@@ -65,6 +65,10 @@ What's in it:
     double-click and wheel speed); date and time (time
     zone, 12/24-hour clock, setting the time, internet time over NTP); and
     the desktop's settings (wallpaper, start-up, lock screen);
+  - themes: nine colours for windows and buttons, light or dark, glass of any
+    of those colours and as clear as you like, all saved as one small file
+    (Control panel, Themes; dark is also in the quick settings, Super+A).
+    Every program follows them, and websites with dark colours are shown dark;
   - apps: terminal, file manager, web browser, text editor, paint,
     calculator, Mines, Solitaire, Blocks, a clock with alarms, a media player, system
     monitor and image viewer.

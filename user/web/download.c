@@ -246,14 +246,14 @@ static int shelf_at(int x, int width) {
 }
 
 static void shelf_draw(canvas *c, int y, int width, int hot_at) {
-    ui_box(c, 0, y, width, SHELF, 0, 0xF7FAFD, 0xE6EEF6);
-    ui_box(c, 0, y, width, 1, 0, 0xB4C5D8, 0xB4C5D8);
+    ui_surface(c, 0, y, width, SHELF, 0, 0xF7FAFD, 0xE6EEF6);
+    ui_surface(c, 0, y, width, 1, 0, 0xB4C5D8, 0xB4C5D8);
     for (int i = 0; i < shelf_cards(width); i++) {
         Download *d = downloads[i];
         int x = 8 + i * (CARD_W + 8), top = y + 5;
         char size[32], line[440];
-        ui_box(c, x, top, CARD_W, SHELF - 10, 4, i == hot_at ? 0xEAF6FD : 0xFFFFFF, i == hot_at ? 0xCDE8F8 : 0xF3F6FA);
-        ui_frame(c, x, top, CARD_W, SHELF - 10, 4, i == hot_at ? 0x3C7FB1 : 0xB9C6D5);
+        ui_surface(c, x, top, CARD_W, SHELF - 10, 4, i == hot_at ? 0xEAF6FD : 0xFFFFFF, i == hot_at ? 0xCDE8F8 : 0xF3F6FA);
+        ui_edge(c, x, top, CARD_W, SHELF - 10, 4, i == hot_at ? 0x3C7FB1 : 0xB9C6D5);
         ui_icon(c, x + 6, top + 6, 24, d->state == DOWNLOAD_FAILED ? ICON_WARNING : ui_icon_for_file(d->name, 0));
         ui_text_fit(c, x + 36, top + 3, CARD_W - 44, d->name, UI_SIZE, 0, UI_INK);
         size_words(d->got, size, sizeof(size));
@@ -261,11 +261,11 @@ static void shelf_draw(canvas *c, int y, int width, int hot_at) {
         else if (d->state == DOWNLOAD_DONE) snprintf(line, sizeof(line), "%s - click to open", size);
         else if (d->whole > 0) snprintf(line, sizeof(line), "%d%%  (%s)", (int)(d->got * 100 / d->whole), size);
         else snprintf(line, sizeof(line), "%s so far", size);
-        ui_text_fit(c, x + 36, top + 18, CARD_W - 44, line, 11, 0, d->state == DOWNLOAD_FAILED ? 0xB03A2E : UI_FAINT);
-        if (d->state == DOWNLOAD_RUNNING && d->whole > 0) ui_meter(c, x + 120, top + 21, CARD_W - 130, 8, (u64)d->got, (u64)d->whole, 0x3FA45B);
+        ui_text_fit(c, x + 36, top + 18, CARD_W - 44, line, 11, 0, d->state == DOWNLOAD_FAILED ? ui_theme(0xB03A2E) : UI_FAINT);
+        if (d->state == DOWNLOAD_RUNNING && d->whole > 0) ui_meter(c, x + 120, top + 21, CARD_W - 130, 8, (u64)d->got, (u64)d->whole, ui_theme(0x3FA45B));
     }
     ui_button(c, width - 116, y + 10, 78, 26, "Downloads", hot_at == 100 ? UI_LIT : 0);
-    ui_text(c, width - 24, y + 14, "\xC3\x97", 16, 0, hot_at == 101 ? 0xC0392B : UI_FAINT);
+    ui_text(c, width - 24, y + 14, "\xC3\x97", 16, 0, hot_at == 101 ? ui_theme(0xC0392B) : UI_FAINT);
 }
 
 /* A click on it. 1 if the strip is to go. */

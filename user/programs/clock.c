@@ -232,8 +232,8 @@ static void number_wheel(int x, int y, int *value, int step, int all) {
     int part = step == 1 ? *value % 60 : *value / step;
     if (button(x, y, 64, 24, "+", 0)) *value = (*value + step) % all;
     snprintf(text, sizeof(text), "%02d", part);
-    ui_box(c, x, y + 28, 64, 52, 4, 0xFFFFFF, 0xF1F5FA);
-    ui_frame(c, x, y + 28, 64, 52, 4, 0x9FB2C8);
+    ui_surface(c, x, y + 28, 64, 52, 4, 0xFFFFFF, 0xF1F5FA);
+    ui_edge(c, x, y + 28, 64, 52, 4, 0x9FB2C8);
     middle(x, 64, y + 34, text, 34, 0, UI_INK);
     if (button(x, y + 84, 64, 24, "\xE2\x88\x92", 0)) *value = (*value + all - step) % all;
 }
@@ -260,10 +260,10 @@ static void draw_alarms(void) {
     for (int i = 0; i < alarm_count; i++) {
         int y = TABS_H + 16 + i * 58;
         char text[10];
-        ui_box(c, 230, y, W - 250, 50, 5, 0xFFFFFF, 0xF4F7FB);
-        ui_frame(c, 230, y, W - 250, 50, 5, 0xC3CFDD);
+        ui_surface(c, 230, y, W - 250, 50, 5, 0xFFFFFF, 0xF4F7FB);
+        ui_edge(c, 230, y, W - 250, 50, 5, 0xC3CFDD);
         snprintf(text, sizeof(text), "%02d:%02d", alarm[i].minute / 60, alarm[i].minute % 60);
-        ui_text(c, 246, y + 9, text, 26, 0, alarm[i].on ? UI_INK : 0xA9B4C2);
+        ui_text(c, 246, y + 9, text, 26, 0, alarm[i].on ? UI_INK : ui_theme(0xA9B4C2));
         if (button(W - 160, y + 12, 56, 26, alarm[i].on ? "On" : "Off", alarm[i].on ? UI_ON : 0)) {
             alarm[i].on = !alarm[i].on;
             save_alarms();
@@ -309,15 +309,15 @@ static void draw_timer(void) {
     char text[24];
     int s = (int)((timer_left + 999) / 1000);
     int cx = W / 2, cy = TABS_H + 120, r = 92;
-    ui_box(c, cx - r, cy - r, 2 * r, 2 * r, r, 0xDCE5EF, 0xC3CFDD);
+    ui_surface(c, cx - r, cy - r, 2 * r, 2 * r, r, 0xDCE5EF, 0xC3CFDD);
     if (timer_set > 0) /* the part of the ring that is left */
         for (int i = 0; i < 240; i++) {
             if ((i64)i * timer_set * 1000 >= timer_left * 240) break;
             int a = sine60(i / 4), b = sine60(i / 4 + 1), p = sine60(i / 4 + 15), q = sine60(i / 4 + 16);
             int sx = a + (b - a) * (i % 4) / 4, sy = p + (q - p) * (i % 4) / 4;
-            ui_box(c, cx + sx * (r - 7) / 1000 - 5, cy - sy * (r - 7) / 1000 - 5, 10, 10, 5, 0x3F8CD6, 0x2C78C4);
+            ui_box(c, cx + sx * (r - 7) / 1000 - 5, cy - sy * (r - 7) / 1000 - 5, 10, 10, 5, ui_accent(0x3F8CD6), ui_accent(0x2C78C4));
         }
-    ui_box(c, cx - r + 14, cy - r + 14, 2 * r - 28, 2 * r - 28, r - 14, 0xFFFFFF, 0xF1F5FA);
+    ui_surface(c, cx - r + 14, cy - r + 14, 2 * r - 28, 2 * r - 28, r - 14, 0xFFFFFF, 0xF1F5FA);
     if (s >= 3600) snprintf(text, sizeof(text), "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
     else snprintf(text, sizeof(text), "%02d:%02d", s / 60, s % 60);
     middle(cx - r, 2 * r, cy - 24, text, s >= 3600 ? 32 : 42, 0, UI_INK);
@@ -368,7 +368,7 @@ static void draw_stopwatch(void) {
     for (int i = 0; i < lap_count && i < 7; i++) {
         int y = TABS_H + 176 + i * 28;
         u64 before = i + 1 < lap_count && i < 7 ? laps[i + 1] : 0;
-        ui_box(c, 68, y, W - 136, 27, 0, i & 1 ? 0xF6F9FC : 0xFFFFFF, i & 1 ? 0xF6F9FC : 0xFFFFFF);
+        ui_surface(c, 68, y, W - 136, 27, 0, i & 1 ? 0xF6F9FC : 0xFFFFFF, i & 1 ? 0xF6F9FC : 0xFFFFFF);
         snprintf(line, sizeof(line), "Lap %d", lap_count - i);
         ui_text(c, 84, y + 6, line, UI_SIZE, 0, UI_FAINT);
         watch_words(laps[i] - before, line, sizeof(line));

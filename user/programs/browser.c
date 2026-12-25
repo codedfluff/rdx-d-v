@@ -1488,27 +1488,27 @@ static int tab_width(void) {
 static void draw_tabs(void) {
     canvas *c = &win->pixels;
     int w = tab_width();
-    ui_box(c, 0, 0, W, TABS_H, 0, 0xBFD3E9, 0xA9C2DE);
+    ui_surface(c, 0, 0, W, TABS_H, 0, 0xBFD3E9, 0xA9C2DE);
     for (int i = 0; i < tab_count; i++) {
         int x = 6 + i * w, on = tabs[i] == shown_realm, lit = hot == HOT_TAB + i || hot == HOT_CLOSE + i, tw = w - 3;
         canvas part = {c->pixels, W, TABS_H, c->stride}; /* (the round corners at the bottom are cut off) */
         if (on) ui_shadow(&part, x, 5, tw, TABS_H + 6, 4, 60);
-        ui_box(&part, x, 5, tw, TABS_H + 6, 5, on ? 0xFFFFFF : lit ? 0xE3EDF8 : 0xD0DFF0, on ? 0xF8FBFE : lit ? 0xD3E2F3 : 0xBACFE6);
-        ui_frame(&part, x, 5, tw, TABS_H + 6, 5, on ? 0x8FA9C6 : 0x9DB5D0);
+        ui_surface(&part, x, 5, tw, TABS_H + 6, 5, on ? 0xFFFFFF : lit ? 0xE3EDF8 : 0xD0DFF0, on ? 0xF8FBFE : lit ? 0xD3E2F3 : 0xBACFE6);
+        ui_edge(&part, x, 5, tw, TABS_H + 6, 5, on ? 0x8FA9C6 : 0x9DB5D0);
         int cross = on || w > 90, left = x + 8;
         if (w > 60) {
             ui_icon(c, left, 11, 16, ICON_WEB);
             left += 22;
         }
-        ui_text_fit(c, left, 11, x + tw - left - (cross ? 26 : 6), tab_title(i), UI_SIZE, 0, on ? UI_INK : 0x3A4C63);
+        ui_text_fit(c, left, 11, x + tw - left - (cross ? 26 : 6), tab_title(i), UI_SIZE, 0, on ? UI_INK : ui_theme(0x3A4C63));
         if (cross) {
             if (hot == HOT_CLOSE + i) ui_box(c, x + tw - 22, 11, 17, 17, 3, 0xD9685C, 0xC04A3E);
             ui_text(c, x + tw - 18, 11, "\xC3\x97", 15, 0, hot == HOT_CLOSE + i ? 0xFFFFFF : UI_FAINT);
         }
     }
     int x = 6 + tab_count * w + 3;
-    if (hot == HOT_NEW) ui_box(c, x, 8, 26, 20, 4, 0xE3EDF8, 0xD3E2F3);
-    ui_text(c, x + 8, 8, "+", 17, 0, tab_count < TABS_MAX ? UI_BLUE : 0x8FA3BB);
+    if (hot == HOT_NEW) ui_surface(c, x, 8, 26, 20, 4, 0xE3EDF8, 0xD3E2F3);
+    ui_text(c, x + 8, 8, "+", 17, 0, tab_count < TABS_MAX ? UI_BLUE : ui_theme(0x8FA3BB));
 }
 
 #define ADDRESS_X 148
@@ -1521,17 +1521,17 @@ static void draw_bar(void) {
     for (int i = 0; i < 4; i++) {
         int off = (i == 0 && !history_count) || (i == 1 && !ahead_count), size = i < 2 ? 13 : 18, x = 8 + i * 34;
         ui_button(c, x, TABS_H + 8, 30, 28, "", off ? UI_OFF : hot == i + 1 ? UI_LIT : 0);
-        ui_text(c, x + (30 - ui_text_width(SIGNS[i], size, 0)) / 2, TABS_H + 8 + (28 - size * 5 / 4) / 2, SIGNS[i], size, 0, off ? 0xA3AEBD : UI_BLUE);
+        ui_text(c, x + (30 - ui_text_width(SIGNS[i], size, 0)) / 2, TABS_H + 8 + (28 - size * 5 / 4) / 2, SIGNS[i], size, 0, off ? ui_theme(0xA3AEBD) : UI_BLUE);
     }
     int x = ADDRESS_X, w = W - ADDRESS_X - 8, lock = page_verified && !editing ? 22 : 0;
     ui_field(c, x, TABS_H + 8, w, 28, editing ? address : "", editing && !selected_all ? caret : -1, "Type an address, or what to search for");
     if (editing && selected_all) {
-        ui_frame(c, x, TABS_H + 8, w, 28, 3, 0x3C7FB1);
+        ui_edge(c, x, TABS_H + 8, w, 28, 3, 0x3C7FB1);
         int tw = ui_text_width(address, UI_SIZE, 0);
-        if (tw) ui_box(c, x + 7, TABS_H + 13, tw < w - 14 ? tw + 2 : w - 12, 18, 0, 0x3F7FC0, 0x3F7FC0);
+        if (tw) ui_box(c, x + 7, TABS_H + 13, tw < w - 14 ? tw + 2 : w - 12, 18, 0, ui_accent(0x3F7FC0), ui_accent(0x3F7FC0));
         ui_text_fit(c, x + 8, TABS_H + 14, w - 14, address, UI_SIZE, 0, 0xFFFFFF);
     } else if (!editing && current_url[0]) {
-        ui_box(c, x + 1, TABS_H + 9, w - 2, 26, 2, 0xFFFFFF, 0xFFFFFF);
+        ui_surface(c, x + 1, TABS_H + 9, w - 2, 26, 2, 0xFFFFFF, 0xFFFFFF);
         if (lock) ui_icon(c, x + 6, TABS_H + 14, 16, ICON_LOCK);
         ui_text_fit(c, x + 8 + lock, TABS_H + 14, w - 14 - lock, current_url, UI_SIZE, 0, UI_INK);
     }
@@ -1542,8 +1542,8 @@ static int shelf_hot = -1; /* what the pointer is over in the downloads */
 static void draw_status(void) {
     canvas *c = &win->pixels;
     if (shelf_h) shelf_draw(c, H - STATUS, W, shelf_hot);
-    ui_box(c, 0, H - STATUS_H, W, STATUS_H, 0, 0xF8FBFE, 0xE4EDF6);
-    ui_box(c, 0, H - STATUS_H, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
+    ui_surface(c, 0, H - STATUS_H, W, STATUS_H, 0, 0xF8FBFE, 0xE4EDF6);
+    ui_surface(c, 0, H - STATUS_H, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
     ui_text_fit(c, 10, H - STATUS_H + 5, W - 40, hover_link[0] ? hover_link : status_text, 12, 0, UI_FAINT);
 }
 
@@ -1558,7 +1558,7 @@ static void draw(void) {
     canvas view = {c->pixels + (size_t)BAR * (size_t)c->stride, PAGE_W, view_height(), c->stride};
     paint_page(&view, scroll, 0, 0);
     int track = view_height();
-    fill_rect(c, PAGE_W, BAR, SCROLLBAR, track, 0xEFF3F8);
+    fill_rect(c, PAGE_W, BAR, SCROLLBAR, track, ui_theme(0xEFF3F8));
     ui_scrollbar(c, PAGE_W, BAR, SCROLLBAR, track, scroll, track, page_height);
     draw_status();
     gui_update(win, 0, 0, W, H);
@@ -2402,11 +2402,15 @@ static void window_size(void) {
     win_h = win->height;
     window_view_w = PAGE_W;
     window_view_h = view_height();
+    css_dark = ui_theme_dark();
 }
+
+static int page_dark; /* the page was laid out for a dark theme */
 
 /* Lay the page out for the window's size, if it was for another. */
 static void fit_page(void) {
     window_size();
+    page_dark = css_dark;
     if (document) {
         sheets_seen ^= 1; /* (the style sheets' @media rules: read them again) */
         relayout();
@@ -2427,7 +2431,7 @@ static void tab_show(int realm) {
     shown_realm = realm;
     editing = 0;
     hover_link[0] = 0;
-    if (window_view_w != PAGE_W || window_view_h != view_height()) fit_page(); /* (the window changed meanwhile) */
+    if (window_view_w != PAGE_W || window_view_h != view_height() || page_dark != css_dark) fit_page(); /* (the window changed meanwhile) */
     set_window_title();
     draw();
 }
@@ -2617,7 +2621,7 @@ static void page_menu(int x, int y) {
 }
 
 static void handle(gui_message *m) {
-    if (m->type == MSG_RESIZED && gui_resized(win, m) == 0) { /* lay the page out again at the new width */
+    if (m->type == MSG_THEME || (m->type == MSG_RESIZED && gui_resized(win, m) == 0)) { /* lay the page out again at the new width */
         fit_page();
         draw();
     }

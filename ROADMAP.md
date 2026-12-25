@@ -140,7 +140,7 @@ RDX better by itself.
 
 ### Wave 4: making it yours
 
-- [ ] Themes: glass colour, light and dark, accent colour, saved as one file (M)
+- [x] Themes: glass colour, light and dark, accent colour, saved as one file (`user/theme.c`) (M)
 - [~] Your own picture as background done (picture viewer or Control panel); slide shows, and a picture for your name to do (S-M)
 - [x] Sounds for notifications, warnings and the start, with a switch (S)
 - [ ] Small gadgets on the desktop: clock, processor meter, notes, calendar (M)

@@ -154,9 +154,9 @@ static int panel_dragging;   /* the volume is being dragged */
 static int cal_year, cal_month; /* the month the calendar shows */
 
 /* The quick settings: tiles to press, and the volume under them. */
-enum { QUICK_NETWORK, QUICK_NIGHT, QUICK_QUIET, QUICK_LOCK, QUICK_SHOT, QUICK_ALL, QUICK_COUNT };
+enum { QUICK_NETWORK, QUICK_NIGHT, QUICK_DARK, QUICK_QUIET, QUICK_LOCK, QUICK_SHOT, QUICK_THEMES, QUICK_ALL, QUICK_COUNT };
 #define QUICK_TILE_H 58
-#define QUICK_H (3 * (QUICK_TILE_H + 8) + 100)
+#define QUICK_H (4 * (QUICK_TILE_H + 8) + 100)
 
 static void quick_rect(int i, int *x, int *y, int *w, int *h) { /* (within the panel) */
     *x = 12 + i % 2 * 142;
@@ -238,27 +238,27 @@ static void draw_volume(canvas *v, int x, int y, int w) {
     text_at(v, x + 16, y + 12, text, UI_DARK);
     draw_card_button(v, x + w - 84, y + 8, 70, 24, muted ? "Unmute" : "Mute", muted);
     int bar = w - 32, at = bar * volume / 100;
-    ui_box(v, x + 16, y + 54, bar, 6, 3, 0xC9D4E1, 0xE1E8F0);
-    if (at > 5) ui_box(v, x + 16, y + 54, at, 6, 3, muted ? 0xAAB6C4 : 0x6DB4EE, muted ? 0x93A1B2 : 0x2C78C4);
-    ui_box(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0xFFFFFF, 0xD0DAE6);
-    ui_frame(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0x4F6F96);
+    ui_surface(v, x + 16, y + 54, bar, 6, 3, 0xC9D4E1, 0xE1E8F0);
+    if (at > 5) ui_box(v, x + 16, y + 54, at, 6, 3, ui_accent(muted ? 0xAAB6C4 : 0x6DB4EE), ui_accent(muted ? 0x93A1B2 : 0x2C78C4));
+    ui_surface(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0xFFFFFF, 0xD0DAE6);
+    ui_edge(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0x4F6F96);
 }
 
 static void draw_quick(canvas *v, int x, int y, int w) {
-    static const char *NAMES[] = {"Network", "Night light", "Do not disturb", "Lock", "Part of the screen", "All settings"};
-    static const int ICONS[] = {ICON_NETWORK, ICON_SCREEN, ICON_INFO, ICON_LOCK, ICON_PICTURE, ICON_CONTROL};
-    const char *says[] = {net_lines ? net_text[0] : "", night == 0 ? "Off" : night == 1 ? "On" : "In the evenings", quiet ? "On" : "Off", "", "Save a picture", ""};
-    int on[] = {net_up, night != 0, quiet, 0, 0, 0};
+    static const char *NAMES[] = {"Network", "Night light", "Dark colours", "Do not disturb", "Lock", "Part of the screen", "Themes", "All settings"};
+    static const int ICONS[] = {ICON_NETWORK, ICON_SCREEN, ICON_RDX, ICON_INFO, ICON_LOCK, ICON_PICTURE, ICON_PAINT, ICON_CONTROL};
+    const char *says[] = {net_lines ? net_text[0] : "", night == 0 ? "Off" : night == 1 ? "On" : "In the evenings", ui_theme_dark() ? "On" : "Off", quiet ? "On" : "Off", "", "Save a picture", ui_color_name(ui_theme_accent()), ""};
+    int on[] = {net_up, night != 0, ui_theme_dark(), quiet, 0, 0, 0, 0};
     for (int i = 0; i < QUICK_COUNT; i++) {
         int tx, ty, tw, th, px, py, pw, ph;
         quick_rect(i, &tx, &ty, &tw, &th);
         panel_rect(&px, &py, &pw, &ph);
         int lit = inside(pointer_x, pointer_y, px + tx, py + ty, tw, th);
-        if (on[i]) ui_box(v, x + tx, y + ty, tw, th, 5, lit ? 0x57A3E4 : 0x4A97DB, lit ? 0x2F7CC8 : 0x276FB8);
-        else ui_box(v, x + tx, y + ty, tw, th, 5, lit ? 0xEAF4FC : 0xF4F7FA, lit ? 0xCFE5F7 : 0xE2E8EF);
-        ui_frame(v, x + tx, y + ty, tw, th, 5, on[i] ? 0x1F5C9C : 0xB4C1D0);
+        if (on[i]) ui_box(v, x + tx, y + ty, tw, th, 5, ui_accent(lit ? 0x57A3E4 : 0x4A97DB), ui_accent(lit ? 0x2F7CC8 : 0x276FB8));
+        else ui_surface(v, x + tx, y + ty, tw, th, 5, lit ? 0xEAF4FC : 0xF4F7FA, lit ? 0xCFE5F7 : 0xE2E8EF);
+        ui_frame(v, x + tx, y + ty, tw, th, 5, on[i] ? ui_accent(0x1F5C9C) : ui_theme(0xB4C1D0));
         ui_icon(v, x + tx + 10, y + ty + 7, 20, ICONS[i]);
-        if (says[i][0]) ui_text_fit(v, x + tx + 36, y + ty + 9, tw - 42, says[i], UI_SIZE, 0, on[i] ? 0xE3F0FB : UI_GREY);
+        if (says[i][0]) ui_text_fit(v, x + tx + 36, y + ty + 9, tw - 42, says[i], UI_SIZE, 0, on[i] ? ui_accent(0xE3F0FB) : UI_GREY);
         ui_text_fit(v, x + tx + 10, y + ty + 34, tw - 16, NAMES[i], UI_SIZE, 1, on[i] ? 0xFFFFFF : UI_DARK);
     }
     if (sound_card) draw_volume(v, x, y + QUICK_H - 84, w);
@@ -299,7 +299,7 @@ static void draw_panel(canvas *v, int ox, int oy) {
             int cell = first + day - 1, cx = x + 13 + cell % 7 * 39, cy = y + 68 + cell / 7 * 26;
             if (day == today && cal_month == month && cal_year == year) draw_pick(v, cx + 4, cy - 1, 31, 24);
             snprintf(text, sizeof(text), "%d", day);
-            text_middle(v, cx, 39, cy + 3, text, cell % 7 >= 5 ? 0x8A5A6A : UI_DARK);
+            text_middle(v, cx, 39, cy + 3, text, cell % 7 >= 5 ? ui_theme(0x8A5A6A) : UI_DARK);
         }
         int ny = y + 230;
         ui_box(v, x + 12, ny, w - 24, 1, 0, UI_LINE, UI_LINE);
@@ -333,6 +333,7 @@ static void panel_volume_to(int px) {
 
 static void lock_screen(void);
 static void snip_start(void);
+static void theme_changed(void);
 
 static void quick_press(int what) {
     char text[4];
@@ -343,6 +344,10 @@ static void quick_press(int what) {
         gui_setting_set("night", text);
         touched(0, 0, screen.width, screen.height);
         return;
+    case QUICK_DARK:
+        gui_setting_set("dark", ui_theme_dark() ? "0" : "1");
+        theme_changed();
+        return;
     case QUICK_QUIET:
         quiet = !quiet;
         gui_setting_set("quiet", quiet ? "1" : "0");
@@ -351,6 +356,7 @@ static void quick_press(int what) {
     close_panel();
     if (what == QUICK_NETWORK) launch("control network");
     else if (what == QUICK_ALL) launch("control");
+    else if (what == QUICK_THEMES) launch("control themes");
     else if (what == QUICK_LOCK) lock_screen();
     else if (what == QUICK_SHOT) snip_start();
 }

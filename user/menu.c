@@ -56,7 +56,7 @@ int gui_menu(gui_window *w, int x, int y, const gui_menu_item *items, int count)
             if (!it->label) {
                 ui_box(&w->pixels, x + 8, top + LINE_ROW / 2, width - 16, 1, 0, UI_RULE, UI_RULE);
             } else {
-                unsigned ink = it->off ? 0xA9B4C2 : UI_INK;
+                unsigned ink = it->off ? ui_theme(0xA9B4C2) : UI_INK;
                 if (i == on) ui_pick(&w->pixels, x + 3, top, width - 6, ROW, 1);
                 if (it->icon) ui_icon(&w->pixels, x + 10, top + (ROW - 16) / 2, 16, it->icon);
                 ui_text(&w->pixels, x + left, top + (ROW - 16) / 2, it->label, UI_SIZE, 0, ink);
@@ -70,7 +70,7 @@ int gui_menu(gui_window *w, int x, int y, const gui_menu_item *items, int count)
         int got = gui_next(&m, -1);
         if (got < 0) break;
         if (got == 0) continue;
-        if (m.window != w->id || m.type == MSG_CLOSE || m.type == MSG_RESIZED || (m.type == MSG_FOCUS && !m.a)) {
+        if (m.window != w->id || m.type == MSG_CLOSE || m.type == MSG_RESIZED || m.type == MSG_THEME || (m.type == MSG_FOCUS && !m.a)) {
             gui_put_back(&m); /* (not the menu's: the program gets it once this is closed) */
             break;
         }

@@ -11,8 +11,8 @@
 #define HISTORY 90
 #define MAX_TASKS 256
 
-#define GREEN 0x2E8B57
-#define ORANGE 0xC05A00
+#define GREEN ui_theme(0x2E8B57)
+#define ORANGE ui_theme(0xC05A00)
 
 #define GRAPH_TOP 12
 #define GRAPH_H 116
@@ -166,7 +166,7 @@ static void number(int k, int y, const char *text, unsigned color) {
 static void draw(void) {
     canvas *c = &win->pixels;
     char line[96];
-    ui_box(c, 0, 0, W, HEAD_Y, 0, 0xF8FBFE, 0xE6EEF7);
+    ui_surface(c, 0, 0, W, HEAD_Y, 0, 0xF8FBFE, 0xE6EEF7);
 
     int gw = (W - 36) / 2, right = 24 + gw;
     snprintf(line, sizeof(line), "%d%%", cpu_history[HISTORY - 1]);
@@ -182,9 +182,9 @@ static void draw(void) {
     ui_text_fit(c, right, y - 1, gw, line, UI_SIZE, 0, UI_FAINT);
 
     /* The programs. */
-    fill_rect(c, 0, HEAD_Y, W, H - FOOT - HEAD_Y, 0xFFFFFF);
-    ui_box(c, 0, HEAD_Y, W, 25, 0, 0xFFFFFF, 0xEDF2F8);
-    ui_box(c, 0, HEAD_Y, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
+    fill_rect(c, 0, HEAD_Y, W, H - FOOT - HEAD_Y, ui_theme(0xFFFFFF));
+    ui_surface(c, 0, HEAD_Y, W, 25, 0, 0xFFFFFF, 0xEDF2F8);
+    ui_surface(c, 0, HEAD_Y, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
     ui_box(c, 0, HEAD_Y + 24, W, 1, 0, UI_RULE, UI_RULE);
     if (hot >= ON_HEAD && hot < ON_HEAD + COLUMN_COUNT) {
         int k = hot - ON_HEAD, x = column_x(k), end = k + 1 < COLUMN_COUNT ? column_x(k + 1) : W;
@@ -221,8 +221,8 @@ static void draw(void) {
     ui_scrollbar(c, W - 12, HEAD_Y + 25, 12, H - FOOT - HEAD_Y - 25, scroll, rows(), program_count);
 
     /* The bottom: what can be done. */
-    ui_box(c, 0, H - FOOT, W, FOOT, 0, 0xF8FBFE, 0xDCE7F3);
-    ui_box(c, 0, H - FOOT, W, 1, 0, 0xA9BBD0, 0xA9BBD0);
+    ui_surface(c, 0, H - FOOT, W, FOOT, 0, 0xF8FBFE, 0xDCE7F3);
+    ui_surface(c, 0, H - FOOT, W, 1, 0, 0xA9BBD0, 0xA9BBD0);
     const Program *p = find(chosen);
     int lit = hot == ON_END ? UI_LIT : 0;
     ui_button(c, W - 118, H - FOOT + 9, 106, 26, sure ? "Yes, end it" : "End task", !p || !p->user ? UI_OFF : sure ? UI_DANGER : lit);

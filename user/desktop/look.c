@@ -6,12 +6,12 @@
    background, not the windows behind it: then any part of the screen can
    be drawn again without its surroundings.) */
 
-#define UI_DARK 0x1B2A41  /* text on light cards */
-#define UI_GREY 0x66778F  /* and less important text */
+#define UI_DARK ui_theme(0x1B2A41) /* text on cards */
+#define UI_GREY ui_theme(0x66778F) /* and less important text */
 #define UI_LIGHT 0xFFFFFF /* text on glass */
 #define UI_PALE 0xC3D3E6
-#define UI_LINE 0xD3DDE9
-#define UI_ACCENT 0x2C6CB5
+#define UI_LINE ui_theme(0xD3DDE9)
+#define UI_ACCENT ui_theme(0x2C6CB5)
 
 static canvas glass; /* the background, blurred */
 
@@ -34,7 +34,29 @@ static void text_on_glass(canvas *v, int x, int y, int room, const char *text, u
    at the top, the bottom or both. */
 enum { ROUND_TOP = 1, ROUND_BOTTOM = 2 };
 
+static int glass_color, glass_clear = 50; /* what colour it is (ui_tint), and how clear: 0 to 100 */
+
+/* A tint of the design's in the glass the person chose. */
+static unsigned glass_tint(unsigned tint) {
+    unsigned keep = tint >> 24, most = (tint >> 8 & 255) > 110 ? 150 : 225; /* (less on windows: their titles must be readable) */
+    keep = glass_clear <= 50 ? keep * (unsigned)glass_clear / 50 : keep + (most - keep) * (unsigned)(glass_clear - 50) / 50;
+    tint = ui_tint(tint & 0xFFFFFF, glass_color);
+    if (ui_theme_dark()) {
+        if ((tint >> 8 & 255) > 110) tint = ui_shade(tint);
+        else tint = (tint >> 1 & 0x7F7F7F) + (tint >> 3 & 0x1F1F1F);
+    }
+    return keep << 24 | tint;
+}
+
+/* White light on glass, weaker in the dark. */
+static unsigned gloss(unsigned white) {
+    if (!ui_theme_dark()) return white;
+    return (255 - (255 - (white >> 24)) * 2 / 5) << 24 | (white & 0xFFFFFF);
+}
+
 static void draw_glass(canvas *v, int x, int y, int w, int h, int ox, int oy, int r, int corners, unsigned top, unsigned bottom) {
+    top = glass_tint(top);
+    bottom = glass_tint(bottom);
     int x0 = x + ox < 0 ? -ox : x, x1 = x + w + ox > v->width ? v->width - ox : x + w;
     int y0 = y + oy < 0 ? -oy : y, y1 = y + h + oy > v->height ? v->height - oy : y + h;
     if (x0 < 0) x0 = 0;
@@ -75,8 +97,8 @@ static void draw_pick(canvas *v, int x, int y, int w, int h) { ui_pick(v, x, y, 
 
 /* A button on a card. */
 static void draw_card_button(canvas *v, int x, int y, int w, int h, const char *label, int lit) {
-    ui_box(v, x, y, w, h, 3, lit ? 0xEAF6FD : 0xF7F9FB, lit ? 0xB6DDF7 : 0xDDE4EC);
-    ui_frame(v, x, y, w, h, 3, lit ? 0x3C7FB1 : 0x8D9DB2);
+    ui_surface(v, x, y, w, h, 3, lit ? 0xEAF6FD : 0xF7F9FB, lit ? 0xB6DDF7 : 0xDDE4EC);
+    ui_edge(v, x, y, w, h, 3, lit ? 0x3C7FB1 : 0x8D9DB2);
     text_middle(v, x, w, y + (h - 16) / 2, label, UI_DARK);
 }
 

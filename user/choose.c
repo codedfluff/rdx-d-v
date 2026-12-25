@@ -170,7 +170,7 @@ static void draw(void) {
     canvas *c = &box->pixels;
     int W = box->width, H = box->height, top = list_top(), foot = H - FOOT;
     scroll_to(first);
-    fill_rect(c, 0, 0, W, H, 0xFFFFFF);
+    fill_rect(c, 0, 0, W, H, ui_theme(0xFFFFFF));
     /* The files (drawn first: what is around them covers a last, cut row). */
     for (int i = first; i < count && i < first + rows(); i++) {
         int y = top + 4 + (i - first) * ROW, x = SIDE + 6;
@@ -201,8 +201,8 @@ static void draw(void) {
     ui_text_fit(c, 54, 14, W - 180, folder, UI_SIZE, 0, UI_INK);
     ui_button(c, W - 112, 9, 102, 26, "New folder", hot == NEW_FOLDER ? UI_LIT : 0);
     if (asking) {
-        ui_box(c, 0, TOP, W, ASK_H, 0, 0xFFF9E3, 0xFDF1C4);
-        fill_rect(c, 0, TOP + ASK_H - 1, W, 1, 0xD9C88C);
+        ui_surface(c, 0, TOP, W, ASK_H, 0, 0xFFF9E3, 0xFDF1C4);
+        fill_rect(c, 0, TOP + ASK_H - 1, W, 1, ui_theme(0xD9C88C));
         if (asking == ASK_REPLACE) {
             char q[200];
             snprintf(q, sizeof(q), "%s is there already. Replace it?", name);
@@ -215,13 +215,13 @@ static void draw(void) {
         ui_button(c, W - 92, TOP + 6, 80, 26, "Cancel", hot == NO ? UI_LIT : 0);
     }
     /* The name, and the buttons. */
-    ui_box(c, 0, foot, W, FOOT, 0, 0xF8FBFE, 0xE4EDF6);
-    fill_rect(c, 0, foot, W, 1, 0xB4C5D8);
+    ui_surface(c, 0, foot, W, FOOT, 0, 0xF8FBFE, 0xE4EDF6);
+    fill_rect(c, 0, foot, W, 1, ui_theme(0xB4C5D8));
     int x = 24 + ui_text(c, 12, foot + 15, "File name", UI_SIZE, 0, UI_INK);
     ui_field(c, x, foot + 9, W - x - 12, 28, name, asking ? -1 : caret, saving ? "What to call it" : "Pick a file, or type its name");
     int left = 12;
     if (endings) left += ui_tick(c, 12, H - 31, "Every kind of file", every, 0, hot == EVERY ? UI_LIT : 0) + 14;
-    ui_text_fit(c, left, H - 30, W - 190 - left, note, UI_SIZE, 0, 0xA03028);
+    ui_text_fit(c, left, H - 30, W - 190 - left, note, UI_SIZE, 0, ui_theme(0xA03028));
     ui_button(c, W - 180, H - 36, 80, 28, saving ? "Save" : "Open", UI_ON | (hot == TAKE ? UI_LIT : 0));
     ui_button(c, W - 92, H - 36, 80, 28, "Cancel", hot == CANCEL ? UI_LIT : 0);
     gui_update(box, 0, 0, W, H);
@@ -409,7 +409,7 @@ int gui_choose_file(gui_window *parent, void (*resized)(void), int to_save, cons
         if (got < 0) break;
         if (got == 0) continue;
         if (parent && m.window == parent->id) { /* it waits, but must not lose its new size */
-            if (m.type == MSG_RESIZED && gui_resized(parent, &m) == 0) resized();
+            if ((m.type == MSG_RESIZED && gui_resized(parent, &m) == 0) || m.type == MSG_THEME) resized();
             continue;
         }
         if (m.type == MSG_CLOSE) break;

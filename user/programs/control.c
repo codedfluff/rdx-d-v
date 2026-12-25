@@ -41,22 +41,23 @@
 #define C_TEXT UI_INK
 #define C_DIM UI_FAINT
 #define C_ACCENT UI_BLUE
-#define C_GOOD 0x2E8B57
-#define C_BAD 0xC0392B
+#define C_GOOD ui_theme(0x2E8B57)
+#define C_BAD ui_theme(0xC0392B)
 
 static gui_window *win;
 static char note[120];       /* a message at the bottom, until the next click or key */
-static unsigned note_color = C_ACCENT;
+static unsigned note_color;
 
-enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_USB, PAGE_STORAGE, PAGE_DISPLAY, PAGE_POWER, PAGE_INPUT, PAGE_SOUND, PAGE_TIME, PAGE_DESKTOP, PAGES };
-static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "USB", "Storage", "Display", "Power", "Mouse and keyboard", "Sound", "Date and time", "Desktop"};
-static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "usb", "storage", "display", "power", "input", "sound", "time", "desktop"};
-static const int PAGE_ICONS[PAGES] = {ICON_COMPUTER, ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_POWER, ICON_MOUSE, ICON_SPEAKER, ICON_CLOCK, ICON_PICTURE};
+enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_USB, PAGE_STORAGE, PAGE_DISPLAY, PAGE_POWER, PAGE_INPUT, PAGE_SOUND, PAGE_TIME, PAGE_DESKTOP, PAGE_THEMES, PAGES };
+static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "USB", "Storage", "Display", "Power", "Mouse and keyboard", "Sound", "Date and time", "Desktop", "Themes"};
+static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "usb", "storage", "display", "power", "input", "sound", "time", "desktop", "themes"};
+static const int PAGE_ICONS[PAGES] = {ICON_COMPUTER, ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_POWER, ICON_MOUSE, ICON_SPEAKER, ICON_CLOCK, ICON_PICTURE, ICON_PAINT};
 static const char *PAGE_ABOUT[PAGES] = {
     "The version, processors, memory and disk", "The adapter, its address, and whether the internet can be reached",
     "The hardware in this computer and its drivers", "What is plugged in, and safe removal", "Disks, and how full the RDX disk is",
     "How many pixels the screen shows", "Shut down, restart, and the screen going black", "Layout, key repeat, pointer and wheel",
-    "How loud RDX is, and a test sound", "The time zone, the clock, and time from the internet", "Background, start-up, your name and the lock screen"};
+    "How loud RDX is, and a test sound", "The time zone, the clock, and time from the internet", "Background, start-up, your name and the lock screen",
+    "Colours, light or dark, and the glass of the windows"};
 static int page;
 
 /* What the search box finds: settings, by what people call them. */
@@ -73,6 +74,8 @@ static const struct { const char *name, *words; int page; } SETTINGS[] = {
     {"Volume", "sound loud quiet mute speaker", PAGE_SOUND}, {"Test the sound", "speaker sound card beep", PAGE_SOUND},
     {"Time zone", "clock utc hours", PAGE_TIME}, {"24-hour clock", "12 am pm time", PAGE_TIME}, {"Set the date and time", "clock calendar change", PAGE_TIME},
     {"Internet time", "sync ntp clock", PAGE_TIME}, {"Background", "wallpaper desktop picture colour theme", PAGE_DESKTOP},
+    {"Themes", "look appearance style save open", PAGE_THEMES}, {"Dark colours", "night black mode light theme", PAGE_THEMES},
+    {"Accent colour", "color blue green theme highlight", PAGE_THEMES}, {"Glass", "transparent clear windows taskbar colour aero", PAGE_THEMES},
     {"Start the desktop at boot", "startup console autostart", PAGE_DESKTOP}, {"Lock screen password", "security lock", PAGE_DESKTOP},
     {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP},
 };
@@ -111,6 +114,11 @@ enum {
     ID_MODE = 300,       /* + screen mode */
     ID_FOUND = 400,      /* + row of what the search found */
     ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST, ID_OWN_PICTURE, ID_SOUNDS,
+    ID_THEME = 600,      /* + theme */
+    ID_ACCENT = 620,     /* + colour */
+    ID_GLASS = 640,      /* + colour */
+    ID_DARK = 660,       /* + 0 light, 1 dark */
+    ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN,
 };
 
 static void hit(int x, int y, int w, int h, int id) {
@@ -232,8 +240,8 @@ static void set_field(Field *f, const char *text) {
 static void draw_field(canvas *c, int x, int y, int w, Field *f, int which, int enabled) {
     int on = focus == which && enabled;
     if (!enabled) {
-        ui_box(c, x, y, w, 26, 3, 0xF1F4F8, 0xF1F4F8);
-        ui_frame(c, x, y, w, 26, 3, 0xC9D1DC);
+        ui_surface(c, x, y, w, 26, 3, 0xF1F4F8, 0xF1F4F8);
+        ui_edge(c, x, y, w, 26, 3, 0xC9D1DC);
         ui_text_fit(c, x + 8, y + 5, w - 14, f->text, UI_SIZE, 0, C_DIM);
         return;
     }
@@ -764,7 +772,7 @@ static void draw_storage(canvas *c) {
             /* f: kind, place, model, bytes, state, layout */
             int in_use = strcmp(f[4], "in use") == 0;
             int rdx = in_use || strcmp(f[4], "RDX disk, not in use") == 0 || strcmp(f[4], "ejected") == 0;
-            unsigned edge = in_use ? C_GOOD : rdx ? C_ACCENT : 0xB9C5D4;
+            unsigned edge = in_use ? C_GOOD : rdx ? C_ACCENT : ui_theme(0xB9C5D4);
             ui_box(c, LEFT, y, 5, in_use ? 80 : 58, 2, edge, edge);
             char size[24];
             u64 bytes = 0;
@@ -946,8 +954,8 @@ static void set_desktop(const char *name, int value) {
 /* [-] value [+] */
 static void stepper(canvas *c, int x, int y, const char *value, int down, int up) {
     button(c, x, y, 30, "-", down, 1);
-    ui_box(c, x + 34, y, 130, 26, 3, 0xFFFFFF, 0xFFFFFF);
-    ui_frame(c, x + 34, y, 130, 26, 3, 0x9FB2C8);
+    ui_surface(c, x + 34, y, 130, 26, 3, 0xFFFFFF, 0xFFFFFF);
+    ui_edge(c, x + 34, y, 130, 26, 3, 0x9FB2C8);
     int tw = ui_text_width(value, UI_SIZE, 0);
     put(c, x + 34 + (130 - tw) / 2, y + 5, value, C_TEXT);
     button(c, x + 168, y, 30, "+", up, 1);
@@ -1163,7 +1171,7 @@ static void draw_sound(canvas *c) {
 
 static int zone, clock_24 = 1, sync_at_start;
 static char sync_text[100];
-static unsigned sync_color = C_DIM;
+static unsigned sync_color;
 
 static void two_digits(char *out, int n) {
     out[0] = (char)('0' + n / 10 % 10);
@@ -1344,6 +1352,7 @@ static void time_click(int id) {
 
 /* ---------------------------------------------------------------- Desktop */
 
+static void draw(void);
 static int background, autostart = 1, lock_after, has_password;
 static char own_picture[200]; /* the background, if it is not one of these: */
 static const unsigned BACKGROUNDS[DESKTOP_BACKGROUNDS][2] = {
@@ -1469,6 +1478,139 @@ static void draw_desktop(canvas *c) {
     ui_paragraph(c, LEFT, 414, ROOM, "Only a salted hash of the password is kept. The lock guards the desktop, not the disk: the files on it are not encrypted.", UI_SIZE, C_DIM);
 }
 
+/* ---------------------------------------------------------------- Themes */
+
+/* The ones that come with RDX, in the order of their backgrounds. */
+static const struct { const char *name, *set; int background, accent, dark; } THEMES[] = {
+    {"RDX", "accent=0\n", 6, 0, 0},
+    {"Midnight", "accent=0\ndark=1\nbackground=0\n", 0, 0, 1},
+    {"Ocean", "accent=1\nbackground=1\n", 1, 1, 0},
+    {"Forest", "accent=2\ndark=1\nbackground=2\n", 2, 2, 1},
+    {"Sunset", "accent=4\nbackground=3\n", 3, 4, 0},
+    {"Graphite", "accent=8\ndark=1\nbackground=4\n", 4, 8, 1},
+    {"Dawn", "accent=6\nbackground=5\n", 5, 6, 0},
+};
+#define THEME_COUNT (int)(sizeof(THEMES) / sizeof(THEMES[0]))
+static int glass_own, glass_color, glass_clear = 50, clear_dragging; /* (glass_own: not the accent's colour) */
+
+static void load_themes(void) {
+    char text[32];
+    load_desktop();
+    glass_own = gui_setting("glass", text, sizeof(text)) == 0;
+    glass_color = glass_own ? atoi(text) : ui_theme_accent();
+    if (!clear_dragging) glass_clear = gui_setting("clear", text, sizeof(text)) == 0 ? atoi(text) : 50;
+    if (glass_clear < 0 || glass_clear > 100) glass_clear = 50;
+}
+
+/* One part of the look. -1: as RDX comes. The answer is MSG_THEME, if the
+   windows' colours change. */
+static void look_set(const char *name, int value) {
+    char text[16];
+    snprintf(text, sizeof(text), "%d", value);
+    if (gui_setting_set(name, value < 0 ? NULL : text) < 0) say(C_BAD, "Could not save that");
+    else gui_settings_changed();
+    ui_theme_read();
+    load_themes();
+}
+
+#define CLEAR_X (LEFT + 100)
+#define CLEAR_W 300
+static void clear_to(int x) {
+    glass_clear = (x - CLEAR_X - 6) * 100 / (CLEAR_W - 12);
+    glass_clear = glass_clear < 0 ? 0 : glass_clear > 100 ? 100 : glass_clear;
+}
+
+static void open_theme(const char *path) {
+    size_t len;
+    char *text = read_all(path, &len);
+    if (!text) say(C_BAD, "That file cannot be read");
+    else if (ui_theme_apply(text) < 0) say(C_BAD, "That is not a theme (or it could not be saved)");
+    else say(C_GOOD, "That theme is in use now");
+    free(text);
+    ui_theme_read();
+    load_themes();
+}
+
+static void theme_click(int id) {
+    if (id >= ID_THEME && id < ID_THEME + THEME_COUNT) {
+        if (ui_theme_apply(THEMES[id - ID_THEME].set) < 0) say(C_BAD, "Could not save that");
+        ui_theme_read();
+        load_themes();
+    } else if (id >= ID_ACCENT && id < ID_ACCENT + UI_COLORS) {
+        look_set("accent", id - ID_ACCENT);
+    } else if (id >= ID_GLASS && id < ID_GLASS + UI_COLORS) {
+        look_set("glass", id - ID_GLASS);
+    } else if (id == ID_DARK || id == ID_DARK + 1) {
+        look_set("dark", id - ID_DARK);
+    } else if (id == ID_GLASS_SAME) {
+        look_set("glass", glass_own ? -1 : ui_theme_accent());
+    } else if (id == ID_THEME_SAVE) {
+        char path[256] = "/Documents/My look.theme";
+        if (!gui_choose_file(win, draw, 1, " .theme", path, sizeof(path))) return;
+        if (ui_theme_save(path) < 0) say(C_BAD, "Could not save the theme");
+        else say(C_GOOD, "Saved. Opening that file brings this look back");
+    } else if (id == ID_THEME_OPEN) {
+        char path[256] = "/Documents/";
+        if (gui_choose_file(win, draw, 0, " .theme", path, sizeof(path))) open_theme(path);
+    }
+}
+
+/* A row of colours to choose from. */
+static void swatches(canvas *c, int y, int chosen, int id) {
+    for (int i = 0; i < UI_COLORS; i++) {
+        int x = CLEAR_X + i * 38;
+        if (i == chosen || lit(id + i)) ui_pick(c, x - 4, y - 4, 34, 34, i == chosen);
+        ui_box(c, x, y, 26, 26, 4, ui_tint(0x7DB8EA, i), ui_tint(0x1D5FA8, i));
+        ui_frame(c, x, y, 26, 26, 4, ui_tint(0x174C85, i));
+        hit(x - 4, y - 4, 34, 34, id + i);
+    }
+    ui_text(c, CLEAR_X + UI_COLORS * 38 + 8, y + 5, ui_color_name(chosen), UI_SIZE, 0, C_DIM);
+}
+
+static void draw_themes(canvas *c) {
+    heading(c, 22, "Themes");
+    int step = (ROOM + 10) / THEME_COUNT, bw = step - 10, accent = ui_theme_accent(), dark = ui_theme_dark();
+    for (int i = 0; i < THEME_COUNT; i++) {
+        int x = LEFT + i * step, y = 54, b = THEMES[i].background, a = THEMES[i].accent;
+        int on = a == accent && THEMES[i].dark == dark && b == background && !own_picture[0] && !glass_own && glass_clear == 50;
+        if (on || lit(ID_THEME + i)) ui_pick(c, x - 4, y - 4, bw + 8, 78, on);
+        /* A small screen: the background, a window and the taskbar. */
+        ui_box(c, x, y, bw, 48, 2, BACKGROUNDS[b][0], BACKGROUNDS[b][1]);
+        ui_box(c, x + 12, y + 7, bw - 26, 28, 2, ui_tint(0x9CC4EE, a), ui_tint(0x7CA8D8, a));
+        unsigned paper = THEMES[i].dark ? ui_shade(0xFFFFFF) : 0xFFFFFF, ink = THEMES[i].dark ? ui_shade(0x9AA8BA) : 0x9AA8BA;
+        ui_box(c, x + 14, y + 13, bw - 30, 20, 0, paper, paper);
+        for (int l = 0; l < 3; l++) ui_box(c, x + 17, y + 16 + l * 4, bw - 44 - l * 5, 1, 0, ink, ink);
+        ui_box(c, x + bw - 28, y + 27, 10, 4, 1, ui_tint(0x3C8AD8, a), ui_tint(0x1D5FA8, a));
+        ui_box(c, x, y + 41, bw, 7, 0, ui_tint(0x355F92, a), ui_tint(0x0A1A2E, a));
+        ui_edge(c, x, y, bw, 48, 2, 0x5D6B80);
+        ui_text(c, x + (bw - ui_text_width(THEMES[i].name, 12, 0)) / 2, y + 54, THEMES[i].name, 12, 0, on ? UI_BLUE : C_DIM);
+        hit(x - 4, y - 4, bw + 8, 78, ID_THEME + i);
+    }
+
+    heading(c, 150, "Windows and buttons");
+    put(c, LEFT, 187, "Colour", C_TEXT);
+    swatches(c, 182, accent, ID_ACCENT);
+    static const char *SHADES[] = {"Light", "Dark"};
+    put(c, LEFT, 229, "Shade", C_TEXT);
+    choices(c, CLEAR_X, 224, SHADES, 2, dark, ID_DARK);
+
+    heading(c, 272, "Glass");
+    put(c, LEFT, 309, "Colour", C_TEXT);
+    swatches(c, 304, glass_color, ID_GLASS);
+    tick(c, CLEAR_X, 344, "The same colour as windows and buttons", !glass_own, 0, ID_GLASS_SAME);
+    put(c, LEFT, 379, "Clearness", C_TEXT);
+    ui_slider(c, CLEAR_X, 377, CLEAR_W, glass_clear, 100, lit(ID_CLEAR));
+    hit(CLEAR_X, 373, CLEAR_W, 28, ID_CLEAR);
+    char text[16];
+    snprintf(text, sizeof(text), "%d%%", glass_clear);
+    put(c, CLEAR_X + CLEAR_W + 14, 379, text, C_DIM);
+
+    heading(c, 422, "Your own");
+    button(c, LEFT, 452, 130, "Save this look", ID_THEME_SAVE, 1);
+    button(c, LEFT + 140, 452, 130, "Open a theme", ID_THEME_OPEN, 1);
+    ui_paragraph(c, LEFT, 490, ROOM, "A theme is one small file with the colours, the glass and the background. Websites that have dark colours use them when this is dark.", UI_SIZE, C_DIM);
+}
+
 /* ---------------------------------------------------------------- searching */
 
 /* Does a word of the text start with this one? */
@@ -1508,8 +1650,8 @@ static void search(void) {
 /* ---------------------------------------------------------------- the window */
 
 static void draw_side(canvas *c) {
-    ui_box(c, 0, 0, SIDE, WH, 0, 0xF4F8FC, 0xDFE9F4);
-    ui_box(c, SIDE - 1, 0, 1, WH, 0, 0xB4C5D8, 0xB4C5D8);
+    ui_surface(c, 0, 0, SIDE, WH, 0, 0xF4F8FC, 0xDFE9F4);
+    ui_surface(c, SIDE - 1, 0, 1, WH, 0, 0xB4C5D8, 0xB4C5D8);
     ui_field(c, 12, 15, SIDE - 24, 26, search_box.text, focus == FOCUS_SEARCH ? search_box.len : -1, "Find a setting");
     if (!search_box.len) ui_icon(c, SIDE - 34, 20, 16, ICON_SEARCH);
     hit(12, 15, SIDE - 24, 26, ID_FIELD + FOCUS_SEARCH);
@@ -1538,7 +1680,7 @@ static void draw(void) {
     canvas *all = &win->pixels;
     hit_count = 0;
     page_top = 0;
-    fill_rect(all, 0, 0, W, WH, 0xFFFFFF);
+    fill_rect(all, 0, 0, W, WH, UI_PAPER);
     draw_side(all);
     ui_toolbar(all, SIDE, 0, W - SIDE, HEAD);
     ui_icon(all, LEFT, 8, 40, PAGE_ICONS[page]);
@@ -1548,11 +1690,11 @@ static void draw(void) {
     page_top = HEAD;
     canvas below = {all->pixels + (size_t)HEAD * (size_t)all->stride, all->width, all->height - HEAD, all->stride}, *c = &below;
     static void (*const DRAW[PAGES])(canvas *) = {draw_system, draw_network, draw_devices, draw_usb, draw_storage, draw_display,
-                                                  draw_power, draw_input, draw_sound, draw_time, draw_desktop};
+                                                  draw_power, draw_input, draw_sound, draw_time, draw_desktop, draw_themes};
     DRAW[page](c);
     if (note[0]) {
-        ui_box(c, SIDE, H - 34, W - SIDE, 34, 0, 0xF8FBFE, 0xE4EDF6);
-        ui_box(c, SIDE, H - 34, W - SIDE, 1, 0, 0xB4C5D8, 0xB4C5D8);
+        ui_surface(c, SIDE, H - 34, W - SIDE, 34, 0, 0xF8FBFE, 0xE4EDF6);
+        ui_surface(c, SIDE, H - 34, W - SIDE, 1, 0, 0xB4C5D8, 0xB4C5D8);
         ui_icon(c, LEFT, H - 26, 18, note_color == C_BAD ? ICON_WARNING : ICON_INFO);
         put(c, LEFT + 26, H - 25, note, note_color);
     }
@@ -1571,6 +1713,8 @@ static void show_page(int p) {
         read_devices();
     } else if (p == PAGE_DESKTOP) {
         load_desktop();
+    } else if (p == PAGE_THEMES) {
+        load_themes();
     } else if (p == PAGE_DISPLAY) {
         load_display();
     } else if (p == PAGE_POWER) {
@@ -1606,6 +1750,12 @@ static void click(int x, int y) {
         char text[8];
         int on = gui_setting("sounds", text, sizeof(text)) != 0 || atoi(text);
         if (gui_setting_set("sounds", on ? "0" : "1") == 0) gui_settings_changed();
+    } else if (id == ID_CLEAR) {
+        clear_dragging = 1;
+        clear_to(x);
+    } else if (id >= ID_THEME) {
+        focus = -1;
+        theme_click(id);
     } else if (id >= ID_FOUND) {
         open_found(id - ID_FOUND);
     } else if (id >= ID_MODE) {
@@ -1767,8 +1917,10 @@ int main(int argc, char **argv) {
     int first = PAGE_SYSTEM;
     for (int i = 0; argc > 1 && i < PAGES; i++)
         if (strcmp(argv[1], PAGE_ARGS[i]) == 0) first = i;
+    if (argc > 1 && argv[1][0] == '/') first = PAGE_THEMES; /* (a theme's file: use it) */
     sample();
     show_page(first);
+    if (first == PAGE_THEMES && argc > 1 && argv[1][0] == '/') open_theme(argv[1]);
     draw();
     int buttons = 0;
     u64 last = uptime_ms();
@@ -1778,6 +1930,10 @@ int main(int argc, char **argv) {
         if (got < 0) return 0;
         if (got > 0) {
             if (m.type == MSG_CLOSE) break;
+            if (m.type == MSG_THEME) {
+                load_themes();
+                draw();
+            }
             if (m.type == MSG_KEY) {
                 if (!key(m.a)) break;
                 draw();
@@ -1792,11 +1948,18 @@ int main(int argc, char **argv) {
                     draw();
                     hovered = hit_at(m.a, m.b); /* (what is there now) */
                     draw();
+                } else if (clear_dragging && buttons & MOUSE_LEFT) {
+                    clear_to(m.a);
+                    draw();
                 } else if (volume_dragging && buttons & MOUSE_LEFT) {
                     volume_to(m.a);
                     draw();
                 } else {
                     volume_dragging = 0;
+                    if (clear_dragging) { /* (let go: now it counts) */
+                        clear_dragging = 0;
+                        look_set("clear", glass_clear);
+                    }
                     if (over != hovered) {
                         hovered = over;
                         draw();

@@ -356,7 +356,7 @@ static void render(void) {
         char note[48];
         snprintf(note, sizeof(note), "%d line%s back, type to return", back, back == 1 ? "" : "s");
         int w = ui_text_width(note, 12, 0) + 16, nx = win->width - PAD - w;
-        ui_box(&win->pixels, nx, PAD, w, cell_h, 3, 0x3F7FC0, UI_BLUE);
+        ui_box(&win->pixels, nx, PAD, w, cell_h, 3, ui_accent(0x3F7FC0), ui_accent(0x1D5FA8));
         ui_text(&win->pixels, nx + 8, PAD + (cell_h - 15) / 2, note, 12, 0, 0xFFFFFF);
     }
 

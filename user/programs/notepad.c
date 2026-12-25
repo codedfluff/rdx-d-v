@@ -29,8 +29,8 @@
 #define PAD 6
 #define SCROLL_W 12
 
-#define C_TEXT 0x1E2230
-#define C_SELECT 0xBFDDF7
+#define C_TEXT ui_theme(0x1E2230)
+#define C_SELECT ui_theme(0xBFDDF7)
 
 static gui_window *win;
 static char *text;
@@ -417,7 +417,7 @@ static void replace_all(const char *with) {
 
 enum { L_NONE, L_C, L_JS, L_RUST, L_RX, L_HASH };
 enum { S_TEXT, S_WORD, S_STRING, S_COMMENT, S_NUMBER, S_DIRECTIVE };
-static const unsigned STYLE_COLORS[] = {C_TEXT, 0x7A3EB1, 0x2B7A3D, 0x808898, 0xB3541E, 0x1F6FA8};
+static const unsigned STYLE_COLORS[] = {0x1E2230, 0x7A3EB1, 0x2B7A3D, 0x808898, 0xB3541E, 0x1F6FA8};
 static int numbers = -1; /* line numbers: 0, 1, or -1 for "if it is a program" */
 
 static int language(void) {
@@ -554,7 +554,7 @@ static void keep_cursor_in_view(void) {
 static void draw(void) {
     canvas *c = &win->pixels;
     int W = win->width, H = win->height, top = text_top();
-    fill_rect(c, 0, 0, W, H, 0xFFFFFF);
+    fill_rect(c, 0, 0, W, H, ui_theme(0xFFFFFF));
     /* The toolbar: buttons, then the file's name. */
     ui_toolbar(c, 0, 0, W, TOOLBAR_H);
     int x = 8;
@@ -570,8 +570,8 @@ static void draw(void) {
     if (asking) {
         const char *q = asking == ASK_UNSAVED ? "Save the changes first?" : asking == ASK_LINE ? "Go to line"
                       : asking == ASK_FIND ? "Find" : asking == ASK_REPLACE ? "Replace" : "Replace it with";
-        ui_box(c, 0, TOOLBAR_H, W, ASK_H, 0, 0xFFF9E3, 0xFDF1C4);
-        ui_box(c, 0, TOOLBAR_H + ASK_H - 1, W, 1, 0, 0xD9C88C, 0xD9C88C);
+        ui_surface(c, 0, TOOLBAR_H, W, ASK_H, 0, 0xFFF9E3, 0xFDF1C4);
+        ui_surface(c, 0, TOOLBAR_H + ASK_H - 1, W, 1, 0, 0xD9C88C, 0xD9C88C);
         x = 12 + ui_text(c, 12, TOOLBAR_H + 11, q, UI_SIZE, 0, UI_INK) + 12;
         if (asking == ASK_UNSAVED) {
             for (int i = 0; i < 3; i++) {
@@ -607,12 +607,12 @@ static void draw(void) {
     for (int r = 0; r < rows && at <= len; r++) {
         int end = line_end(at);
         int y = top + PAD + r * ROW;
-        if (top_line + r == cur_line && !has_selection()) fill_rect(c, left - (left > PAD ? 6 : PAD), y, W, ROW, 0xEEF6FD);
+        if (top_line + r == cur_line && !has_selection()) fill_rect(c, left - (left > PAD ? 6 : PAD), y, W, ROW, ui_theme(0xEEF6FD));
         if (left > PAD) {
             char number[12];
             snprintf(number, sizeof(number), "%d", top_line + r + 1);
             int n = (int)strlen(number);
-            ui_mono(c, left - 12 - n * cell_w, y + 1, number, n, cell_w, 0, top_line + r == cur_line ? UI_BLUE : 0x9AA8BA);
+            ui_mono(c, left - 12 - n * cell_w, y + 1, number, n, cell_w, 0, top_line + r == cur_line ? UI_BLUE : ui_theme(0x9AA8BA));
         }
         for (int k = left_col; at + k <= end && k - left_col < cols; k++) {
             int x = left + (k - left_col) * cell_w;
@@ -620,7 +620,7 @@ static void draw(void) {
             if (at + k == end) break;
             char ch = text[at + k];
             if (ch == '\t') ch = ' ';
-            ui_mono(c, x, y + 1, &ch, 1, cell_w, 0, style && at + k < last ? STYLE_COLORS[style[at + k - first]] : C_TEXT);
+            ui_mono(c, x, y + 1, &ch, 1, cell_w, 0, style && at + k < last ? ui_theme(STYLE_COLORS[style[at + k - first]]) : C_TEXT);
         }
         if (top_line + r == cur_line && !asking) fill_rect(c, left + (cur_col - left_col) * cell_w, y, 2, ROW, UI_BLUE);
         if (end >= len) break;
@@ -629,8 +629,8 @@ static void draw(void) {
     int lines = line_count();
     ui_scrollbar(c, W - SCROLL_W, top, SCROLL_W, H - top - STATUS_H, top_line, rows, lines);
     /* The status bar. */
-    ui_box(c, 0, H - STATUS_H, W, STATUS_H, 0, 0xF8FBFE, 0xE4EDF6);
-    ui_box(c, 0, H - STATUS_H, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
+    ui_surface(c, 0, H - STATUS_H, W, STATUS_H, 0, 0xF8FBFE, 0xE4EDF6);
+    ui_surface(c, 0, H - STATUS_H, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
     char status[80];
     snprintf(status, sizeof(status), "Line %d of %d, column %d", cur_line + 1, lines, cur_col + 1);
     int sw = ui_text_width(status, UI_SIZE, 0);
@@ -1081,6 +1081,7 @@ int main(int argc, char **argv) {
         int got = gui_next(&m, -1);
         if (got < 0) return 0;
         if (got == 0) continue;
+        if (m.type == MSG_THEME) draw();
         if (m.type == MSG_CLOSE) {
             leave_for(THEN_CLOSE);
             if (closing) break;

@@ -2112,7 +2112,7 @@ static int media_feature(const char *f) {
             if (!strncmp(name, "max-", 4)) return have <= l.value;
             return have == l.value;
         }
-        if (!strcmp(name, "prefers-color-scheme")) return !strcmp(value, "light");
+        if (!strcmp(name, "prefers-color-scheme")) return !strcmp(value, css_dark ? "dark" : "light");
         if (!strcmp(name, "prefers-reduced-motion")) return strcmp(value, "reduce") != 0;
         if (!strcmp(name, "prefers-contrast")) return !strcmp(value, "no-preference");
         if (!strcmp(name, "orientation")) return !strcmp(value, VIEW_W >= VIEW_H ? "landscape" : "portrait");
@@ -2142,7 +2142,7 @@ static int media_feature(const char *f) {
     }
     if (*f == ')' || !*f) { /* (color), (hover), (grid): only those a screen with a mouse has */
         static const char *const have[] = {"color", "hover", "any-hover", "pointer", "any-pointer", "grid", "width", "height",
-                                           "orientation", "aspect-ratio", "resolution", "prefers-reduced-motion", "update",
+                                           "orientation", "aspect-ratio", "resolution", "prefers-reduced-motion", "prefers-color-scheme", "update",
                                            "display-mode", "scripting", NULL};
         for (int i = 0; have[i]; i++)
             if (!strcmp(name, have[i])) return strcmp(name, "prefers-reduced-motion") != 0;

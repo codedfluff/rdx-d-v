@@ -31,7 +31,7 @@
 #define CELL_H 104
 #define MAX_ENTRIES 4000
 
-#define TARGET 0xF6D9A0 /* where dragged files would go */
+#define TARGET ui_theme(0xF6D9A0) /* where dragged files would go */
 
 typedef struct {
     char name[128]; /* (in a search: the path from the folder searched) */
@@ -88,7 +88,7 @@ static const char *kind_of(const Entry *e) {
     static const char *KINDS[][2] = {
         {".exe", "Program"}, {".txt", "Text"}, {".png", "Picture"}, {".jpg", "Picture"}, {".jpeg", "Picture"}, {".gif", "Picture"},
         {".ppm", "Picture"}, {".html", "Web page"}, {".htm", "Web page"}, {".c", "C source"}, {".h", "C source"}, {".rx", "rx script"},
-        {".rc", "Shell script"}, {".wav", "Sound"}, {".mp4", "Video"}, {".ttf", "Font"}, {".cfg", "Settings"}, {".pem", "Certificates"},
+        {".rc", "Shell script"}, {".wav", "Sound"}, {".mp4", "Video"}, {".ttf", "Font"}, {".cfg", "Settings"}, {".theme", "Theme"}, {".pem", "Certificates"},
     };
     if (e->folder) return "Folder";
     for (int i = 0; i < (int)(sizeof(KINDS) / sizeof(KINDS[0])); i++)
@@ -857,9 +857,10 @@ static void time_text(u64 modified, char *out) { /* (no seconds) */
 /* Back and forward: round, with an arrow. */
 static void arrow_button(int x, int back, int on) {
     int y = (TOP - 28) / 2, lit = pointer_y < TOP && pointer_x >= x && pointer_x < x + 28;
-    ui_box(c, x, y, 28, 28, 14, on ? (lit ? 0x6FB4F0 : 0x5A9BDC) : 0xE3EAF2, on ? (lit ? 0x2468B4 : 0x1D4F91) : 0xD0DAE6);
-    ui_frame(c, x, y, 28, 28, 14, on ? 0x173F75 : 0xB4C1D0);
-    unsigned ink = on ? 0xFFFFFF : 0xF7FAFD;
+    if (on) ui_box(c, x, y, 28, 28, 14, ui_accent(lit ? 0x6FB4F0 : 0x5A9BDC), ui_accent(lit ? 0x2468B4 : 0x1D4F91));
+    else ui_surface(c, x, y, 28, 28, 14, 0xE3EAF2, 0xD0DAE6);
+    ui_frame(c, x, y, 28, 28, 14, on ? ui_accent(0x173F75) : ui_theme(0xB4C1D0));
+    unsigned ink = on ? 0xFFFFFF : ui_theme(0xF7FAFD);
     for (int i = 0; i < 7; i++) fill_rect(c, back ? x + 7 + i : x + 20 - i, y + 14 - i, 1, 2 * i, ink);
     fill_rect(c, back ? x + 13 : x + 8, y + 12, 8, 4, ink);
 }
@@ -922,7 +923,7 @@ static void draw_menu(void) {
     for (int i = 0; i < menu_count; i++) {
         int y = menu_y + 4 + i * MENU_ROW;
         if (i == menu_hover) ui_pick(c, menu_x + 3, y, MENU_W - 6, MENU_ROW, 1);
-        text_in(menu_x + 16, y + 5, menu[i].label, MENU_W - 24, menu[i].what == DO_DELETE || menu[i].what == DO_EMPTY ? 0xB03020 : UI_INK);
+        text_in(menu_x + 16, y + 5, menu[i].label, MENU_W - 24, menu[i].what == DO_DELETE || menu[i].what == DO_EMPTY ? ui_theme(0xB03020) : UI_INK);
     }
 }
 
@@ -953,8 +954,8 @@ static void draw_details(void) {
     char text[160], size[24];
     int y = H - STATUS, chosen = chosen_count(), one = -1;
     i64 bytes = 0;
-    ui_box(c, 0, y, W, STATUS, 0, 0xF3F8FD, 0xD9E5F2);
-    ui_box(c, 0, y, W, 1, 0, 0xB4C4D6, 0xB4C4D6);
+    ui_surface(c, 0, y, W, STATUS, 0, 0xF3F8FD, 0xD9E5F2);
+    ui_surface(c, 0, y, W, 1, 0, 0xB4C4D6, 0xB4C4D6);
     for (int i = 0; i < count; i++)
         if (entries[i].chosen) {
             bytes += entries[i].size;
@@ -984,23 +985,23 @@ static void draw_details(void) {
         snprintf(text, sizeof(text), "%s free", size);
         text_in(W - 24 - 120, y + 8, text, 130, UI_FAINT);
         int used = (int)(sys.disk_used * 120 / sys.disk_capacity);
-        ui_box(c, W - 144, y + 28, 120, 10, 2, 0xFFFFFF, 0xEEF2F7);
-        if (used > 1) ui_box(c, W - 144, y + 28, used > 120 ? 120 : used, 10, 2, used > 108 ? 0xE98A7C : 0x7CC1F0, used > 108 ? 0xC23B2A : 0x2C84C8);
-        ui_frame(c, W - 144, y + 28, 120, 10, 2, 0x8FA2B9);
+        ui_surface(c, W - 144, y + 28, 120, 10, 2, 0xFFFFFF, 0xEEF2F7);
+        if (used > 1) ui_box(c, W - 144, y + 28, used > 120 ? 120 : used, 10, 2, used > 108 ? 0xE98A7C : ui_accent(0x7CC1F0), used > 108 ? 0xC23B2A : ui_accent(0x2C84C8));
+        ui_edge(c, W - 144, y + 28, 120, 10, 2, 0x8FA2B9);
     }
 }
 
 static void draw(void) {
     char text[160], path[PATH_ROOM];
     c = &win->pixels;
-    fill_rect(c, 0, 0, W, H, 0xFFFFFF);
+    fill_rect(c, 0, 0, W, H, ui_theme(0xFFFFFF));
 
     /* The entries. */
     char onto[PATH_ROOM] = "";
     if (carrying) drop_target(onto);
     int over = menu_open || box || band || carrying ? -1 : item_at(pointer_x, pointer_y);
     if (!icons) {
-        ui_box(c, SIDE, TOP, W - SIDE, HEAD, 0, 0xFFFFFF, 0xF1F5FA);
+        ui_surface(c, SIDE, TOP, W - SIDE, HEAD, 0, 0xFFFFFF, 0xF1F5FA);
         ui_box(c, SIDE, TOP + HEAD - 1, W - SIDE, 1, 0, UI_RULE, UI_RULE);
         const char *names[] = {"Name", "Size", "Kind", "Changed"};
         int at[] = {SIDE + 38, col_size(), col_size() + 84, col_size() + 204};
@@ -1019,7 +1020,7 @@ static void draw(void) {
         int target = onto[0] && !strcmp(onto, path), bh = h - (icons ? 4 : 1);
         if (target) ui_box(c, x + 3, y, w - 6, bh, 3, TARGET, TARGET);
         else if (e->chosen || i == over) ui_pick(c, x + 3, y, w - 6, bh, e->chosen);
-        if (i == cursor && !e->chosen) ui_frame(c, x + 3, y, w - 6, bh, 3, 0xA9C8E6);
+        if (i == cursor && !e->chosen) ui_edge(c, x + 3, y, w - 6, bh, 3, 0xA9C8E6);
         if (icons) {
             int k = is_picture(e) ? small_find(path, e->modified) : -1;
             if (k >= 0 && small[k].pixels) {
@@ -1054,8 +1055,8 @@ static void draw(void) {
     if (band) {
         int x = band_x < pointer_x ? band_x : pointer_x, y = band_y < pointer_y ? band_y : pointer_y;
         int w = apart(pointer_x, band_x) + 1, h = apart(pointer_y, band_y) + 1;
-        ui_box(c, x, y, w, h, 0, 0xB05AA0E0, 0xB05AA0E0);
-        ui_frame(c, x, y, w, h, 0, 0x3C7FB1);
+        ui_box(c, x, y, w, h, 0, ui_accent(0xB05AA0E0), ui_accent(0xB05AA0E0));
+        ui_edge(c, x, y, w, h, 0, 0x3C7FB1);
     }
 
     /* The places. */
@@ -1076,12 +1077,12 @@ static void draw(void) {
     arrow_button(8, 1, back_count > 0);
     arrow_button(42, 0, ahead_count > 0);
     ui_button(c, 78, 8, 40, TOP - 16, "Up", !strcmp(here, "/") ? UI_OFF : pointer_x >= 0 && pointer_y < TOP && pointer_x >= 78 && pointer_x < 118 ? UI_LIT : 0);
-    ui_box(c, 126, 8, view_x() - 134, TOP - 16, 3, 0xFFFFFF, 0xFFFFFF);
-    ui_frame(c, 126, 8, view_x() - 134, TOP - 16, 3, 0x9FB2C8);
+    ui_surface(c, 126, 8, view_x() - 134, TOP - 16, 3, 0xFFFFFF, 0xFFFFFF);
+    ui_edge(c, 126, 8, view_x() - 134, TOP - 16, 3, 0x9FB2C8);
     int x, w;
     for (int k = 0; crumb(k, &x, &w, path); k++) {
         if (pointer_x >= 0 && pointer_y < TOP && pointer_x >= x && pointer_x < x + w && !menu_open && !box) ui_pick(c, x, 10, w, TOP - 20, 0);
-        for (int i = 0; i < 4 && k; i++) fill_rect(c, x - 9 + i, TOP / 2 - 4 + i, 1, 8 - 2 * i, 0x7E8FA5);
+        for (int i = 0; i < 4 && k; i++) fill_rect(c, x - 9 + i, TOP / 2 - 4 + i, 1, 8 - 2 * i, ui_theme(0x7E8FA5));
         ui_text(c, x + 6, 13, k ? path_name(path) : "Computer", UI_SIZE, 0, !strcmp(path, here) ? UI_INK : UI_BLUE);
     }
     ui_button(c, view_x(), 8, VIEW_W, TOP - 16, icons ? "List" : "Icons", pointer_x >= 0 && pointer_y < TOP && pointer_x >= view_x() && pointer_x < view_x() + VIEW_W ? UI_LIT : 0);
@@ -1416,7 +1417,7 @@ int main(int argc, char **argv) {
                 continue;
             }
             resting = 0;
-        } else if (m.type != MSG_FOCUS && m.type != MSG_RESIZED) {
+        } else if (m.type != MSG_FOCUS && m.type != MSG_RESIZED && m.type != MSG_THEME) {
             continue;
         }
         draw();

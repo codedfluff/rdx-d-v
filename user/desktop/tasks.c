@@ -156,7 +156,7 @@ static void draw_taskbar(canvas *v, int ox, int oy) {
     draw_glass(v, 0, y0, screen.width, TASKBAR_H, ox, oy, 0, 0, 0x60355F92, 0x480A1A2E);
     ui_box(v, ox, y0 + oy, screen.width, 1, 0, 0x40081426, 0x40081426);
     ui_box(v, ox, y0 + 1 + oy, screen.width, 1, 0, 0x90FFFFFF, 0x90FFFFFF);
-    ui_box(v, ox, y0 + 2 + oy, screen.width, TASKBAR_H / 2 - 3, 0, 0xC8FFFFFF, 0xECFFFFFF);
+    ui_box(v, ox, y0 + 2 + oy, screen.width, TASKBAR_H / 2 - 3, 0, gloss(0xC8FFFFFF), gloss(0xECFFFFFF));
     int on_bar = pointer_y >= y0, start = 0, over = taskbar_hit(on_bar ? pointer_x : screen.width, &start);
     int orb = TASKBAR_H - 4, bx = 6 + (START_W - orb) / 2 + ox, by = y0 + 2 + oy;
     if (menu_open || start) ui_shadow(v, bx + 8, by + 8, orb - 16, orb - 16, 1, 0);
