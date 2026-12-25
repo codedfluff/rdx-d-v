@@ -89,7 +89,7 @@ enum { FIT_AUTO, FIT_FILL, FIT_CONTAIN, FIT_COVER, FIT_NONE, FIT_SCALE_DOWN }; /
    "auto"; they are resolved during layout. */
 typedef struct {
     int value;      /* px, or percent * 100 */
-    char unit;      /* 'p' px, '%' percent, 'c' percent + px (calc), 'a' auto, 'n' none / not set,
+    short unit;     /* (a short: no gap in the record, styles are compared byte by byte) 'p' px, '%' percent, 'c' percent + px (calc), 'a' auto, 'n' none / not set,
                        'x' max-content, 'm' min-content, 'f' fit-content */
     short px;       /* 'c': the px part */
 } Len;
@@ -173,6 +173,10 @@ struct Node {
     Node *parent, *first, *last, *next, *prev;
     Style style;
     int styled;
+    unsigned char restyle;    /* what changed since its style was worked out: RS_... (cascade.c) */
+    unsigned char style_down; /* while styles are worked out: 1 its children's too, 2 all below it */
+    unsigned char style_deps; /* what others' styles depend on here: SD_... */
+    unsigned char state_seen; /* checked and ce_state, as its style saw them */
     /* layout: the border box, in page coordinates */
     int x, y, w, h;
     int m[4];                /* used margins: top right bottom left */
@@ -274,7 +278,14 @@ static Node *new_node(int type, const char *tag) {
     return n;
 }
 
+/* What changed at a node, for working out styles again (cascade.c). */
+enum { RS_SELF = 1, RS_BELOW = 2, RS_KIDS = 4, RS_AFTER = 8, RS_TEXT = 16 };
+static void style_attr_changed(Node *n, const char *name, const char *value);
+static void style_kids_changed(Node *parent, const Node *child);
+
 static void append_child(Node *parent, Node *child) {
+    child->restyle |= RS_BELOW;
+    style_kids_changed(parent, child);
     child->parent = parent;
     child->prev = parent->last;
     child->next = NULL;
@@ -286,6 +297,7 @@ static void append_child(Node *parent, Node *child) {
 static void remove_child(Node *child) {
     Node *p = child->parent;
     if (!p) return;
+    style_kids_changed(p, child);
     if (child->prev) child->prev->next = child->next;
     else p->first = child->next;
     if (child->next) child->next->prev = child->prev;
@@ -298,6 +310,8 @@ static void insert_before(Node *parent, Node *child, Node *before) {
         append_child(parent, child);
         return;
     }
+    child->restyle |= RS_BELOW;
+    style_kids_changed(parent, child);
     child->parent = parent;
     child->next = before;
     child->prev = before->prev;
@@ -444,6 +458,7 @@ static int has_attr(const Node *n, const char *name) {
 /* Replace (or add) an attribute in a node's attribute text. */
 static void set_attr(Node *n, const char *name, const char *value) {
     size_t old_len = n->attrs ? strlen(n->attrs) : 0;
+    style_attr_changed(n, name, value);
     char *fresh = malloc(old_len + strlen(name) + strlen(value) * 6 + 8);
     if (!fresh) return;
     size_t k = 0;

@@ -219,19 +219,24 @@ static int subtree_has_wrapper(Node *n) {
     return 0;
 }
 
+/* Something changed at n: the page is laid out again, if n is in it. */
+static void page_touched(const Node *n) {
+    while (n && n->parent) n = n->parent;
+    if (n == document) dom_dirty = 1;
+}
+
 static unsigned dom_epoch; /* changes whenever nodes may have been freed */
 
 /* Take a node out of the page for good. */
 static void drop_node(Node *n) {
     dom_epoch++;
-    detach_node(n);
+    detach_node(n); /* (which marks the page changed) */
     for (Node *d = n; d; d = next_in_tree(d, n)) {
         if (d == focused_node) focused_node = NULL;
         if (d == current_script) current_script = NULL;
     }
     if (subtree_has_wrapper(n)) orphan_add(n);
     else free_tree(n);
-    dom_dirty = 1;
 }
 
 static void remove_all_children(Node *n) {
@@ -335,7 +340,6 @@ static void insert_fragment(Node *parent, Node *frag, Node *before) {
         attach_node(parent, c, before);
     }
     free_tree(frag);
-    dom_dirty = 1;
 }
 
 static void set_text_children(Node *n, const char *s, int len) {
@@ -344,7 +348,6 @@ static void set_text_children(Node *n, const char *s, int len) {
         Node *t = text_node(s, len);
         if (t) attach_node(n, t, NULL);
     }
-    dom_dirty = 1;
 }
 
 static Value attr_value(Node *n, const char *name);
@@ -353,9 +356,10 @@ static void remove_attribute(Node *n, const char *name) {
     if (!n->attrs || !has_attr(n, name)) return;
     int watched = attribute_watched(n);
     Value old = watched ? attr_value(n, name) : v_undef();
+    style_attr_changed(n, name, NULL);
     cut_attribute(n->attrs, name, 0);
     n->keys_ok = 0;
-    dom_dirty = 1;
+    page_touched(n);
     if (watched) attribute_changed(n, name, old);
 }
 
@@ -363,12 +367,20 @@ static void image_wanted(Node *n); /* (net.c) */
 static void media_wanted(Node *n); /* (video.c) */
 static int page_loaded;
 
+/* Does it have this value already? (Pages set the same ones over and over.) */
+static int same_attribute(const Node *n, const char *name, const char *value) {
+    static char old[4096];
+    if (!n->attrs || !attr(n, name, old, sizeof(old)) || strlen(old) >= sizeof(old) - 8) return 0;
+    return !strcmp(old, value);
+}
+
 static void set_attribute(Node *n, const char *name, const char *value) {
     int len;
     int watched = attribute_watched(n);
     Value old = watched ? attr_value(n, name) : v_undef();
     char *v = page_text(value, (int)strlen(value), &len);
-    set_attr(n, name, v ? v : "");
+    int same = same_attribute(n, name, v ? v : "");
+    if (!same) set_attr(n, name, v ? v : "");
     free(v);
     if ((is(name, "src") || is(name, "srcset")) && is(n->tag, "img")) {
         if (n->img) {
@@ -385,7 +397,7 @@ static void set_attribute(Node *n, const char *name, const char *value) {
         if (!in_page || (page_loaded && is(name, "src") && !has_attr(n, "srcset") && !attr(n, "loading", lazy, sizeof(lazy)))) image_wanted(n);
     }
     if (is(name, "src") && (is(n->tag, "video") || is(n->tag, "audio"))) media_wanted(n);
-    dom_dirty = 1;
+    if (!same || is(n->tag, "img")) page_touched(n);
     if (watched) attribute_changed(n, name, old);
 }
 
@@ -656,7 +668,6 @@ static int insert_node(Node *parent, Node *child, Node *before) {
         attach_node(parent, child, before);
         run_inserted_scripts(child);
     }
-    dom_dirty = 1;
     return C_NORMAL;
 }
 
@@ -686,7 +697,6 @@ NATIVE(dom_child_op) {
         if (a->parent != parent) return throw_error(ErrorProto, "NotFoundError: the node to be removed is not a child of this node");
         detach_node(a);
         orphan_add(a);
-        dom_dirty = 1;
         break;
     case 3:
         if (!b || b->parent != parent) return throw_error(ErrorProto, "NotFoundError: the node to be replaced is not a child");
@@ -732,7 +742,6 @@ NATIVE(dom_insert_many) {
         if (n->parent) detach_node(n);
         orphan_add(n);
     }
-    dom_dirty = 1;
     *ret = v_undef();
     return C_NORMAL;
 }
@@ -744,7 +753,6 @@ NATIVE(dom_remove) {
     if (n->parent) {
         detach_node(n);
         orphan_add(n);
-        dom_dirty = 1;
     }
     *ret = v_undef();
     return C_NORMAL;
@@ -970,7 +978,6 @@ NATIVE(dom_insert_adjacent) {
     } else {
         insert_fragment(parent, parse_fragment(html->s, html->len), before);
     }
-    dom_dirty = 1;
     *ret = v_undef();
     return C_NORMAL;
 }
@@ -1210,7 +1217,6 @@ static void style_put(Node *n, const char *prop, const char *value) {
     }
     set_attribute(n, "style", b.p ? b.p : "");
     free(b.p);
-    dom_dirty = 1;
 }
 
 static const char *display_name(int d) {
@@ -1414,7 +1420,6 @@ static void set_class_words(Node *n, char words[][64], int count) {
     }
     set_attribute(n, "class", b.p ? b.p : "");
     free(b.p);
-    dom_dirty = 1;
 }
 
 /* magic: 0 add, 1 remove, 2 toggle, 3 contains, 4 replace, 5 item, 6 forEach */
@@ -2106,7 +2111,10 @@ static int node_set(JsObj *o, Node *n, JsStr *key, Value v, int *handled) {
                 n->text_len = len;
                 text_changed(n, old);
             }
-            if (n->type == NODE_TEXT) dom_dirty = 1;
+            if (n->type == NODE_TEXT) {
+                if (n->parent) style_kids_changed(n->parent, n);
+                page_touched(n);
+            }
         } else if (key == K_data) {
             set_attribute(n, "data", s->s);
         } else if (key == K_nodeValue) {
@@ -2136,7 +2144,6 @@ static int node_set(JsObj *o, Node *n, JsStr *key, Value v, int *handled) {
         } else {
             insert_fragment(n, parse_fragment(s->s, s->len), NULL);
         }
-        dom_dirty = 1;
         return C_NORMAL;
     }
     if (key == K_outerHTML) {

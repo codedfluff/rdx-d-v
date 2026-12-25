@@ -474,7 +474,7 @@ static void mutation_deliver(void) {
 /* Put c under parent before `before`. */
 static void attach_node(Node *parent, Node *c, Node *before) {
     insert_before(parent, c, before);
-    dom_dirty = 1;
+    page_touched(parent);
     if (watch_flags & MO_CHILDREN) mutation(parent, MO_CHILDREN, c, NULL, c->prev, c->next, NULL, v_undef());
     ce_connected(c);
 }
@@ -486,7 +486,7 @@ static void detach_node(Node *c) {
     ce_disconnected(c);
     if (watch_flags & MO_CHILDREN) mutation(parent, MO_CHILDREN, NULL, c, c->prev, c->next, NULL, v_undef());
     remove_child(c);
-    dom_dirty = 1;
+    page_touched(parent);
 }
 
 static int attribute_watched(Node *n) { return (watch_flags & MO_ATTRIBUTES) || (n->ce_state == CE_CUSTOM && n->dashed); }

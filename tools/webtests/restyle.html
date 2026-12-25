@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<!-- After a change, only the styles it can affect are worked out again: are they all found?
+     Run it with CSS_CHECK=1 too: every style is then held against working all of them out. -->
+<html><head><style>
+i { font-style: normal; color: rgb(0,0,0) }
+.on i { color: rgb(1,0,0) }
+.mark + i { color: rgb(2,0,0) }
+.mark ~ p i { color: rgb(3,0,0) }
+#kids i:nth-child(2) { color: rgb(4,0,0) }
+#kids i:last-child { color: rgb(5,0,0) }
+#kids2 b:first-child + u i { color: rgb(6,0,0) }
+#e:empty { color: rgb(7,0,0) }
+#e2:empty + i { color: rgb(8,0,0) }
+#h:has(.deep) { color: rgb(9,0,0) }
+#h2:has(.deep) + i { color: rgb(10,0,0) }
+#v i { color: var(--c, rgb(11,0,0)) }
+#r { width: 2rem; height: 10px }
+input:checked + i { color: rgb(12,0,0) }
+[data-x="1"] i { color: rgb(13,0,0) }
+#n:not(.off) i { color: rgb(14,0,0) }
+.flex { display: flex }
+#w #named i { color: rgb(15,0,0) }
+#late:has(+ .z) { color: rgb(16,0,0) }
+.big { font-size: 40px }
+#g.q::before { content: "x"; }
+#in { color: rgb(17,0,0) }
+</style></head><body><pre id=out></pre>
+<div id=a><i>.</i></div>
+<div><b id=m></b><i id=mi>.</i><p><i id=mp>.</i></p></div>
+<div id=kids><i>1</i><i>2</i><i>3</i></div>
+<div id=kids2><b></b><u><i id=k2>.</i></u></div>
+<div><div id=e></div></div>
+<div><div id=e2></div><i id=e2i>.</i></div>
+<div id=h><p><b id=hb></b></p></div>
+<div><div id=h2><p><b id=h2b></b></p></div><i id=h2i>.</i></div>
+<div id=v><p><i id=vi>.</i></p></div>
+<div id=r></div>
+<div><input type=checkbox id=c><i id=ci>.</i></div>
+<div id=d><i id=di>.</i></div>
+<div id=n><i id=ni>.</i></div>
+<div id=f><span id=fs>.</span></div>
+<div id=w><div id=x><i id=wi>.</i></div></div>
+<div><div id=late>.</div><div id=z>.</div></div>
+<div id=s><p><span id=sp>.</span></p></div>
+<div id=g><i id=gi>.</i></div>
+<div id=in><i id=ii style="color:inherit">.</i></div>
+<div id=far></div><div id=mv><i id=mvi>.</i></div>
+<script>
+var out = document.getElementById('out'), bad = 0, all = 0, text = '';
+function $(id) { return document.getElementById(id); }
+function color(e) { return +getComputedStyle(typeof e == 'string' ? $(e) : e).color.match(/\d+/)[0]; }
+function want(what, got, right) { all++; if (got !== right) { bad++; text += 'WRONG ' + what + ': ' + got + ', not ' + right + '\n'; } }
+var ai = $('a').firstChild;
+want('start', color(ai), 0);
+$('a').className = 'on'; want('class above', color(ai), 1);
+$('a').className = 'on other'; want('one more class', color(ai), 1);
+$('a').className = ''; want('class gone', color(ai), 0);
+$('m').className = 'mark'; want('+', color('mi'), 2); want('~ then below', color('mp'), 3);
+$('m').removeAttribute('class'); want('+ gone', color('mi'), 0); want('~ gone', color('mp'), 0);
+var k = $('kids');
+want('nth', color(k.children[1]), 4); want('last', color(k.children[2]), 5);
+var add = document.createElement('i'); k.appendChild(add);
+want('no longer last', color(k.children[2]), 0); want('new last', color(add), 5);
+k.insertBefore(document.createElement('i'), k.firstChild);
+want('nth moved', color(k.children[1]), 4); want('nth moved on', color(k.children[2]), 0);
+k.removeChild(k.firstChild); want('nth back', color(k.children[1]), 4); want('nth back 1', color(k.children[0]), 0);
+want('first + below', color('k2'), 6);
+$('kids2').insertBefore(document.createElement('s'), $('kids2').firstChild); want('first + below gone', color('k2'), 0);
+want('empty', color('e'), 7); $('e').textContent = 'a'; want('not empty', color('e'), 0); $('e').textContent = ''; want('empty again', color('e'), 7);
+var t = document.createTextNode(''); $('e').appendChild(t); want('empty text', color('e'), 7); t.data = 'x'; want('text came', color('e'), 0);
+want('empty +', color('e2i'), 8); $('e2').appendChild(document.createElement('b')); want('not empty +', color('e2i'), 0);
+$('hb').className = 'deep'; want('has', color('h'), 9); $('hb').className = ''; want('has gone', color('h'), 0);
+$('hb').innerHTML = '<u><b class=deep></b></u>'; want('has, put in', color('h'), 9); $('hb').innerHTML = ''; want('has, taken out', color('h'), 0);
+$('h2b').className = 'deep'; want('has +', color('h2i'), 10); $('h2b').className = ''; want('has + gone', color('h2i'), 0);
+want('var fallback', color('vi'), 11); $('v').style.setProperty('--c', 'rgb(20,0,0)'); want('var', color('vi'), 20);
+document.documentElement.style.setProperty('--c', 'rgb(21,0,0)'); want('var nearer', color('vi'), 20);
+$('v').style.removeProperty('--c'); want('var from html', color('vi'), 21);
+want('rem', $('r').offsetWidth, 32); document.documentElement.style.fontSize = '20px'; want('rem 20', $('r').offsetWidth, 40);
+document.documentElement.style.fontSize = ''; want('rem back', $('r').offsetWidth, 32);
+$('c').checked = true; want('checked', color('ci'), 12); $('c').checked = false; want('not checked', color('ci'), 0);
+$('d').setAttribute('data-x', '1'); want('attribute', color('di'), 13); $('d').setAttribute('data-x', '2'); want('attribute other', color('di'), 0);
+want('not', color('ni'), 14); $('n').classList.add('off'); want('not off', color('ni'), 0);
+$('f').className = 'flex'; want('blockified', getComputedStyle($('fs')).display, 'block'); $('f').className = ''; want('inline', getComputedStyle($('fs')).display, 'inline');
+$('x').id = 'named'; want('id', color('wi'), 15); $('named').id = 'x'; want('id gone', color('wi'), 0);
+$('z').className = 'z'; want('has(+)', color('late'), 16); $('z').className = ''; want('has(+) gone', color('late'), 0);
+$('s').className = 'big'; want('inherited', getComputedStyle($('sp')).fontSize, '40px'); $('s').className = ''; want('inherited back', getComputedStyle($('sp')).fontSize, '16px');
+$('g').className = 'q'; var wide = $('gi').offsetLeft; $('g').className = ''; want('before', wide > $('gi').offsetLeft, true);
+want('inherit', color('ii'), 17); $('in').style.color = 'rgb(18,0,0)'; want('inherit changed', color('ii'), 18);
+$('far').className = 'on'; $('far').appendChild($('mvi')); want('moved', color('mvi'), 1); $('mv').appendChild($('mvi')); want('moved back', color('mvi'), 0);
+var off = document.createElement('div'); off.innerHTML = '<i>.</i>'; off.className = 'on'; document.body.appendChild(off); want('made outside', color(off.firstChild), 1);
+var st = document.createElement('style'); st.textContent = '#mvi { color: rgb(30,0,0) }'; document.head.appendChild(st); want('new sheet', color('mvi'), 30);
+out.textContent = text + (all - bad) + ' of ' + all + ' right';
+</script></body></html>

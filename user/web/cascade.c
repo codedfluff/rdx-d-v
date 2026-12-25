@@ -33,22 +33,25 @@ static int word_is(const char *v, const char *w) {
 /* A value kept for later (grid templates are read when laid out): the
    same text gives the same copy, which lives as long as the browser. */
 static const char *css_keep(const char *v) {
-    static char **kept;
-    static int kept_count, kept_cap;
+    static char *kept[8192];
+    static int kept_count;
     while (is_space(*v)) v++;
     int len = (int)strlen(v);
     const char *bang = strstr(v, "!important");
     if (bang) len = (int)(bang - v);
     while (len > 0 && is_space(v[len - 1])) len--;
     if (!len || (len == 4 && !strncasecmp(v, "none", 4))) return NULL;
-    for (int i = 0; i < kept_count; i++)
-        if (!strncmp(kept[i], v, (size_t)len) && !kept[i][len]) return kept[i];
-    if (kept_count >= 4096 || !grow((void **)&kept, &kept_cap, kept_count + 1, sizeof(char *))) return NULL;
+    unsigned at = 2166136261u;
+    for (int i = 0; i < len; i++) at = (at ^ (unsigned char)v[i]) * 16777619u;
+    for (at = (at ^ at >> 15) & 8191; kept[at]; at = (at + 1) & 8191)
+        if (!strncmp(kept[at], v, (size_t)len) && !kept[at][len]) return kept[at];
+    if (kept_count >= 4096) return NULL;
     char *copy = malloc((size_t)len + 1);
     if (!copy) return NULL;
     memcpy(copy, v, (size_t)len);
     copy[len] = 0;
-    kept[kept_count++] = copy;
+    kept[at] = copy;
+    kept_count++;
     return copy;
 }
 
@@ -614,11 +617,38 @@ static int em_size; /* the element's final font size (worked out first), for em 
 
 static Node *var_scope; /* the element whose style is being worked out */
 
+/* `inherit` (and `unset`) for what is inherited anyway: the parent's, though
+   another rule set something else. 0: not one of these. */
+static int apply_inherit(Style *s, const char *name) {
+    const Style *p = var_scope && var_scope->parent && var_scope->parent->styled ? &var_scope->parent->style : NULL;
+    if (!p) return 0;
+    int font = !strcmp(name, "font");
+    if (!strcmp(name, "color")) s->color = p->color;
+    else if (!strcmp(name, "text-align")) s->align = p->align;
+    else if (!strcmp(name, "text-transform")) s->upper = p->upper;
+    else if (!strcmp(name, "visibility")) s->hidden = p->hidden;
+    else if (!strcmp(name, "white-space")) {
+        s->pre = p->pre;
+        s->nowrap = p->nowrap;
+    } else if (font || !strncmp(name, "font-", 5) || !strcmp(name, "line-height")) {
+        if (font || !strcmp(name, "font-size")) {
+            s->size = p->size;
+            s->size64 = p->size64;
+        }
+        if (font || !strcmp(name, "font-weight")) s->bold = p->bold;
+        if (font || !strcmp(name, "font-style")) s->italic = p->italic;
+        if (font || !strcmp(name, "font-family")) s->face = p->face;
+        if (font || !strcmp(name, "line-height")) s->line_height = p->line_height;
+    } else return 0;
+    return 1;
+}
+
 static void apply(Style *s, Borders *b, const char *name, const char *v, int parent_size) {
     unsigned color;
     int ok;
     while (is_space(*v)) v++;
     if (svg_collecting) svg_note(name, v);
+    if ((v[0] == 'i' || v[0] == 'u' || v[0] == 'I' || v[0] == 'U') && (word_is(v, "inherit") || word_is(v, "unset")) && apply_inherit(s, name)) return;
     int font = em_size ? em_size : s->size;
     switch (name[0]) {
     case 'a':
@@ -1448,6 +1478,8 @@ typedef struct RuleChunk {
 } RuleChunk;
 static RuleChunk *rule_chunks;
 
+static int styles_all; /* the rules changed: every style is worked out again */
+
 static void *rule_alloc(size_t size) {
     size = (size + 15) & ~(size_t)15;
     if (!rule_chunks || rule_chunks->used + size > sizeof(rule_chunks->data)) {
@@ -1491,6 +1523,7 @@ static void free_rules(void) {
     rules = NULL;
     rule_cap = 0;
     rule_count = rule_order = 0;
+    styles_all = 1;
 }
 
 static unsigned fingerprint(char kind, const char *name) {
@@ -1839,16 +1872,33 @@ static void add_rule(const char *selector, int n, const char *decls, int origin)
 
 static Node *prev_element(const Node *n) {
     for (Node *p = n->prev; p; p = p->prev) {
-        if (p->type == NODE_ELEMENT) return p;
+        if (p->type == NODE_ELEMENT && p->tag[0] != ':') return p; /* (not ::before / ::after) */
     }
     return NULL;
 }
 
 static Node *next_element(const Node *n) {
     for (Node *p = n->next; p; p = p->next) {
-        if (p->type == NODE_ELEMENT) return p;
+        if (p->type == NODE_ELEMENT && p->tag[0] != ':') return p; /* (not ::before / ::after) */
     }
     return NULL;
+}
+
+/* What styles depend on besides an element itself, noted while its rules are
+   looked for, so that a change works out no more styles again than it must. */
+enum {
+    SD_SIBS_OWN = 1,    /* a child's style depends on its place among the children */
+    SD_SIBS_BELOW = 2,  /* so does one of something else (below or after a child) */
+    SD_EMPTY_OWN = 4,   /* its own style depends on :empty */
+    SD_EMPTY_BELOW = 8, /* another's does */
+    SD_HAS_OWN = 16,    /* its own style depends on :has() */
+    SD_HAS_BELOW = 32,  /* another's does */
+    SD_HAS_SIBS = 64    /* a child of it has a :has(+ x) or :has(~ x) */
+};
+static const Node *style_subject; /* whose rules are being looked for (NULL: a script's query) */
+
+static void depends_on_place(const Node *n) {
+    if (style_subject && n->parent) n->parent->style_deps |= n == style_subject ? SD_SIBS_OWN : SD_SIBS_BELOW;
 }
 
 static Node *focused_node; /* the form control with the keyboard (for :focus) */
@@ -1912,10 +1962,12 @@ static int matches_from(const Rule *r, int p, const Node *n);
 
 /* Does an element near n fit one of :has()'s selectors? */
 static int has_matches(const SubSel *sub, const Node *n) {
+    if (style_subject) ((Node *)n)->style_deps |= n == style_subject ? SD_HAS_OWN : SD_HAS_BELOW;
     for (int i = 0; i < sub->count; i++) {
         const Rule *r = sub->alts[i];
         char rel = sub->relative[i];
         if (rel == '+' || rel == '~') {
+            if (style_subject && n->parent) n->parent->style_deps |= SD_HAS_SIBS;
             for (Node *s = next_element(n); s; s = rel == '~' ? next_element(s) : NULL)
                 if (matches_from(r, r->part_count - 1, s)) return 1;
             continue;
@@ -1941,6 +1993,8 @@ static int compound_matches(const Compound *c, const Node *n) {
         if (c->pseudo & PS_NEVER) return 0;
         if ((c->pseudo & PS_ROOT) && n != html_element) return 0;
         if ((c->pseudo & PS_LINK) && !((is(n->tag, "a") || is(n->tag, "area")) && has_attr(n, "href"))) return 0;
+        if (c->pseudo & (PS_FIRST | PS_LAST | PS_ONLY | PS_FIRST_TYPE | PS_LAST_TYPE | PS_NTH | PS_NTH_LAST | PS_NTH_TYPE | PS_NTH_LAST_TYPE))
+            depends_on_place(n);
         if ((c->pseudo & (PS_FIRST | PS_ONLY)) && prev_element(n)) return 0;
         if ((c->pseudo & (PS_LAST | PS_ONLY)) && next_element(n)) return 0;
         for (int way = 0; way < 2; way++) { /* first / last of its type */
@@ -1950,8 +2004,9 @@ static int compound_matches(const Compound *c, const Node *n) {
             }
         }
         if (c->pseudo & PS_EMPTY) {
+            if (style_subject) ((Node *)n)->style_deps |= n == style_subject ? SD_EMPTY_OWN : SD_EMPTY_BELOW;
             for (Node *k = n->first; k; k = k->next)
-                if (k->type == NODE_ELEMENT || (k->type == NODE_TEXT && k->text_len)) return 0;
+                if ((k->type == NODE_ELEMENT && k->tag[0] != ':') || (k->type == NODE_TEXT && k->text_len)) return 0;
         }
         if ((c->pseudo & PS_CHECKED) && !n->checked) return 0;
         if ((c->pseudo & PS_DISABLED) && !has_attr(n, "disabled")) return 0;
@@ -2012,6 +2067,7 @@ static int matches_from(const Rule *r, int p, const Node *n) {
     if (p == 0) return 1;
     char comb = r->parts[p].combinator;
     if (comb == '>') return n->parent && matches_from(r, p - 1, n->parent);
+    if (comb == '+' || comb == '~') depends_on_place(n);
     if (comb == '+') {
         Node *s = prev_element(n);
         return s && matches_from(r, p - 1, s);
@@ -2547,8 +2603,154 @@ static void presentational(Node *e, Style *s, Borders *b, const Style *parent) {
 #define BUCKETS 4096
 static int bucket_head[BUCKETS], keyless_head = -1, *rule_next, rule_next_cap, indexed_count = -1;
 
+/* The names (of tags, ids, classes and attributes) that decide about other
+   elements than the one that has them. Open addressing; doubled when half full. */
+enum { NF_BELOW = 1, NF_AFTER = 2, NF_HAS = 4 };
+typedef struct {
+    unsigned key;
+    unsigned char how; /* NF_... */
+} NameUse;
+static NameUse *name_uses;
+static int name_uses_size, name_uses_n, name_uses_lost;
+static int any_has; /* a rule has a :has() */
+static unsigned pseudo_any, pseudo_others, pseudo_has; /* PS_... in rules at all, about others, inside :has() */
+
+static NameUse *name_place(NameUse *t, int size, unsigned key) {
+    unsigned k = (key ^ key >> 15) & (unsigned)(size - 1);
+    while (t[k].key && t[k].key != key) k = (k + 1) & (unsigned)(size - 1);
+    return &t[k];
+}
+
+static void name_used(unsigned key, int how) {
+    if (!how || !key) return;
+    if (name_uses_n * 2 >= name_uses_size) {
+        int size = name_uses_size ? name_uses_size * 2 : 4096;
+        NameUse *t = calloc((size_t)size, sizeof(NameUse));
+        if (!t) {
+            name_uses_lost = 1;
+            return;
+        }
+        for (int i = 0; i < name_uses_size; i++)
+            if (name_uses[i].key) *name_place(t, size, name_uses[i].key) = name_uses[i];
+        free(name_uses);
+        name_uses = t;
+        name_uses_size = size;
+    }
+    NameUse *u = name_place(name_uses, name_uses_size, key);
+    if (!u->key) {
+        u->key = key;
+        name_uses_n++;
+    }
+    u->how |= (unsigned char)how;
+}
+
+static int name_use(unsigned key) {
+    if (name_uses_lost) return NF_BELOW | NF_AFTER | NF_HAS;
+    return name_uses_size ? name_place(name_uses, name_uses_size, key)->how : 0;
+}
+
+static void names_in_rule(const Rule *r, int how) {
+    for (int i = r->part_count - 1; i >= 0; i--) { /* from the subject leftwards */
+        const Compound *c = &r->parts[i];
+        if (i < r->part_count - 1) {
+            char comb = r->parts[i + 1].combinator;
+            how |= comb == '+' || comb == '~' ? NF_BELOW | NF_AFTER : NF_BELOW;
+        }
+        name_used(c->tag_key, how);
+        name_used(c->id_key, how);
+        for (int k = 0; k < c->class_count; k++) name_used(c->class_keys[k], how);
+        for (int k = 0; k < c->attr_count; k++) name_used(fingerprint('@', c->attrs[k].name), how);
+        if (c->pseudo & PS_LINK) name_used(fingerprint('@', "href"), how);
+        if (c->pseudo & (PS_DISABLED | PS_ENABLED)) name_used(fingerprint('@', "disabled"), how);
+        pseudo_any |= c->pseudo;
+        if (how) pseudo_others |= c->pseudo;
+        if (how & NF_HAS) pseudo_has |= c->pseudo;
+        for (const SubSel *sub = c->subs; sub; sub = sub->next) {
+            if (sub->kind == 'h') any_has = 1;
+            for (int k = 0; k < sub->count; k++) names_in_rule(sub->alts[k], sub->kind == 'h' ? how | NF_HAS : how);
+        }
+    }
+}
+
+/* A change somewhere: the elements around it whose :has() may see it. */
+static void has_changed(Node *n) {
+    for (Node *a = n; a; a = a->parent) {
+        if (a->style_deps & SD_HAS_OWN) a->restyle |= RS_SELF;
+        if (a->style_deps & SD_HAS_BELOW) a->restyle |= RS_BELOW | RS_AFTER;
+        if (a->style_deps & SD_HAS_SIBS) a->restyle |= RS_BELOW;
+    }
+}
+
+static int class_in(const char *list, const char *name, int len) {
+    for (const char *p = list; *p;) {
+        while (is_space(*p)) p++;
+        const char *start = p;
+        while (*p && !is_space(*p)) p++;
+        if (p - start == len && len && !memcmp(start, name, (size_t)len)) return 1;
+    }
+    return 0;
+}
+
+/* How the classes of `a` that are not in `b` are used. */
+static int classes_use(const char *a, const char *b) {
+    int how = 0;
+    char name[256];
+    for (const char *p = a; *p;) {
+        while (is_space(*p)) p++;
+        const char *start = p;
+        while (*p && !is_space(*p)) p++;
+        int len = (int)(p - start);
+        if (!len || class_in(b, start, len)) continue;
+        if (len > 255) return NF_BELOW | NF_AFTER | NF_HAS;
+        memcpy(name, start, (size_t)len);
+        name[len] = 0;
+        how |= name_use(fingerprint('.', name));
+    }
+    return how;
+}
+
+/* An attribute is about to become `value` (NULL: to go). */
+static void style_attr_changed(Node *n, const char *name, const char *value) {
+    if (!n->styled) return; /* (worked out anyway) */
+    static char old[4096];
+    char low[64];
+    int k = 0, how = 0;
+    for (; name[k] && k < 63; k++) low[k] = (char)tolower((unsigned char)name[k]);
+    low[k] = 0;
+    n->restyle |= RS_SELF;
+    if (name[k]) how = NF_BELOW | NF_AFTER | NF_HAS;
+    else how = name_use(fingerprint('@', low));
+    if (!value) value = "";
+    if (!strcmp(low, "class")) {
+        if (!attr(n, "class", old, sizeof(old))) old[0] = 0;
+        if (strlen(old) >= sizeof(old) - 2) how = NF_BELOW | NF_AFTER | NF_HAS;
+        else how |= classes_use(old, value) | classes_use(value, old);
+    } else if (!strcmp(low, "id")) {
+        if (attr(n, "id", old, sizeof(old)) && old[0]) how |= name_use(fingerprint('#', old));
+        if (value[0]) how |= name_use(fingerprint('#', value));
+    }
+    if (is(n->tag, "table")) how |= NF_BELOW; /* (cellpadding, border) */
+    if (how & NF_BELOW) n->restyle |= RS_BELOW;
+    if (how & NF_AFTER) n->restyle |= RS_BELOW | RS_AFTER;
+    if (how & NF_HAS) has_changed(n);
+}
+
+/* A child came or is about to go (or its text changed). */
+static void style_kids_changed(Node *parent, const Node *child) {
+    parent->restyle |= child->type == NODE_ELEMENT ? RS_KIDS : child->type == NODE_TEXT ? RS_TEXT : 0;
+    if (any_has && child->type != NODE_COMMENT) has_changed(parent);
+}
+
 static void index_rules(void) {
     if (indexed_count == rule_count) return;
+    styles_all = 1;
+    free(name_uses);
+    name_uses = NULL;
+    name_uses_size = name_uses_n = name_uses_lost = any_has = 0;
+    pseudo_any = pseudo_others = pseudo_has = 0;
+    for (int i = 0; i < rule_count; i++) {
+        names_in_rule(rules[i], 0);
+    }
     for (int b = 0; b < BUCKETS; b++) bucket_head[b] = -1;
     keyless_head = -1;
     if (!grow((void **)&rule_next, &rule_next_cap, rule_count + 1, sizeof(int))) return;
@@ -2631,6 +2833,7 @@ static void compute_style(Node *e) {
             *c = save;
         }
     }
+    style_subject = subject;
     /* Only the rules filed under one of this element's keys (or under no
        key) can match it. */
     for (int k = 0; k < key_count; k++) {
@@ -2651,6 +2854,7 @@ static void compute_style(Node *e) {
             else if (!want) e->pseudo_flags |= rules[i]->pseudo_el;
         }
     }
+    style_subject = NULL;
     for (int i = 1; i < n; i++) {
         int r = matched[i], j = i;
         while (j > 0) {
@@ -2757,7 +2961,6 @@ static void compute_style(Node *e) {
     e->styled = 1;
 }
 
-/* Work out the style of every node in the tree. */
 /* Hash an element's tag, id and classes for selector matching. */
 static void node_keys(Node *n) {
     static char text[4096];
@@ -2911,6 +3114,53 @@ static void generated_text(Node *g) {
     g->first = g->last = t;
 }
 
+static int styles_worked_out, check_styles = -1;
+
+/* The keys of all ancestors, which rules are first held against. */
+static void style_ancestors(Node *n) {
+    if (!n->keys_ok) node_keys(n);
+    Node *p = n->parent;
+    memset(n->ancestors, 0, sizeof(n->ancestors));
+    if (!p || p->type != NODE_ELEMENT) return;
+    if (!p->keys_ok) node_keys(p);
+    memcpy(n->ancestors, p->ancestors, sizeof(n->ancestors));
+    filter_add(n->ancestors, p->tag_key);
+    if (p->id_key) filter_add(n->ancestors, p->id_key);
+    for (int i = 0; i < p->class_count; i++) filter_add(n->ancestors, p->class_keys[i]);
+    if (p->class_count == 8) { /* perhaps more than 8: add them all */
+        static char text[4096];
+        attr(p, "class", text, sizeof(text));
+        for (char *c = text; *c;) {
+            while (is_space(*c)) c++;
+            char *start = c;
+            while (*c && !is_space(*c)) c++;
+            char save = *c;
+            *c = 0;
+            if (*start) filter_add(n->ancestors, fingerprint('.', start));
+            *c = save;
+        }
+    }
+}
+
+/* CSS_CHECK=1: is every style what working all of them out gives? */
+static void styles_check(int all) {
+    int wrong = 0, count = 0;
+    for (Node *n = document; n; n = next_in_tree(n, document)) {
+        if (n->type != NODE_ELEMENT || n->tag[0] == ':') continue;
+        Style old = n->style;
+        unsigned char flags = n->pseudo_flags;
+        count++;
+        style_ancestors(n);
+        compute_style(n);
+        if (!memcmp(&old, &n->style, sizeof(Style)) && flags == n->pseudo_flags) continue;
+        size_t at = 0;
+        while (at < sizeof(Style) && ((char *)&old)[at] == ((char *)&n->style)[at]) at++;
+        if (++wrong <= 5) printf("[css-check] <%s %s> differs at byte %d (parent <%s>)\n", n->tag, n->attrs ? n->attrs : "", (int)at, n->parent ? n->parent->tag : "");
+    }
+    printf("[css-check] %d of %d worked out%s, %d wrong\n", styles_worked_out, count, all ? " (all)" : "", wrong);
+}
+
+/* Work out the style of every node in the tree whose style may have changed. */
 static void compute_styles(void) {
     const char *dbg = getenv("CSS_DEBUG");
     css_debug_tag[0] = 0;
@@ -2920,48 +3170,87 @@ static void compute_styles(void) {
         css_debug_tag[k] = 0;
     }
     index_rules();
+    /* What every style may depend on. (The size of the window: vw and vh.) */
+    static int seen_w, seen_h;
+    static const Node *seen_focus, *seen_document;
+    int all = styles_all || dbg || seen_w != VIEW_W || seen_h != VIEW_H || seen_document != document ||
+              (seen_focus != focused_node && (pseudo_any & (PS_FOCUS | PS_FOCUS_WITHIN)));
+    seen_w = VIEW_W;
+    seen_h = VIEW_H;
+    seen_focus = focused_node;
+    seen_document = document;
+    styles_all = 0;
+    if (all || !html_element) root_font64 = 16 * 64; /* (until <html>'s own is known) */
+    if (all) /* (what depends on what is found again) */
+        for (Node *n = document; n; n = next_in_tree(n, document)) n->style_deps = 0;
+    styles_worked_out = 0;
+    int again = 0;
     for (Node *n = document; n; n = next_in_tree(n, document)) {
-        if (n->type != NODE_ELEMENT) continue;
-        if (!n->keys_ok) node_keys(n);
-        Node *p = n->parent;
-        memset(n->ancestors, 0, sizeof(n->ancestors));
-        if (p && p->type == NODE_ELEMENT) {
-            memcpy(n->ancestors, p->ancestors, sizeof(n->ancestors));
-            filter_add(n->ancestors, p->tag_key);
-            if (p->id_key) filter_add(n->ancestors, p->id_key);
-            for (int i = 0; i < p->class_count; i++) filter_add(n->ancestors, p->class_keys[i]);
-            if (p->class_count == 8) { /* perhaps more than 8: add them all */
-                static char text[4096];
-                attr(p, "class", text, sizeof(text));
-                for (char *c = text; *c;) {
-                    while (is_space(*c)) c++;
-                    char *start = c;
-                    while (*c && !is_space(*c)) c++;
-                    char save = *c;
-                    *c = 0;
-                    if (*start) filter_add(n->ancestors, fingerprint('.', start));
-                    *c = save;
-                }
-            }
-        }
-    }
-    for (Node *n = document; n; n = next_in_tree(n, document)) {
-        n->styled = 0;
-    }
-    root_font64 = 16 * 64; /* (until <html>'s own is known) */
-    for (Node *n = document; n; n = next_in_tree(n, document)) {
+        int from_parent = n->parent ? n->parent->style_down : all ? 2 : 0, changed = n->restyle;
+        n->restyle = 0;
         if (n->type != NODE_ELEMENT) {
-            n->style = n->parent->style;
-            n->style.display = n->type == NODE_TEXT ? D_INLINE : D_NONE; /* (comments show nothing) */
-            n->styled = 1;
-        } else {
-            compute_style(n);
-            if (n == html_element && n->style.size64 > 0) root_font64 = n->style.size64;
-            if (n->tag[0] == ':') generated_text(n); /* (a box just made: now its text) */
-            else if (n->pseudo_flags && n->style.display != D_NONE) {
-                if (n->pseudo_flags & 1) make_generated(n, 1);
-                if (n->pseudo_flags & 2) make_generated(n, 2);
+            n->style_down = from_parent;
+            if (from_parent || !n->styled) {
+                n->style = n->parent->style;
+                n->style.display = n->type == NODE_TEXT ? D_INLINE : D_NONE; /* (comments show nothing) */
+                n->styled = 1;
+            }
+            continue;
+        }
+        int down = from_parent & 2, state = (n->checked != 0) | n->ce_state << 1;
+        if (state != n->state_seen) {
+            unsigned bits = ((state ^ n->state_seen) & 1 ? PS_CHECKED : 0) | ((state ^ n->state_seen) & ~1 && n->dashed ? PS_DEFINED : 0);
+            n->state_seen = (unsigned char)state;
+            if (n->styled) {
+                if (bits & pseudo_any) changed |= RS_SELF;
+                if (bits & pseudo_others) changed |= RS_BELOW | RS_AFTER;
+                if (bits & pseudo_has) again = 1; /* (it may be about one already passed) */
             }
         }
+        if (changed & RS_BELOW) down = 2;
+        if ((changed & RS_AFTER) && n->parent) n->parent->style_down |= 2; /* (what follows it) */
+        if (changed & (RS_KIDS | RS_TEXT)) {
+            if (n->style_deps & SD_EMPTY_OWN) changed |= RS_SELF;
+            if ((n->style_deps & SD_EMPTY_BELOW) && n->parent) {
+                n->parent->style_down |= 2;
+                down = 2;
+            }
+        }
+        if (changed & RS_KIDS) {
+            if (n->style_deps & SD_SIBS_BELOW) down = 2;
+            else if (n->style_deps & SD_SIBS_OWN) down |= 1;
+        }
+        if (from_parent || down & 2 || changed & RS_SELF || !n->styled) {
+            if (!n->styled) down = 2;
+            if (down & 2) style_ancestors(n);
+            else if (!n->keys_ok) node_keys(n);
+            Style old = n->style;
+            char *old_vars = n->css_vars;
+            int old_vars_len = n->css_vars_len, old_root = root_font64, had = n->styled;
+            n->css_vars = NULL;
+            compute_style(n);
+            styles_worked_out++;
+            if (n == html_element && n->style.size64 > 0) root_font64 = n->style.size64;
+            if (old_root != root_font64) down |= 2; /* (rem) */
+            if (!had || memcmp(&old, &n->style, sizeof(Style))) down |= 1;
+            if (old_vars_len != n->css_vars_len || (old_vars_len && (!old_vars || !n->css_vars || memcmp(old_vars, n->css_vars, (size_t)old_vars_len))))
+                down |= 2; /* (its variables: anything below may use them) */
+            free(old_vars);
+        }
+        n->style_down = (unsigned char)down;
+        if (n->tag[0] == ':') generated_text(n); /* (a box just made: now its text) */
+        else if (n->pseudo_flags && n->style.display != D_NONE) {
+            if (n->pseudo_flags & 1) make_generated(n, 1);
+            if (n->pseudo_flags & 2) make_generated(n, 2);
+        }
     }
+    if (again) {
+        styles_all = 1;
+        generated_detach();
+        generated_clear();
+        compute_styles();
+        return;
+    }
+    if (check_styles < 0) check_styles = getenv("CSS_CHECK") != NULL;
+    if (check_styles) styles_check(all);
 }
