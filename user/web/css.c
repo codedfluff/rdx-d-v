@@ -21,11 +21,6 @@ static int window_view_w = 808, window_view_h = 526; /* the page's part of the b
 
 static int root_font64 = 16 * 64; /* <html>'s font size, 1/64 px: what rem is */
 
-static int is_block_level(int d) {
-    return d == D_BLOCK || d == D_LIST_ITEM || d == D_FLEX || d == D_GRID || d == D_TABLE || d == D_TABLE_ROW ||
-           d == D_TABLE_GROUP || d == D_TABLE_CAPTION;
-}
-
 /* ---------------------------------------------------------------- values */
 
 static int number100(const char *s, int *used) {

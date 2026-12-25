@@ -918,8 +918,8 @@ try:
         check("layout: tables, positioned boxes and form controls",
               re.search(r"alpha +TABLE-ONE", page) is not None and re.search(r"in the box +CORNER", page) is not None
               and "[hello]" in page and "[x]" in page and "[two]" in page and "[Go]" in page)
-        check("JavaScript: the language, the DOM and CSS variables (42 checks in the page)",
-              run("set BROWSER_CONSOLE=1", "rdx> ") and run("browser --dump jstest.html", "JS TEST OK (42 checks)", 30)
+        check("JavaScript: the language, the DOM and CSS variables (46 checks in the page)",
+              run("set BROWSER_CONSOLE=1", "rdx> ") and run("browser --dump jstest.html", "JS TEST OK (46 checks)", 30)
               and wait_for("rdx> ", 10))
         page = log[log.rindex("browser --dump jstest.html"):]
         check("scripts change the page: added list items, innerHTML, hidden elements, no <noscript>",

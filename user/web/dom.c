@@ -209,6 +209,7 @@ struct Node {
     unsigned long long ancestors[4]; /* a filter of the keys of all its ancestors */
     char *css_vars;          /* its CSS custom properties: "--name\0value\0" pairs */
     int css_vars_len;
+    unsigned *css_vars_index; /* where each is, when there are many (cascade.c) */
     char *svg_css;           /* inside <svg>: paint properties from style sheets, "name\0value\0" pairs */
     int svg_css_len;
     unsigned char in_svg;
@@ -318,6 +319,7 @@ static void free_tree(Node *n) {
     free(n->text);
     free(n->value);
     free(n->css_vars);
+    free(n->css_vars_index);
     free(n->svg_css);
     if (n->img) {
         scaled_forget((image *)n->img);
@@ -361,41 +363,71 @@ static int in_list(const char *name, const char *const *list) {
 /* The value of attribute `name` in attribute text, or 0 if absent. */
 static int decode_text(char *text, int len);
 
-/* Walks the attributes one by one (so a name inside another attribute's
-   value never matches), and decodes &entities; in the value. */
-static int attribute_in(const char *attrs, int len, const char *name, char *out, int max) {
-    int n = (int)strlen(name);
-    int i = 0;
-    while (i < len) {
+/* One attribute in attribute text: where its name and value are, and where
+   it ends (value: -1 without one). */
+typedef struct {
+    int name, name_len, value, value_len, end;
+} AttrSpan;
+
+/* The attribute at or after `i`; 0 when there are no more. Everything that
+   reads or changes attribute text goes through here, so that all of it
+   agrees on what is there: a name inside another one's value never counts,
+   and nothing needs to be between a closing quote and the next name. */
+static int next_attribute(const char *attrs, int len, int i, AttrSpan *s) {
+    for (;;) {
         while (i < len && (is_space(attrs[i]) || attrs[i] == '/')) i++;
-        if (i >= len) break;
-        int name_start = i;
-        while (i < len && !is_space(attrs[i]) && attrs[i] != '=' && attrs[i] != '>' && (attrs[i] != '/' || i == name_start)) i++;
-        int name_len = i - name_start;
-        if (name_len == 0) {
-            i++;
-            continue;
-        }
-        while (i < len && is_space(attrs[i])) i++;
-        int value_start = -1, value_len = 0;
-        if (i < len && attrs[i] == '=') {
-            i++;
-            while (i < len && is_space(attrs[i])) i++;
-            char quote = i < len && (attrs[i] == '"' || attrs[i] == '\'') ? attrs[i++] : 0;
-            value_start = i;
-            while (i < len && (quote ? attrs[i] != quote : !is_space(attrs[i]) && attrs[i] != '>')) i++;
-            value_len = i - value_start;
-            if (quote && i < len) i++;
-        }
-        if (name_len != n || strncasecmp(attrs + name_start, name, (size_t)n) != 0) continue;
-        if (max <= 0) return 1;
-        int k = value_start < 0 ? 0 : value_len < max - 1 ? value_len : max - 1;
-        if (k) memcpy(out, attrs + value_start, (size_t)k);
-        out[k] = 0;
-        if (k && strchr(out, '&')) out[decode_text(out, k)] = 0;
-        return 1;
+        if (i >= len) return 0;
+        s->name = i;
+        while (i < len && !is_space(attrs[i]) && attrs[i] != '=' && attrs[i] != '>' && (attrs[i] != '/' || i == s->name)) i++;
+        s->name_len = i - s->name;
+        if (s->name_len) break;
+        i++;
     }
+    s->end = i;
+    s->value = -1;
+    s->value_len = 0;
+    while (i < len && is_space(attrs[i])) i++;
+    if (i < len && attrs[i] == '=') {
+        i++;
+        while (i < len && is_space(attrs[i])) i++;
+        char quote = i < len && (attrs[i] == '"' || attrs[i] == '\'') ? attrs[i++] : 0;
+        s->value = i;
+        while (i < len && (quote ? attrs[i] != quote : !is_space(attrs[i]) && attrs[i] != '>')) i++;
+        s->value_len = i - s->value;
+        if (quote && i < len) i++;
+        s->end = i;
+    }
+    return 1;
+}
+
+static int find_attribute(const char *attrs, int len, const char *name, int from, AttrSpan *s) {
+    int n = (int)strlen(name);
+    for (; next_attribute(attrs, len, from, s); from = s->end)
+        if (s->name_len == n && strncasecmp(attrs + s->name, name, (size_t)n) == 0) return 1;
     return 0;
+}
+
+/* (decodes &entities; in the value) */
+static int attribute_in(const char *attrs, int len, const char *name, char *out, int max) {
+    AttrSpan s;
+    if (!find_attribute(attrs, len, name, 0, &s)) return 0;
+    if (max <= 0) return 1;
+    int k = s.value < 0 ? 0 : s.value_len < max - 1 ? s.value_len : max - 1;
+    if (k) memcpy(out, attrs + s.value, (size_t)k);
+    out[k] = 0;
+    if (k && strchr(out, '&')) out[decode_text(out, k)] = 0;
+    return 1;
+}
+
+/* Take an attribute out of attribute text (also a second one of that name). */
+static void cut_attribute(char *attrs, const char *name, int from) {
+    AttrSpan s;
+    int len = (int)strlen(attrs);
+    while (find_attribute(attrs, len, name, from, &s)) {
+        memmove(attrs + s.name, attrs + s.end, (size_t)(len - s.end + 1));
+        len -= s.end - s.name;
+        from = s.name;
+    }
 }
 
 static int attr(const Node *n, const char *name, char *out, int max) {
@@ -414,26 +446,17 @@ static void set_attr(Node *n, const char *name, const char *value) {
     char *fresh = malloc(old_len + strlen(name) + strlen(value) * 6 + 8);
     if (!fresh) return;
     size_t k = 0;
-    /* Copy the old text without any existing `name=...`. */
+    /* It stays where it is among the others; a new one goes last. */
     const char *a = n->attrs ? n->attrs : "";
-    size_t nl = strlen(name);
-    for (size_t i = 0; i < old_len;) {
-        if ((i == 0 || is_space(a[i - 1])) && strncasecmp(a + i, name, nl) == 0 &&
-            (a[i + nl] == '=' || is_space(a[i + nl]) || !a[i + nl])) {
-            size_t j = i + nl;
-            while (is_space(a[j])) j++;
-            if (a[j] == '=') {
-                j++;
-                while (is_space(a[j])) j++;
-                char q = (a[j] == '"' || a[j] == '\'') ? a[j++] : 0;
-                while (a[j] && (q ? a[j] != q : !is_space(a[j]))) j++;
-                if (q && a[j]) j++;
-            }
-            i = j;
-            continue;
-        }
-        fresh[k++] = a[i++];
+    size_t nl = strlen(name), rest = old_len;
+    AttrSpan at;
+    if (find_attribute(a, (int)old_len, name, 0, &at)) {
+        k = (size_t)at.name;
+        rest = (size_t)at.end;
+    } else {
+        k = old_len;
     }
+    memcpy(fresh, a, k);
     if (k && !is_space(fresh[k - 1])) fresh[k++] = ' ';
     memcpy(fresh + k, name, nl);
     k += nl;
@@ -451,7 +474,8 @@ static void set_attr(Node *n, const char *name, const char *value) {
         }
     }
     fresh[k++] = '"';
-    fresh[k] = 0;
+    if (rest < old_len && !is_space(a[rest])) fresh[k++] = ' ';
+    memcpy(fresh + k, a + rest, old_len - rest + 1);
     free(n->attrs);
     n->attrs = fresh;
     n->keys_ok = 0;

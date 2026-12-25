@@ -102,6 +102,28 @@ title.classList.add("big");
 ok("classList", title.classList.contains("big") && title.className === "big");
 ok("dataset", (function () { title.dataset.fooBar = "1"; return title.getAttribute("data-foo-bar") === "1"; })());
 ok("input value", document.getElementById("name").value === "ada");
+ok("attributes with nothing between them", (function () {
+  var box = document.createElement("div"), n = 0;
+  box.innerHTML = '<p class="a hidden b"hidden data-x="1"title=\'t\'></p>';
+  var p = box.firstChild, names = p.getAttributeNames().join();
+  p.removeAttribute("hidden");
+  var kept = p.className;
+  while (p.attributes.length && n++ < 9) p.removeAttribute(p.attributes[0].name);
+  return names === "class,hidden,data-x,title" && kept === "a hidden b" && n === 3 && box.innerHTML === "<p></p>";
+})());
+ok("a set attribute keeps its place", (function () {
+  var box = document.createElement("div");
+  box.innerHTML = '<p a="1" b="2"c="3"></p>';
+  var p = box.firstChild, list = p.attributes;
+  p.setAttribute("b", 'x "y" & z');
+  return p.getAttributeNames().join() === "a,b,c" && p.getAttribute("b") === 'x "y" & z' && p.getAttribute("c") === "3" && list !== p.attributes && p.attributes === p.attributes;
+})());
+ok("token lists can be assigned", (function () { "use strict"; var f = document.createElement("iframe"); f.sandbox = "allow-scripts"; return f.getAttribute("sandbox") === "allow-scripts"; })());
+ok("a function with a thousand variables", (function () {
+  var code = "var s = 0;", back = "";
+  for (var i = 0; i < 1000; i++) { code += "var v" + i + " = " + i + ";"; back += "s += v" + i + ";"; }
+  return new Function(code + "return (function () {" + back + " v7 = 1; return s + v7; })();")() === 499501;
+})());
 var clicked = 0;
 document.getElementById("go").addEventListener("click", function (e) { clicked++; e.preventDefault(); });
 document.getElementById("go").click();

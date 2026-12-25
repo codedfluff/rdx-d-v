@@ -14,7 +14,7 @@ Steps:
   dclick X Y            double click
   drag X1 Y1 X2 Y2      press at one place, release at the other
   key NAME              a key, by QEMU name: ret, esc, a, shift-a, ctrl-s, ...
-  type TEXT             type letters, digits, spaces and . / - _ = + * ( )
+  type TEXT             type letters, digits, spaces and . / - _ = + * ( ) : ?
 
 The serial log (the kernel's and the shell's messages) is printed at the
 end. Uses a scratch disk (build/shot-disk.img), made new each time unless
@@ -168,7 +168,7 @@ def key(name):
 
 
 TYPE_NAMES = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", "_": "shift-minus", "=": "equal",
-              "+": "shift-equal", "*": "shift-8", "(": "shift-9", ")": "shift-0", ",": "comma", "\n": "ret"}
+              "+": "shift-equal", "*": "shift-8", "(": "shift-9", ")": "shift-0", ",": "comma", ":": "shift-semicolon", "?": "shift-slash", "\n": "ret"}
 
 shot_needed_for_size = True
 try:

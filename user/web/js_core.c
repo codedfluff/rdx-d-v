@@ -118,7 +118,10 @@ static unsigned char oom_scratch[65536];
 
 /* Collecting while scripts run (in js_dom.c): after this much allocation. */
 static void js_gc_during(void);
-#define GC_TRIGGER_BYTES (24u << 20)
+#define GC_TRIGGER_BYTES gc_trigger
+#define GC_TRIGGER_MIN ((size_t)24 << 20)
+#define GC_TRIGGER_MAX ((size_t)72 << 20)
+static size_t gc_trigger = GC_TRIGGER_MIN; /* (more when more is alive: going through it all takes longer) */
 
 /* Memory outside the heap that may hold the only reference to heap values
    (big argument lists): the collector scans these ranges too. */
@@ -719,7 +722,31 @@ struct Env {
     Value *vals;
     unsigned char *consts;
     int n, cap;
+    /* Scopes with many names (a whole library wrapped in one function has
+       thousands) also have a hash table of them: a name's place + 1, 0 for
+       none; `mask` + 1 places, always at least half of them free. */
+    unsigned *index, mask;
 };
+
+static unsigned env_hash(const JsStr *name) { return (unsigned)(((unsigned long long)name >> 4) * 0x9E3779B97F4A7C15ull >> 32); }
+
+static void env_index_add(Env *e, int at) {
+    unsigned k = env_hash(e->names[at]) & e->mask;
+    while (e->index[k]) k = (k + 1) & e->mask;
+    e->index[k] = (unsigned)at + 1;
+}
+
+/* (without the memory for it, looking goes through the list as before) */
+static void env_index_make(Env *e) {
+    unsigned size = 32;
+    while (size < (unsigned)e->cap * 2) size *= 2;
+    free(e->index);
+    e->index = calloc(size, sizeof(unsigned));
+    if (!e->index) return;
+    e->mask = size - 1;
+    for (int i = 0; i < e->n; i++) env_index_add(e, i);
+}
+
 
 static Env *env_new(Env *parent) {
     Env *e = js_alloc(sizeof(Env), K_ENV);
@@ -728,6 +755,11 @@ static Env *env_new(Env *parent) {
 }
 
 static Value *env_slot(Env *e, JsStr *name) {
+    if (e->index) {
+        for (unsigned k = env_hash(name) & e->mask; e->index[k]; k = (k + 1) & e->mask)
+            if (e->names[e->index[k] - 1] == name) return &e->vals[e->index[k] - 1];
+        return NULL;
+    }
     for (int i = 0; i < e->n; i++) {
         if (e->names[i] == name) return &e->vals[i];
     }
@@ -759,10 +791,12 @@ static Value *env_define(Env *e, JsStr *name, Value v, int is_const) {
         }
         e->consts = consts;
         e->cap = cap;
+        if (cap >= 16) env_index_make(e);
     }
     e->names[e->n] = name;
     e->vals[e->n] = v;
     e->consts[e->n] = (unsigned char)is_const;
+    if (e->index) env_index_add(e, e->n);
     return &e->vals[e->n++];
 }
 

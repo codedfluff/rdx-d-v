@@ -288,10 +288,11 @@
         toString: function () { return this.value; } };
     };
   };
-  getter(HTMLAnchorElement.prototype, "relList", tokenList("rel"));
-  getter(HTMLLinkElement.prototype, "relList", tokenList("rel"));
-  getter(HTMLIFrameElement.prototype, "sandbox", tokenList("sandbox"));
-  getter(HTMLLinkElement.prototype, "sizes", tokenList("sizes"));
+  var putTokens = function (attr) { return function (v) { this.setAttribute(attr, String(v)); }; }; // (el.sandbox = "..." sets the attribute)
+  getter(HTMLAnchorElement.prototype, "relList", tokenList("rel"), putTokens("rel"));
+  getter(HTMLLinkElement.prototype, "relList", tokenList("rel"), putTokens("rel"));
+  getter(HTMLIFrameElement.prototype, "sandbox", tokenList("sandbox"), putTokens("sandbox"));
+  getter(HTMLLinkElement.prototype, "sizes", tokenList("sizes"), putTokens("sizes"));
   getter(HTMLImageElement.prototype, "currentSrc", function () { return this.src; });
   define(HTMLImageElement.prototype, "decode", function decode() {
     var img = this;

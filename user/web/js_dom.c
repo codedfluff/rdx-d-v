@@ -280,9 +280,16 @@ static void serialize(Node *n, Buf *b, int raw) {
         }
         buf_ch(b, '<');
         buf_c(b, c->tag);
-        if (c->attrs && c->attrs[0]) {
+        AttrSpan at;
+        for (int i = 0, len = c->attrs ? (int)strlen(c->attrs) : 0; next_attribute(c->attrs, len, i, &at); i = at.end) {
             buf_ch(b, ' ');
-            buf_c(b, c->attrs + (c->attrs[0] == ' '));
+            buf_add(b, c->attrs + at.name, at.name_len);
+            buf_c(b, "=\"");
+            for (int k = 0; k < at.value_len; k++) { /* (its &entities; are still as written) */
+                if (c->attrs[at.value + k] == '"') buf_c(b, "&quot;");
+                else buf_ch(b, c->attrs[at.value + k]);
+            }
+            buf_ch(b, '"');
         }
         buf_ch(b, '>');
         if (is_void_tag(c->tag)) continue;
@@ -346,29 +353,7 @@ static void remove_attribute(Node *n, const char *name) {
     if (!n->attrs || !has_attr(n, name)) return;
     int watched = attribute_watched(n);
     Value old = watched ? attr_value(n, name) : v_undef();
-    char *a = n->attrs;
-    size_t nl = strlen(name), k = 0, len = strlen(a);
-    char *fresh = malloc(len + 1);
-    if (!fresh) return;
-    for (size_t i = 0; i < len;) {
-        if ((i == 0 || is_space(a[i - 1])) && strncasecmp(a + i, name, nl) == 0 && (a[i + nl] == '=' || is_space(a[i + nl]) || !a[i + nl])) {
-            size_t j = i + nl;
-            while (is_space(a[j])) j++;
-            if (a[j] == '=') {
-                j++;
-                while (is_space(a[j])) j++;
-                char q = (a[j] == '"' || a[j] == '\'') ? a[j++] : 0;
-                while (a[j] && (q ? a[j] != q : !is_space(a[j]))) j++;
-                if (q && a[j]) j++;
-            }
-            i = j;
-            continue;
-        }
-        fresh[k++] = a[i++];
-    }
-    fresh[k] = 0;
-    free(n->attrs);
-    n->attrs = fresh;
+    cut_attribute(n->attrs, name, 0);
     n->keys_ok = 0;
     dom_dirty = 1;
     if (watched) attribute_changed(n, name, old);
@@ -878,27 +863,17 @@ NATIVE(dom_matches) {
 
 /* The names of an element's attributes, in order. */
 static int ce_names(Node *n, JsStr **names, int max) {
-    int count = 0;
-    const char *a = n->attrs ? n->attrs : "";
-    while (*a && count < max) {
-        while (is_space(*a) || *a == '/') a++;
-        const char *st = a;
-        while (*a && !is_space(*a) && *a != '=') a++;
-        if (a > st && a - st < 120) {
-            char name[128];
-            int k = 0;
-            for (; st + k < a; k++) name[k] = (char)tolower((unsigned char)st[k]);
-            name[k] = 0;
-            names[count++] = intern_c(name);
-        }
-        while (is_space(*a)) a++;
-        if (*a == '=') {
-            a++;
-            while (is_space(*a)) a++;
-            char q = (*a == '"' || *a == '\'') ? *a++ : 0;
-            while (*a && (q ? *a != q : !is_space(*a))) a++;
-            if (q && *a) a++;
-        } else if (a == st) a++; /* (something odd: skip it) */
+    int count = 0, len = n->attrs ? (int)strlen(n->attrs) : 0;
+    AttrSpan s;
+    for (int i = 0; count < max && next_attribute(n->attrs, len, i, &s); i = s.end) {
+        char name[128];
+        if (s.name_len >= 120) continue;
+        for (int k = 0; k < s.name_len; k++) name[k] = (char)tolower((unsigned char)n->attrs[s.name + k]);
+        name[s.name_len] = 0;
+        JsStr *text = intern_c(name);
+        int seen = 0; /* (written twice: the first one counts) */
+        for (int k = 0; k < count && !seen; k++) seen = names[k] == text;
+        if (!seen) names[count++] = text;
     }
     return count;
 }
@@ -2265,7 +2240,41 @@ NATIVE(attributes_method) {
     return C_NORMAL;
 }
 
+/* The lists made last, used again while the element's attributes are the
+   same (loops ask for element.attributes at every step). Forgotten at each
+   garbage collection. */
+static struct {
+    JsObj *element, *list;
+    char *text;
+} attribute_lists[16];
+
+static void attribute_lists_forget(void) {
+    for (int i = 0; i < 16; i++) {
+        attribute_lists[i].element = attribute_lists[i].list = NULL;
+        free(attribute_lists[i].text);
+        attribute_lists[i].text = NULL;
+    }
+}
+
+static int build_attributes(JsObj *o, Value *out);
+
 static int make_attributes(JsObj *o, Value *out) {
+    const char *text = o->node && o->node->attrs ? o->node->attrs : "";
+    int at = (int)((unsigned long long)o >> 6 & 15);
+    if (attribute_lists[at].element == o && attribute_lists[at].text && !strcmp(attribute_lists[at].text, text)) {
+        *out = v_obj(attribute_lists[at].list);
+        return C_NORMAL;
+    }
+    TRY(build_attributes(o, out));
+    text = o->node && o->node->attrs ? o->node->attrs : "";
+    free(attribute_lists[at].text);
+    attribute_lists[at].text = copy_of(text, (int)strlen(text));
+    attribute_lists[at].element = o;
+    attribute_lists[at].list = out->u.o;
+    return C_NORMAL;
+}
+
+static int build_attributes(JsObj *o, Value *out) {
     Value names_fn, getter, names;
     TRY(get_value(v_obj(o), intern_c("getAttributeNames"), &names_fn));
     TRY(get_value(v_obj(o), intern_c("getAttribute"), &getter));
@@ -3990,6 +3999,7 @@ static void gc_free(Gc *g) {
         free(e->names);
         free(e->vals);
         free(e->consts);
+        free(e->index);
     } else {
         free(((JsStr *)g)->wide);
     }
@@ -4003,6 +4013,7 @@ static int gc_build_index(void);
 static char *js_stack_top;
 
 static void gc_mark_roots(void) {
+    attribute_lists_forget();
     gc_top = 0;
     gc_overflow = 0;
     gc_round++;
@@ -4065,7 +4076,7 @@ static void gc_finish(void) {
             b->nbound = n;
         }
     }
-    size_t live = 0;
+    size_t live = 0, bytes = 0;
     Gc **link = &heap_list;
     while (*link) {
         Gc *g = *link;
@@ -4073,12 +4084,14 @@ static void gc_finish(void) {
             g->mark = 0;
             link = &g->next;
             live++;
+            bytes += g->size;
         } else {
             *link = g->next;
             gc_free(g);
         }
     }
     heap_live = live;
+    gc_trigger = bytes < GC_TRIGGER_MIN ? GC_TRIGGER_MIN : bytes > GC_TRIGGER_MAX ? GC_TRIGGER_MAX : bytes;
     heap_since_gc = 0;
     gc_index_fresh = 0;
 }
@@ -4137,36 +4150,44 @@ static int gc_running;
 static Gc **gc_index;        /* every heap block, by address */
 static int gc_index_n, gc_index_cap;
 
-static void gc_sift(Gc **a, int n, int i) {
-    for (;;) {
-        int l = 2 * i + 1, r = l + 1, m = i;
-        if (l < n && a[l] > a[m]) m = l;
-        if (r < n && a[r] > a[m]) m = r;
-        if (m == i) return;
-        Gc *t = a[i];
-        a[i] = a[m];
-        a[m] = t;
-        i = m;
-    }
-}
-
 static int gc_build_index(void) {
     int n = 0;
     for (Gc *g = heap_list; g; g = g->next) n++;
+    static Gc **spare; /* (as big as the index: the sort goes from one to the other and back) */
     if (n > gc_index_cap) {
-        Gc **p = realloc(gc_index, sizeof(Gc *) * (size_t)(n + 1024));
-        if (!p) return 0;
-        gc_index = p;
-        gc_index_cap = n + 1024;
+        free(gc_index);
+        free(spare);
+        gc_index = malloc(sizeof(Gc *) * (size_t)(n + n / 4 + 1024));
+        spare = malloc(sizeof(Gc *) * (size_t)(n + n / 4 + 1024));
+        gc_index_cap = gc_index && spare ? n + n / 4 + 1024 : 0;
+        if (!gc_index_cap) {
+            free(gc_index);
+            free(spare);
+            gc_index = spare = NULL;
+            return 0;
+        }
     }
     n = 0;
-    for (Gc *g = heap_list; g; g = g->next) gc_index[n++] = g;
-    for (int i = n / 2 - 1; i >= 0; i--) gc_sift(gc_index, n, i); /* heap sort */
-    for (int end = n - 1; end > 0; end--) {
-        Gc *t = gc_index[0];
-        gc_index[0] = gc_index[end];
-        gc_index[end] = t;
-        gc_sift(gc_index, end, 0);
+    unsigned long long low = ~0ull, high = 0;
+    for (Gc *g = heap_list; g; g = g->next) {
+        gc_index[n++] = g;
+        if ((unsigned long long)g < low) low = (unsigned long long)g;
+        if ((unsigned long long)g > high) high = (unsigned long long)g;
+    }
+    /* Radix sort by address, 11 bits at a time (blocks are 8 bytes apart or more). */
+    for (int shift = 3; n && (high - low) >> shift; shift += 11) {
+        static int at[2048];
+        memset(at, 0, sizeof(at));
+        for (int i = 0; i < n; i++) at[((unsigned long long)gc_index[i] - low) >> shift & 2047]++;
+        for (int i = 0, sum = 0; i < 2048; i++) {
+            int here = at[i];
+            at[i] = sum;
+            sum += here;
+        }
+        for (int i = 0; i < n; i++) spare[at[((unsigned long long)gc_index[i] - low) >> shift & 2047]++] = gc_index[i];
+        Gc **swap = gc_index;
+        gc_index = spare;
+        spare = swap;
     }
     gc_index_n = n;
     gc_index_fresh = 1;
@@ -4563,6 +4584,7 @@ static void js_page_start(void) {
 
 /* Free everything scripts made: called before the next page. */
 static void js_page_end(void) {
+    attribute_lists_forget();
     while (heap_list) {
         Gc *g = heap_list;
         heap_list = g->next;

@@ -1168,11 +1168,49 @@ static void vars_add(const char *name, const char *value) {
     vars_len += nl + vl;
 }
 
+/* Pages keep a whole theme (a thousand or more) on <html>: such an element
+   gets a hash table of them, [0] its size - 1, then a place + 1 in css_vars
+   for each, 0 for none. */
+static unsigned var_hash(const char *s, int len) {
+    unsigned h = 2166136261u;
+    for (int i = 0; i < len; i++) h = (h ^ (unsigned char)s[i]) * 16777619u;
+    return h ^ h >> 15;
+}
+
+/* The entry for `name`, or the free one where it would go. */
+static unsigned *var_place(const Node *n, const char *name, int len) {
+    unsigned mask = n->css_vars_index[0], *t = n->css_vars_index + 1, k = var_hash(name, len) & mask;
+    while (t[k] && (strncmp(n->css_vars + t[k] - 1, name, (size_t)len) || n->css_vars[t[k] - 1 + (unsigned)len])) k = (k + 1) & mask;
+    return &t[k];
+}
+
+static void vars_index(Node *n) {
+    int count = 0;
+    unsigned size = 64;
+    for (int i = 0; i < n->css_vars_len; i++) count += !n->css_vars[i];
+    if (count < 64) return; /* (32 of them) */
+    while (size < (unsigned)count) size *= 2; /* (two zeros each: half full at most) */
+    n->css_vars_index = calloc(size + 1, sizeof(unsigned));
+    if (!n->css_vars_index) return;
+    n->css_vars_index[0] = size - 1;
+    for (int i = 0; i < n->css_vars_len;) {
+        int len = (int)strlen(n->css_vars + i);
+        *var_place(n, n->css_vars + i, len) = (unsigned)i + 1;
+        i += len + 1;
+        i += (int)strlen(n->css_vars + i) + 1;
+    }
+}
+
 /* The value of custom property `name` for element e: its own, or the
    nearest ancestor's (the last definition wins). */
 static const char *lookup_var(Node *e, const char *name, int len) {
     for (Node *n = e; n; n = n->parent) {
         const char *found = NULL;
+        if (n->css_vars_index) {
+            unsigned at = *var_place(n, name, len);
+            if (at) return n->css_vars + at - 1 + len + 1;
+            continue;
+        }
         for (int i = 0; i < n->css_vars_len;) {
             const char *k = n->css_vars + i;
             int kl = (int)strlen(k);
@@ -2642,13 +2680,16 @@ static void compute_style(Node *e) {
     }
     if (has_inline && strstr(inline_style, "--")) apply_all(s, &b, inline_style, 2, p->size);
     free(e->css_vars);
+    free(e->css_vars_index);
     e->css_vars = NULL;
+    e->css_vars_index = NULL;
     e->css_vars_len = 0;
     if (vars_len) {
         e->css_vars = malloc((size_t)vars_len);
         if (e->css_vars) {
             memcpy(e->css_vars, vars_buf, (size_t)vars_len);
             e->css_vars_len = vars_len;
+            vars_index(e);
         }
     }
     e->in_svg = is(e->tag, "svg") || (e->parent && e->parent->in_svg && !is(e->parent->tag, "foreignobject"));
