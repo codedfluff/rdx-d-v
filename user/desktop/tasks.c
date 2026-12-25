@@ -188,6 +188,11 @@ static void draw_taskbar(canvas *v, int ox, int oy) {
             ui_box(v, x, y, bw, h, 3, 0xD0FFFFFF, 0xF0FFFFFF);
             ui_frame(v, x, y, bw, h, 3, 0xB0FFFFFF);
         }
+        for (int k = 0; k < t->count; k++) /* how far its work is */
+            if (windows[t->windows[k]].progress > 0) {
+                ui_box(v, x + 1, y + 1, 3 + (bw - 5) * (windows[t->windows[k]].progress - 1) / 100, h - 2, 2, 0x5078E08C, 0x502FA84C);
+                break;
+            }
         ui_icon(v, x + 7, y0 + 8 + oy, 24, icon);
         if (bw > 60) text_on_glass(v, x + 38, y0 + (TASKBAR_H - 16) / 2 + oy, bw - 46, w->title, w->minimized ? UI_PALE : UI_LIGHT);
     }
@@ -237,7 +242,21 @@ static char peek[32];       /* the program whose windows are shown, or "" */
 static char peek_next[32];  /* the one the pointer is on */
 static u64 peek_at, peek_leave;
 
-static int peek_waits(void) { return (peek_next[0] && !peek[0]) || peek_leave; }
+/* Resting on "Show the desktop" makes the windows see-through. */
+static int see_through;
+static u64 see_through_at;
+
+static void see_through_hover(int on) {
+    if (on) {
+        if (!see_through_at) see_through_at = uptime_ms() + 500;
+        return;
+    }
+    see_through_at = 0;
+    if (see_through) touched(0, 0, screen.width, screen.height);
+    see_through = 0;
+}
+
+static int peek_waits(void) { return (see_through_at && !see_through) || (peek_next[0] && !peek[0]) || peek_leave; }
 
 /* Which button they belong to (-1: none are shown), and where they are. */
 static int peek_rect(int *x, int *y, int *card) {
@@ -287,6 +306,7 @@ static int peek_window_at(int px, int py, int *cross) {
 }
 
 static void peek_hover(int px, int py) {
+    see_through_hover(py >= work_height() && tray_hit(px) == TRAY_SHOW && !menu_open && !popup_open && dragging < 0 && !buttons);
     if (menu_open || popup_open || panel) {
         hide_peek();
         return;
@@ -318,6 +338,10 @@ static void peek_hover(int px, int py) {
 }
 
 static void peek_tick(void) {
+    if (see_through_at && !see_through && uptime_ms() >= see_through_at && top_visible() >= 0) {
+        see_through = 1;
+        touched(0, 0, screen.width, screen.height);
+    }
     int x, y, card;
     if (peek[0] && peek_rect(&x, &y, &card) < 0) hide_peek(); /* (its last window went) */
     if (peek_leave && uptime_ms() > peek_leave) hide_peek();

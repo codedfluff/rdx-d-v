@@ -51,6 +51,8 @@ static int copy_one(const char *path, int is_folder, void *arg) {
     return tree_copy(path, to);
 }
 
+void (*tree_copied)(i64 bytes);
+
 int tree_copy(const char *from, const char *to) {
     int kind = file_stat(from, NULL, NULL);
     if (kind == 1) {
@@ -65,6 +67,7 @@ int tree_copy(const char *from, const char *to) {
     if (!data) return -1;
     int result = file_write(to, data, len) == 0 ? 0 : -1;
     free(data);
+    if (tree_copied && result == 0) tree_copied((i64)len);
     return result;
 }
 

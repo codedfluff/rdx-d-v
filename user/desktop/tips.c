@@ -91,6 +91,7 @@ static void describe(int x, int y, char *out, int max) {
         if (x < tray_x()) return;
         int what = tray_hit(x);
         if (what == TRAY_SHOW) snprintf(out, (size_t)max, "Show the desktop");
+        else if (what == TRAY_QUICK && panel != TRAY_QUICK) snprintf(out, (size_t)max, "Quick settings (Super+A)");
         else if (what == TRAY_CLOCK && panel != TRAY_CLOCK) {
             char now[20], clock[16];
             static const char *DAYS[] = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"};

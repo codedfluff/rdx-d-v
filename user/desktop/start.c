@@ -1,12 +1,12 @@
 /* desktop/start.c - the start menu (part of desktop.c).
 
    It opens with the programs; typing searches: programs, pages of the
-   Control panel, files and folders, sums ("12*7.5"), and Lock, Log out,
+   Control panel, files and folders, answers (see answers.c), and Lock, Log out,
    Restart, Shut down. Enter opens what is picked; Up and Down pick, Right
    and Left go to the places at the right and back. "All programs" lists
    everything in the programs folder. */
 
-enum { FOUND_RUN, FOUND_OPEN, FOUND_COPY, FOUND_POWER };
+enum { FOUND_RUN, FOUND_OPEN, FOUND_COPY, FOUND_POWER, FOUND_FORGET };
 
 typedef struct {
     int kind;
@@ -19,6 +19,7 @@ typedef struct {
 static Found found[FOUND_MAX];
 static int found_count, menu_pick;
 static int menu_all;    /* every program is listed */
+static int menu_recent; /* the files opened lately are */
 static int menu_scroll; /* the first row shown */
 static char menu_query[60];
 static void popup_for_power(int right, int bottom);
@@ -74,112 +75,6 @@ static void index_files(void) {
     chdir(here);
 }
 
-/* ---- a small calculator ---- */
-
-static const char *sum_at;
-static int sum_bad;
-
-static double sum_expression(void);
-
-static void sum_space(void) {
-    while (*sum_at == ' ') sum_at++;
-}
-
-static double sum_value(void) {
-    sum_space();
-    if (*sum_at == '-') {
-        sum_at++;
-        return -sum_value();
-    }
-    if (*sum_at == '(') {
-        sum_at++;
-        double v = sum_expression();
-        sum_space();
-        if (*sum_at == ')') sum_at++;
-        else sum_bad = 1;
-        return v;
-    }
-    double v = 0, place = 1;
-    int digits = 0;
-    for (; *sum_at >= '0' && *sum_at <= '9'; sum_at++, digits++) v = v * 10 + (*sum_at - '0');
-    if (*sum_at == '.')
-        for (sum_at++; *sum_at >= '0' && *sum_at <= '9'; sum_at++, digits++) v += (*sum_at - '0') * (place /= 10);
-    if (!digits) sum_bad = 1;
-    return v;
-}
-
-static double sum_product(void) {
-    double v = sum_value();
-    for (;;) {
-        sum_space();
-        if (*sum_at == '*' || *sum_at == 'x') {
-            sum_at++;
-            v *= sum_value();
-        } else if (*sum_at == '/') {
-            sum_at++;
-            double by = sum_value();
-            if (by == 0) sum_bad = 1;
-            else v /= by;
-        } else {
-            return v;
-        }
-    }
-}
-
-static double sum_expression(void) {
-    double v = sum_product();
-    for (;;) {
-        sum_space();
-        if (*sum_at == '+') {
-            sum_at++;
-            v += sum_product();
-        } else if (*sum_at == '-') {
-            sum_at++;
-            v -= sum_product();
-        } else {
-            return v;
-        }
-    }
-}
-
-/* The answer to a sum, as text; 0 if the text is not one. */
-static int work_out(const char *text, char *out, int max) {
-    int operators = 0;
-    for (const char *p = text; *p; p++) {
-        if (!strchr("0123456789.+-*/x() ", *p)) return 0;
-        operators += p > text && strchr("+-*/x", *p) != NULL;
-    }
-    if (!operators) return 0;
-    sum_at = text;
-    sum_bad = 0;
-    double v = sum_expression();
-    sum_space();
-    if (sum_bad || *sum_at || v > 1e15 || v < -1e15) return 0;
-    int minus = v < 0;
-    if (minus) v = -v;
-    i64 whole = (i64)v, part = (i64)((v - (double)whole) * 1000000 + 0.5);
-    if (part >= 1000000) {
-        whole++;
-        part -= 1000000;
-    }
-    int n = 0;
-    char digits[24], fraction[8];
-    do digits[n++] = (char)('0' + whole % 10);
-    while (whole /= 10);
-    int at = 0;
-    if (minus) out[at++] = '-';
-    while (n && at < max - 9) out[at++] = digits[--n];
-    if (part) {
-        for (int i = 5; i >= 0; i--, part /= 10) fraction[i] = (char)('0' + part % 10);
-        int last = 6;
-        while (last && fraction[last - 1] == '0') last--;
-        out[at++] = '.';
-        for (int i = 0; i < last; i++) out[at++] = fraction[i];
-    }
-    out[at] = 0;
-    return 1;
-}
-
 /* ---- searching ---- */
 
 /* Where `words` has `query` (any case): 2 at the start of a word, 1
@@ -232,6 +127,37 @@ static void list_all_programs(void) {
     }
 }
 
+/* The files opened lately (see gui_recent_add), the last first. */
+static void list_recent_files(void) {
+    char *text = read_all(RECENT_FILES, NULL);
+    for (char *line = text; line && *line;) {
+        char *end = strchr(line, '\n'), *path = strchr(line, ' ');
+        if (end) *end = 0;
+        if (path && file_stat(++path, NULL, NULL) == 0) {
+            char folder[44];
+            const char *name = strrchr(path, '/');
+            snprintf(folder, sizeof(folder), "%s", path);
+            char *slash = strrchr(folder, '/');
+            if (slash) slash[slash == folder] = 0;
+            add_found(FOUND_OPEN, name ? name + 1 : path, strlen(folder) < 16 ? folder : "", path, ui_icon_for_file(path, 0));
+        }
+        line = end ? end + 1 : NULL;
+    }
+    free(text);
+    if (found_count) add_found(FOUND_FORGET, "Forget these", "", "", ICON_TRASH);
+}
+
+/* The programs used most, the others after them in their usual order. */
+static void list_usual_programs(void) {
+    int by[APP_COUNT];
+    for (int i = 0; i < APP_COUNT; i++) {
+        int at = i;
+        for (; at > 0 && app_uses[by[at - 1]] < app_uses[i]; at--) by[at] = by[at - 1];
+        by[at] = i;
+    }
+    for (int i = 0; i < APP_COUNT && i < 9; i++) add_found(FOUND_RUN, APPS[by[i]].label, "", APPS[by[i]].command, APPS[by[i]].icon);
+}
+
 static void menu_search(void) {
     found_count = 0;
     menu_pick = 0;
@@ -239,14 +165,15 @@ static void menu_search(void) {
     const char *q = menu_query;
     if (!*q) {
         if (menu_all) list_all_programs();
-        else for (int i = 0; i < APP_COUNT && i < 9; i++) add_found(FOUND_RUN, APPS[i].label, "", APPS[i].command, APPS[i].icon);
+        else if (menu_recent) list_recent_files();
+        else list_usual_programs();
         menu_pick = -1; /* (nothing until an arrow key or the pointer picks) */
         return;
     }
-    char answer[40], text[60];
-    if (work_out(q, answer, sizeof(answer))) {
+    char answer[60], text[64];
+    if (answer_to(q, answer, sizeof(answer))) {
         snprintf(text, sizeof(text), "= %s", answer);
-        add_found(FOUND_COPY, text, "Enter copies it", answer, ICON_CALCULATOR);
+        add_found(FOUND_COPY, text, strlen(answer) < 16 ? "Enter copies it" : "", answer, ICON_CALCULATOR);
     }
     index_files();
     static const struct { const char *label, *words, *what; int icon; } POWER[] = {
@@ -301,6 +228,7 @@ static const struct { const char *label, *command, *about; int icon; } MENU_PLAC
     {"Pictures", "files /Pictures", "Pictures and screenshots", ICON_PICTURES},
     {"Music", "files /Music", "Sound files", ICON_MUSIC},
     {"Downloads", "files /Downloads", "What the browser saved", ICON_DOWNLOADS},
+    {"Recent files", "", "Files opened lately", ICON_CLOCK},
     {NULL, NULL, NULL, 0},
     {"Computer", "files /", "Every file and folder", ICON_COMPUTER},
     {"Task manager", "monitor", "What is running, and what it uses", ICON_MONITOR},
@@ -399,14 +327,14 @@ static void draw_menu(canvas *v, int ox, int oy) {
         if (size < 24) size = 24;
         ui_box(v, lx + MENU_LEFT_W - 10, top + (all - size) * menu_scroll / (found_count - MENU_ROWS), 6, size, 3, 0xB9C7D8, 0xA3B4C8);
     }
-    if (!found_count) text_at(v, lx + 16, top + 12, "Nothing found. Enter searches the web.", UI_GREY);
+    if (!found_count) text_at(v, lx + 16, top + 12, menu_query[0] ? "Nothing found. Enter searches the web." : "No files opened yet.", UI_GREY);
     int ay = top + MENU_ROWS * MENU_ITEM_H + 4;
     ui_box(v, lx + 12, ay - 1, MENU_LEFT_W - 24, 1, 0, UI_LINE, UI_LINE);
     if (!menu_query[0]) {
         if (menu_lit == MENU_ON_ALL) draw_pick(v, lx + 4, ay + 2, MENU_LEFT_W - 8, MENU_ALL_H - 4);
         for (int i = 0; i < 5; i++) /* a little arrow: into the list, or back */
-            ui_box(v, lx + (menu_all ? 23 - i : 19 + i), ay + 11 + i, 1, 9 - 2 * i, 0, 0x4A5F7A, 0x4A5F7A);
-        text_at(v, lx + 46, ay + 8, menu_all ? "Back" : "All programs", UI_DARK);
+            ui_box(v, lx + (menu_all || menu_recent ? 23 - i : 19 + i), ay + 11 + i, 1, 9 - 2 * i, 0, 0x4A5F7A, 0x4A5F7A);
+        text_at(v, lx + 46, ay + 8, menu_all || menu_recent ? "Back" : "All programs", UI_DARK);
     } else {
         char count[40];
         snprintf(count, sizeof(count), found_count == 1 ? "%d result" : "%d results", found_count);
@@ -467,7 +395,7 @@ static void set_menu(int open) {
     if (open) {
         close_panel();
         menu_query[0] = 0;
-        menu_all = 0;
+        menu_all = menu_recent = 0;
         index_ready = 0; /* (files may have come and gone since) */
         menu_search();
     }
@@ -480,6 +408,12 @@ static void set_help(int open);
 static void menu_choose(int item) {
     if (item < 0 || item >= found_count) return;
     Found f = found[item];
+    if (f.kind == FOUND_FORGET) {
+        file_delete(RECENT_FILES);
+        menu_search();
+        touch_menu();
+        return;
+    }
     set_menu(0);
     if (f.kind == FOUND_RUN) {
         launch(f.what);
@@ -498,7 +432,8 @@ static void menu_go(int to) {
     if (to >= 0 && to < MENU_ON_ALL) {
         menu_choose(to);
     } else if (to == MENU_ON_ALL) {
-        menu_all = !menu_all;
+        menu_all = !menu_all && !menu_recent;
+        menu_recent = 0;
         menu_search();
         touch_menu();
     } else if (to == MENU_ON_POWER) {
@@ -510,6 +445,14 @@ static void menu_go(int to) {
         popup_for_power(x + w + 6, y + h);
     } else if (to >= MENU_ON_PLACE) {
         const char *command = MENU_PLACES[to - MENU_ON_PLACE].command;
+        if (MENU_PLACES[to - MENU_ON_PLACE].icon == ICON_CLOCK) {
+            menu_query[0] = 0;
+            menu_all = 0;
+            menu_recent = 1;
+            menu_search();
+            touch_menu();
+            return;
+        }
         set_menu(0);
         if (!command[0]) {
             set_help(1);
@@ -543,12 +486,12 @@ static void menu_scroll_by(int rows) {
 static void menu_key(int key) {
     int n = (int)strlen(menu_query), places = menu_lit >= MENU_ON_PLACE;
     if (key == KEY_ESCAPE) {
-        if (!n && !menu_all) {
+        if (!n && !menu_all && !menu_recent) {
             set_menu(0);
             return;
         }
         menu_query[0] = 0;
-        menu_all = 0;
+        menu_all = menu_recent = 0;
         menu_search();
     } else if (key == KEY_RIGHT) {
         if (!places) menu_lit = MENU_ON_PLACE;

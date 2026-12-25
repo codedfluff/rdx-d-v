@@ -348,10 +348,34 @@ static void report(const char *did, int done, int all) {
     else snprintf(status, sizeof(status), "%s %d of %d: %s", did, done, all, last_error());
 }
 
+/* While copying: how far it is, in the status line and on the taskbar. */
+static i64 copy_all, copy_done;
+static void draw(void);
+
+static void copied(i64 bytes) {
+    static u64 shown;
+    copy_done += bytes;
+    if (uptime_ms() - shown < 150 || copy_all <= 0) return;
+    shown = uptime_ms();
+    int percent = (int)(copy_done * 100 / copy_all);
+    gui_progress(win, percent);
+    snprintf(status, sizeof(status), "Copying: %d%%", percent);
+    draw();
+}
+
 /* Copy or move files (paths on lines of `list`) into a folder. */
 static void bring(char *list, const char *folder, int copy) {
     int done = 0, all = 0;
     if (!copy) undo_count = 0;
+    copy_all = copy_done = 0;
+    for (const char *line = list; copy && line && *line;) {
+        const char *end = strchr(line, '\n');
+        char path[PATH_ROOM];
+        snprintf(path, end && end - line < PATH_ROOM ? (size_t)(end - line) + 1 : sizeof(path), "%s", line);
+        copy_all += tree_size(path, NULL);
+        line = end ? end + 1 : NULL;
+    }
+    tree_copied = copy && win ? copied : NULL;
     for (char *line = list; line && *line;) {
         char *end = strchr(line, '\n'), to[PATH_ROOM];
         if (end) *end = 0;
@@ -375,6 +399,8 @@ static void bring(char *list, const char *folder, int copy) {
         }
         line = end ? end + 1 : NULL;
     }
+    tree_copied = NULL;
+    if (copy && win) gui_progress(win, -1);
     load();
     report(copy ? "Copied" : "Moved", done, all);
 }

@@ -142,7 +142,7 @@ static void open_other(void) {
     if (getcwd(path, sizeof(path) - 2) < 0) path[0] = 0;
     strcat(path, "/");
     if (!gui_choose_file(win, redraw, 0, KINDS, path, sizeof(path))) return;
-    load(path);
+    if (load(path) == 0) gui_recent_add(path);
     settle(path);
     fitting = 1;
     set_title();

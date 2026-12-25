@@ -265,6 +265,44 @@ void gui_set_title(gui_window *w, const char *title) {
     send_message(&m);
 }
 
+void gui_progress(gui_window *w, int percent) {
+    gui_message m;
+    memset(&m, 0, sizeof(m));
+    m.type = MSG_PROGRESS;
+    m.window = w->id;
+    m.a = percent;
+    send_message(&m);
+}
+
+void gui_recent_add(const char *path) {
+    char line[320], here[200] = "";
+    size_t len = 0;
+    if (path[0] != '/') getcwd(here, sizeof(here));
+    int n = snprintf(line, sizeof(line), "%s %s%s%s", program_name(), here, here[0] && here[strlen(here) - 1] != '/' ? "/" : "", path);
+    if (n >= (int)sizeof(line) || strchr(line, '\n')) return;
+    const char *full = strchr(line, ' ') + 1;
+    char *old = read_all(RECENT_FILES, &len), *text = malloc(len + (size_t)n + 2);
+    if (text) {
+        size_t at = (size_t)snprintf(text, (size_t)n + 2, "%s\n", line);
+        int kept = 1;
+        for (char *p = old; p && *p && kept < 30;) {
+            char *end = strchr(p, '\n'), *was = strchr(p, ' ');
+            if (end) *end = 0;
+            if (was && strcmp(was + 1, full)) {
+                size_t l = strlen(p);
+                memcpy(text + at, p, l);
+                at += l;
+                text[at++] = '\n';
+                kept++;
+            }
+            p = end ? end + 1 : NULL;
+        }
+        file_write(RECENT_FILES, text, at);
+        free(text);
+    }
+    free(old);
+}
+
 void gui_want_hover(gui_window *w) {
     gui_message m;
     memset(&m, 0, sizeof(m));

@@ -8,6 +8,8 @@
 /* Copy a file, or a folder and everything in it, to a path where nothing
    is yet. 0, or -1 (see last_error). */
 int tree_copy(const char *from, const char *to);
+/* Called (if set) after each file it has copied, with its size. */
+extern void (*tree_copied)(i64 bytes);
 /* Delete a file, or a folder and everything in it, for good. */
 int tree_delete(const char *path);
 /* How much is in a file or folder: bytes, and files (NULL: not needed). */

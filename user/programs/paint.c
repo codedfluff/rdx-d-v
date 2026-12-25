@@ -273,6 +273,7 @@ static void save(int other_name) {
     }
     strcpy(status, bad ? "Not saved" : "Saved");
     if (!bad) name_window();
+    if (!bad && win) gui_recent_add(file);
     toolbar_old = 1;
 }
 
@@ -291,6 +292,7 @@ static void open_picture(const char *path) {
         }
         image_free(&img);
         snprintf(file, sizeof(file), "%s", path);
+        gui_recent_add(path);
         name_window();
     } else {
         snprintf(status, sizeof(status), "%s: %s", path, error);

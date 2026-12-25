@@ -51,6 +51,7 @@ typedef struct {
 #define DESKTOP_BACKGROUND_FIRST 6 /* the one used until another is chosen */
 #define MSG_HOVER 8    /* send this window MSG_MOUSE while no button is held, too */
 #define MSG_PROGRAM 9  /* text = the program's name (sent once, by gui_connect): its windows share a taskbar button */
+#define MSG_PROGRESS 10 /* a = how far this window's work is, 0 to 100 (-1: none), on its taskbar button */
 /* Desktop -> program */
 #define MSG_CREATED 16 /* a = width, b = height, text = shared memory name */
 #define MSG_KEY 17     /* a = key, exactly as getchar() would give it (or KEY_F1...); d = MOD_ bits held */
@@ -106,6 +107,13 @@ void gui_set_title(gui_window *w, const char *title);
 void gui_want_hover(gui_window *w);
 /* Tell the desktop its settings file changed. */
 void gui_settings_changed(void);
+/* Show on the window's taskbar button how far some long work is: 0 to 100,
+   or -1 once it is over. */
+void gui_progress(gui_window *w, int percent);
+/* Note that this program opened or saved a file, for the lists of recent
+   files: lines of "program /full/path", the last one first. */
+#define RECENT_FILES "/recent.cfg"
+void gui_recent_add(const char *path);
 
 /* Ask the desktop to lock the screen, log out, restart or shut down (as
    its start menu does: windows are closed first). */

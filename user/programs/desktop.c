@@ -48,6 +48,7 @@ typedef struct {
     int resizable;
     int hover; /* it wants to know where the pointer is with no button held */
     int minimized;
+    int progress; /* how far its work is, plus 1 (MSG_PROGRESS); 0: none */
     int desk;    /* the desktop it is on */
     int snapped; /* the half or quarter of the screen it fills (ZONE_...) */
     int maximized, saved_x, saved_y, saved_w, saved_h; /* (where it was before) */
@@ -153,6 +154,34 @@ static void add_toast(const char *text);
 static void add_notice(const char *title, const char *text, int icon, const char *open);
 static void hide_tip(void);
 
+/* How often each of APPS was started from the desktop (kept in a file):
+   the start menu has the most used first. */
+#define USES_FILE "/desktop-uses.cfg"
+static int app_uses[APP_COUNT];
+
+static void count_use(const char *program) {
+    char text[64 * APP_COUNT];
+    size_t at = 0;
+    int counted = 0;
+    for (int i = 0; i < APP_COUNT; i++) {
+        if (!strcmp(APPS[i].command, program)) counted = ++app_uses[i];
+        if (app_uses[i]) at += (size_t)snprintf(text + at, sizeof(text) - at, "%d %s\n", app_uses[i], APPS[i].command);
+    }
+    if (counted) file_write(USES_FILE, text, at);
+}
+
+static void load_uses(void) {
+    char *text = read_all(USES_FILE, NULL);
+    for (char *line = text; line && *line;) {
+        char *end = strchr(line, '\n'), *name = strchr(line, ' ');
+        if (end) *end = 0;
+        for (int i = 0; name && i < APP_COUNT; i++)
+            if (!strcmp(APPS[i].command, name + 1)) app_uses[i] = atoi(line);
+        line = end ? end + 1 : NULL;
+    }
+    free(text);
+}
+
 static char user_name[32]; /* on the start menu: the "name" setting */
 
 static void launch(const char *program) {
@@ -161,7 +190,9 @@ static void launch(const char *program) {
         char text[96];
         snprintf(text, sizeof(text), "Could not start %s: %s", program, last_error());
         add_toast(text);
+        return;
     }
+    count_use(program);
 }
 
 /* ---------------------------------------------------------------- geometry */
@@ -480,8 +511,11 @@ static void touch_toasts(void) {
     touched(screen.width - TOAST_W - 24, work_height() - h - 12, TOAST_W + 24, h + 12);
 }
 
+static int quiet; /* do not disturb: notifications only go into the clock's list */
+
 static void add_notice(const char *title, const char *text, int icon, const char *open) {
     remember_notification(title, text, icon);
+    if (quiet && icon != ICON_WARNING) return; /* (it is in the clock's list) */
     touch_toasts();
     if (toast_count == TOASTS) { /* full: the oldest goes */
         memmove(&toasts[0], &toasts[1], sizeof(Toast) * (TOASTS - 1));
@@ -608,6 +642,12 @@ static void handle_message(int client, const gui_message *m) {
     case MSG_PROGRAM:
         memcpy(clients[client].program, m->text, sizeof(clients[client].program));
         clients[client].program[sizeof(clients[client].program) - 1] = 0;
+        break;
+    case MSG_PROGRESS:
+        if (slot >= 0) {
+            windows[slot].progress = m->a < 0 ? 0 : 1 + (m->a > 100 ? 100 : m->a);
+            touch_taskbar();
+        }
         break;
     case MSG_HOVER:
         if (slot >= 0) windows[slot].hover = 1;
@@ -896,9 +936,13 @@ static void clock_text(char *out, int size, int seconds) {
     }
 }
 
+static int night; /* night light: 1 on, 2 in the evenings */
+
 static void load_settings(void) {
     char text[512];
     load_pins();
+    night = gui_setting("night", text, sizeof(text)) == 0 ? atoi(text) : 0;
+    quiet = gui_setting("quiet", text, sizeof(text)) == 0 ? atoi(text) : 0;
     background = DESKTOP_BACKGROUND_FIRST;
     lock_after = 0;
     if (gui_setting("background", text, sizeof(text)) == 0) background = atoi(text);
@@ -1019,6 +1063,7 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
 
 #include "desktop/tray.c"
 #include "desktop/tasks.c"
+#include "desktop/answers.c"
 #include "desktop/start.c"
 
 /* ---------------------------------------------------------------- right-click menus */
@@ -1026,9 +1071,9 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
 /* What a popup item does: start an app (ACT_APP + its index), or one of these. */
 enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_OPEN_ICON, ACT_REMOVE_ICON, ACT_LOCK, ACT_HELP, ACT_SNAP_LEFT, ACT_SNAP_RIGHT,
        ACT_LOG_OUT, ACT_RESTART, ACT_SHUT_DOWN, ACT_DISPLAY, ACT_NEW_WINDOW, ACT_PIN, ACT_CLOSE_ALL,
-       ACT_DESK = 50, ACT_APP = 100 };
+       ACT_DESK = 50, ACT_APP = 100, ACT_RECENT = 200, ACT_START = 300 /* the program of a start menu entry */, ACT_START_PIN };
 
-#define POPUP_MAX 16
+#define POPUP_MAX 24
 #define POPUP_W 214
 #define POPUP_ITEM_H 26
 #define POPUP_SEPARATOR_H 9
@@ -1038,6 +1083,8 @@ static int popup_window = -1; /* the window the menu is about */
 static int popup_icon = -1;   /* or the icon */
 static char popup_program[32]; /* or the program with this taskbar button */
 static const char *popup_label[POPUP_MAX];
+#define RECENT_SHOWN 6
+static char popup_recent[RECENT_SHOWN][200]; /* files the program opened lately */
 static int popup_action[POPUP_MAX]; /* ACT_NONE with no label: a separator */
 
 static int popup_item_h(int i) { return popup_label[i] ? POPUP_ITEM_H : POPUP_SEPARATOR_H; }
@@ -1162,6 +1209,36 @@ static void popup_for_window(int slot, int x, int y) {
     show_popup(x, y);
 }
 
+static void popup_recent_items(const char *program) {
+    char *text = read_all(RECENT_FILES, NULL);
+    size_t n = strlen(program);
+    int count = 0;
+    for (char *line = text; line && *line && count < RECENT_SHOWN;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        if (!strncmp(line, program, n) && line[n] == ' ' && file_stat(line + n + 1, NULL, NULL) == 0) {
+            snprintf(popup_recent[count], sizeof(popup_recent[0]), "%s", line + n + 1);
+            if (!count) popup_add(NULL, ACT_NONE);
+            popup_add(strrchr(popup_recent[count], '/') + 1, ACT_RECENT + count);
+            count++;
+        }
+        line = end ? end + 1 : NULL;
+    }
+    free(text);
+}
+
+/* Over a program in the start menu. */
+static void popup_for_start(const char *command, int x, int y) {
+    popup_count = 0;
+    popup_window = popup_icon = -1;
+    popup_program[0] = 0;
+    strncpy(popup_program, command, sizeof(popup_program) - 1);
+    popup_add("Open", ACT_START);
+    if (!strchr(command, ' ') && command[0] != '/') popup_add(pinned(command) >= 0 ? "Unpin from the taskbar" : "Pin to the taskbar", ACT_START_PIN);
+    popup_recent_items(command);
+    show_popup(x, y);
+}
+
 /* Over a taskbar button. */
 static void popup_for_task(const Task *t, int x) {
     popup_count = 0;
@@ -1170,6 +1247,7 @@ static void popup_for_task(const Task *t, int x) {
     strncpy(popup_program, t->program, sizeof(popup_program) - 1);
     popup_add(t->count ? "New window" : "Open", ACT_NEW_WINDOW);
     popup_add(t->pinned ? "Unpin from the taskbar" : "Pin to the taskbar", ACT_PIN);
+    popup_recent_items(t->program);
     if (t->count) popup_add(NULL, ACT_NONE);
     if (t->count == 1) popup_window_items(t->windows[0]);
     else if (t->count) popup_add("Close all its windows", ACT_CLOSE_ALL);
@@ -1185,8 +1263,17 @@ static void set_help(int open);
 static void popup_choose(int item) {
     int action = item >= 0 ? popup_action[item] : ACT_NONE, slot = popup_window, icon = popup_icon;
     close_popup();
-    if (action != ACT_NONE) set_menu(0);
-    if (action >= ACT_APP) {
+    if (action != ACT_NONE && action != ACT_START_PIN) set_menu(0);
+    if (action == ACT_START) {
+        launch(popup_program);
+    } else if (action == ACT_START_PIN) {
+        pin_toggle(popup_program);
+    } else if (action >= ACT_RECENT) { /* with the program whose list it is in */
+        char line[260];
+        const char *path = popup_recent[action - ACT_RECENT];
+        snprintf(line, sizeof(line), strchr(path, ' ') ? "%s \"%s\"" : "%s %s", popup_program, path);
+        launch(line);
+    } else if (action >= ACT_APP) {
         launch(APPS[action - ACT_APP].command);
     } else if (action >= ACT_LOG_OUT && action <= ACT_SHUT_DOWN) {
         quit = 1 + action - ACT_LOG_OUT; /* 1 log out, 2 restart, 3 shut down */
@@ -1230,6 +1317,9 @@ static void popup_choose(int item) {
 }
 
 static int popup_picture(int i) {
+    if (popup_action[i] == ACT_START) return ui_icon_for_command(popup_program);
+    if (popup_action[i] == ACT_START_PIN) return ICON_NONE;
+    if (popup_action[i] >= ACT_RECENT) return ui_icon_for_file(popup_recent[popup_action[i] - ACT_RECENT], 0);
     switch (popup_action[i]) {
     case ACT_NEW_WINDOW: return ui_icon_for_command(popup_program);
     case ACT_LOCK: return ICON_LOCK;
@@ -1260,7 +1350,7 @@ static void draw_popup(canvas *v, int ox, int oy) {
         } else {
             if (i == popup_hover) draw_pick(v, x + 3, iy, w - 6, ih);
             ui_icon(v, x + 9, iy + (ih - 16) / 2, 16, popup_picture(i));
-            text_at(v, x + 42, iy + (ih - 16) / 2, popup_label[i], UI_DARK);
+            ui_text_fit(v, x + 42, iy + (ih - 16) / 2, w - 52, popup_label[i], UI_SIZE, 0, UI_DARK);
         }
         iy += ih;
     }
@@ -1429,6 +1519,29 @@ static void draw_lock(canvas *v, int ox, int oy) {
 #include "desktop/tips.c"
 
 /* Recompose the dirty part of the screen and copy it out. */
+/* Is the night light on now? */
+static int night_on(void) {
+    int hour = (int)(local_time() / 3600 % 24);
+    return night == 1 || (night == 2 && (hour >= 19 || hour < 7));
+}
+
+/* Copy part of the frame to the screen: warmer at night (less blue). */
+static void show_part(int x, int y, int w, int h) {
+    if (!night_on()) {
+        present(&screen, &frame, x, y, w, h);
+        return;
+    }
+    int swapped = screen.format != 0;
+    for (int row = y; row < y + h; row++) {
+        const unsigned *from = frame.pixels + (size_t)row * (size_t)frame.stride + x;
+        unsigned *to = screen.pixels + (size_t)row * (size_t)screen.stride + x;
+        for (int i = 0; i < w; i++) {
+            unsigned c = from[i], r = c >> 16 & 255, g = (c >> 8 & 255) * 236 >> 8, b = (c & 255) * 196 >> 8;
+            to[i] = swapped ? b << 16 | g << 8 | r : r << 16 | g << 8 | b;
+        }
+    }
+}
+
 static void redraw(void) {
     if (!dirty_any) return;
     int x0 = dirty_x0 < 0 ? 0 : dirty_x0, y0 = dirty_y0 < 0 ? 0 : dirty_y0;
@@ -1440,13 +1553,22 @@ static void redraw(void) {
     canvas v = {frame.pixels + (size_t)y0 * (size_t)frame.stride + x0, x1 - x0, y1 - y0, frame.stride};
     if (locked) { /* (nothing else shows) */
         draw_lock(&v, -x0, -y0);
-        present(&screen, &frame, x0, y0, x1 - x0, y1 - y0);
+        show_part( x0, y0, x1 - x0, y1 - y0);
         return;
     }
     blit(&v, 0, 0, &wallpaper, x0, y0, x1 - x0, y1 - y0);
     draw_lit_icons(&v, -x0, -y0);
     for (int i = 0; i < window_count; i++)
-        if (shown(&windows[order[i]])) draw_window(&v, &windows[order[i]], -x0, -y0);
+        if (shown(&windows[order[i]])) {
+            if (!see_through) {
+                draw_window(&v, &windows[order[i]], -x0, -y0);
+                continue;
+            }
+            int ox, oy, ow, oh;
+            outer_rect(&windows[order[i]], &ox, &oy, &ow, &oh);
+            ui_box(&v, ox - x0, oy - y0, ow, oh, 6, 0xE8FFFFFF, 0xF4FFFFFF);
+            ui_frame(&v, ox - x0, oy - y0, ow, oh, 6, 0x60FFFFFF);
+        }
     draw_zone(&v, -x0, -y0);
     draw_outline(&v, -x0, -y0);
     draw_taskbar(&v, -x0, -y0);
@@ -1460,7 +1582,7 @@ static void redraw(void) {
     draw_tip(&v, -x0, -y0);
     if (help_open) draw_help(&v, -x0, -y0);
     if (snipping) draw_snip(&v, -x0, -y0);
-    present(&screen, &frame, x0, y0, x1 - x0, y1 - y0);
+    show_part( x0, y0, x1 - x0, y1 - y0);
 }
 
 /* The pointer, drawn straight onto the screen over everything. */
@@ -1688,7 +1810,9 @@ static void mouse_event(const input_event *e) {
             buttons = now;
             return;
         }
-        if (pressed & MOUSE_RIGHT) { /* menus: the background, a taskbar button, a title bar */
+        int mrx, mry, mrw, mrh;
+        menu_rect(&mrx, &mry, &mrw, &mrh);
+        if ((pressed & MOUSE_RIGHT) && !(menu_open && inside(x, y, mrx, mry, mrw, mrh))) { /* menus: the background, a taskbar button, a title bar */
             int start, slot = y >= work_height() ? -1 : window_at(x, y), task = y >= work_height() ? taskbar_hit(x, &start) : -1;
             if (task >= 0) {
                 set_menu(0);
@@ -1717,7 +1841,9 @@ static void mouse_event(const input_event *e) {
             int mx, my, mw, mh;
             menu_rect(&mx, &my, &mw, &mh);
             if (inside(x, y, mx, my, mw, mh)) {
+                int item = menu_at(x, y);
                 if (pressed & MOUSE_LEFT) menu_press(x, y);
+                else if ((pressed & MOUSE_RIGHT) && item >= 0 && item < found_count && found[item].kind == FOUND_RUN) popup_for_start(found[item].what, x, y);
                 buttons = now;
                 return;
             }
@@ -1862,6 +1988,7 @@ int main(int argc, char **argv) {
     setenv("RDX_DESKTOP", "1"); /* (so the shells in its terminals do not start another) */
     frame = canvas_new(screen.width, screen.height);
     load_settings();
+    load_uses();
     load_icons();
     make_wallpaper();
     tray_refresh();
@@ -1916,6 +2043,11 @@ int main(int argc, char **argv) {
                 touch_taskbar();
             }
             if (!panel_dragging) tray_refresh();
+            static int was_night;
+            if (was_night != night_on()) { /* (evening came, or morning) */
+                was_night = night_on();
+                touched(0, 0, screen.width, screen.height);
+            }
             if (locked && second / 60 != lock_minute) { /* (its clock) */
                 lock_minute = second / 60;
                 touched(0, 0, screen.width, screen.height);
@@ -1927,7 +2059,7 @@ int main(int argc, char **argv) {
             blanked = 1;
             canvas whole = {frame.pixels, screen.width, screen.height, frame.stride};
             fill_rect(&whole, 0, 0, screen.width, screen.height, 0);
-            present(&screen, &frame, 0, 0, screen.width, screen.height);
+            show_part( 0, 0, screen.width, screen.height);
         }
         expire_toasts();
         peek_tick();

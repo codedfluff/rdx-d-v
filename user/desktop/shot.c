@@ -83,6 +83,7 @@ static const char *HELP[][2] = {
     {"Ctrl + Super + 1 to 4", "Go to that desktop"},
     {"Super + Shift + 1 to 4", "Send the window to that desktop"},
     {"Ctrl + Super + left/right", "The desktop before or after"},
+    {"Super + A", "Quick settings"},
     {"Super + E", "Files"},
     {"Super + T, Ctrl + Alt + T", "Terminal"},
     {"Super + B", "Web browser"},
@@ -174,6 +175,7 @@ static int desktop_key(int key) {
     if (key < 32 && key > 0) key += 'a' - 1; /* (Ctrl held too) */
     switch (tolower(key)) {
     case 'd': case 'm': show_desktop(); break;
+    case 'a': open_panel(TRAY_QUICK); break;
     case 'e': launch("files"); break;
     case 't': launch("terminal"); break;
     case 'b': launch("browser"); break;

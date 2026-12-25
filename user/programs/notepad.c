@@ -320,6 +320,7 @@ static int load(const char *name) {
     modified = 0;
     strncpy(path, name, sizeof(path) - 1);
     path[sizeof(path) - 1] = 0;
+    if (win) gui_recent_add(name);
     say("Opened ", name);
     return 1;
 }
@@ -334,6 +335,7 @@ static int save(const char *name) {
         path[sizeof(path) - 1] = 0;
     }
     modified = 0;
+    if (win) gui_recent_add(name);
     say("Saved ", name);
     return 1;
 }

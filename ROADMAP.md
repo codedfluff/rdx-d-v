@@ -131,12 +131,12 @@ RDX better by itself.
 
 - [x] Pinned programs on the taskbar; Super+1 to 9 opens or switches to them (S-M)
 - [x] Windows of one program grouped under one button, all their pictures on hover, close from the picture (M)
-- [~] Right-click lists: new window, pin, close all done; recent files and tasks for each program to do (M)
-- [ ] Progress shown on the taskbar button (downloads, copying) (S)
-- [ ] Recent and most used programs and files in the start menu; pin and unpin there (S-M)
-- [ ] Search inside files, and answers for units, dates and time zones (M)
-- [ ] Peek: resting on "Show the desktop" makes the windows see-through (S)
-- [ ] Quick settings panel: volume, network, night light, do not disturb (S-M)
+- [x] Right-click lists: new window, pin, recent files, close all (M)
+- [~] Progress shown on the taskbar button (`gui_progress`): copying done, downloads to do (S)
+- [x] Recent files and most used programs in the start menu; pin and unpin there (S-M)
+- [~] Answers for units, dates and time zones done; search inside files to do (M)
+- [x] Peek: resting on "Show the desktop" makes the windows see-through (S)
+- [x] Quick settings panel: volume, network, night light, do not disturb (S-M)
 
 ### Wave 4: making it yours
 

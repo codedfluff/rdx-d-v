@@ -6,9 +6,9 @@
 #define TRAY_CLOCK_W 96
 #define TRAY_ICON_W 32
 #define TRAY_DESK_W 20
-#define TRAY_W (TRAY_STRIP + TRAY_CLOCK_W + 2 * TRAY_ICON_W + DESKS * TRAY_DESK_W + 14)
+#define TRAY_W (TRAY_STRIP + TRAY_CLOCK_W + 3 * TRAY_ICON_W + DESKS * TRAY_DESK_W + 14)
 
-enum { TRAY_NOTHING, TRAY_SHOW, TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_DESK /* + which */ };
+enum { TRAY_NOTHING, TRAY_SHOW, TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_QUICK, TRAY_DESK /* + which */ };
 
 static int tray_x(void) { return screen.width - TRAY_W; }
 
@@ -18,6 +18,7 @@ static int tray_hit(int px) {
     if (px >= (right -= TRAY_CLOCK_W)) return TRAY_CLOCK;
     if (px >= (right -= TRAY_ICON_W)) return TRAY_VOLUME;
     if (px >= (right -= TRAY_ICON_W)) return TRAY_NETWORK;
+    if (px >= (right -= TRAY_ICON_W)) return TRAY_QUICK;
     right -= DESKS * TRAY_DESK_W;
     if (px >= right) return TRAY_DESK + (px - right) / TRAY_DESK_W;
     return TRAY_NOTHING;
@@ -147,14 +148,26 @@ static void remember_notification(const char *title, const char *text, int icon)
 
 /* ---- the panels ---- */
 
-static int panel;            /* TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, or 0 */
+static int panel;            /* TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_QUICK, or 0 */
 static u64 panel_until;      /* it closes by itself then (0: it does not) */
 static int panel_dragging;   /* the volume is being dragged */
 static int cal_year, cal_month; /* the month the calendar shows */
 
+/* The quick settings: tiles to press, and the volume under them. */
+enum { QUICK_NETWORK, QUICK_NIGHT, QUICK_QUIET, QUICK_LOCK, QUICK_SHOT, QUICK_ALL, QUICK_COUNT };
+#define QUICK_TILE_H 58
+#define QUICK_H (3 * (QUICK_TILE_H + 8) + 100)
+
+static void quick_rect(int i, int *x, int *y, int *w, int *h) { /* (within the panel) */
+    *x = 12 + i % 2 * 142;
+    *y = 12 + i / 2 * (QUICK_TILE_H + 8);
+    *w = 134;
+    *h = QUICK_TILE_H;
+}
+
 static void panel_rect(int *x, int *y, int *w, int *h) {
-    *w = panel == TRAY_CLOCK ? 300 : 260;
-    *h = panel == TRAY_CLOCK ? 236 + (past_count ? 30 + past_count * 38 : 30) : panel == TRAY_VOLUME ? 84 : 60 + net_lines * 20 + 10;
+    *w = panel == TRAY_CLOCK || panel == TRAY_QUICK ? 300 : 260;
+    *h = panel == TRAY_CLOCK ? 236 + (past_count ? 30 + past_count * 38 : 30) : panel == TRAY_VOLUME ? 84 : panel == TRAY_QUICK ? QUICK_H : 60 + net_lines * 20 + 10;
     *x = screen.width - *w - 8;
     *y = work_height() - *h - 6;
 }
@@ -219,6 +232,39 @@ static int weekday(int year, int month, int day) {
 
 static const char *MONTHS[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
 
+static void draw_volume(canvas *v, int x, int y, int w) {
+    char text[30];
+    snprintf(text, sizeof(text), "Volume %d%%", volume);
+    text_at(v, x + 16, y + 12, text, UI_DARK);
+    draw_card_button(v, x + w - 84, y + 8, 70, 24, muted ? "Unmute" : "Mute", muted);
+    int bar = w - 32, at = bar * volume / 100;
+    ui_box(v, x + 16, y + 54, bar, 6, 3, 0xC9D4E1, 0xE1E8F0);
+    if (at > 5) ui_box(v, x + 16, y + 54, at, 6, 3, muted ? 0xAAB6C4 : 0x6DB4EE, muted ? 0x93A1B2 : 0x2C78C4);
+    ui_box(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0xFFFFFF, 0xD0DAE6);
+    ui_frame(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0x4F6F96);
+}
+
+static void draw_quick(canvas *v, int x, int y, int w) {
+    static const char *NAMES[] = {"Network", "Night light", "Do not disturb", "Lock", "Part of the screen", "All settings"};
+    static const int ICONS[] = {ICON_NETWORK, ICON_SCREEN, ICON_INFO, ICON_LOCK, ICON_PICTURE, ICON_CONTROL};
+    const char *says[] = {net_lines ? net_text[0] : "", night == 0 ? "Off" : night == 1 ? "On" : "In the evenings", quiet ? "On" : "Off", "", "Save a picture", ""};
+    int on[] = {net_up, night != 0, quiet, 0, 0, 0};
+    for (int i = 0; i < QUICK_COUNT; i++) {
+        int tx, ty, tw, th, px, py, pw, ph;
+        quick_rect(i, &tx, &ty, &tw, &th);
+        panel_rect(&px, &py, &pw, &ph);
+        int lit = inside(pointer_x, pointer_y, px + tx, py + ty, tw, th);
+        if (on[i]) ui_box(v, x + tx, y + ty, tw, th, 5, lit ? 0x57A3E4 : 0x4A97DB, lit ? 0x2F7CC8 : 0x276FB8);
+        else ui_box(v, x + tx, y + ty, tw, th, 5, lit ? 0xEAF4FC : 0xF4F7FA, lit ? 0xCFE5F7 : 0xE2E8EF);
+        ui_frame(v, x + tx, y + ty, tw, th, 5, on[i] ? 0x1F5C9C : 0xB4C1D0);
+        ui_icon(v, x + tx + 10, y + ty + 7, 20, ICONS[i]);
+        if (says[i][0]) ui_text_fit(v, x + tx + 36, y + ty + 9, tw - 42, says[i], UI_SIZE, 0, on[i] ? 0xE3F0FB : UI_GREY);
+        ui_text_fit(v, x + tx + 10, y + ty + 34, tw - 16, NAMES[i], UI_SIZE, 1, on[i] ? 0xFFFFFF : UI_DARK);
+    }
+    if (sound_card) draw_volume(v, x, y + QUICK_H - 84, w);
+    else text_at(v, x + 16, y + QUICK_H - 50, "No sound card", UI_GREY);
+}
+
 static void draw_panel(canvas *v, int ox, int oy) {
     int x, y, w, h;
     panel_rect(&x, &y, &w, &h);
@@ -231,14 +277,9 @@ static void draw_panel(canvas *v, int ox, int oy) {
             text_at(v, x + 16, y + 34, "No sound card", UI_GREY);
             return;
         }
-        snprintf(text, sizeof(text), "Volume %d%%", volume);
-        text_at(v, x + 16, y + 12, text, UI_DARK);
-        draw_card_button(v, x + w - 84, y + 8, 70, 24, muted ? "Unmute" : "Mute", muted);
-        int bar = w - 32, at = bar * volume / 100;
-        ui_box(v, x + 16, y + 54, bar, 6, 3, 0xC9D4E1, 0xE1E8F0);
-        if (at > 5) ui_box(v, x + 16, y + 54, at, 6, 3, muted ? 0xAAB6C4 : 0x6DB4EE, muted ? 0x93A1B2 : 0x2C78C4);
-        ui_box(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0xFFFFFF, 0xD0DAE6);
-        ui_frame(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0x4F6F96);
+        draw_volume(v, x, y, w);
+    } else if (panel == TRAY_QUICK) {
+        draw_quick(v, x, y, w);
     } else if (panel == TRAY_NETWORK) {
         for (int i = 0; i < net_lines; i++) ui_text(v, x + 16, y + 14 + i * 20, net_text[i], UI_SIZE, !i, i ? UI_GREY : UI_DARK);
         draw_card_button(v, x + 16, y + h - 40, w - 32, 28, "Network settings", 0);
@@ -290,6 +331,30 @@ static void panel_volume_to(int px) {
     }
 }
 
+static void lock_screen(void);
+static void snip_start(void);
+
+static void quick_press(int what) {
+    char text[4];
+    switch (what) {
+    case QUICK_NIGHT:
+        night = (night + 1) % 3;
+        snprintf(text, sizeof(text), "%d", night);
+        gui_setting_set("night", text);
+        touched(0, 0, screen.width, screen.height);
+        return;
+    case QUICK_QUIET:
+        quiet = !quiet;
+        gui_setting_set("quiet", quiet ? "1" : "0");
+        return;
+    }
+    close_panel();
+    if (what == QUICK_NETWORK) launch("control network");
+    else if (what == QUICK_ALL) launch("control");
+    else if (what == QUICK_LOCK) lock_screen();
+    else if (what == QUICK_SHOT) snip_start();
+}
+
 /* A press while a panel is open: 1 if it was for the panel. */
 static int panel_press(int px, int py) {
     int x, y, w, h;
@@ -299,7 +364,18 @@ static int panel_press(int px, int py) {
         return 0;
     }
     panel_until = 0;
-    if (panel == TRAY_VOLUME) {
+    if (panel == TRAY_QUICK) {
+        for (int i = 0; i < QUICK_COUNT; i++) {
+            int tx, ty, tw, th;
+            quick_rect(i, &tx, &ty, &tw, &th);
+            if (!inside(px, py, x + tx, y + ty, tw, th)) continue;
+            quick_press(i);
+            touch_panel();
+            return 1;
+        }
+        y += QUICK_H - 84; /* (the volume, as in its own panel) */
+    }
+    if (panel == TRAY_VOLUME || panel == TRAY_QUICK) {
         if (inside(px, py, x + w - 84, y + 8, 70, 24)) set_volume(volume, !muted);
         else if (sound_card && py > y + 40) {
             panel_dragging = 1;
@@ -352,6 +428,13 @@ static void draw_tray(canvas *v, int ox, int oy) {
     x -= TRAY_ICON_W;
     if (over == TRAY_NETWORK || panel == TRAY_NETWORK) draw_glow(v, x, y + 3, TRAY_ICON_W, TASKBAR_H - 6, panel == TRAY_NETWORK);
     draw_network(v, x + 8, mid - 7, UI_LIGHT);
+    x -= TRAY_ICON_W;
+    if (over == TRAY_QUICK || panel == TRAY_QUICK) draw_glow(v, x, y + 3, TRAY_ICON_W, TASKBAR_H - 6, panel == TRAY_QUICK);
+    for (int i = 0; i < 3; i++) { /* three little sliders */
+        int ly = mid - 5 + i * 5;
+        ui_box(v, x + 8, ly, 16, 1, 0, UI_LIGHT, UI_LIGHT);
+        ui_box(v, x + (i == 1 ? 17 : 10 + i), ly - 1, 3, 3, 0, quiet || night ? 0xFFD777 : UI_LIGHT, quiet || night ? 0xFFD777 : UI_LIGHT);
+    }
     x -= DESKS * TRAY_DESK_W;
     for (int i = 0; i < DESKS; i++) {
         int used = 0;
