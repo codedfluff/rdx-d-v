@@ -209,7 +209,9 @@ static int net_perform(NetJob *j) {
     rq.script = 1;
     rq.url_max = sizeof(j->url);
     rq.cookies_everywhere = j->with_cookies;
-    if (fetch_request(j->url, &rq, &j->f, j->error) != 0) return -1;
+    int failed = fetch_request(j->url, &rq, &j->f, j->error) != 0;
+    if (failed && j->later) failed = fetch_request(j->url, &rq, &j->f, j->error) != 0; /* (a picture: a connection may break once) */
+    if (failed) return -1;
     if (checked && !same_origin(j->from, j->url) && !cors_allows(j, j->f.head)) {
         free(j->f.body);
         free(j->f.head);

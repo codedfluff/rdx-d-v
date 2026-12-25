@@ -229,6 +229,11 @@ static void play(void) {
             click_y = number(&p);
             release_due = name[0] == 'c';
             inbox_put(18, click_x, click_y, release_due, 0);
+        } else if (!strncmp(name, "resize", 7)) { /* (the browser asks for the new pixels by name) */
+            win_w = number(&p);
+            win_h = number(&p);
+            win_pixels = VirtualAlloc(0, (u64)win_w * (u64)win_h * 4, 0x3000, 4);
+            inbox_put(21, win_w, win_h, 0, "host-window");
         } else if (!strncmp(name, "wheel", 6)) {
             inbox_put(22, win_w / 2, win_h / 2, number(&p), 0);
         } else if (!strncmp(name, "key", 4)) {

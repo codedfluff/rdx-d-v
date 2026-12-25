@@ -612,6 +612,8 @@ static int font_size64(const char *v, int parent) {
 
 static int em_size; /* the element's final font size (worked out first), for em in other properties; 0: not yet */
 
+static Node *var_scope; /* the element whose style is being worked out */
+
 static void apply(Style *s, Borders *b, const char *name, const char *v, int parent_size) {
     unsigned color;
     int ok;
@@ -631,6 +633,8 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
                             : (word_is(v, "flex-end") || word_is(v, "end")) ? AL_END
                             : word_is(v, "stretch") ? AL_STRETCH
                                                     : AL_AUTO;
+        } else if (!strcmp(name, "appearance")) {
+            s->plain = word_is(v, "none");
         }
         return;
     case 'b':
@@ -723,7 +727,8 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
                 border_part(b, i, v, font); /* border-top, border-top-width, -style, -color */
             }
         } else if (!strcmp(name, "box-sizing")) {
-            s->box_sizing = word_is(v, "border-box");
+            if (word_is(v, "inherit")) s->box_sizing = var_scope && var_scope->parent ? var_scope->parent->style.box_sizing : 0;
+            else s->box_sizing = word_is(v, "border-box");
         } else if (!strcmp(name, "bottom")) {
             s->offset[2] = parse_len(v, font, &ok);
         }
@@ -1156,7 +1161,6 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
    those marked !important. */
 /* ---- custom properties: --name: value, used as var(--name, fallback) ---- */
 
-static Node *var_scope;   /* the element whose style is being worked out */
 static char *vars_buf;    /* custom properties being collected for it */
 static int vars_len, vars_cap;
 
@@ -1367,7 +1371,7 @@ static void apply_all(Style *s, Borders *b, const char *decls, int pass, int par
             }
             continue;
         }
-        if (!strncmp(name, "-webkit-mask", 12)) memmove(name, name + 8, strlen(name + 8) + 1); /* -webkit-mask-image -> mask-image */
+        if (!strncmp(name, "-webkit-mask", 12) || !strcmp(name, "-webkit-appearance")) memmove(name, name + 8, strlen(name + 8) + 1); /* -webkit-mask-image -> mask-image */
         if (pass >= 3) { /* passes 3 and 4: only the font size (normal, !important), so em in the rest uses it */
             if (strcmp(name, "font-size") && strcmp(name, "font")) continue;
             if (important != pass - 3) continue;
@@ -2276,7 +2280,7 @@ static int supports_one(const char **p, const char *end) {
         "clear", "overflow", "visibility", "flex", "flex-direction", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis",
         "justify-content", "align-items", "align-self", "gap", "row-gap", "column-gap", "grid-template-columns",
         "grid-template-rows", "grid-template-areas", "grid-area", "grid-column", "grid-row", "place-items", "place-content",
-        "box-sizing", "transform", "mask-image", "mask", "mask-size", "mask-position", "content", "white-space",
+        "appearance", "box-sizing", "transform", "mask-image", "mask", "mask-size", "mask-position", "content", "white-space",
         "text-transform", "text-decoration", "list-style", "order", "aspect-ratio", NULL};
     for (int i = 0; known[i]; i++)
         if (!strcmp(pr, known[i])) {

@@ -228,7 +228,7 @@ static void natural_size(Node *n, int *w, int *h) {
                 if (tw > widest) widest = tw;
             }
         }
-        *w = widest + 20;
+        *w = widest + (n->style.plain ? 0 : 20); /* (room for the arrow) */
         *h = line_metrics(&n->style, NULL);
         return;
     }
@@ -330,6 +330,9 @@ static void replaced_size(Node *n, int cw, int *bw, int *bh) {
         if (h) w = (int)((long long)w * maxh / h);
         h = maxh;
     }
+    int minw = cw <= 0 && s->min_width.unit != 'p' ? -1 : resolve(s->min_width, cw, -1);
+    if (minw >= 0 && s->box_sizing) minw -= fw;
+    if (w < minw) w = minw;
     if (w < 0) w = 0;
     if (h < 0) h = 0;
     *bw = w + fw;

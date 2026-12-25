@@ -235,6 +235,27 @@ static image *picture_from(const char *body, size_t len, const char *type) {
     return NULL;
 }
 
+static unsigned page_epoch;
+
+/* Fetch a picture (or take it from those already coming): 1 if it came.
+   A connection may break once, and a page would then miss the picture for
+   good, so a failed one is asked for once more; but not for ever on a page
+   whose server does not answer. */
+static int fetch_picture(char *url, PrefetchSet *pictures, Fetched *f, char *error) {
+    static unsigned page;
+    static int gone; /* pictures of this page that failed twice */
+    if (page != page_epoch) {
+        page = page_epoch;
+        gone = 0;
+    }
+    int taken = prefetch_take(pictures, url, f);
+    if (taken == 1 || (taken == 0 && fetch_url(url, NULL, f, error) == 0)) return 1;
+    if (gone >= 3) return 0;
+    if (fetch_url(url, NULL, f, error) == 0) return 1;
+    gone++;
+    return 0;
+}
+
 static image *bg_picture(const char *url, PrefetchSet *pictures) {
     for (int i = 0; i < bg_cache_count; i++)
         if (!strcmp(bg_cache[i].url, url)) return bg_cache[i].img;
@@ -250,8 +271,7 @@ static image *bg_picture(const char *url, PrefetchSet *pictures) {
         char error[400], address[1024];
         strncpy(address, url, sizeof(address) - 1);
         address[sizeof(address) - 1] = 0;
-        int taken = prefetch_take(pictures, address, &f);
-        if (taken == 1 || (taken == 0 && fetch_url(address, NULL, &f, error) == 0)) {
+        if (fetch_picture(address, pictures, &f, error)) {
             img = picture_from(f.body, f.len, f.type);
             free(f.body);
         }
@@ -927,8 +947,7 @@ static int load_images_from(int (*each)(void), PrefetchSet *pictures, unsigned p
         }
         Fetched f;
         u64 wait_t0 = uptime_ms();
-        int taken = prefetch_take(pictures, url, &f);
-        int got = taken == 1 || (taken == 0 && fetch_url(url, NULL, &f, error) == 0);
+        int got = fetch_picture(url, pictures, &f, error);
         image_wait_ms += uptime_ms() - wait_t0;
         image_arrived(n, url, got ? &f : NULL, error);
         dom_dirty = 0; /* (laid out by the caller) */

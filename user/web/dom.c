@@ -111,6 +111,7 @@ typedef struct {
     /* not inherited */
     unsigned char display, position, floating, clear, box_sizing, overflow_hidden, clip_rect;
     unsigned char object_fit;       /* FIT_... */
+    unsigned char plain;            /* appearance: none (a <select> without our arrow) */
     unsigned char overflow[2];      /* across, down: OV_... */
     unsigned char flow_root; /* display: flow-root (a block that contains its floats) */
     unsigned char masked; /* a mask-image we cannot apply: its background stays unpainted */

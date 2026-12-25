@@ -6,6 +6,9 @@ Usage:
   python tools/host/hostrun.py --dump URL
   python tools/host/hostrun.py --shots PREFIX --steps "wait 3000;shot a;click 100 200;wait 1000;shot b" URL
 
+Steps: wait MS, shot NAME, click X Y, move X Y, wheel N, key CODE, type TEXT,
+resize W H, quit.
+
 Options: --width N --height N (the window, default 1008x720), --heap MB
 (default 500, as in RDX), --set NAME=VALUE (an environment variable for the
 browser, e.g. BROWSER_CONSOLE=1), --timeout SECONDS, --nobuild, --keep (keep

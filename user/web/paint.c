@@ -76,8 +76,9 @@ static void draw_control(canvas *v, Item *it, int x, int y) {
         char label[80];
         control_label(n, label, sizeof(label));
         int len = (int)strlen(label);
-        while (len > 0 && text_w(&n->style, label, len) > it->w - 16) len--;
+        while (len > 0 && text_w(&n->style, label, len) > it->w - (n->style.plain ? 0 : 16)) len--;
         control_text(v, n, x, y, it->h, label, len, color);
+        if (n->style.plain) return; /* (the page draws its own arrow) */
         /* the arrow */
         int ax = x + it->w - 10, ay = y + it->h / 2 - 2;
         for (int i = 0; i < 4; i++) fill_rect(v, ax + i, ay + i, 8 - i * 2, 1, color);
