@@ -29,6 +29,12 @@ int ui_text(canvas *c, int x, int y, const char *text, int size, int bold, unsig
 
 int ui_text_width(const char *text, int size, int bold) { return font_width(FACE_SANS, bold, 0, size * 64, text, (int)strlen(text)); }
 
+void ui_mono(canvas *c, int x, int y, const char *text, int len, int cell, int bold, unsigned color) {
+    int size = cell * 10665 / 100; /* (the font's characters are 0.6 of its size wide) */
+    for (int i = 0; i < len; i++)
+        if (text[i] != ' ') font_draw(c, x + i * cell, y + cell * 3 / 2, text + i, 1, FACE_MONO, bold, 0, size, color);
+}
+
 /* How many bytes fit, whole characters. */
 static int fitting(const char *text, int len, int room, int size, int bold) {
     int low = 0, high = len;

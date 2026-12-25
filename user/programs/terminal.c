@@ -17,10 +17,12 @@
    Dragging with the mouse selects text and copies it to the clipboard;
    a right click pastes (types) what is on the clipboard. The mouse wheel
    scrolls back through the last 1000 lines that went off the top; typing
-   returns to the live screen.
+   returns to the live screen. Ctrl with + and - makes the text bigger and
+   smaller (kept for the next terminal), Ctrl+0 as it was.
 
    Usage: terminal [command]    (default: sh) */
 #include "gui.h"
+#include "ui.h"
 
 #define MAX_COLS 240
 #define MAX_ROWS 100
@@ -35,6 +37,7 @@ typedef struct {
 
 static Cell cells[MAX_ROWS][MAX_COLS];
 static int cols = 80, rows = 25; /* the grid's size now (it follows the window's) */
+static int cell_w = CHAR_WIDTH, cell_h = CHAR_HEIGHT; /* a character's size in pixels */
 static int cx, cy;
 static unsigned fg = FG;
 static gui_window *win;
@@ -276,7 +279,7 @@ static int selected(int r, int c) {
 }
 
 static int cell_at(int x, int y) {
-    int r = (y - PAD) / CHAR_HEIGHT, c = (x - PAD + CHAR_WIDTH / 2) / CHAR_WIDTH;
+    int r = (y - PAD) / cell_h, c = (x - PAD + cell_w / 2) / cell_w;
     if (r < 0) r = 0;
     if (r >= rows) r = rows - 1;
     if (c < 0) c = 0;
@@ -332,33 +335,33 @@ static void render(void) {
     if (back) mark(0); /* (the note) */
     if (dirty_bottom < dirty_top) return;
     for (int r = dirty_top; r <= dirty_bottom; r++) {
-        int y = PAD + r * CHAR_HEIGHT;
-        fill_rect(&win->pixels, 0, y, win->width, CHAR_HEIGHT, BG);
+        int y = PAD + r * cell_h;
+        fill_rect(&win->pixels, 0, y, win->width, cell_h, BG);
         const Cell *row = shown_row(r);
         for (int c = 0; c < cols; c++) {
             int sel = selected(r, c);
-            if (sel) fill_rect(&win->pixels, PAD + c * CHAR_WIDTH, y, CHAR_WIDTH, CHAR_HEIGHT, 0x3A5A9A);
-            if (row[c].ch && row[c].ch != ' ') draw_char(&win->pixels, PAD + c * CHAR_WIDTH, y, row[c].ch, sel ? 0xFFFFFF : row[c].fg);
+            if (sel) fill_rect(&win->pixels, PAD + c * cell_w, y, cell_w, cell_h, 0x3A5A9A);
+            if (row[c].ch && row[c].ch != ' ') ui_mono(&win->pixels, PAD + c * cell_w, y, &row[c].ch, 1, cell_w, 0, sel ? 0xFFFFFF : row[c].fg);
         }
     }
     /* The cursor: a bar under the character, solid when focused (where
        its row is in view). */
-    int x = PAD + (cx < cols ? cx : cols - 1) * CHAR_WIDTH, y = PAD + (cy + back) * CHAR_HEIGHT;
+    int x = PAD + (cx < cols ? cx : cols - 1) * cell_w, y = PAD + (cy + back) * cell_h;
     if (cy + back < rows) {
-        if (focused) fill_rect(&win->pixels, x, y + CHAR_HEIGHT - 3, CHAR_WIDTH, 3, FG);
-        else draw_rect(&win->pixels, x, y + CHAR_HEIGHT - 3, CHAR_WIDTH, 3, 0x6C7380);
+        if (focused) fill_rect(&win->pixels, x, y + cell_h - 3, cell_w, 3, FG);
+        else draw_rect(&win->pixels, x, y + cell_h - 3, cell_w, 3, 0x6C7380);
     }
     /* Scrolled back: say so, top right. */
     if (back && dirty_top == 0) {
         char note[48];
-        snprintf(note, sizeof(note), " %d line%s back - type to return ", back, back == 1 ? "" : "s");
-        int w = (int)strlen(note) * CHAR_WIDTH, nx = win->width - PAD - w;
-        fill_rect(&win->pixels, nx, PAD, w, CHAR_HEIGHT, 0x3D5A99);
-        draw_text(&win->pixels, nx, PAD, note, 0xFFFFFF);
+        snprintf(note, sizeof(note), "%d line%s back, type to return", back, back == 1 ? "" : "s");
+        int w = ui_text_width(note, 12, 0) + 16, nx = win->width - PAD - w;
+        ui_box(&win->pixels, nx, PAD, w, cell_h, 3, 0x3F7FC0, UI_BLUE);
+        ui_text(&win->pixels, nx + 8, PAD + (cell_h - 15) / 2, note, 12, 0, 0xFFFFFF);
     }
 
     drawn_cy = cy + back < rows ? cy + back : 0;
-    gui_update(win, 0, PAD + dirty_top * CHAR_HEIGHT, win->width, (dirty_bottom - dirty_top + 1) * CHAR_HEIGHT);
+    gui_update(win, 0, PAD + dirty_top * cell_h, win->width, (dirty_bottom - dirty_top + 1) * cell_h);
     dirty_top = MAX_ROWS;
     dirty_bottom = -1;
 }
@@ -367,7 +370,7 @@ static void render(void) {
    screen stays (cut off at the right, and moved up if the cursor's row no
    longer fits); the program is told the new size through the terminal. */
 static void resize_grid(int master) {
-    int nc = (win->width - 2 * PAD) / CHAR_WIDTH, nr = (win->height - 2 * PAD) / CHAR_HEIGHT;
+    int nc = (win->width - 2 * PAD) / cell_w, nr = (win->height - 2 * PAD) / cell_h;
     if (nc < 10) nc = 10;
     if (nr < 3) nr = 3;
     if (nc > MAX_COLS) nc = MAX_COLS;
@@ -398,6 +401,18 @@ static void resize_grid(int master) {
     mark(rows - 1);
     drawn_cy = cy;
     pty_resize(master, cols, rows);
+}
+
+/* The text bigger or smaller: as many characters as fit then. */
+static void text_size(int master, int to) {
+    char value[8];
+    if (to < 6 || to > 20 || to == cell_w) return;
+    cell_w = to;
+    cell_h = 2 * to;
+    snprintf(value, sizeof(value), "%d", to);
+    gui_setting_set("terminal_text", value);
+    resize_grid(master);
+    render();
 }
 
 /* Show a line of our own in the window. */
@@ -433,8 +448,15 @@ int main(int argc, char **argv) {
         printf("terminal: the desktop is not running (start it with: desktop)\n");
         return 1;
     }
-    win = gui_window_new_resizable(cols * CHAR_WIDTH + 2 * PAD, rows * CHAR_HEIGHT + 2 * PAD, base_title);
+    char value[8];
+    if (gui_setting("terminal_text", value, sizeof(value)) == 0 && atoi(value) >= 6 && atoi(value) <= 20) {
+        cell_w = atoi(value);
+        cell_h = 2 * cell_w;
+    }
+    win = gui_window_new_resizable(cols * cell_w + 2 * PAD, rows * cell_h + 2 * PAD, base_title);
     if (!win) return 1;
+    cols = (win->width - 2 * PAD) / cell_w; /* (big text: the window may have been kept to the screen) */
+    rows = (win->height - 2 * PAD) / cell_h;
     strcpy(shown_title, base_title);
     /* The shell checks this to know it may rename the window. */
     setenv("TERM_WINDOW", "1");
@@ -477,6 +499,10 @@ int main(int argc, char **argv) {
             while ((got = gui_poll(&m)) > 0) {
                 if (m.type == MSG_KEY) {
                     if (m.a > KEY_SWITCH_BACK) continue; /* (F1 and the like: text programs do not know them) */
+                    if ((m.d & MOD_CTRL) && !(m.d & MOD_ALT) && (m.a == '+' || m.a == '=' || m.a == '-' || m.a == '0')) {
+                        text_size(master, m.a == '0' ? CHAR_WIDTH : m.a == '-' ? cell_w - 1 : cell_w + 1);
+                        continue;
+                    }
                     char key = (char)m.a;
                     if (back) { /* typing returns to the live screen */
                         scroll_view(0);

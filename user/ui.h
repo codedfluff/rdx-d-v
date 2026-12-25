@@ -20,6 +20,10 @@ int ui_text_fit(canvas *c, int x, int y, int room, const char *text, int size, i
    there is one (for wrapping; at least 1, or 0 for an empty text). */
 int ui_text_break(const char *text, int room, int size, int bold);
 
+/* `len` characters of fixed width (Liberation Mono), each in a cell `cell`
+   pixels wide and twice as high; 8 is the usual size, 6 to 24 work. */
+void ui_mono(canvas *c, int x, int y, const char *text, int len, int cell, int bold, unsigned color);
+
 /* ---- shapes ---- */
 
 /* A box with round corners (radius r, 0 for none), fading from one colour

@@ -8,7 +8,7 @@
    programs share. Ctrl+Z undoes, Ctrl+Y redoes. The buttons at the top
    (or Ctrl+N, Ctrl+O, Ctrl+S) start a new text, open a file and save.
    Opening, and saving a text with no name yet, ask for the file's name
-   in the field at the top: type it and press Enter (Esc gives up).
+   in a bar under them: type it and press Enter (Esc gives up).
    Find (Ctrl+F) selects the next match and Ctrl+G the one after;
    Replace (Ctrl+R) asks what to replace and with what, then replaces
    every match (capitals or not), which one Ctrl+Z puts back.
@@ -17,23 +17,20 @@
    start and the end, and a double click selects a word. Tab with several
    lines selected moves them in, Shift+Tab moves them out.
    Programs (C, JavaScript, Rust, rx, Python, shell) are coloured and have
-   line numbers; Ctrl+K shows or hides the numbers for any text.
+   line numbers; Ctrl+K shows or hides the numbers for any text. Ctrl with
+   + and - makes the letters bigger and smaller, Ctrl+0 as they were.
    Ctrl+Q closes the window; what is not saved yet is asked about first. */
 #include "gui.h"
+#include "ui.h"
 
-#define TOOLBAR_H 34
-#define STATUS_H 22
+#define TOOLBAR_H 44
+#define ASK_H 38    /* the bar with a question, under the toolbar */
+#define STATUS_H 26
 #define PAD 6
+#define SCROLL_W 12
 
-#define C_BG 0xFFFFFF
 #define C_TEXT 0x1E2230
-#define C_TOOLBAR 0xECEFF4
-#define C_BUTTON 0xFFFFFF
-#define C_BUTTON_EDGE 0xB8BFCC
-#define C_STATUS 0xE3E7EE
-#define C_CURSOR 0x2D5BD0
-#define C_DIM 0x6B7385
-#define C_SELECT 0xC9DAF8
+#define C_SELECT 0xBFDDF7
 
 static gui_window *win;
 static char *text;
@@ -59,6 +56,8 @@ static int field_len;
 /* What was about to happen when there turned out to be unsaved changes. */
 enum { THEN_NOTHING, THEN_NEW, THEN_OPEN, THEN_CLOSE };
 static int then, closing;
+static int cell_w = 8;     /* how wide a letter is */
+#define ROW (cell_w * 2 + 2)
 static int mods;           /* Shift, Ctrl... held with the last key or click */
 
 /* ---------------------------------------------------------------- the text */
@@ -510,19 +509,33 @@ typedef struct {
 
 static Button choice[3] = {{"Save", 0, 0}, {"Discard", 0, 0}, {"Cancel", 0, 0}};
 
-#define TOOLS 5
-static Button tool[TOOLS] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}, {"Find", 0, 0}, {"Replace", 0, 0}};
+enum { NEW, OPEN, SAVE, UNDO, REDO, FIND, REPLACE, TOOLS };
+static Button tool[TOOLS] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}, {"Undo", 0, 0}, {"Redo", 0, 0}, {"Find", 0, 0}, {"Replace", 0, 0}};
+static int hot = -1; /* the button the pointer is over: a tool, or 100 + a choice */
 
-static int rows_shown(void) { return (win->height - TOOLBAR_H - STATUS_H - 2 * PAD) / CHAR_HEIGHT; }
+/* Where the text begins, from the top. */
+static int text_top(void) { return TOOLBAR_H + (asking ? ASK_H : 0); }
+
+static int rows_shown(void) { return (win->height - text_top() - STATUS_H - 2 * PAD) / ROW; }
 
 /* Where the text starts: after the line numbers, if they are shown. */
 static int text_x(void) {
     if (numbers == 0 || (numbers < 0 && language() == L_NONE)) return PAD;
     int digits = 3;
     for (int n = line_count(); n >= 1000; n /= 10) digits++;
-    return PAD + digits * CHAR_WIDTH + 12;
+    return PAD + digits * cell_w + 12;
 }
-static int cols_shown(void) { return (win->width - text_x() - PAD) / CHAR_WIDTH; }
+static int cols_shown(void) { return (win->width - text_x() - PAD - SCROLL_W) / cell_w; }
+
+static int under(int x, int y) {
+    if (y >= 9 && y < 35)
+        for (int i = 0; i < TOOLS; i++)
+            if (x >= tool[i].x && x < tool[i].x + tool[i].w) return i;
+    if (asking == ASK_UNSAVED && y >= TOOLBAR_H + 6 && y < TOOLBAR_H + 32)
+        for (int i = 0; i < 3; i++)
+            if (x >= choice[i].x && x < choice[i].x + choice[i].w) return 100 + i;
+    return -1;
+}
 
 static void keep_cursor_in_view(void) {
     int line, col;
@@ -538,43 +551,36 @@ static void keep_cursor_in_view(void) {
 
 static void draw(void) {
     canvas *c = &win->pixels;
-    int W = win->width, H = win->height;
-    fill_rect(c, 0, 0, W, H, C_BG);
-    /* The toolbar: buttons, then the file's name (or the field). */
-    fill_rect(c, 0, 0, W, TOOLBAR_H, C_TOOLBAR);
-    fill_rect(c, 0, TOOLBAR_H - 1, W, 1, 0xC9CFD9);
-    int x = 6;
+    int W = win->width, H = win->height, top = text_top();
+    fill_rect(c, 0, 0, W, H, 0xFFFFFF);
+    /* The toolbar: buttons, then the file's name. */
+    ui_toolbar(c, 0, 0, W, TOOLBAR_H);
+    int x = 8;
     for (int i = 0; i < TOOLS; i++) {
+        int off = (i == UNDO && !undo_count) || (i == REDO && !redo_count);
+        if (i == UNDO || i == FIND) x += 10;
         tool[i].x = x;
-        tool[i].w = (int)strlen(tool[i].label) * CHAR_WIDTH + 20;
-        fill_rect(c, x, 5, tool[i].w, TOOLBAR_H - 10, C_BUTTON_EDGE);
-        fill_rect(c, x + 1, 6, tool[i].w - 2, TOOLBAR_H - 12, C_BUTTON);
-        draw_text(c, x + 10, (TOOLBAR_H - CHAR_HEIGHT) / 2, tool[i].label, C_TEXT);
-        x += tool[i].w + 6;
+        tool[i].w = ui_text_width(tool[i].label, UI_SIZE, 0) + 24;
+        ui_button(c, x, 9, tool[i].w, 26, tool[i].label, (hot == i ? UI_LIT : 0) | (off ? UI_OFF : 0));
+        x += tool[i].w + 4;
     }
-    x += 8;
-    if (asking == ASK_UNSAVED) {
-        draw_text(c, x, (TOOLBAR_H - CHAR_HEIGHT) / 2, "Save the changes?", C_TEXT);
-        x += 17 * CHAR_WIDTH + 10;
-        for (int i = 0; i < 3; i++) {
-            choice[i].x = x;
-            choice[i].w = (int)strlen(choice[i].label) * CHAR_WIDTH + 14;
-            fill_rect(c, x, 5, choice[i].w, TOOLBAR_H - 10, i ? C_BUTTON_EDGE : C_CURSOR);
-            if (i) fill_rect(c, x + 1, 6, choice[i].w - 2, TOOLBAR_H - 12, C_BUTTON);
-            draw_text(c, x + 7, (TOOLBAR_H - CHAR_HEIGHT) / 2, choice[i].label, i ? C_TEXT : 0xFFFFFF);
-            x += choice[i].w + 6;
+    ui_text_fit(c, x + 10, 14, W - x - 20, path[0] ? path : "Not saved yet", UI_SIZE, 0, UI_FAINT);
+    if (asking) {
+        const char *q = asking == ASK_UNSAVED ? "Save the changes first?" : asking == ASK_LINE ? "Go to line" : asking == 1 ? "Open" : asking == 2 ? "Save as"
+                      : asking == ASK_FIND ? "Find" : asking == ASK_REPLACE ? "Replace" : "Replace it with";
+        ui_box(c, 0, TOOLBAR_H, W, ASK_H, 0, 0xFFF9E3, 0xFDF1C4);
+        ui_box(c, 0, TOOLBAR_H + ASK_H - 1, W, 1, 0, 0xD9C88C, 0xD9C88C);
+        x = 12 + ui_text(c, 12, TOOLBAR_H + 11, q, UI_SIZE, 0, UI_INK) + 12;
+        if (asking == ASK_UNSAVED) {
+            for (int i = 0; i < 3; i++) {
+                choice[i].x = x;
+                choice[i].w = ui_text_width(choice[i].label, UI_SIZE, 0) + 28;
+                ui_button(c, x, TOOLBAR_H + 6, choice[i].w, 26, choice[i].label, (i ? 0 : UI_ON) | (hot == 100 + i ? UI_LIT : 0));
+                x += choice[i].w + 6;
+            }
+        } else {
+            ui_field(c, x, TOOLBAR_H + 6, W - x - 12, 26, field, field_len, "Enter goes on, Esc gives up");
         }
-    } else if (asking) {
-        const char *q = asking == ASK_LINE ? "Go to line:" : asking == 1 ? "Open:" : asking == 2 ? "Save as:" : asking == ASK_FIND ? "Find:" : asking == ASK_REPLACE ? "Replace:" : "With:";
-        draw_text(c, x, (TOOLBAR_H - CHAR_HEIGHT) / 2, q, C_TEXT);
-        int fx = x + (int)strlen(q) * CHAR_WIDTH + 8, fw = W - fx - 8;
-        fill_rect(c, fx, 5, fw, TOOLBAR_H - 10, C_CURSOR);
-        fill_rect(c, fx + 1, 6, fw - 2, TOOLBAR_H - 12, 0xFFFFFF);
-        int room = (fw - 12) / CHAR_WIDTH, from = field_len > room ? field_len - room : 0;
-        draw_text(c, fx + 6, (TOOLBAR_H - CHAR_HEIGHT) / 2, field + from, C_TEXT);
-        fill_rect(c, fx + 6 + (field_len - from) * CHAR_WIDTH, 9, 2, TOOLBAR_H - 18, C_CURSOR);
-    } else {
-        draw_text(c, x, (TOOLBAR_H - CHAR_HEIGHT) / 2, path[0] ? path : "(not saved yet)", C_DIM);
     }
     /* The text. */
     keep_cursor_in_view();
@@ -592,33 +598,42 @@ static void draw(void) {
         if (last > len) last = len;
         style = styles(lang, first, last);
     }
-    if (left > PAD) fill_rect(c, 0, TOOLBAR_H, left - 6, H - TOOLBAR_H - STATUS_H, 0xF3F5F9);
+    if (left > PAD) {
+        ui_box(c, 0, top, left - 6, H - top - STATUS_H, 0, UI_PANEL, UI_PANEL);
+        ui_box(c, left - 7, top, 1, H - top - STATUS_H, 0, UI_RULE, UI_RULE);
+    }
     for (int r = 0; r < rows && at <= len; r++) {
         int end = line_end(at);
-        int y = TOOLBAR_H + PAD + r * CHAR_HEIGHT;
-        if (top_line + r == cur_line && !has_selection()) fill_rect(c, left - (left > PAD ? 6 : PAD), y, W, CHAR_HEIGHT, 0xF0F4FC);
+        int y = top + PAD + r * ROW;
+        if (top_line + r == cur_line && !has_selection()) fill_rect(c, left - (left > PAD ? 6 : PAD), y, W, ROW, 0xEEF6FD);
         if (left > PAD) {
             char number[12];
             snprintf(number, sizeof(number), "%d", top_line + r + 1);
-            draw_text(c, left - 12 - (int)strlen(number) * CHAR_WIDTH, y, number, top_line + r == cur_line ? C_CURSOR : 0xA3ABBB);
+            int n = (int)strlen(number);
+            ui_mono(c, left - 12 - n * cell_w, y + 1, number, n, cell_w, 0, top_line + r == cur_line ? UI_BLUE : 0x9AA8BA);
         }
         for (int k = left_col; at + k <= end && k - left_col < cols; k++) {
-            int x = left + (k - left_col) * CHAR_WIDTH;
-            if (at + k >= sel_from && at + k < sel_to) fill_rect(c, x, y, CHAR_WIDTH, CHAR_HEIGHT, C_SELECT); /* (the line's end too) */
+            int x = left + (k - left_col) * cell_w;
+            if (at + k >= sel_from && at + k < sel_to) fill_rect(c, x, y, cell_w, ROW, C_SELECT); /* (the line's end too) */
             if (at + k == end) break;
             char ch = text[at + k];
             if (ch == '\t') ch = ' ';
-            draw_char(c, x, y, ch, style && at + k < last ? STYLE_COLORS[style[at + k - first]] : C_TEXT);
+            ui_mono(c, x, y + 1, &ch, 1, cell_w, 0, style && at + k < last ? STYLE_COLORS[style[at + k - first]] : C_TEXT);
         }
-        if (top_line + r == cur_line && !asking) fill_rect(c, left + (cur_col - left_col) * CHAR_WIDTH, y, 2, CHAR_HEIGHT, C_CURSOR);
+        if (top_line + r == cur_line && !asking) fill_rect(c, left + (cur_col - left_col) * cell_w, y, 2, ROW, UI_BLUE);
         if (end >= len) break;
         at = end + 1;
     }
+    int lines = line_count();
+    ui_scrollbar(c, W - SCROLL_W, top, SCROLL_W, H - top - STATUS_H, top_line, rows, lines);
     /* The status bar. */
-    fill_rect(c, 0, H - STATUS_H, W, STATUS_H, C_STATUS);
-    char status[160];
-    snprintf(status, sizeof(status), "Line %d of %d, column %d   %s", cur_line + 1, line_count(), cur_col + 1, message);
-    draw_text(c, 8, H - STATUS_H + (STATUS_H - CHAR_HEIGHT) / 2, status, C_DIM);
+    ui_box(c, 0, H - STATUS_H, W, STATUS_H, 0, 0xF8FBFE, 0xE4EDF6);
+    ui_box(c, 0, H - STATUS_H, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
+    char status[80];
+    snprintf(status, sizeof(status), "Line %d of %d, column %d", cur_line + 1, lines, cur_col + 1);
+    int sw = ui_text_width(status, UI_SIZE, 0);
+    ui_text(c, W - 24 - sw, H - 21, status, UI_SIZE, 0, UI_FAINT);
+    ui_text_fit(c, 12, H - 21, W - sw - 60, message, UI_SIZE, 0, UI_INK);
     gui_update(win, 0, 0, W, H);
     set_title();
 }
@@ -771,6 +786,11 @@ static void move_lines(int delta) {
 /* Returns 0 to close the window. */
 static int key(int k) {
     message[0] = 0;
+    if ((mods & MOD_CTRL) && !(mods & MOD_ALT) && (k == '+' || k == '=' || k == '-' || k == '0')) {
+        int to = k == '0' ? 8 : k == '-' ? cell_w - 1 : cell_w + 1;
+        if (to >= 6 && to <= 20) cell_w = to;
+        return 1;
+    }
     if (asking) {
         field_key(k);
         return 1;
@@ -915,8 +935,8 @@ static int key(int k) {
 
 /* The offset of the character at a point in the text area. */
 static int offset_at(int x, int y) {
-    int line = top_line + (y - TOOLBAR_H - PAD) / CHAR_HEIGHT, col = left_col + (x - text_x() + CHAR_WIDTH / 2) / CHAR_WIDTH;
-    if (y < TOOLBAR_H + PAD) line = top_line - 1; /* (dragging above the text scrolls up) */
+    int line = top_line + (y - text_top() - PAD) / ROW, col = left_col + (x - text_x() + cell_w / 2) / cell_w;
+    if (y < text_top() + PAD) line = top_line - 1; /* (dragging above the text scrolls up) */
     if (line < 0) line = 0;
     if (col < 0) col = 0;
     int last = line_count() - 1;
@@ -924,35 +944,59 @@ static int offset_at(int x, int y) {
     return offset_of(line, col);
 }
 
+/* Show the text from this line on. The cursor stays where it is unless it
+   would leave the view. */
+static void scroll_to(int line) {
+    int last = line_count() - 1, at, col;
+    top_line = line > last ? last : line;
+    if (top_line < 0) top_line = 0;
+    where(cursor, &at, &col);
+    if (at < top_line) cursor = offset_of(top_line, col);
+    else if (at >= top_line + rows_shown()) cursor = offset_of(top_line + rows_shown() - 1, col);
+}
+
+/* The scroll bar, taken hold of at y: that place in the text in the middle. */
+static void drag_scroll(int y) {
+    int room = win->height - text_top() - STATUS_H, all = line_count(), to = (int)((i64)(y - text_top()) * all / (room > 0 ? room : 1)) - rows_shown() / 2;
+    anchor = -1;
+    scroll_to(to > all - rows_shown() ? all - rows_shown() : to);
+}
+
+static int scrolling; /* the scroll bar is held */
+
 /* Returns 1 if the press went into the text (a selection may follow). */
 static int click(int x, int y) {
+    int on = under(x, y);
     if (asking == ASK_UNSAVED) {
-        for (int i = 0; i < 3; i++)
-            if (y < TOOLBAR_H && x >= choice[i].x && x < choice[i].x + choice[i].w) {
-                answer(i);
-                break;
-            }
+        if (on >= 100) answer(on - 100);
         return 0; /* (nothing else until it is answered) */
     }
     if (y < TOOLBAR_H) {
+        if (on < 0) return 0;
+        asking = 0;
         then = THEN_NOTHING;
-        for (int i = 0; i < TOOLS; i++) {
-            if (x < tool[i].x || x >= tool[i].x + tool[i].w) continue;
-            if (i == 0) leave_for(THEN_NEW);
-            else if (i == 1) leave_for(THEN_OPEN);
-            else if (i == 3) ask(ASK_FIND);
-            else if (i == 4) ask(ASK_REPLACE);
-            else if (path[0]) save(path);
-            else ask(2);
-        }
+        message[0] = 0;
+        if (on == NEW) leave_for(THEN_NEW);
+        else if (on == OPEN) leave_for(THEN_OPEN);
+        else if (on == FIND) ask(ASK_FIND);
+        else if (on == REPLACE) ask(ASK_REPLACE);
+        else if (on == UNDO) anchor = -1, undo();
+        else if (on == REDO) anchor = -1, redo();
+        else if (path[0]) save(path);
+        else ask(2);
         return 0;
     }
+    if (y < text_top() || y >= win->height - STATUS_H) return 0;
+    if (x >= win->width - SCROLL_W) {
+        scrolling = line_count() > rows_shown();
+        if (scrolling) drag_scroll(y);
+        return 0;
+    }
+    int at = offset_at(x, y); /* (before the question's bar goes, which moves the text) */
     asking = 0;
     then = THEN_NOTHING;
-    if (y >= win->height - STATUS_H) return 0;
     static u64 last_click;
     static int last_at = -1;
-    int at = offset_at(x, y);
     want_col = -1;
     if (mods & MOD_SHIFT) { /* up to here */
         if (anchor < 0) anchor = cursor;
@@ -978,8 +1022,9 @@ int main(int argc, char **argv) {
         printf("notepad: the desktop is not running (start it with: desktop)\n");
         return 1;
     }
-    win = gui_window_new_resizable(640, 440, "Text editor");
+    win = gui_window_new_resizable(720, 500, "Text editor");
     if (!win) return 1;
+    gui_want_hover(win);
     reserve(1);
     if (text) text[0] = 0;
     if (argc > 1 && !load(argv[1])) {
@@ -1009,6 +1054,13 @@ int main(int argc, char **argv) {
                 selecting = click(m.a, m.b);
                 if (closing) break;
                 draw();
+            } else if (scrolling) {
+                if (m.c & MOUSE_LEFT) {
+                    drag_scroll(m.b);
+                    draw();
+                } else {
+                    scrolling = 0;
+                }
             } else if (selecting && (m.c & MOUSE_LEFT)) { /* dragging: the selection follows */
                 int at = offset_at(m.a, m.b);
                 if (at != cursor) {
@@ -1018,6 +1070,9 @@ int main(int argc, char **argv) {
             } else if (selecting) {
                 selecting = 0;
                 if (anchor == cursor) anchor = -1;
+            } else if (under(m.a, m.b) != hot) {
+                hot = under(m.a, m.b);
+                draw();
             }
             if ((pressed & MOUSE_RIGHT) && !asking) { /* (right click: paste) */
                 paste();
@@ -1026,15 +1081,7 @@ int main(int argc, char **argv) {
         } else if (m.type == MSG_RESIZED) {
             if (gui_resized(win, &m) == 0) draw();
         } else if (m.type == MSG_WHEEL) {
-            /* Scroll the view; the cursor stays where it is unless it would leave it. */
-            int last = line_count() - 1;
-            top_line += m.c * 3;
-            if (top_line > last) top_line = last;
-            if (top_line < 0) top_line = 0;
-            int line, col;
-            where(cursor, &line, &col);
-            if (line < top_line) cursor = offset_of(top_line, col);
-            else if (line >= top_line + rows_shown()) cursor = offset_of(top_line + rows_shown() - 1, col);
+            scroll_to(top_line + m.c * 3);
             draw();
         }
     }
