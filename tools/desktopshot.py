@@ -168,7 +168,7 @@ def key(name):
 
 
 TYPE_NAMES = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", "_": "shift-minus", "=": "equal",
-              "+": "shift-equal", "*": "shift-8", "(": "shift-9", ")": "shift-0", ",": "comma", ":": "shift-semicolon", "?": "shift-slash", "\n": "ret"}
+              "+": "shift-equal", "*": "shift-8", "(": "shift-9", ")": "shift-0", ",": "comma", ":": "shift-semicolon", ";": "semicolon", "?": "shift-slash", "\n": "ret"}
 
 shot_needed_for_size = True
 try:

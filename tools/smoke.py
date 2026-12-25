@@ -1080,6 +1080,13 @@ try:
         check("$? holds the last exit code",
               run("env NO_SUCH_VARIABLE", "exited with code 1") and wait_for("rdx> ", 5)
               and run("echo status=$?", "status=1\r\n") and wait_for("rdx> ", 5))
+        check("; && and || run one command after another, and quotes keep words together",
+              run("echo one; echo two && echo three || echo four", "three\r\n") and wait_for("rdx> ", 5)
+              and run("env NO_SUCH_VARIABLE && echo five || echo six=$?", "six=1\r\n") and wait_for("rdx> ", 5)
+              and run("cd nowhere || echo seven", "seven\r\n") and wait_for("rdx> ", 5)
+              and run('echo "a; b | c" > "two words"; cat "two words" && rm "two words"', "a; b | c") and wait_for("rdx> ", 5)
+              and run("cat < \"two words\"", "no such file") and wait_for("rdx> ", 5)
+              and "four" not in log[-900:].replace("echo four", "") and "five" not in log[-900:].replace("echo five", ""))
         check("unset removes a variable",
               run("unset GREETING", "rdx> ") and run("echo [$GREETING]", "[]\r\n") and wait_for("rdx> ", 5))
         check("PATH decides where programs are found",

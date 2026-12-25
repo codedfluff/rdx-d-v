@@ -10,6 +10,9 @@
        a | b | c           pipes
        < in  > out  >> out redirection
        program &           running in the background
+       a ; b               one after the other
+       a && b, a || b      b only if a worked, or only if it did not
+       "a name"            one word, whatever is in it
        $NAME ${NAME} $?    variables, and the last exit code
        # ...               comments
    and the line editor has history (Up/Down), Tab completion, and cursor
@@ -50,6 +53,7 @@ static void put(const char *text, size_t n) {
 
 
 static void error(const char *fmt, const char *a, const char *b) {
+    last_status = 1;
     screen_color(RED);
     printf(fmt, a, b);
     printf("\n");
@@ -328,6 +332,16 @@ static void remember(const char *text) {
 
 /* ---------------------------------------------------------------- variables */
 
+/* The next character, or all of "something in quotes". (A quote without
+   its other half is a character like any other.) */
+static char *skip(char *p) {
+    if (*p == '"') {
+        char *end = strchr(p + 1, '"');
+        if (end) return end + 1;
+    }
+    return p + 1;
+}
+
 /* Replace $NAME, ${NAME} and $? with their values. An unset variable
    becomes nothing; a $ followed by anything else stays as it is. */
 static void expand(const char *in, char *out, size_t max) {
@@ -413,7 +427,7 @@ static int parse_stage(char *text, Stage *stage) {
         while (*p == ' ' || *p == '\t') p++;
         if (!*p) break;
         char *token = p;
-        while (*p && *p != ' ' && *p != '\t') p++;
+        while (*p && *p != ' ' && *p != '\t') p = skip(p);
         if (*p) *p++ = 0;
 
         char *target = NULL;
@@ -444,7 +458,7 @@ static int parse_stage(char *text, Stage *stage) {
         if (!*name) { /* the file name is the next word */
             while (*p == ' ' || *p == '\t') p++;
             name = p;
-            while (*p && *p != ' ' && *p != '\t') p++;
+            while (*p && *p != ' ' && *p != '\t') p = skip(p);
             if (*p) *p++ = 0;
         }
         if (!*name) {
@@ -452,6 +466,11 @@ static int parse_stage(char *text, Stage *stage) {
             return 0;
         }
         copy(target, name, LINE_MAX + 1);
+        size_t n = strlen(target);
+        if (n > 1 && target[0] == '"' && target[n - 1] == '"') {
+            memmove(target, target + 1, n - 2);
+            target[n - 2] = 0;
+        }
     }
     if (!stage->cmdline[0]) {
         error("there is an empty command in the pipeline", "", "");
@@ -471,7 +490,7 @@ static void run_pipeline(char *text, int background) {
     int count = 0;
     for (char *part = text; part;) {
         char *bar = part;
-        while (*bar && *bar != '|') bar++;
+        while (*bar && *bar != '|') bar = skip(bar);
         char *next = *bar ? bar + 1 : NULL;
         *bar = 0;
         if (count == MAX_STAGES) {
@@ -597,6 +616,7 @@ static void help(void) {
         {"<program> [args]", "run a program (Ctrl+C stops it)"},
         {"<program> &", "run it in the background (see ps; stop it with kill)"},
         {"a | b, < in, > out", "connect programs with pipes; read or write files"},
+        {"a ; b, a && b, a || b", "one after the other; b if a worked; b if it did not"},
         {"", ""},
         {"desktop", "the graphical desktop: windows, terminal, files, monitor"},
         {"paint, gfxtest", "full-screen graphics (outside the desktop)"},
@@ -690,7 +710,8 @@ static int builtin(const char *command, char *rest) {
     return 1;
 }
 
-static void execute(const char *typed) {
+/* One command or pipeline. */
+static void execute_one(const char *typed) {
     char expanded[LINE_MAX + 1];
     while (*typed == ' ' || *typed == '\t') typed++;
     if (!*typed || *typed == '#') return; /* nothing, or a comment */
@@ -709,7 +730,7 @@ static void execute(const char *typed) {
     /* Built-ins are recognised only on their own: with a pipe or a
        redirection the line is for programs. `run x` is just `x`. */
     int plumbing = 0;
-    for (char *p = text; *p; p++) plumbing |= *p == '|' || *p == '<' || *p == '>';
+    for (char *p = text; *p; p = skip(p)) plumbing |= *p == '|' || *p == '<' || *p == '>';
     if (starts_with(text, "run ")) text = trim(text + 4);
     if (!plumbing && !background) {
         char command[NAME_MAX];
@@ -721,9 +742,37 @@ static void execute(const char *typed) {
         command[len] = 0;
         char rest[LINE_MAX + 1];
         copy(rest, text + len, sizeof(rest));
+        int before = last_status;
+        last_status = 0; /* (error() makes it 1) */
         if (builtin(command, trim(rest))) return;
+        last_status = before;
     }
     run_pipeline(text, background);
+}
+
+/* A whole line: commands with ; && or || between them. */
+static void execute(const char *typed) {
+    char whole[LINE_MAX + 1];
+    copy(whole, typed, sizeof(whole));
+    char *part = trim(whole);
+    if (*part == '#' || starts_with(part, "write ")) { /* (write takes its text as it is, C programs too) */
+        execute_one(part);
+        return;
+    }
+    for (int go = 1; part;) {
+        char *end = part;
+        while (*end && *end != ';' && !(end[0] == '&' && end[1] == '&') && !(end[0] == '|' && end[1] == '|')) end = skip(end);
+        char kind = *end;
+        *end = 0;
+        if (go) {
+            execute_one(part);
+            if (last_status == -1) return; /* (stopped with Ctrl+C: the rest too) */
+        }
+        /* After a command that was left out, what comes next is decided by
+           the last one that did run. */
+        go = kind == '&' ? last_status == 0 : kind == '|' ? last_status != 0 : 1;
+        part = !kind ? NULL : kind == ';' ? end + 1 : end + 2;
+    }
 }
 
 int main(int argc, char **argv) {

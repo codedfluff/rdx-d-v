@@ -117,7 +117,7 @@ RDX better by itself.
 
 ### Wave 2: every program gets the new look
 
-- [~] Shared controls in `ui.h`: buttons, text boxes, tick boxes, sliders, meters, picks in lists, scroll bars, cards, hover details done; tabs, menus to do (M)
+- [~] Shared controls in `ui.h`: buttons, text boxes, tick boxes, sliders, meters, picks in lists, scroll bars, cards, hover details done; menus (`gui_menu`) done; tabs to do (M)
 - [x] Files: the new icons and text, hover details, thumbnails of pictures, a details strip, an address bar with clickable folders (M)
 - [x] Control panel: icons per page, the new controls, a search box, a Sound page (M)
 - [x] Task manager, calculator, paint (tools, undo, PNG), mines (best times), log and picture viewer (goes through a folder, turns) (M)
@@ -163,13 +163,13 @@ RDX better by itself.
 
 - [x] Files: copy, cut, paste, rename, new folder, Trash, search, sorting, icon view (M)
 - [~] Browser: YouTube's home and search pages load; videos there wait for a sign-in YouTube asks for (L)
-- [ ] Browser: bookmarks, history, downloads with progress (M)
-- [~] Video and sound together, tried inside RDX (M)
-- [ ] Music player with playlists; a sound recorder needs microphone input (M)
+- [~] Browser: downloads with progress done; bookmarks, history to do (M)
+- [x] Video and sound together, tried inside RDX: the media player plays MP4 (M)
+- [~] Media player done (WAV, MP4, M4A; a folder is its playlist); a sound recorder needs microphone input (M)
 - [ ] Picture viewer: zoom, turn, next and previous, crop (S-M)
 - [ ] Paint: layers of undo, shapes, text, picking colours, PNG (M)
-- [ ] Calendar, clock with alarms and timers, sticky notes (S each)
-- [ ] Original games: a card game, snake, a falling-blocks game (S each)
+- [~] Clock with world time, alarms, timer and stopwatch done; calendar, sticky notes to do (S each)
+- [~] Solitaire done; snake, a falling-blocks game to do (S each)
 - [ ] zip and tar, opened like folders in Files (M)
 - [ ] Mail reader (L); PDF viewer and a spreadsheet (L each)
 

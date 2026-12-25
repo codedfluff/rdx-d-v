@@ -506,8 +506,8 @@ int gui_open(const char *path) {
         program = "imgview";
     else if (has_ending(path, ".html") || has_ending(path, ".htm"))
         program = "browser";
-    else if (has_ending(path, ".wav"))
-        program = "play";
+    else if (has_ending(path, ".wav") || has_ending(path, ".mp4") || has_ending(path, ".m4a") || has_ending(path, ".m4v") || has_ending(path, ".mov"))
+        program = "media";
     snprintf(line, sizeof(line), strchr(path, ' ') ? "%s \"%s\"" : "%s %s", program, path);
     return gui_launch(line);
 }

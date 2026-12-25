@@ -267,6 +267,8 @@ static const Shape SHAPES[ICON_BUILT_IN][24] = {
         {OVAL, 0xFFDF7E, 0xE8A021, {39, 41, 8.5f, 8.5f}}, {OVAL, 0xFFF2C4, 0xFFD25A, {39, 41, 4.5f, 4.5f}}},
     [ICON_USER] = {{BOX, 0xF4F8FC, 0x9FB4CC, {2, 2, 60, 60, 7}}, {BOX, 0x9AD0F5, 0x2A6DB8, {5, 5, 54, 54, 4}}, {OVAL, 0xF8FBFF, 0xDCE8F4, {32, 53, 20, 10}}, {BOX, 0xE6EFF8, 0xC5D8EC, {12, 53, 40, 6, 0}},
         {OVAL, 0xFFFFFF, 0xD3E2F1, {32, 27, 12, 13.5f}}, {BOX, 0xA9BDD4, 0x9FB4CC, {5, 59, 54, 2.5f, 0}}},
+    [ICON_CARDS] = {{BOX, 0xA0000000, 0xA0000000, {10, 9, 34, 48, 5}}, {BOX, 0x5AA6E8, 0x1D4F91, {7, 6, 34, 48, 5}}, {BOX, 0x90FFFFFF, 0xB0FFFFFF, {11, 10, 26, 40, 3}},
+        {BOX, 0x8A98AA, 0x8A98AA, {22, 12, 36, 48, 5}}, {BOX, WHITE, 0xEEF2F7, {23, 13, 34, 46, 4}}, {POLY, 0xE24B3B, 0xB3261A, {40, 22, 50, 36, 40, 50, 30, 36, -1, -1}}},
     [ICON_SEARCH] = {{LINE, 0x5C6B80, 0x5C6B80, {40, 40, 55, 55, 9}}, {RING, 0x5C6B80, 0x5C6B80, {27, 27, 17, 6}}, {OVAL, 0xB0BFE3FB, 0xB0BFE3FB, {27, 27, 14, 14}}},
     [ICON_POWER] = {DISC(0xF58A76, 0xC02B1B, 0x8E1E12), {ARC, WHITE, WHITE, {32, 34, 13, 5, 0.45f}}, {LINE, WHITE, WHITE, {32, 16, 32, 31, 5}}, {OVAL, 0x80FFFFFF, 0xF8FFFFFF, {32, 19, 21, 11}}},
     [ICON_LOCK] = {{RING, 0x7E8EA3, 0x7E8EA3, {32, 24, 12, 6}}, {BOX, 0x7E8EA3, 0x7E8EA3, {17, 24, 6, 10, 0}}, {BOX, 0x7E8EA3, 0x7E8EA3, {41, 24, 6, 10, 0}}, {BOX, 0xB87A14, 0xB87A14, {12, 30, 40, 29, 4}},
@@ -517,6 +519,7 @@ int ui_icon_for_command(const char *command) {
         {"terminal", ICON_TERMINAL}, {"files", ICON_FILES}, {"browser", ICON_BROWSER}, {"notepad", ICON_EDITOR}, {"paint", ICON_PAINT},
         {"calc", ICON_CALCULATOR}, {"mines", ICON_MINES}, {"monitor", ICON_MONITOR}, {"control", ICON_CONTROL}, {"settings", ICON_CONTROL},
         {"imgview", ICON_PICTURE}, {"logview", ICON_LOG}, {"desktop", ICON_RDX}, {"about", ICON_RDX}, {"play", ICON_SOUND}, {"volume", ICON_SOUND},
+        {"media", ICON_VIDEO}, {"clock", ICON_CLOCK}, {"solitaire", ICON_CARDS},
     };
     char name[60];
     int n = 0;
@@ -541,7 +544,7 @@ int ui_icon_for_file(const char *path, int folder) {
     static const struct { const char *tail; int icon; } KINDS[] = {
         {".txt", ICON_TEXT}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
         {".png", ICON_PICTURE}, {".jpg", ICON_PICTURE}, {".jpeg", ICON_PICTURE}, {".gif", ICON_PICTURE}, {".bmp", ICON_PICTURE}, {".ppm", ICON_PICTURE},
-        {".html", ICON_WEB}, {".htm", ICON_WEB}, {".wav", ICON_SOUND}, {".mp3", ICON_SOUND}, {".mp4", ICON_VIDEO}, {".webm", ICON_VIDEO},
+        {".html", ICON_WEB}, {".htm", ICON_WEB}, {".wav", ICON_SOUND}, {".mp3", ICON_SOUND}, {".m4a", ICON_SOUND}, {".mov", ICON_VIDEO}, {".m4v", ICON_VIDEO}, {".mp4", ICON_VIDEO}, {".webm", ICON_VIDEO},
         {".ttf", ICON_FONT}, {".cfg", ICON_SETTINGS_FILE}, {".pem", ICON_CERTIFICATE}, {".log", ICON_LOG},
     };
     if (folder) {
