@@ -360,6 +360,7 @@ static void realm_free_engine(void) {
     links = NULL;
     free(gc_stack);
     free(gc_index);
+    free(heap_blocks);
     free(console_text.p);
     free(orphans);
 }

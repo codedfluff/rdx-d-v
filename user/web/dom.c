@@ -280,6 +280,7 @@ static Node *new_node(int type, const char *tag) {
 
 /* What changed at a node, for working out styles again (cascade.c). */
 enum { RS_SELF = 1, RS_BELOW = 2, RS_KIDS = 4, RS_AFTER = 8, RS_TEXT = 16 };
+static unsigned tree_version; /* another whenever an element comes, goes or gets another id */
 static void style_attr_changed(Node *n, const char *name, const char *value);
 static void style_kids_changed(Node *parent, const Node *child);
 

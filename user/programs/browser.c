@@ -2671,15 +2671,21 @@ int main(int argc, char **argv) {
     tabs[tab_count++] = realm_now;
     go(argc > 1 ? argv[1] : HOME, 0, NULL);
     gui_message m;
+    int timing = getenv("BROWSER_TIMING") != NULL;
+    u64 turn = 0;
     while (!closing) {
+        if (timing && turn && uptime_ms() - turn >= 100) printf("[turn] %d ms without looking at the mouse and keys\n", (int)(uptime_ms() - turn));
+        turn = 0;
         tabs_work();
         if (closing) break;
         int left = tabs_unfinished(), wait = left ? 0 : realms_next_timer();
         if (downloads_running() && (wait < 0 || wait > 200)) wait = 200;
         int got = gui_next(&m, wait);
         if (got < 0) return 0;
+        turn = uptime_ms();
         if (got > 0) {
             if (m.type == MSG_CLOSE) break;
+            user_input_at = uptime_ms();
             handle(&m);
         } else if (left) {
             tabs_finish();

@@ -94,7 +94,6 @@ static Value v_obj(JsObj *o) {
 /* ---------------------------------------------------------------- the heap */
 
 typedef struct Gc {
-    struct Gc *next;
     unsigned char kind, mark, perm;
     unsigned char builtin; /* (made before the page's scripts: for BROWSER_MISSING); of a string: 2 = STR_OWN */
     unsigned size; /* bytes, for recognising pointers into it */
@@ -102,7 +101,9 @@ typedef struct Gc {
 
 enum { K_STR = 1, K_OBJ, K_ENV };
 
-static Gc *heap_list;
+static Gc **heap_blocks; /* every block (a list of places: going through them, the next ones can be fetched ahead) */
+static int heap_n, heap_cap;
+#define HEAP_AHEAD(i) ((i) + 12 < heap_n ? __builtin_prefetch(heap_blocks[(i) + 12], 1) : (void)0)
 static size_t heap_since_gc, heap_live;
 static int js_oom; /* out of memory: scripts are stopped */
 static void memory_report(const char *when);
@@ -157,7 +158,7 @@ static void free_args(Value *args, Value *small) {
 
 static void *js_alloc(size_t size, int kind) {
     if (heap_since_gc > GC_TRIGGER_BYTES) js_gc_during();
-    Gc *g = js_oom ? NULL : malloc(size);
+    Gc *g = js_oom || !grow((void **)&heap_blocks, &heap_cap, heap_n + 1, sizeof(Gc *)) ? NULL : malloc(size);
     if (!g) {
         oom_size = size;
         js_oom_where(__LINE__);
@@ -171,8 +172,7 @@ static void *js_alloc(size_t size, int kind) {
     memset(g, 0, size);
     g->kind = (unsigned char)kind;
     g->size = (unsigned)size;
-    g->next = heap_list;
-    heap_list = g;
+    heap_blocks[heap_n++] = g;
     heap_since_gc += size;
     return g;
 }

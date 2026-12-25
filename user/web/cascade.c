@@ -2711,6 +2711,7 @@ static int classes_use(const char *a, const char *b) {
 
 /* An attribute is about to become `value` (NULL: to go). */
 static void style_attr_changed(Node *n, const char *name, const char *value) {
+    if ((name[0] == 'i' || name[0] == 'I') && !strcasecmp(name, "id")) tree_version++;
     if (!n->styled) return; /* (worked out anyway) */
     static char old[4096];
     char low[64];
@@ -2737,6 +2738,7 @@ static void style_attr_changed(Node *n, const char *name, const char *value) {
 
 /* A child came or is about to go (or its text changed). */
 static void style_kids_changed(Node *parent, const Node *child) {
+    if (child->type == NODE_ELEMENT) tree_version++;
     parent->restyle |= child->type == NODE_ELEMENT ? RS_KIDS : child->type == NODE_TEXT ? RS_TEXT : 0;
     if (any_has && child->type != NODE_COMMENT) has_changed(parent);
 }

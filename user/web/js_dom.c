@@ -460,7 +460,7 @@ static int this_node(Value v, Node **out) {
 
 static int arg_string(Value *args, int argc, int i, JsStr **out) { return to_string(arg(args, argc, i), out); }
 
-static Node *element_by_id(Node *root, JsStr *id) {
+static Node *find_by_id(Node *root, JsStr *id) {
     unsigned key = fingerprint('#', id->s);
     char buf[256];
     for (Node *d = root; d; d = next_in_tree(d, root)) {
@@ -469,6 +469,26 @@ static Node *element_by_id(Node *root, JsStr *id) {
         if (d->id_key == key && attr(d, "id", buf, sizeof(buf)) && !strncmp(buf, id->s, 255)) return d;
     }
     return NULL;
+}
+
+/* The same for the page, remembered until its elements change: scripts ask
+   often, also (unknowingly) with every name that is not defined. */
+static Node *element_by_id(Node *root, JsStr *id) {
+    static struct {
+        unsigned key, version;
+        Node *root, *found;
+        char id[56];
+    } known[512];
+    if (root != document || id->len >= 56) return find_by_id(root, id);
+    unsigned key = fingerprint('#', id->s), k = (key ^ key >> 12) & 511;
+    if (known[k].root == root && known[k].key == key && known[k].version == tree_version && !strcmp(known[k].id, id->s)) return known[k].found;
+    Node *n = find_by_id(root, id);
+    known[k].key = key;
+    known[k].version = tree_version;
+    known[k].root = root;
+    known[k].found = n;
+    strcpy(known[k].id, id->s);
+    return n;
 }
 
 NATIVE(dom_get_element_by_id) {
@@ -3789,7 +3809,8 @@ static int memory_low; /* a script was skipped: not enough memory to run it */
 /* BROWSER_TIMING: where the memory is */
 static void memory_report(const char *when) {
     size_t objects = 0, strings = 0, envs = 0, n_obj = 0, props = 0, arrays = 0;
-    for (Gc *g = heap_list; g; g = g->next) {
+    for (int at = 0; at < heap_n; at++) {
+            Gc *g = heap_blocks[at];
         size_t sz = (g->size + 8 + 15) & ~15u; /* (the allocator's piece) */
         if (g->kind == K_OBJ) {
             JsObj *o = (JsObj *)g;
@@ -3940,7 +3961,7 @@ static int gc_top, gc_cap;
 
 static int gc_overflow; /* the mark stack could not grow: this collection frees nothing */
 
-static void gc_push(Gc *g) {
+static void gc_mark(Gc *g) {
     if (!g || g->mark || g->perm) return;
     g->mark = 1;
     if (gc_top == gc_cap) {
@@ -3954,6 +3975,29 @@ static void gc_push(Gc *g) {
         gc_cap = cap;
     }
     gc_stack[gc_top++] = g;
+}
+
+/* Marking is mostly waiting for memory: what is found waits here for a few
+   turns while the processor fetches it. */
+static Gc *gc_soon[16];
+static unsigned gc_soon_at;
+
+static void gc_push(Gc *g) {
+    if (!g) return;
+    __builtin_prefetch(g, 1);
+    __builtin_prefetch((char *)g + 64);
+    Gc **place = &gc_soon[gc_soon_at++ & 15];
+    Gc *old = *place;
+    *place = g;
+    gc_mark(old);
+}
+
+static void gc_push_rest(void) {
+    for (int i = 0; i < 16; i++) {
+        Gc *g = gc_soon[i];
+        gc_soon[i] = NULL;
+        gc_mark(g);
+    }
 }
 
 static void gc_value(Value v) {
@@ -4097,11 +4141,16 @@ static void gc_mark_roots(void) {
 /* Trace from what is marked, then free what is not. */
 static void gc_finish(void) {
     do {
-        while (gc_top > 0) gc_children(gc_stack[--gc_top]);
+        gc_push_rest();
+        while (gc_top > 0) {
+            gc_children(gc_stack[--gc_top]);
+            if (!gc_top) gc_push_rest();
+        }
     } while (watches_mark());
     if (!gc_overflow) watches_sweep();
     if (buffers_made && !gc_overflow) { /* buffers forget their views that are dying */
-        for (Gc *g = heap_list; g; g = g->next) {
+        for (int at = 0; at < heap_n; at++) {
+            Gc *g = heap_blocks[at];
             JsObj *b = (JsObj *)g;
             if (g->kind != K_OBJ || b->cls != CL_BUFFER || !g->mark) continue;
             int n = 0;
@@ -4111,19 +4160,20 @@ static void gc_finish(void) {
         }
     }
     size_t live = 0, bytes = 0;
-    Gc **link = &heap_list;
-    while (*link) {
-        Gc *g = *link;
+    int kept = 0;
+    for (int at = 0; at < heap_n; at++) {
+        Gc *g = heap_blocks[at];
+        HEAP_AHEAD(at);
         if (g->mark || gc_overflow) {
             g->mark = 0;
-            link = &g->next;
+            heap_blocks[kept++] = g;
             live++;
             bytes += g->size;
         } else {
-            *link = g->next;
             gc_free(g);
         }
     }
+    heap_n = kept;
     heap_live = live;
     gc_trigger = bytes < GC_TRIGGER_MIN ? GC_TRIGGER_MIN : bytes > GC_TRIGGER_MAX ? GC_TRIGGER_MAX : bytes;
     heap_since_gc = 0;
@@ -4185,8 +4235,7 @@ static Gc **gc_index;        /* every heap block, by address */
 static int gc_index_n, gc_index_cap;
 
 static int gc_build_index(void) {
-    int n = 0;
-    for (Gc *g = heap_list; g; g = g->next) n++;
+    int n = heap_n;
     static Gc **spare; /* (as big as the index: the sort goes from one to the other and back) */
     if (n > gc_index_cap) {
         free(gc_index);
@@ -4203,8 +4252,8 @@ static int gc_build_index(void) {
     }
     n = 0;
     unsigned long long low = ~0ull, high = 0;
-    for (Gc *g = heap_list; g; g = g->next) {
-        gc_index[n++] = g;
+    for (int i = 0; i < heap_n; i++) {
+        Gc *g = gc_index[n++] = heap_blocks[i];
         if ((unsigned long long)g < low) low = (unsigned long long)g;
         if ((unsigned long long)g > high) high = (unsigned long long)g;
     }
@@ -4279,11 +4328,18 @@ __attribute__((noinline)) static void js_gc_during(void) {
 
 static int gc_runs;
 
+#pragma clang section bss="" data=""
+static u64 user_input_at; /* when the user last did something (shared by all realms) */
+#pragma clang section bss=".rlmb$m" data=".rlmd$m"
+
+/* Going through a big page takes long: not for a few megabytes, and not
+   while the user scrolls or types, unless it would soon happen anyway. */
 static void js_maybe_gc(void) {
-    if (heap_since_gc > gc_trigger / 2) { /* (going through a big page takes long: not for a few megabytes) */
+    u64 now = uptime_ms();
+    if (heap_since_gc > (now - user_input_at < 1000 ? gc_trigger / 8 * 7 : gc_trigger / 2)) {
         js_gc();
         gc_runs++;
-        if (getenv("BROWSER_TIMING")) printf("[gc] collection %d: %d objects alive\n", gc_runs, (int)heap_live);
+        if (getenv("BROWSER_TIMING")) printf("[gc] collection %d: %d objects alive, %d ms\n", gc_runs, (int)heap_live, (int)(uptime_ms() - now));
     }
 }
 
@@ -4606,7 +4662,7 @@ static void js_page_start(void) {
     missing_on = 0;
     if (js_enabled) js_run_script(JS_PRELUDE, (int)sizeof(JS_PRELUDE) - 1, "the browser's prelude");
     if (getenv("BROWSER_MISSING")) { /* everything made so far is the browser's own */
-        for (Gc *g = heap_list; g; g = g->next) g->builtin = 1;
+        for (int i = 0; i < heap_n; i++) heap_blocks[i]->builtin = 1;
         missing_on = 1;
     }
     js_errors = 0;
@@ -4619,9 +4675,8 @@ static void js_page_start(void) {
 /* Free everything scripts made: called before the next page. */
 static void js_page_end(void) {
     attribute_lists_forget();
-    while (heap_list) {
-        Gc *g = heap_list;
-        heap_list = g->next;
+    while (heap_n) {
+        Gc *g = heap_blocks[--heap_n];
         if (g->kind == K_OBJ) {
             JsObj *o = (JsObj *)g;
             if (o->cls == CL_NODE && o->node) o->node->js = NULL;
