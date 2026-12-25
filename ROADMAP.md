@@ -132,7 +132,7 @@ RDX better by itself.
 - [x] Pinned programs on the taskbar; Super+1 to 9 opens or switches to them (S-M)
 - [x] Windows of one program grouped under one button, all their pictures on hover, close from the picture (M)
 - [x] Right-click lists: new window, pin, recent files, close all (M)
-- [~] Progress shown on the taskbar button (`gui_progress`): copying done, downloads to do (S)
+- [x] Progress shown on the taskbar button (`gui_progress`): copying, downloads (S)
 - [x] Recent files and most used programs in the start menu; pin and unpin there (S-M)
 - [~] Answers for units, dates and time zones done; search inside files to do (M)
 - [x] Peek: resting on "Show the desktop" makes the windows see-through (S)

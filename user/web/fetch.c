@@ -193,6 +193,7 @@ typedef struct {
     int port, https, no_verify;
     u64 idle_since;
     char security[256]; /* how it travels (for the status bar) */
+    volatile i64 *got, *whole; /* a download: how much has come, and of how much (else NULL) */
 } Conn;
 
 /* fetch_request may run on several threads at once (fetching a page's
@@ -372,6 +373,7 @@ static int read_reply(Conn *c, int head_only, char **out, size_t *out_len, size_
         }
         len += (size_t)got;
         reply[len] = 0;
+        if (c->got) *c->got = (i64)(len - header_end);
         while (!header_end) {
             char *blank = strstr(reply, "\r\n\r\n");
             if (!blank) break;
@@ -399,6 +401,7 @@ static int read_reply(Conn *c, int head_only, char **out, size_t *out_len, size_
             else until_close = 1;
             reply[header_end - 2] = saved;
             if (until_close) *keep = 0;
+            if (c->whole && expected > 0) *c->whole = expected;
             if (expected > MAX_PAGE) expected = MAX_PAGE, *keep = 0, *cut = 1; /* too big: what fits */
             if (expected > 0 && header_end + (size_t)expected + 16384 > cap) { /* all the room it needs, at once */
                 cap = header_end + (size_t)expected + 16384;
@@ -435,6 +438,7 @@ typedef struct {
     char type[96];        /* Content-Type */
     char security[256];   /* how it travelled */
     char refresh[512];    /* a Refresh header: "5; url=..." */
+    char disposition[300]; /* Content-Disposition */
     int status;
     char *head;           /* the reply's status line and headers (only for rq->script; malloc'd) */
 } Fetched;
@@ -450,6 +454,7 @@ typedef struct {
     const char *from;         /* the page that asks (NULL: the running one; threads must say) */
     int script;               /* from a script (web/net.c): cookies only to its own site, the reply's head is kept */
     int cookies_everywhere;   /* (with script) cookies to other sites too */
+    volatile i64 *got, *whole; /* a download: where to say how far it is */
     size_t url_max;           /* room for the address after redirects (0: 1024) */
 } Request;
 
@@ -754,6 +759,8 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
             mutex_unlock(&fetch_lock); /* (the network part: other threads may go on meanwhile) */
             int opened = reused || conn_connect(&c, host, port, https, https && host_is_insecure(host), error) == 0;
             u64 wait_t0 = uptime_ms();
+            c.got = rq->got;
+            c.whole = rq->whole;
             if (opened) {
                 int sent = conn_write(&c, request, strlen(request)) == 0 && (!body_len || conn_write(&c, body, body_len) == 0);
                 got = sent ? read_reply(&c, !strcmp(method, "HEAD"), &reply, &len, &header_end, &keep, &cut) : -1;
@@ -769,10 +776,11 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
             strcpy(error, got == -3 ? "Not enough memory for that page." : got == -1 ? "The connection was lost before the server answered." : "The server did not send a proper answer.");
             return -1;
         }
-        if (cut && !rq->navigation) { /* half a script or style sheet is worse than none */
+        c.got = c.whole = NULL;
+        if (cut && (!rq->navigation || rq->got)) { /* half a script or style sheet is worse than none */
             conn_close(&c);
             free(reply);
-            strcpy(error, "The connection was lost before everything had arrived.");
+            strcpy(error, rq->got && len > MAX_PAGE / 2 ? "It is too big (32 MB is the most)." : "The connection was lost before everything had arrived.");
             return -1;
         }
         strcpy(f->security, c.security);
@@ -818,6 +826,7 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
         header_value(reply, "Transfer-Encoding", encoding, sizeof(encoding));
         header_value(reply, "Content-Encoding", content_encoding, sizeof(content_encoding));
         header_value(reply, "Refresh", f->refresh, sizeof(f->refresh));
+        header_value(reply, "Content-Disposition", f->disposition, sizeof(f->disposition));
         if (rq->script) {
             f->head = malloc(strlen(reply) + 1);
             if (f->head) strcpy(f->head, reply);

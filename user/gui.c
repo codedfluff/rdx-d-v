@@ -171,6 +171,8 @@ int gui_waiting(void) {
     return queue_count > 0 || (connection >= 0 && poll(&p, 1, 0) > 0);
 }
 
+void gui_put_back(const gui_message *m) { remember(m); }
+
 int gui_next(gui_message *m, int timeout_ms) {
     int got = gui_poll(m);
     if (got != 0) return got;

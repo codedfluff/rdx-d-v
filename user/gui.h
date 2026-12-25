@@ -171,6 +171,18 @@ int gui_clipboard_get(char *buf, int max);
    `parent` got a new size (gui_resized is already done): draw it all.
    parent may be NULL. */
 int gui_choose_file(gui_window *parent, void (*resized)(void), int saving, const char *kinds, char *path, int max);
+/* A menu at (x, y) in the window, for a right click: waits until something
+   is chosen and returns its number, or -1 if nothing was. The window must
+   have asked for gui_want_hover. A NULL label is a line between items. */
+typedef struct {
+    const char *label;
+    const char *keys; /* the keys that do the same, or NULL */
+    int icon;         /* ICON_... (ui.h), or 0 */
+    int off;          /* cannot be chosen now */
+} gui_menu_item;
+int gui_menu(gui_window *w, int x, int y, const gui_menu_item *items, int count);
+/* Have gui_next return this message again. */
+void gui_put_back(const gui_message *m);
 void gui_window_close(gui_window *w);
 /* The next message from the desktop. Waits up to timeout_ms (-1: as long
    as it takes). Returns 1 with a message, 0 if the time ran out, -1 if the

@@ -25,6 +25,7 @@
 #include "image.h"
 #include "inflate.h"
 #include "brotli.h"
+#include "fileops.h"
 #include "tls.h"
 #include "ui.h"
 #include "media/player.h"
@@ -69,6 +70,7 @@ static int my_realm_id(void); /* (realm.c) */
 #include "web/js_frames.c"
 #pragma clang section bss="" data=""
 #include "web/video.c"
+#include "web/download.c"
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 
 #pragma clang section bss="" data=""
@@ -78,7 +80,8 @@ static int win_w = 820, win_h = 628; /* the window's size (it can be resized) */
 #define H win_h
 #define TABS_H 34
 #define BAR (TABS_H + 44)
-#define STATUS 24
+#define STATUS_H 24
+#define STATUS (STATUS_H + shelf_h) /* (with the strip of downloads above it) */
 #define SCROLLBAR 12
 #define PAGE_W (W - SCROLLBAR)
 #define HOME "/home.html"
@@ -646,6 +649,21 @@ static void number_text(char *out, unsigned long long v) {
 }
 
 static unsigned page_epoch; /* changes with every page loaded */
+static int dumping;
+
+/* What came is a file, not a page: it goes into the downloads. */
+static void show_kept(const char *url, const Fetched *f) {
+    static char page[1200];
+    Download *d = download_keep(url, f);
+    int ok = d && d->state == DOWNLOAD_DONE;
+    snprintf(page, sizeof(page), "<html><head><title>%s</title></head><body style='margin:24px'><h1>%s</h1><p id=n></p><p>%s</p></body></html>",
+             ok ? "Downloaded" : "Not downloaded", ok ? "This is a file, and it was saved" : "This is a file, but it could not be saved",
+             ok ? "It is in the Downloads folder: click it below to open it. Back goes to the page you came from." : d ? d->error : "Not enough memory.");
+    parse_html(page, (int)strlen(page));
+    Node *p = d ? find_element(document, "p") : NULL;
+    Node *name = d ? make_text(d->name, (int)strlen(d->name), 0) : NULL;
+    if (p && name) append_child(p, name);
+}
 
 /* Load `address` (GET, or POST with `post`) and lay it out. */
 static void load(const char *address, const char *post) {
@@ -675,7 +693,9 @@ static void load(const char *address, const char *post) {
         page_security[0] = 0;
     } else {
         strcpy(page_security, f.security);
-        if (!strncasecmp(f.type, "text/html", 9) || !strncasecmp(f.type, "application/xhtml", 17)) {
+        if (!dumping && !strncasecmp(f.disposition, "attachment", 10)) {
+            show_kept(url, &f);
+        } else if (!strncasecmp(f.type, "text/html", 9) || !strncasecmp(f.type, "application/xhtml", 17)) {
             parse_html(f.body, (int)f.len);
         } else if (!strncasecmp(f.type, "image/", 6) || image_sniff((unsigned char *)f.body, f.len)) {
             static char page[1400];
@@ -691,6 +711,8 @@ static void load(const char *address, const char *post) {
             Node *pre = find_element(document, "pre");
             Node *t = make_text(f.body, (int)f.len, 0);
             if (pre && t) append_child(pre, t);
+        } else if (!dumping) {
+            show_kept(url, &f);
         } else {
             char message[200] = "This is not a page but a file of type ";
             strncat_safe(message, f.type, 80);
@@ -1515,11 +1537,14 @@ static void draw_bar(void) {
     }
 }
 
+static int shelf_hot = -1; /* what the pointer is over in the downloads */
+
 static void draw_status(void) {
     canvas *c = &win->pixels;
-    ui_box(c, 0, H - STATUS, W, STATUS, 0, 0xF8FBFE, 0xE4EDF6);
-    ui_box(c, 0, H - STATUS, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
-    ui_text_fit(c, 10, H - STATUS + 5, W - 40, hover_link[0] ? hover_link : status_text, 12, 0, UI_FAINT);
+    if (shelf_h) shelf_draw(c, H - STATUS, W, shelf_hot);
+    ui_box(c, 0, H - STATUS_H, W, STATUS_H, 0, 0xF8FBFE, 0xE4EDF6);
+    ui_box(c, 0, H - STATUS_H, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
+    ui_text_fit(c, 10, H - STATUS_H + 5, W - 40, hover_link[0] ? hover_link : status_text, 12, 0, UI_FAINT);
 }
 
 static void draw(void) {
@@ -2117,6 +2142,12 @@ static void drag_bar(int vy) {
 /* The pointer moved with no button held: light the buttons, and say where a
    link leads. */
 static void hover(int x, int y) {
+    int over_shelf = shelf_h && y >= H - STATUS && y < H - STATUS_H ? shelf_at(x, W) : -1;
+    if (over_shelf != shelf_hot) {
+        shelf_hot = over_shelf;
+        draw_status();
+        gui_update(win, 0, H - STATUS, W, STATUS);
+    }
     int on = y < TABS_H ? tab_at(x, y) : button_at(x, y);
     if (on != hot) {
         hot = on;
@@ -2136,6 +2167,7 @@ static void hover(int x, int y) {
     }
 }
 
+static void fit_page(void);
 static void click(int x, int y) {
     if (y < TABS_H) {
         int on = tab_at(x, y);
@@ -2172,7 +2204,13 @@ static void click(int x, int y) {
         editing = 0;
         draw();
     }
-    if (y >= H - STATUS) return;
+    if (y >= H - STATUS) {
+        if (y < H - STATUS_H && shelf_click(x, W)) {
+            fit_page();
+            draw();
+        }
+        return;
+    }
     int vy = y - BAR;
     if (x >= PAGE_W) {
         int top = thumb_top(), size = thumb_size();
@@ -2310,6 +2348,22 @@ static int click_page(int x, int vy) {
         if (!strncasecmp(url, "rdx-proceed:", 12)) { /* the user chose to open an unverified site */
             allow_insecure(url + 12);
             go(url + 12, 0, NULL);
+            return 1;
+        }
+        char named[120] = "";
+        for (Node *a = target; a && a != document; a = a->parent)
+            if (a->type == NODE_ELEMENT && is(a->tag, "a") && has_attr(a, "download")) {
+                attr(a, "download", named, sizeof(named));
+                if (strncasecmp(url, "http", 4) && strncasecmp(url, "blob:", 5)) break;
+                download_start(url, named[0] ? named : NULL);
+                fit_page();
+                draw();
+                return 1;
+            }
+        if (download_wanted(url)) {
+            download_start(url, NULL);
+            fit_page();
+            draw();
             return 1;
         }
         char where[32] = ""; /* (a link that asks for a window of its own gets a tab) */
@@ -2506,6 +2560,62 @@ static int tab_key(int k, int mods) {
     return 1;
 }
 
+/* The right click's menu: what can be done with what is there. */
+static void page_menu(int x, int y) {
+    char link[2048] = "", picture[2048] = "";
+    link_at(x, y - BAR, link, sizeof(link));
+    for (Node *n = node_at(x, y - BAR + scroll, scroll); n && n != document; n = n->parent)
+        if (n->type == NODE_ELEMENT && is(n->tag, "img")) {
+            char src[2048];
+            if (image_address(n, src, sizeof(src))) resolve_url(base_url, src, picture, sizeof(picture));
+            break;
+        }
+    if (js_enabled && global_obj) { /* (a page may have a menu of its own) */
+        Node *t = node_at(x, y - BAR + scroll, scroll);
+        int own = js_dispatch(t ? t : body_element, mouse_event("contextmenu", 1, t ? t : body_element, x, y - BAR, 2));
+        after_js();
+        if (own) return;
+    }
+    int web_link = !strncasecmp(link, "http", 4), web_picture = !strncasecmp(picture, "http", 4);
+    enum { M_TAB, M_SAVE, M_COPY, M_PICTURE, M_COPY_PICTURE, M_BACK, M_FORWARD, M_AGAIN, M_COPY_PAGE };
+    gui_menu_item items[12];
+    int what[12], n = 0;
+#define ADD(text, key, picture_of, is_off, action) (items[n] = (gui_menu_item){text, key, picture_of, is_off}, what[n++] = action)
+    if (link[0] && (web_link || link[0] == '/')) {
+        ADD("Open in a new tab", "Ctrl+click", ICON_BROWSER, 0, M_TAB);
+        if (web_link) ADD("Save what it leads to", NULL, ICON_DOWNLOADS, 0, M_SAVE);
+        ADD("Copy the link's address", NULL, 0, 0, M_COPY);
+        ADD(NULL, NULL, 0, 0, -1);
+    }
+    if (web_picture) {
+        ADD("Save the picture", NULL, ICON_PICTURE, 0, M_PICTURE);
+        ADD("Copy the picture's address", NULL, 0, 0, M_COPY_PICTURE);
+        ADD(NULL, NULL, 0, 0, -1);
+    }
+    ADD("Back", "Backspace", 0, !history_count, M_BACK);
+    ADD("Forward", NULL, 0, !ahead_count, M_FORWARD);
+    ADD("Load again", "Ctrl+R", 0, 0, M_AGAIN);
+    ADD("Copy this page's address", NULL, 0, 0, M_COPY_PAGE);
+#undef ADD
+    int chosen = gui_menu(win, x, y, items, n);
+    if (chosen < 0) return;
+    switch (what[chosen]) {
+    case M_TAB: tab_ask(TAB_OPEN_BEHIND, 0, link); break;
+    case M_SAVE: download_start(link, NULL); break;
+    case M_PICTURE: download_start(picture, NULL); break;
+    case M_COPY: gui_clipboard_set(link, (int)strlen(link)); break;
+    case M_COPY_PICTURE: gui_clipboard_set(picture, (int)strlen(picture)); break;
+    case M_COPY_PAGE: gui_clipboard_set(current_url, (int)strlen(current_url)); break;
+    case M_BACK: back(); break;
+    case M_FORWARD: forward(); break;
+    case M_AGAIN: go(current_url, 0, NULL); break;
+    }
+    if (what[chosen] == M_SAVE || what[chosen] == M_PICTURE) {
+        fit_page();
+        draw();
+    }
+}
+
 static void handle(gui_message *m) {
     if (m->type == MSG_RESIZED && gui_resized(win, m) == 0) { /* lay the page out again at the new width */
         fit_page();
@@ -2524,7 +2634,10 @@ static void handle(gui_message *m) {
         if (!strncasecmp(url, "http", 4) || url[0] == '/') tab_ask(TAB_OPEN_BEHIND, 0, url);
         else if ((pressed & MOUSE_MIDDLE) && on >= HOT_TAB) tab_ask(TAB_CLOSE, tabs[on % 100], NULL);
         else if (pressed & MOUSE_LEFT) click(m->a, m->b);
-        else if (bar_grab >= 0) drag_bar(m->b - BAR);
+        else if ((pressed & MOUSE_RIGHT) && m->b >= BAR && m->b < H - STATUS && m->a < PAGE_W) {
+            page_menu(m->a, m->b);
+            last_buttons = 0;
+        } else if (bar_grab >= 0) drag_bar(m->b - BAR);
         else if (!m->c) hover(m->a, m->b);
     }
 }
@@ -2553,7 +2666,9 @@ int main(int argc, char **argv) {
     while (!closing) {
         tabs_work();
         if (closing) break;
-        int left = tabs_unfinished(), got = gui_next(&m, left ? 0 : realms_next_timer());
+        int left = tabs_unfinished(), wait = left ? 0 : realms_next_timer();
+        if (downloads_running() && (wait < 0 || wait > 200)) wait = 200;
+        int got = gui_next(&m, wait);
         if (got < 0) return 0;
         if (got > 0) {
             if (m.type == MSG_CLOSE) break;
@@ -2569,6 +2684,10 @@ int main(int argc, char **argv) {
             draw();
         } else {
             draw_videos();
+        }
+        if (downloads_look(win) && shelf_h) {
+            draw_status();
+            gui_update(win, 0, H - STATUS, W, STATUS);
         }
         if (tabs_changed) {
             tabs_changed = 0;
