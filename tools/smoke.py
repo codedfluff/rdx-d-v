@@ -22,7 +22,7 @@ ESP = os.path.join(ROOT, "build", "esp")
 # with its own disks, ports and copy of the boot disk. Without arguments
 # they all run at the same time (about as long as the longest one);
 # `--part NAME` runs one, `--serial` one after the other in this process.
-ALL_PARTS = ["core", "browser", "net", "usb"]
+ALL_PARTS = ["core", "browser", "net", "usb", "desktop"]
 if "--part" in sys.argv:
     PARTS = [sys.argv[sys.argv.index("--part") + 1]]
     if PARTS[0] not in ALL_PARTS:
@@ -721,6 +721,10 @@ try:
               run(f"kill.exe {pid} | cat", "caught signal 15", 5) and wait_for("sigtest finished cleanly", 5))
         wait_for("rdx> ", 2)
 
+    if "desktop" in PARTS:
+        if ALONE:
+            start_qemu()
+            check("boots to shell prompt", wait_for("rdx> ", 60))
         # ---- graphics: the screen, keyboard and mouse for one program ----
         check("a program can take over the display and draw",
               run("gfxtest", "pixel check ok", 15) and wait_for("rdx> ", 5))
@@ -867,6 +871,8 @@ try:
         check("the desktop's own programs are there (editor, calculator, settings)",
               all(run(f"ls | grep {name}", f"{name}.exe\r\n") and wait_for("rdx> ", 5)
                   for name in ["notepad", "calc", "settings", "paint"]))
+        if ALONE:
+            stop_qemu()
 
     if "browser" in PARTS:
         if ALONE:

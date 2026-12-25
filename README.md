@@ -117,7 +117,7 @@ python tools/smoke.py
 This boots RDX several times in QEMU and checks around 200 things: the
 shell, the filesystem, processes, networking, TLS, the desktop and the
 browser. Its parts run at the same time, in about a minute and a half;
-`--part browser` (or `core`, `net`, `usb`) runs one, `--serial` runs them one
+`--part browser` (or `core`, `net`, `usb`, `desktop`) runs one, `--serial` runs them one
 after the other. To run a few commands in a fresh VM:
 
 ```
