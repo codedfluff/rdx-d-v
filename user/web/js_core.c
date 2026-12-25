@@ -181,8 +181,38 @@ struct JsStr {
     int len;
     unsigned hash;
     int index; /* the array index it spells, or -1 (interned strings only) */
+    int units; /* its length in UTF-16 units: n + 1 if it is all ASCII, -(n + 1) if not, 0 until asked */
+    unsigned short *wide; /* those units, once something looked inside (not for ASCII) */
     char s[1];
 };
+
+/* Strings are kept as UTF-8, which is what the rest of the browser reads
+   and writes; scripts see them as UTF-16 (length, s[i], slice ...). Half
+   of a surrogate pair on its own is kept as three bytes, as if it were a
+   character; when two halves meet they are joined (str_concat, buf_add),
+   so a text has one form only and strings can be compared by their bytes. */
+
+/* The next character of some UTF-8: gives its length in bytes. Bytes that
+   are not UTF-8 read as U+FFFD, one at a time. */
+static int utf8_next(const char *s, int n, unsigned *code) {
+    const unsigned char *p = (const unsigned char *)s;
+    unsigned c = p[0];
+    if (c < 0x80) {
+        *code = c;
+        return 1;
+    }
+    int more = c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 0;
+    *code = 0xFFFD;
+    if (!more || more >= n) return 1;
+    c &= 0x3Fu >> more;
+    for (int i = 1; i <= more; i++) {
+        if ((p[i] & 0xC0) != 0x80) return 1;
+        c = c << 6 | (p[i] & 0x3Fu);
+    }
+    if ((more == 2 && c < 0x800) || (more == 3 && (c < 0x10000 || c > 0x10FFFF))) return 1;
+    *code = c;
+    return more + 1;
+}
 
 static unsigned str_hash(const char *s, int len) {
     unsigned h = 2166136261u;
@@ -205,6 +235,139 @@ static JsStr *str_new(const char *s, int len) {
 }
 
 static JsStr *str_c(const char *s) { return str_new(s, (int)strlen(s)); }
+
+/* How long a string is, as scripts count. */
+static int str_count(JsStr *s) {
+    int i = 0, n = 0, len = s->len;
+    while (i + 8 <= len) { /* (mostly all of it is ASCII) */
+        u64 eight;
+        memcpy(&eight, s->s + i, 8);
+        if (eight & 0x8080808080808080ull) break;
+        i += 8;
+    }
+    while (i < len && !(s->s[i] & 0x80)) i++;
+    if (i == len) {
+        s->units = len + 1;
+        return len;
+    }
+    n = i;
+    while (i < len) {
+        unsigned c;
+        i += utf8_next(s->s + i, len - i, &c);
+        n += c > 0xFFFF ? 2 : 1;
+    }
+    s->units = -(n + 1);
+    return n;
+}
+static int str_units(JsStr *s) { return s->units > 0 ? s->units - 1 : s->units ? -s->units - 1 : str_count(s); }
+static int str_is_ascii(JsStr *s) {
+    if (!s->units) str_count(s);
+    return s->units > 0;
+}
+
+/* A string's units (not for ASCII ones, whose bytes are their units). */
+static const unsigned short *str_wide(JsStr *s) {
+    if (s->wide) return s->wide;
+    int n = str_units(s), k = 0;
+    unsigned short *w = malloc(sizeof(unsigned short) * (size_t)(n + 1));
+    if (!w) {
+        js_oom_where(__LINE__);
+        static const unsigned short none[1];
+        s->units = 1; /* (the script is being stopped) */
+        return none;
+    }
+    for (int i = 0; i < s->len;) {
+        unsigned c;
+        i += utf8_next(s->s + i, s->len - i, &c);
+        if (c > 0xFFFF) {
+            w[k++] = (unsigned short)(0xD800 + ((c - 0x10000) >> 10));
+            c = 0xDC00 + ((c - 0x10000) & 0x3FF);
+        }
+        w[k++] = (unsigned short)c;
+    }
+    heap_since_gc += 2 * (size_t)n;
+    s->wide = w;
+    return w;
+}
+
+static unsigned str_unit(JsStr *s, int i) { return str_is_ascii(s) ? (unsigned char)s->s[i] : str_wide(s)[i]; }
+
+static int utf8_put(char *t, unsigned code) {
+    if (code < 0x80) {
+        t[0] = (char)code;
+        return 1;
+    }
+    if (code < 0x800) {
+        t[0] = (char)(0xC0 | code >> 6);
+        t[1] = (char)(0x80 | (code & 63));
+        return 2;
+    }
+    if (code < 0x10000) {
+        t[0] = (char)(0xE0 | code >> 12);
+        t[1] = (char)(0x80 | ((code >> 6) & 63));
+        t[2] = (char)(0x80 | (code & 63));
+        return 3;
+    }
+    t[0] = (char)(0xF0 | code >> 18);
+    t[1] = (char)(0x80 | ((code >> 12) & 63));
+    t[2] = (char)(0x80 | ((code >> 6) & 63));
+    t[3] = (char)(0x80 | (code & 63));
+    return 4;
+}
+
+/* A string of UTF-16 units. */
+static JsStr *str_from_units(const unsigned short *w, int n) {
+    int bytes = 0;
+    for (int i = 0; i < n; i++) {
+        if (w[i] < 0x80) bytes++;
+        else if (w[i] < 0x800) bytes += 2;
+        else if (w[i] >= 0xD800 && w[i] < 0xDC00 && i + 1 < n && w[i + 1] >= 0xDC00 && w[i + 1] < 0xE000) bytes += 4, i++;
+        else bytes += 3;
+    }
+    JsStr *r = str_new(NULL, bytes);
+    if (r->len != bytes) return r;
+    char *t = r->s;
+    for (int i = 0; i < n; i++) {
+        unsigned c = w[i];
+        if (c >= 0xD800 && c < 0xDC00 && i + 1 < n && w[i + 1] >= 0xDC00 && w[i + 1] < 0xE000) c = 0x10000 + ((c - 0xD800) << 10) + (w[++i] - 0xDC00u);
+        t += utf8_put(t, c);
+    }
+    r->s[bytes] = 0;
+    r->units = bytes == n ? n + 1 : -(n + 1);
+    return r;
+}
+
+static JsStr *one_char[128]; /* strings of one ASCII character, made once */
+static JsStr *S_empty;
+static JsStr *intern(const char *s, int len);
+
+/* The units [from, to) of a string. */
+static JsStr *str_sub(JsStr *s, int from, int to) {
+    if (to <= from) return S_empty;
+    if (from == 0 && to == str_units(s)) return s;
+    if (to == from + 1) {
+        unsigned c = str_unit(s, from);
+        if (c < 128) {
+            if (!one_char[c]) {
+                char t[2] = {(char)c, 0};
+                one_char[c] = intern(t, 1);
+            }
+            return one_char[c];
+        }
+    }
+    if (!str_is_ascii(s)) return str_from_units(str_wide(s) + from, to - from);
+    JsStr *r = str_new(s->s + from, to - from);
+    if (r->len == to - from) r->units = r->len + 1;
+    return r;
+}
+
+/* Do these bytes end with the first half of a surrogate pair, these begin with the second? */
+static int half_ends(const char *s, int n) { return n >= 3 && (unsigned char)s[n - 3] == 0xED && ((unsigned char)s[n - 2] & 0xF0) == 0xA0; }
+static int half_begins(const char *s, int n) { return n >= 3 && (unsigned char)s[0] == 0xED && ((unsigned char)s[1] & 0xF0) == 0xB0; }
+static int halves_joined(char *t, const char *a, const char *b) {
+    unsigned hi = 0xD000u | ((unsigned)a[1] & 63) << 6 | ((unsigned)a[2] & 63), lo = 0xD000u | ((unsigned)b[1] & 63) << 6 | ((unsigned)b[2] & 63);
+    return utf8_put(t, 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00));
+}
 
 /* Interned strings: one copy of each, never collected; property names are
    always interned, so they can be compared by pointer. */
@@ -271,8 +434,18 @@ static JsStr *intern_c(const char *s) { return intern(s, (int)strlen(s)); }
 static JsStr *interned(JsStr *s) { return s->gc.perm == 1 ? s : intern(s->s, s->len); }
 
 static JsStr *str_concat(JsStr *a, JsStr *b) {
+    if (half_begins(b->s, b->len) && half_ends(a->s, a->len)) {
+        JsStr *r = str_new(NULL, a->len + b->len - 2);
+        if (r->len != a->len + b->len - 2) return r;
+        memcpy(r->s, a->s, (size_t)(a->len - 3));
+        halves_joined(r->s + a->len - 3, a->s + a->len - 3, b->s);
+        memcpy(r->s + a->len + 1, b->s + 3, (size_t)(b->len - 3));
+        r->s[r->len] = 0;
+        return r;
+    }
     JsStr *r = str_new(NULL, a->len + b->len);
     if (r->len != a->len + b->len) return r;
+    if (a->units > 0 && b->units > 0) r->units = r->len + 1;
     memcpy(r->s, a->s, (size_t)a->len);
     memcpy(r->s + a->len, b->s, (size_t)b->len);
     r->s[r->len] = 0;
@@ -286,8 +459,12 @@ static int str_eq(const JsStr *a, const JsStr *b) {
 static int str_cmp(const JsStr *a, const JsStr *b) {
     int n = a->len < b->len ? a->len : b->len;
     int c = memcmp(a->s, b->s, (size_t)n);
-    if (c) return c;
-    return a->len - b->len;
+    if (!c) return a->len - b->len;
+    int i = 0;
+    while (a->s[i] == b->s[i]) i++;
+    unsigned char x = (unsigned char)a->s[i], y = (unsigned char)b->s[i];
+    if (x >= 0xEE && y >= 0xEE && (x >= 0xF0) != (y >= 0xF0)) return x >= 0xF0 ? -1 : 1; /* (by units, pairs come before U+E000 and on) */
+    return c;
 }
 
 /* A growable byte buffer, for building strings. */
@@ -298,6 +475,14 @@ typedef struct {
 
 static void buf_add(Buf *b, const char *s, int n) {
     if (n <= 0) return;
+    if ((unsigned char)s[0] == 0xED && half_begins(s, n) && half_ends(b->p, b->len)) {
+        char pair[4];
+        halves_joined(pair, b->p + b->len - 3, s);
+        b->len -= 3;
+        buf_add(b, pair, 4);
+        buf_add(b, s + 3, n - 3);
+        return;
+    }
     if (b->len + n + 1 > b->cap) {
         int cap = b->cap ? b->cap * 2 : 64;
         while (cap < b->len + n + 1) cap *= 2;
@@ -325,15 +510,29 @@ static JsStr *buf_done(Buf *b) {
     return s;
 }
 
+/* (as a plain C string, to keep outside the heap) */
+static char *buf_done_kept(Buf *b) {
+    if (!b->p) buf_add(b, "", 1);
+    char *p = b->p;
+    b->p = NULL;
+    b->len = b->cap = 0;
+    return p;
+}
+
+static void put_utf8(Buf *b, unsigned code) {
+    char t[4];
+    buf_add(b, t, utf8_put(t, code));
+}
+
 /* ---------------------------------------------------------------- objects */
 
 enum {
     CL_OBJECT, CL_ARRAY, CL_FUNCTION, CL_ERROR, CL_BOOLEAN, CL_NUMBER, CL_STRING, CL_DATE, CL_REGEXP,
-    CL_ARGUMENTS, CL_MAP, CL_SET, CL_PROMISE, CL_BUFFER, CL_NODE, CL_STYLE, CL_CLASSLIST, CL_DATASET, CL_EVENT, CL_STORAGE,
+    CL_ARGUMENTS, CL_MAP, CL_SET, CL_PROMISE, CL_BUFFER, CL_DATAVIEW, CL_ITERATOR, CL_NODE, CL_STYLE, CL_CLASSLIST, CL_DATASET, CL_EVENT, CL_STORAGE,
     CL_GENERATOR /* a generator (extra: its coroutine) */
 };
 
-enum { P_HIDDEN = 1, P_ACCESSOR = 2, P_READONLY = 4 };
+enum { P_HIDDEN = 1, P_ACCESSOR = 2, P_READONLY = 4, P_LOCKED = 8 /* not configurable */ };
 
 typedef struct {
     JsStr *key;
@@ -347,9 +546,20 @@ typedef int (*Native)(JsObj *self, Value this_v, Value *args, int argc, Value *r
 
 enum { FN_NONE, FN_NORMAL, FN_ARROW, FN_METHOD, FN_CLASS, FN_DERIVED };
 
+/* JsObj.frozen: what may not be done to it, and what is unusual about it */
+enum {
+    OF_FIXED = 1,    /* no new properties */
+    OF_SEALED = 2,   /* elements in arr cannot be deleted or redefined */
+    OF_FROZEN = 4,   /* ... or changed */
+    OF_LENGTH = 8,   /* an array's length cannot be changed; that of `arguments` was */
+    OF_NAMED = 16,   /* a function whose length, name and prototype are real properties by now */
+    OF_SPARSE = 32,  /* an array with some elements among its properties */
+};
+
 struct JsObj {
     Gc gc;
-    unsigned char cls, fn_kind, frozen, strict;
+    unsigned char cls, fn_kind, frozen /* OF_... */, strict /* 1; 2: an arrow function whose `this` is in its scope */;
+    unsigned char proxy; /* a Proxy for target, handled by home (js_object.c) */
     JsObj *proto;
     Prop *props;
     int nprops, pcap;
@@ -437,6 +647,7 @@ static Prop *prop_add(JsObj *o, JsStr *key) {
     memset(p, 0, sizeof(*p));
     p->key = key;
     p->v = v_undef();
+    if (key->index >= 0 && o->cls == CL_ARRAY) o->frozen |= OF_SPARSE;
     if (o->hidx && o->nprops * 2 <= o->hcap) {
         unsigned at = key->hash & (unsigned)(o->hcap - 1);
         while (o->hidx[at]) at = (at + 1) & (unsigned)(o->hcap - 1);
@@ -479,10 +690,11 @@ static void arr_reserve(JsObj *a, int n) {
 /* Elements this far past an array's end are kept as plain properties
    instead (a sparse array): a[1e9] = x must not allocate a billion slots. */
 #define SPARSE_GAP (1 << 20)
+#define MAX_ELEMENTS (1 << 24) /* (an array made or stretched on purpose) */
 
 static void arr_set_len(JsObj *a, int n) {
     if (n < 0) n = 0;
-    if (n > a->alen + SPARSE_GAP) return; /* a huge, empty length: not representable here, ignored */
+    if (n > a->alen + SPARSE_GAP && n > MAX_ELEMENTS) return; /* a huge, empty length: not representable here, ignored */
     arr_reserve(a, n);
     if (js_oom) return;
     for (int i = a->alen; i < n; i++) a->arr[i] = v_hole();

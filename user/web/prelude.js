@@ -60,8 +60,6 @@
       return open + String(this) + "</" + h[1] + ">";
     });
   });
-  define(String.prototype, "isWellFormed", function () { return true; }); // (strings here are UTF-8: always well formed)
-  define(String.prototype, "toWellFormed", function () { return String(this); });
   define(String, "raw", function (strings) {
     var raw = strings.raw || strings, out = "";
     for (var i = 0; i < raw.length; i++) out += raw[i] + (i + 1 < raw.length && i + 1 < arguments.length ? arguments[i + 1] : "");
@@ -123,7 +121,6 @@
   define(Reflect, "isExtensible", function (o) { return Object.isExtensible ? Object.isExtensible(o) : true; });
   define(Reflect, "preventExtensions", function (o) { if (Object.preventExtensions) Object.preventExtensions(o); return true; });
   define(Date.prototype, "setYear", function (y) { y = +y; return this.setFullYear(y >= 0 && y <= 99 ? 1900 + y : y); });
-  define(RegExp.prototype, "compile", function () { return this; });
 
   // ---- iterating web collections
   var USP = URLSearchParams.prototype;
@@ -203,20 +200,20 @@
   };
   define(win, "FormData", FormData);
 
-  var rawBytes = win.__rdxBytes, rawBuffer = win.__rdxBuffer;
+  var rawBytes = win.__rdxBytes, rawBuffer = win.__rdxBuffer, rawText = win.__rdxText;
   function Blob(parts, options) { // (the bytes are kept as a string of them)
     var text = "";
     (parts || []).forEach(function (p) {
       text += p instanceof Blob ? p._text : typeof p === "object" && p !== null && (p instanceof ArrayBuffer || ArrayBuffer.isView(p)) ? rawBytes(p) : String(p);
     });
     Object.defineProperty(this, "_text", { value: text });
-    this.size = text.length;
+    this.size = rawBuffer(text).byteLength;
     this.type = options && options.type ? String(options.type).toLowerCase() : "";
   }
-  Blob.prototype.text = function () { return Promise.resolve(this._text); };
+  Blob.prototype.text = function () { return Promise.resolve(rawText(rawBuffer(this._text))); };
   Blob.prototype.arrayBuffer = function () { return Promise.resolve(rawBuffer(this._text)); };
   Blob.prototype.bytes = function () { return Promise.resolve(new Uint8Array(rawBuffer(this._text))); };
-  Blob.prototype.slice = function (a, b, type) { return new Blob([this._text.slice(a, b)], { type: type }); };
+  Blob.prototype.slice = function (a, b, type) { return new Blob([rawBuffer(this._text).slice(a === undefined ? 0 : a, b === undefined ? this.size : b)], { type: type }); };
   define(win, "Blob", Blob);
   function File(parts, name, options) {
     Blob.call(this, parts, options);

@@ -3,7 +3,7 @@
 // (web/net.c). Goes after prelude_dom.js in web/js_prelude.c.
 (function () {
   "use strict";
-  var win = globalThis, net = win.__rdxNet, netAbort = win.__rdxNetAbort, rawBytes = win.__rdxBytes, rawBuffer = win.__rdxBuffer;
+  var win = globalThis, net = win.__rdxNet, netAbort = win.__rdxNetAbort, rawBytes = win.__rdxBytes, rawBuffer = win.__rdxBuffer, rawText = win.__rdxText;
   ["__rdxNet", "__rdxNetAbort", "__rdxBytes", "__rdxBuffer"].forEach(function (k) { delete win[k]; });
   var define = function (o, name, value) {
     if (o) Object.defineProperty(o, name, { value: value, writable: true, configurable: true, enumerable: false });
@@ -98,7 +98,7 @@
     }
     return { text: String(b), type: "text/plain;charset=UTF-8" };
   };
-  var textOf = function (buffer) { var s = rawBytes(buffer); return s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s; };
+  var textOf = function (buffer) { var s = rawText(buffer); return s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s; };
   var empty = function () { return new ArrayBuffer(0); };
   // what Request and Response share: reading the body, once
   class Body {

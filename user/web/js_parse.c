@@ -21,7 +21,8 @@ enum {
     F_COMPUTED = 128, F_SHORTHAND = 256, F_SPREAD = 512, F_OPTIONAL = 1024, F_PREFIX = 2048, F_FOR_OF = 4096,
     F_FIELD = 8192, F_USES_ARGS = 16384, F_LEXICAL = 32768, F_CTOR = 65536, F_GENERATOR = 131072, F_CHAIN = 262144,
     /* a lazy body (N_LAZY) starts "use strict" / mentions `arguments` */
-    F_LAZY_STRICT = 524288, F_LAZY_ARGS = 1048576
+    F_LAZY_STRICT = 524288, F_LAZY_ARGS = 1048576,
+    F_PRIVATE = 2097152 /* the name is a class's #name */
 };
 
 struct Ast { /* (88 bytes: big scripts make hundreds of thousands) */
@@ -59,6 +60,7 @@ typedef struct {
     int line;
     int newline_before;
     int start;       /* position in the source */
+    int raw_start, raw_end; /* a template chunk: where its text is */
 } Token;
 
 #define MAX_BRACES 64
@@ -67,7 +69,8 @@ typedef struct {
     const char *src;
     int len, pos, line;
     Token tok;
-    int regex_ok;              /* a '/' here would start a regular expression */
+    int regex_ok;              /* a '/' here would start a regular expression (a guess, right nearly always: parse_primary knows) */
+    unsigned long long parens; /* a bit for each ( open: it belongs to an if, while, for or with, so one may follow its ) */
     unsigned char braces[MAX_BRACES]; /* 1: a template's ${ ... } */
     int depth;
 } Lexer;
@@ -182,28 +185,7 @@ static void syntax_error(const char *what) {
 static int ident_start(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c >= 128; }
 static int ident_part(int c) { return ident_start(c) || (c >= '0' && c <= '9'); }
 
-static void put_utf8(Buf *b, unsigned code) {
-    char t[4];
-    if (code < 0x80) {
-        t[0] = (char)code;
-        buf_add(b, t, 1);
-    } else if (code < 0x800) {
-        t[0] = (char)(0xC0 | code >> 6);
-        t[1] = (char)(0x80 | (code & 63));
-        buf_add(b, t, 2);
-    } else if (code < 0x10000) {
-        t[0] = (char)(0xE0 | code >> 12);
-        t[1] = (char)(0x80 | ((code >> 6) & 63));
-        t[2] = (char)(0x80 | (code & 63));
-        buf_add(b, t, 3);
-    } else {
-        t[0] = (char)(0xF0 | code >> 18);
-        t[1] = (char)(0x80 | ((code >> 12) & 63));
-        t[2] = (char)(0x80 | ((code >> 6) & 63));
-        t[3] = (char)(0x80 | (code & 63));
-        buf_add(b, t, 4);
-    }
-}
+static int bad_escape, octal_escape; /* one met since these were cleared: wrong, or of a kind templates do not have */
 
 /* An escape after a backslash at L.pos (which points past the '\'). */
 static void lex_escape(Buf *b) {
@@ -229,8 +211,18 @@ static void lex_escape(Buf *b) {
     case '\n':
         L.line++;
         return;
+    case '\xE2':
+        if (L.pos + 1 < L.len && L.src[L.pos] == '\x80' && (L.src[L.pos + 1] == '\xA8' || L.src[L.pos + 1] == '\xA9')) {
+            L.pos += 2;
+            return;
+        }
+        break;
     case 'x': {
         unsigned v = 0;
+        if (L.pos + 1 >= L.len || hex_digit(L.src[L.pos]) < 0 || hex_digit(L.src[L.pos + 1]) < 0) {
+            bad_escape = 1;
+            return;
+        }
         for (int i = 0; i < 2 && L.pos < L.len && hex_digit(L.src[L.pos]) >= 0; i++) v = v * 16 + (unsigned)hex_digit(L.src[L.pos++]);
         put_utf8(b, v);
         return;
@@ -239,12 +231,23 @@ static void lex_escape(Buf *b) {
         unsigned v = 0;
         if (L.pos < L.len && L.src[L.pos] == '{') {
             L.pos++;
-            while (L.pos < L.len && L.src[L.pos] != '}') {
-                if (hex_digit(L.src[L.pos]) >= 0) v = v * 16 + (unsigned)hex_digit(L.src[L.pos]);
+            int digits = 0;
+            while (L.pos < L.len && hex_digit(L.src[L.pos]) >= 0) {
+                if (v <= 0x10FFFF) v = v * 16 + (unsigned)hex_digit(L.src[L.pos]);
                 L.pos++;
+                digits++;
+            }
+            if (!digits || v > 0x10FFFF || L.pos >= L.len || L.src[L.pos] != '}') {
+                bad_escape = 1;
+                return;
             }
             L.pos++;
         } else {
+            for (int i = 0; i < 4; i++)
+                if (L.pos + i >= L.len || hex_digit(L.src[L.pos + i]) < 0) {
+                    bad_escape = 1;
+                    return;
+                }
             for (int i = 0; i < 4 && L.pos < L.len && hex_digit(L.src[L.pos]) >= 0; i++) v = v * 16 + (unsigned)hex_digit(L.src[L.pos++]);
             /* a surrogate pair */
             if (v >= 0xD800 && v < 0xDC00 && L.pos + 5 < L.len && L.src[L.pos] == '\\' && L.src[L.pos + 1] == 'u') {
@@ -265,21 +268,31 @@ static void lex_escape(Buf *b) {
         return;
     }
     }
+    if (c >= '0' && c <= '7') { /* an old octal escape: \\101 */
+        unsigned v = (unsigned)(c - '0');
+        octal_escape = 1;
+        for (int i = 0; i < 2 && L.pos < L.len && L.src[L.pos] >= '0' && L.src[L.pos] <= '7' && v * 8 + (unsigned)(L.src[L.pos] - '0') < 256; i++) v = v * 8 + (unsigned)(L.src[L.pos++] - '0');
+        put_utf8(b, v);
+        return;
+    }
+    if (c == '8' || c == '9') octal_escape = 1;
     buf_ch(b, c);
 }
 
 /* A chunk of a template literal, from L.pos up to ` or ${. */
 static void lex_template_chunk(int head) {
     Buf b = {0};
-    int tail = 0;
+    int tail = 0, start = L.pos, end = L.len;
+    bad_escape = octal_escape = 0;
     while (L.pos < L.len) {
         char c = L.src[L.pos];
         if (c == '`') {
-            L.pos++;
+            end = L.pos++;
             tail = 1;
             break;
         }
         if (c == '$' && L.pos + 1 < L.len && L.src[L.pos + 1] == '{') {
+            end = L.pos;
             L.pos += 2;
             if (L.depth < MAX_BRACES) L.braces[L.depth++] = 1;
             break;
@@ -301,7 +314,22 @@ static void lex_template_chunk(int head) {
     }
     L.tok.type = head ? (tail ? T_TPL_FULL : T_TPL_HEAD) : (tail ? T_TPL_TAIL : T_TPL_MID);
     L.tok.str = interned(buf_done(&b));
+    L.tok.flags = NULL;
+    L.tok.num = bad_escape || octal_escape; /* (a tag may still see it, as undefined) */
+    L.tok.raw_start = start;
+    L.tok.raw_end = end;
     L.regex_ok = 0;
+}
+
+/* A character above ASCII at a source position: how many bytes it has, if
+   names may have it (anything but spaces and the punctuation blocks), or 0. */
+static int ident_wide(int pos) {
+    unsigned code;
+    int n = utf8_next(L.src + pos, L.len - pos, &code);
+    if (is_js_space(code) || code == 0xD7 || code == 0xF7 || (code < 0xC0 && code != 0xAA && code != 0xB5 && code != 0xB7 && code != 0xBA)) return 0;
+    if (code >= 0x2000 && code < 0x2070 && code != 0x200C && code != 0x200D && code != 0x203F && code != 0x2040 && code != 0x2054) return 0;
+    if ((code >= 0x2190 && code < 0x2C00) || (code >= 0x3001 && code < 0x3005) || (code >= 0x3008 && code < 0x3021)) return 0;
+    return n;
 }
 
 static int is_keyword_before_regex(const JsStr *s) {
@@ -313,8 +341,36 @@ static int is_keyword_before_regex(const JsStr *s) {
     return 0;
 }
 
+/* A regular expression; its first / is at L.pos. */
+static void lex_regex(void) {
+    Token *t = &L.tok;
+    int start = ++L.pos, in_class = 0;
+    while (L.pos < L.len && (in_class || L.src[L.pos] != '/')) {
+        if (L.src[L.pos] == '\\') L.pos++;
+        else if (L.src[L.pos] == '[') in_class = 1;
+        else if (L.src[L.pos] == ']') in_class = 0;
+        if (L.pos < L.len && (L.src[L.pos] == '\n' || L.src[L.pos] == '\r')) {
+            syntax_error("a regular expression runs past the end of its line");
+            break;
+        }
+        L.pos++;
+    }
+    if (L.pos >= L.len) syntax_error("a regular expression is not ended");
+    int end = L.pos < L.len ? L.pos++ : L.len;
+    int fstart = L.pos;
+    while (L.pos < L.len && ident_part((unsigned char)L.src[L.pos])) L.pos++;
+    t->type = T_REGEX;
+    t->str = intern(L.src + start, end - start);
+    t->flags = intern(L.src + fstart, L.pos - fstart);
+    L.regex_ok = 0;
+}
+
 static void next_token(void) {
     Token *t = &L.tok;
+    static const char *const before_paren[] = {"if", "while", "for", "with", NULL};
+    int paren_of_statement = 0;
+    if (t->type == T_IDENT && t->str && t->str->len < 6)
+        for (int i = 0; before_paren[i]; i++) paren_of_statement |= !strcmp(before_paren[i], t->str->s);
     t->newline_before = 0;
     t->str = NULL;
     if (parse_failed) {
@@ -329,16 +385,20 @@ static void next_token(void) {
             L.line++;
             t->newline_before = 1;
             L.pos++;
-        } else if (c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v') {
+        } else if (c == '\r') {
+            t->newline_before = 1;
             L.pos++;
-        } else if (c == 0xC2 && L.pos + 1 < L.len && (unsigned char)L.src[L.pos + 1] == 0xA0) {
-            L.pos += 2; /* no-break space */
-        } else if (c == 0xEF && L.pos + 2 < L.len && (unsigned char)L.src[L.pos + 1] == 0xBB && (unsigned char)L.src[L.pos + 2] == 0xBF) {
-            L.pos += 3; /* byte order mark */
+        } else if (c == ' ' || c == '\t' || c == '\f' || c == '\v') {
+            L.pos++;
         } else if (c == 0xE2 && L.pos + 2 < L.len && (unsigned char)L.src[L.pos + 1] == 0x80 &&
                    ((unsigned char)L.src[L.pos + 2] == 0xA8 || (unsigned char)L.src[L.pos + 2] == 0xA9)) {
             L.pos += 3; /* line / paragraph separator */
             t->newline_before = 1;
+        } else if (c >= 0xC2) { /* other spaces: no-break, byte order mark ... */
+            unsigned code;
+            int n = utf8_next(L.src + L.pos, L.len - L.pos, &code);
+            if (!is_js_space(code)) break;
+            L.pos += n;
         } else if (c == '/' && L.pos + 1 < L.len && L.src[L.pos + 1] == '/') {
             while (L.pos < L.len && L.src[L.pos] != '\n') L.pos++;
         } else if (c == '/' && L.pos + 1 < L.len && L.src[L.pos + 1] == '*') {
@@ -367,13 +427,46 @@ static void next_token(void) {
     }
     char c = L.src[L.pos];
     /* identifiers and keywords */
-    if (ident_start((unsigned char)c) || c == '\\' || (c == '#' && L.pos + 1 < L.len && ident_start((unsigned char)L.src[L.pos + 1]))) {
-        int start = L.pos;
-        L.pos++;
-        while (L.pos < L.len && ident_part((unsigned char)L.src[L.pos])) L.pos++;
+    if ((ident_start((unsigned char)c) && ((unsigned char)c < 128 || ident_wide(L.pos))) || c == '\\' || (c == '#' && L.pos + 1 < L.len && ident_start((unsigned char)L.src[L.pos + 1]))) {
+        int start = L.pos, after_dot = t->type == T_PUNCT && (t->punct == '.' || t->punct == P2('?', '.')), escaped = 0;
+        if (c == '#') L.pos++;
+        while (L.pos < L.len) {
+            unsigned char x = (unsigned char)L.src[L.pos];
+            if (x >= 128) {
+                int n = ident_wide(L.pos);
+                if (!n) break;
+                L.pos += n;
+            } else if (x == '\\' && L.pos + 1 < L.len && L.src[L.pos + 1] == 'u') { /* a, \u{61} */
+                escaped = 1;
+                L.pos += 2;
+                if (L.pos < L.len && L.src[L.pos] == '{') {
+                    while (L.pos < L.len && L.src[L.pos] != '}') L.pos++;
+                    L.pos++;
+                }
+            } else if (ident_part(x)) L.pos++;
+            else break;
+        }
         t->type = c == '#' ? T_PRIVATE : T_IDENT;
-        t->str = intern(L.src + start, L.pos - start);
-        L.regex_ok = is_keyword_before_regex(t->str);
+        if (L.pos == start || L.pos > L.len) {
+            L.pos = L.len;
+            syntax_error("an unexpected character");
+            return;
+        }
+        if (!escaped) t->str = intern(L.src + start, L.pos - start);
+        else {
+            Buf b = {0};
+            int end = L.pos, line = L.line;
+            for (L.pos = start; L.pos < end;) {
+                if (L.src[L.pos] == '\\') {
+                    L.pos++;
+                    lex_escape(&b);
+                } else buf_ch(&b, L.src[L.pos++]);
+            }
+            L.pos = end;
+            L.line = line;
+            t->str = interned(buf_done(&b));
+        }
+        L.regex_ok = !after_dot && !escaped && is_keyword_before_regex(t->str);
         return;
     }
     /* numbers */
@@ -409,6 +502,7 @@ static void next_token(void) {
     if (c == '"' || c == '\'') {
         L.pos++;
         Buf b = {0};
+        bad_escape = octal_escape = 0;
         while (L.pos < L.len && L.src[L.pos] != c) {
             if (L.src[L.pos] == '\\') {
                 L.pos++;
@@ -421,6 +515,8 @@ static void next_token(void) {
                 buf_ch(&b, L.src[L.pos++]);
             }
         }
+        if (L.pos >= L.len) syntax_error("a string is not ended");
+        else if (bad_escape) syntax_error("a wrong escape in a string");
         L.pos++;
         t->type = T_STR;
         t->str = interned(buf_done(&b));
@@ -434,24 +530,7 @@ static void next_token(void) {
     }
     /* regular expressions */
     if (c == '/' && L.regex_ok) {
-        int start = ++L.pos, in_class = 0;
-        while (L.pos < L.len && (in_class || L.src[L.pos] != '/')) {
-            if (L.src[L.pos] == '\\') L.pos++;
-            else if (L.src[L.pos] == '[') in_class = 1;
-            else if (L.src[L.pos] == ']') in_class = 0;
-            else if (L.src[L.pos] == '\n') {
-                syntax_error("a regular expression runs past the end of its line");
-                break;
-            }
-            L.pos++;
-        }
-        int end = L.pos++;
-        int fstart = L.pos;
-        while (L.pos < L.len && ident_part((unsigned char)L.src[L.pos])) L.pos++;
-        t->type = T_REGEX;
-        t->str = intern(L.src + start, end - start);
-        t->flags = intern(L.src + fstart, L.pos - fstart);
-        L.regex_ok = 0;
+        lex_regex();
         return;
     }
     /* punctuators: longest match */
@@ -477,6 +556,12 @@ static void next_token(void) {
     L.pos++;
     t->type = T_PUNCT;
     t->punct = (unsigned char)c;
+    if (c == '(') L.parens = L.parens << 1 | (unsigned long long)paren_of_statement;
+    else if (c == ')') {
+        L.regex_ok = (int)(L.parens & 1);
+        L.parens >>= 1;
+        return;
+    }
     if (c == '{') {
         if (L.depth < MAX_BRACES) L.braces[L.depth++] = 0;
     } else if (c == '}') {
@@ -574,11 +659,29 @@ static void list_add(Ast **first, Ast **last, Ast *n) {
 
 /* ---------------------------------------------------------------- expressions */
 
-static Ast *parse_template(void) {
+static Ast *template_raw(void) {
+    Buf b = {0};
+    for (int i = L.tok.raw_start; i < L.tok.raw_end; i++) {
+        if (L.src[i] != '\r') buf_ch(&b, L.src[i]);
+        else {
+            buf_ch(&b, '\n');
+            if (i + 1 < L.tok.raw_end && L.src[i + 1] == '\n') i++;
+        }
+    }
+    Ast *r = node(N_STR);
+    r->str = interned(buf_done(&b));
+    return r;
+}
+
+static Ast *parse_template(int tagged) {
     Ast *t = node(N_TEMPLATE), *first = NULL, *last = NULL;
     for (;;) {
         Ast *s = node(N_STR);
         s->str = L.tok.str;
+        if (tagged) {
+            s->a = template_raw();
+            if (L.tok.num) s->str = NULL;
+        } else if (L.tok.num) syntax_error("a wrong escape in a template");
         list_add(&first, &last, s);
         int type = L.tok.type;
         next_token();
@@ -597,6 +700,7 @@ static Ast *parse_template(void) {
 
 static Ast *parse_property_key(Ast *p) {
     if (L.tok.type == T_IDENT || L.tok.type == T_STR || L.tok.type == T_PRIVATE) {
+        if (L.tok.type == T_PRIVATE) p->flags |= F_PRIVATE;
         p->str = L.tok.str;
         next_token();
     } else if (L.tok.type == T_NUM) {
@@ -859,6 +963,10 @@ static Ast *parse_paren_params(void) {
 }
 
 static Ast *parse_primary(void) {
+    if (is_p('/') || is_p(P2('/', '='))) { /* (taken for a division) */
+        L.pos = L.tok.start;
+        lex_regex();
+    }
     Token t = L.tok;
     if (t.type == T_NUM) {
         Ast *n = node(N_NUM);
@@ -879,13 +987,19 @@ static Ast *parse_primary(void) {
         next_token();
         return n;
     }
-    if (t.type == T_TPL_FULL || t.type == T_TPL_HEAD) return parse_template();
+    if (t.type == T_TPL_FULL || t.type == T_TPL_HEAD) return parse_template(0);
     if (t.type == T_REGEX) {
         Ast *n = node(N_REGEX);
         n->str = t.str;
         Ast *f = node(N_STR);
         f->str = t.flags;
         n->a = f;
+        if (!parse_failed) { /* (a wrong one is an error now, not when it is met) */
+            const char *error = NULL;
+            Regex *re = regex_compile(t.str, t.flags, &error);
+            if (!re) syntax_error(error ? error : "a wrong regular expression");
+            else regex_free(re);
+        }
         next_token();
         return n;
     }
@@ -904,6 +1018,7 @@ static Ast *parse_primary(void) {
     }
     if (t.type == T_PRIVATE) { /* #x in obj */
         Ast *n = node(N_STR);
+        n->flags |= F_PRIVATE;
         n->str = t.str;
         next_token();
         return n;
@@ -959,6 +1074,7 @@ static Ast *parse_primary(void) {
                     Ast *m = node(N_MEMBER);
                     m->a = callee;
                     m->str = L.tok.str;
+                    if (L.tok.type == T_PRIVATE) m->flags |= F_PRIVATE;
                     if (L.tok.type != T_IDENT && L.tok.type != T_PRIVATE) syntax_error("expected a property name after .");
                     next_token();
                     callee = m;
@@ -1004,6 +1120,7 @@ static Ast *parse_call_member(void) {
             Ast *m = node(N_MEMBER);
             m->a = e;
             m->str = L.tok.str;
+            if (L.tok.type == T_PRIVATE) m->flags |= F_PRIVATE;
             if (L.tok.type != T_IDENT && L.tok.type != T_PRIVATE) syntax_error("expected a property name after .");
             next_token();
             if (in_optional) m->flags |= F_CHAIN; /* part of an optional chain */
@@ -1028,8 +1145,9 @@ static Ast *parse_call_member(void) {
             } else {
                 Ast *m = node(N_MEMBER);
                 m->a = e;
-                m->flags |= F_OPTIONAL;
+                m->flags |= F_OPTIONAL | (L.tok.type == T_PRIVATE ? F_PRIVATE : 0);
                 m->str = L.tok.str;
+                if (L.tok.type != T_IDENT && L.tok.type != T_PRIVATE) syntax_error("expected a property name after ?.");
                 next_token();
                 e = m;
             }
@@ -1051,7 +1169,7 @@ static Ast *parse_call_member(void) {
         } else if (L.tok.type == T_TPL_FULL || L.tok.type == T_TPL_HEAD) {
             Ast *tg = node(N_TAGGED);
             tg->a = e;
-            tg->b = parse_template();
+            tg->b = parse_template(1);
             e = tg;
         } else {
             return e;
@@ -1357,7 +1475,7 @@ static Ast *parse_class(int is_expr) {
             Saved s;
             save_state(&s);
             next_token();
-            if (is_p('(') || is_p('=')) restore_state(&s);
+            if (is_p('(') || is_p('=') || is_p(';') || is_p('}')) restore_state(&s);
             else m->flags |= F_STATIC;
         }
         if ((m->flags & F_STATIC) && is_p('{')) { /* a static block */
@@ -1365,10 +1483,9 @@ static Ast *parse_class(int is_expr) {
             Ast *fn = node(N_FUNC);
             fn->flags = F_METHOD;
             fn->a = body;
-            m->flags |= F_FIELD | F_COMPUTED;
-            m->a = node(N_STR);
-            m->a->str = intern_c("");
-            m->b = node(N_CALL);
+            m->flags |= F_FIELD;
+            m->b = node(N_CALL); /* (eval_class calls it, with the class as its this) */
+            m->b->flags = F_STATIC;
             m->b->a = fn;
             list_add(&first, &last, m);
             continue;
@@ -1379,7 +1496,7 @@ static Ast *parse_class(int is_expr) {
             save_state(&s);
             const char *w = is_word("get") ? "g" : is_word("set") ? "s" : "a";
             next_token();
-            if (is_p('(') || is_p('=') || is_p(';') || is_p('}')) restore_state(&s);
+            if (is_p('(') || is_p('=') || is_p(';') || is_p('}') || (w[0] == 'a' && L.tok.newline_before)) restore_state(&s);
             else flags = w[0] == 'g' ? F_GETTER : w[0] == 's' ? F_SETTER : F_ASYNC;
         }
         if (eat('*')) flags |= F_GENERATOR;
@@ -1388,7 +1505,7 @@ static Ast *parse_class(int is_expr) {
             m->flags |= F_METHOD | flags;
             m->b = parse_function(1, F_METHOD | (flags & (F_ASYNC | F_GENERATOR)));
             if (m->b) m->b->str = m->str;
-            if (m->str && !(m->flags & F_STATIC) && m->str->len == 11 && memcmp(m->str->s, "constructor", 11) == 0)
+            if (m->str && !(m->flags & (F_STATIC | F_PRIVATE | F_COMPUTED)) && m->str->len == 11 && memcmp(m->str->s, "constructor", 11) == 0)
                 m->flags |= F_CTOR;
         } else { /* a field */
             m->flags |= F_FIELD;
@@ -1489,10 +1606,7 @@ static Ast *parse_statement(void) {
         }
         if (is_word("for")) {
             next_token();
-            if (is_word("await")) {
-                syntax_error("for await is not supported");
-                return NULL;
-            }
+            int waits = eat_word("await");
             expect('(', "(");
             Ast *init = NULL;
             if (is_word("var")) init = parse_var('v', 1);
@@ -1500,7 +1614,7 @@ static Ast *parse_statement(void) {
             else if (!is_p(';')) init = parse_expression(1);
             if (is_word("of") || is_word("in")) {
                 Ast *n = node(N_FORIN);
-                if (is_word("of")) n->flags |= F_FOR_OF;
+                if (is_word("of")) n->flags |= F_FOR_OF | (waits ? F_ASYNC : 0);
                 next_token();
                 n->a = init;
                 n->b = (n->flags & F_FOR_OF) ? parse_assign(0) : parse_expression(0);

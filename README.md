@@ -100,11 +100,17 @@ python tools/smoke.py
 
 This boots RDX several times in QEMU and checks around 200 things: the
 shell, the filesystem, processes, networking, TLS, the desktop and the
-browser. It takes 10 to 15 minutes. To run a few commands in a fresh VM:
+browser. Its parts run at the same time, in about a minute and a half;
+`--part browser` (or `core`, `net`, `usb`) runs one, `--serial` runs them one
+after the other. To run a few commands in a fresh VM:
 
 ```
 python tools/try.py "ls" "cat /proc/version"
 ```
+
+`tools/test262.py` runs a sample of [test262](https://github.com/tc39/test262),
+the JavaScript standard's own tests, in a build of the browser that runs on
+Windows (`tools/host/hostrun.py`).
 
 `tools/layoutdiff.py` compares how RDX and headless Chrome lay out a page,
 element by element. `tools/desktopshot.py` boots into the desktop, clicks

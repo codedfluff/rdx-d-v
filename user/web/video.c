@@ -469,7 +469,7 @@ static const unsigned char *media_bytes(Value v, size_t *len) {
         *len = (size_t)o->alen * (size_t)TYPED_BYTES[o->fn_kind];
         return (const unsigned char *)typed_buffer_of(o)->extra + o->magic;
     }
-    if (o->proto == DataViewProto && o->target) {
+    if (o->cls == CL_DATAVIEW) {
         *len = (size_t)o->extra_len;
         return (const unsigned char *)o->target->extra + o->magic;
     }

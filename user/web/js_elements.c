@@ -524,7 +524,6 @@ static void elements_mark(void) {
     if (observers_waiting) gc_push(&observers_waiting->gc);
     if (MutationObserverProto) gc_push(&MutationObserverProto->gc);
     if (MutationRecordProto) gc_push(&MutationRecordProto->gc);
-    gc_value(ctor_this);
 }
 
 /* Observers live as long as a node they watch: called with everything else
@@ -570,7 +569,6 @@ static void elements_end(void) {
     watch_n = watch_flags = 0;
     observers_waiting = NULL;
     MutationObserverProto = MutationRecordProto = NULL;
-    ctor_this = v_undef();
 }
 
 static void elements_start(JsObj *w) {

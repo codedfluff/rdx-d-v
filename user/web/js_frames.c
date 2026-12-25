@@ -178,7 +178,7 @@ static int clone_write(Clone *c, Value v, int depth) {
         return C_NORMAL;
     }
     }
-    if (DataViewProto && o->proto == DataViewProto && o->target) {
+    if (o->cls == CL_DATAVIEW) {
         buf_ch(b, 'V');
         put_bytes(b, (char *)o->target->extra + o->magic, o->extra_len);
         return C_NORMAL;
@@ -328,7 +328,7 @@ static Value clone_read(Unclone *u, int depth) {
         JsStr *bytes = get_str(u);
         JsObj *buf = buffer_new(bytes->len);
         if (buf->extra_len == bytes->len && bytes->len) memcpy(buf->extra, bytes->s, (size_t)bytes->len);
-        JsObj *dv = obj_new_raw(CL_OBJECT, DataViewProto);
+        JsObj *dv = obj_new_raw(CL_DATAVIEW, DataViewProto);
         dv->target = buf;
         dv->extra_len = bytes->len;
         remember(u, v_obj(dv));

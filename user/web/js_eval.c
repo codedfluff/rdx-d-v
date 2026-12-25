@@ -73,22 +73,24 @@ typedef struct {
     Value *args;
     int argc;
     int strict;      /* strict mode: this is not replaced by the global object */
+    int derived;     /* in a derived class's constructor: `this` is in the scope (super() puts it there) */
 } Frame;
 
 static int coro_yield(Ast *n, Frame *f, Value *out); /* (js_coro.c) */
 
 /* The global object (window) and the prototypes of the built-in types. */
 static JsObj *global_obj, *ObjectProto, *FunctionProto, *ArrayProto, *StringProto, *NumberProto, *BooleanProto,
-    *ErrorProto, *TypeErrorProto, *RangeErrorProto, *SyntaxErrorProto, *ReferenceErrorProto, *DateProto, *RegExpProto,
+    *ErrorProto, *TypeErrorProto, *RangeErrorProto, *SyntaxErrorProto, *ReferenceErrorProto, *URIErrorProto, *DateProto, *RegExpProto,
     *MapProto, *SetProto, *PromiseProto, *NodeProto, *EventProto;
 static Env *global_env, *global_lex;
 
 /* Names used by the engine itself. */
 static JsStr *S_length, *S_prototype, *S_constructor, *S_name, *S_message, *S_toString, *S_valueOf, *S_arguments,
-    *S_undefined, *S_null, *S_true, *S_false, *S_get, *S_set, *S_value, *S_then, *S_stack, *S_empty, *S_object,
+    *S_undefined, *S_null, *S_true, *S_false, *S_get, *S_set, *S_value, *S_then, *S_stack, *S_object,
     *S_function, *S_number, *S_string, *S_boolean, *S_index, *S_input, *S_done, *S_lastIndex, *S_enumerable,
-    *S_writable, *S_configurable, *S_toJSON, *S_handleEvent, *S_proto, *S_iterator;
+    *S_writable, *S_configurable, *S_toJSON, *S_handleEvent, *S_proto, *S_iterator, *S_this, *S_super, *S_callee;
 
+static JsStr *S_next, *S_return;
 static void init_names(void) {
     S_length = intern_c("length");
     S_prototype = intern_c("prototype");
@@ -124,13 +126,28 @@ static void init_names(void) {
     S_handleEvent = intern_c("handleEvent");
     S_proto = intern_c("__proto__");
     S_iterator = intern_c("@@iterator");
+    S_next = intern_c("next");
+    S_return = intern_c("return");
+    S_this = intern_c("this");
+    S_super = intern_c("super");
+    S_callee = intern_c("callee");
 }
 
 static int dom_get(JsObj *o, JsStr *key, Value *out, int *handled);
 static int dom_set(JsObj *o, JsStr *key, Value v, int *handled);
+static int dom_delete(JsObj *o, JsStr *key, int *handled);
+static int dom_keys(JsObj *o, JsObj *out);
 static JsObj *regexp_new(JsStr *pattern, JsStr *flags, char *error);
+static JsObj *to_object_or_null(Value v);
 
 /* ---------------------------------------------------------------- errors */
+
+/* 2 if a surrogate pair starts at unit i, else 1 */
+static int str_pair_at(JsStr *s, int i) {
+    if (str_is_ascii(s)) return 1;
+    const unsigned short *w = str_wide(s);
+    return w[i] >= 0xD800 && w[i] < 0xDC00 && i + 1 < str_units(s) && w[i + 1] >= 0xDC00 && w[i + 1] < 0xE000 ? 2 : 1;
+}
 
 static Value arg(Value *args, int argc, int i) { return i < argc ? args[i] : v_undef(); }
 
@@ -182,7 +199,12 @@ static int is_callable(Value v) { return v.t == V_OBJ && v.u.o->cls == CL_FUNCTI
 static int is_nullish(Value v) { return v.t == V_UNDEF || v.t == V_NULL; }
 
 static int call_function(JsObj *fo, Value this_v, Value *args, int argc, Value *ret);
+static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value *out);
 static int get_value(Value obj, JsStr *key, Value *out);
+static int stack_exhausted(void);
+static int check_limits(void);
+static JsObj *new_object(void);
+static JsObj *new_array(int n);
 
 /* document.all: an object that passes for undefined (typeof, ==, if), as
    the web expects of it. */
@@ -200,14 +222,23 @@ static int to_boolean(Value v) {
     return 0;
 }
 
-/* ToPrimitive: hint 's' string, 'n' number / default. */
+/* ToPrimitive: hint 's' string, 'n' number, 'd' either. */
 static int to_primitive(Value v, int hint, Value *out) {
     if (v.t != V_OBJ) {
         *out = v;
         return C_NORMAL;
     }
-    JsObj *o = v.u.o;
-    if (o->cls == CL_DATE && hint != 'n') hint = 's';
+    static JsStr *key;
+    if (!key) key = intern_c("@@toPrimitive");
+    Value own;
+    TRY(get_value(v, key, &own));
+    if (!is_nullish(own)) {
+        if (!is_callable(own)) return throw_type("Symbol.toPrimitive is not a function", NULL, NULL);
+        Value h = v_str(intern_c(hint == 's' ? "string" : hint == 'n' ? "number" : "default"));
+        TRY(call_function(own.u.o, v, &h, 1, out));
+        if (out->t == V_OBJ) return throw_type("Cannot convert object to primitive value", NULL, NULL);
+        return C_NORMAL;
+    }
     JsStr *order[2] = {hint == 's' ? S_toString : S_valueOf, hint == 's' ? S_valueOf : S_toString};
     for (int i = 0; i < 2; i++) {
         Value f;
@@ -224,7 +255,24 @@ static int to_primitive(Value v, int hint, Value *out) {
     return throw_type("Cannot convert object to primitive value", NULL, NULL);
 }
 
-static double str_to_number(const JsStr *s) { return parse_number(s->s, s->len, NULL, 0); }
+static double str_to_number(const JsStr *s) {
+    int from = 0, to = s->len;
+    while (from < to) { /* (white space of any kind around it does not count) */
+        unsigned c;
+        int n = utf8_next(s->s + from, to - from, &c);
+        if (!is_js_space(c)) break;
+        from += n;
+    }
+    while (to > from) {
+        unsigned c;
+        int at = to - 1;
+        while (at > from && to - at < 4 && ((unsigned char)s->s[at] & 0xC0) == 0x80) at--;
+        utf8_next(s->s + at, to - at, &c);
+        if (!is_js_space(c)) break;
+        to = at;
+    }
+    return parse_number(s->s + from, to - from, NULL, 0);
+}
 
 static int to_number(Value v, double *out) {
     switch (v.t) {
@@ -312,6 +360,11 @@ static int same_value_zero(Value a, Value b) {
     return strict_equals(a, b);
 }
 
+static int same_value(Value a, Value b) {
+    if (a.t == V_NUM && b.t == V_NUM && a.u.n == 0 && b.u.n == 0) return (1 / a.u.n < 0) == (1 / b.u.n < 0);
+    return same_value_zero(a, b);
+}
+
 static int loose_equals(Value a, Value b, int *result) {
     for (;;) {
         if (a.t == b.t) {
@@ -366,11 +419,11 @@ static int loose_equals(Value a, Value b, int *result) {
             return C_NORMAL;
         }
         if (a.t == V_OBJ) {
-            TRY(to_primitive(a, 'n', &a));
+            TRY(to_primitive(a, 'd', &a));
             continue;
         }
         if (b.t == V_OBJ) {
-            TRY(to_primitive(b, 'n', &b));
+            TRY(to_primitive(b, 'd', &b));
             continue;
         }
         *result = 0;
@@ -425,6 +478,37 @@ static double typed_coerce(int kind, double d) {
 static const int TYPED_BYTES[12] = {0, 1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8};
 static int buffers_made; /* (the collector has views to prune) */
 
+static int to_bigint(Value v, int from_ctor, Value *out);
+static int big_kind(int kind) { return kind >= 10; } /* BigInt64, BigUint64 */
+static Value big_from_u64(unsigned long long u, int is_signed) {
+    Big b = {0};
+    int neg = is_signed && (u >> 63);
+    big_set_u64(&b, neg ? ~u + 1 : u);
+    b.neg = neg;
+    return v_big(big_store(&b));
+}
+static unsigned long long big_to_u64(Value v) {
+    Big b;
+    big_load(v.u.s, &b);
+    big_as_n(&b, 64, 0);
+    unsigned long long u = (b.n > 0 ? b.d[0] : 0) | (unsigned long long)(b.n > 1 ? b.d[1] : 0) << 32;
+    big_free(&b);
+    return u;
+}
+
+/* v as an element of such an array */
+static int typed_value(int kind, Value v, Value *out) {
+    if (big_kind(kind)) {
+        TRY(to_bigint(v, 0, out));
+        *out = big_from_u64(big_to_u64(*out), kind == 10);
+        return C_NORMAL;
+    }
+    double d;
+    TRY(to_number(v, &d));
+    *out = v_num(typed_coerce(kind, d));
+    return C_NORMAL;
+}
+
 static double typed_decode(int kind, const unsigned char *p) {
     switch (kind) {
     case 1: return (signed char)p[0];
@@ -452,6 +536,13 @@ static void typed_encode(int kind, double d, unsigned char *p) {
     memcpy(p, &d, 8);
 }
 
+static Value typed_read(int kind, const unsigned char *p) {
+    if (!big_kind(kind)) return v_num(typed_decode(kind, p));
+    unsigned long long u;
+    memcpy(&u, p, 8);
+    return big_from_u64(u, kind == 10);
+}
+
 static int is_view(JsObj *a) { return a->cls == CL_ARRAY && a->fn_kind && a->target && a->target->cls == CL_BUFFER; }
 
 /* Bytes [from, to) of a buffer changed: re-read them into its views. */
@@ -468,7 +559,7 @@ static void buffer_changed(JsObj *buf, int from, int to, JsObj *except) {
         if (last > v->alen) last = v->alen;
         for (int k = first; k < last; k++) {
             if (off + (k + 1) * size > buf->extra_len) break;
-            v->arr[k] = v_num(typed_decode(v->fn_kind, bytes + off + k * size));
+            v->arr[k] = typed_read(v->fn_kind, bytes + off + k * size);
         }
     }
 }
@@ -481,6 +572,11 @@ static void view_wrote(JsObj *a, int from, int to) {
     for (int k = from; k < to; k++) {
         int at = a->magic + k * size;
         if (at + size > buf->extra_len) break;
+        if (big_kind(a->fn_kind)) {
+            unsigned long long u = a->arr[k].t == V_BIG ? big_to_u64(a->arr[k]) : 0;
+            memcpy((unsigned char *)buf->extra + at, &u, 8);
+            continue;
+        }
         double d = a->arr[k].t == V_NUM ? a->arr[k].u.n : js_nan();
         d = typed_coerce(a->fn_kind, d);
         a->arr[k] = v_num(d);
@@ -495,10 +591,9 @@ static void typed_touched(Value v) {
 }
 
 static int typed_put(JsObj *a, int index, Value v) {
+    TRY(typed_value(a->fn_kind, v, &v)); /* (asked for even if there is no such element) */
     if (index < 0 || index >= a->alen) return C_NORMAL; /* fixed length */
-    double d;
-    TRY(to_number(v, &d));
-    a->arr[index] = v_num(typed_coerce(a->fn_kind, d));
+    a->arr[index] = v;
     if (is_view(a)) view_wrote(a, index, index + 1);
     return C_NORMAL;
 }
@@ -548,218 +643,8 @@ static void note_missing(JsObj *o, JsStr *key, const char *how) {
     printf("[missing] %s (%s)\n", line, how);
 }
 
-static int get_from(JsObj *o, JsStr *key, Value receiver, Value *out) {
-    if (key == S_proto && !own_prop(o, key)) {
-        *out = o->proto ? v_obj(o->proto) : v_null();
-        return C_NORMAL;
-    }
-    for (JsObj *p = o; p; p = p->proto) {
-        if (p->cls > CL_NODE) {
-            int handled = 0;
-            int r = dom_get(p, key, out, &handled);
-            if (handled || r != C_NORMAL) return r;
-        }
-        if (p->cls == CL_ARRAY || p->cls == CL_ARGUMENTS) {
-            if (key == S_length) {
-                *out = v_num(p->alen);
-                return C_NORMAL;
-            }
-            if (key->index >= 0) {
-                if (key->index < p->alen) {
-                    *out = real(p->arr[key->index]);
-                    return C_NORMAL;
-                }
-            }
-        } else if (p->cls == CL_STRING && p->this_val.t == V_STR) {
-            if (key == S_length) {
-                *out = v_num(p->this_val.u.s->len);
-                return C_NORMAL;
-            }
-            if (key->index >= 0 && key->index < p->this_val.u.s->len) {
-                *out = v_str(str_new(p->this_val.u.s->s + key->index, 1));
-                return C_NORMAL;
-            }
-        } else if (p->cls == CL_FUNCTION && p == o) {
-            if (key == S_prototype && !own_prop(p, key) && p->fn && (p->fn_kind == FN_NORMAL || p->fn_kind >= FN_CLASS)) {
-                *out = v_obj(make_function_proto(p));
-                return C_NORMAL;
-            }
-            if (key == S_name && !own_prop(p, key)) {
-                *out = v_str(p->fn && p->fn->str ? p->fn->str : S_empty);
-                return C_NORMAL;
-            }
-            if (key == S_length && !own_prop(p, key)) {
-                int n = 0;
-                if (p->fn) {
-                    for (Ast *a = p->fn->list; a && a->type != N_SPREAD && a->type != N_ASSIGN; a = a->next) n++;
-                } else {
-                    n = p->magic >> 16;
-                }
-                *out = v_num(n);
-                return C_NORMAL;
-            }
-        }
-        Prop *pr = own_prop(p, key);
-        if (pr) {
-            if (pr->flags & P_ACCESSOR) {
-                if (!pr->get) {
-                    *out = v_undef();
-                    return C_NORMAL;
-                }
-                return call_function(pr->get, receiver, NULL, 0, out);
-            }
-            *out = pr->v;
-            return C_NORMAL;
-        }
-    }
-    if (missing_on) note_missing(o, key, "read");
-    *out = v_undef();
-    return C_NORMAL;
-}
-
-static int get_value(Value obj, JsStr *key, Value *out) {
-    if (obj.t == V_OBJ) return get_from(obj.u.o, key, obj, out);
-    if (is_nullish(obj)) return throw_type("Cannot read properties of ", obj.t == V_NULL ? "null" : "undefined", NULL);
-    if (obj.t == V_STR) {
-        if (key == S_length) {
-            *out = v_num(obj.u.s->len);
-            return C_NORMAL;
-        }
-        if (key->index >= 0) {
-            *out = key->index < obj.u.s->len ? v_str(str_new(obj.u.s->s + key->index, 1)) : v_undef();
-            return C_NORMAL;
-        }
-    }
-    return get_from(proto_of_primitive(obj), key, obj, out);
-}
-
-static int get_index(Value obj, Value key, Value *out) {
-    if (obj.t == V_OBJ && key.t == V_NUM && (obj.u.o->cls == CL_ARRAY || obj.u.o->cls == CL_ARGUMENTS)) {
-        double d = key.u.n;
-        if (d >= 0 && d < obj.u.o->alen && d == js_trunc(d)) {
-            *out = real(obj.u.o->arr[(int)d]);
-            return C_NORMAL;
-        }
-    }
-    if (obj.t == V_STR && key.t == V_NUM) {
-        double d = key.u.n;
-        if (d >= 0 && d < obj.u.s->len && d == js_trunc(d)) {
-            *out = v_str(str_new(obj.u.s->s + (int)d, 1));
-            return C_NORMAL;
-        }
-    }
-    if (is_nullish(obj)) {
-        JsStr *k;
-        if (to_string(key, &k) != C_NORMAL) k = S_empty;
-        Buf m = {0};
-        buf_c(&m, obj.t == V_NULL ? "null (reading '" : "undefined (reading '");
-        buf_add(&m, k->s, k->len < 60 ? k->len : 60);
-        buf_c(&m, "')");
-        int r = throw_type("Cannot read properties of ", m.p, NULL);
-        free(m.p);
-        return r;
-    }
-    JsStr *k;
-    TRY(to_key(key, &k));
-    return get_value(obj, k, out);
-}
-
-static int put_value(Value obj, JsStr *key, Value v) {
-    if (obj.t != V_OBJ) {
-        if (is_nullish(obj)) return throw_type("Cannot set properties of ", obj.t == V_NULL ? "null" : "undefined", NULL);
-        return C_NORMAL; /* properties of primitives are dropped */
-    }
-    JsObj *o = obj.u.o;
-    if (key == S_proto) {
-        if (v.t == V_OBJ) {
-            for (JsObj *p = v.u.o; p; p = p->proto) {
-                if (p == o) return throw_type("Cyclic __proto__ value", NULL, NULL);
-            }
-            o->proto = v.u.o;
-        } else if (v.t == V_NULL) {
-            o->proto = NULL;
-        }
-        return C_NORMAL;
-    }
-    if (o->cls == CL_ARRAY && o->fn_kind) {
-        if (key == S_length) return C_NORMAL;
-        if (key->index >= 0) return typed_put(o, key->index, v);
-    }
-    if (o->cls == CL_ARRAY || o->cls == CL_ARGUMENTS) {
-        if (key == S_length) {
-            double d;
-            TRY(to_number(v, &d));
-            if (d < 0 || d != js_trunc(d) || d > 4294967295.0) return throw_error(RangeErrorProto, "Invalid array length");
-            if (d <= 2147483647.0) arr_set_len(o, (int)d);
-            return C_NORMAL;
-        }
-        if (key->index >= 0 && key->index < o->alen + SPARSE_GAP) {
-            if (key->index >= o->alen) arr_set_len(o, key->index + 1);
-            if (!js_oom && key->index < o->alen) o->arr[key->index] = real(v);
-            return C_NORMAL;
-        }
-    }
-    for (JsObj *p = o; p; p = p->proto) {
-        if (p->cls > CL_NODE) {
-            int handled = 0;
-            int r = dom_set(p, key, v, &handled);
-            if (handled || r != C_NORMAL) return r;
-        }
-        Prop *pr = own_prop(p, key);
-        if (pr) {
-            if (pr->flags & P_ACCESSOR) {
-                if (!pr->set) return C_NORMAL;
-                Value ignored;
-                return call_function(pr->set, obj, &v, 1, &ignored);
-            }
-            if (pr->flags & P_READONLY) return C_NORMAL;
-            if (p == o) {
-                if (!o->frozen) pr->v = v;
-                return C_NORMAL;
-            }
-            break;
-        }
-    }
-    if (o->frozen) return C_NORMAL;
-    Prop *pr = prop_add(o, key);
-    pr->v = v;
-    return C_NORMAL;
-}
-
-static int put_index(Value obj, Value key, Value v) {
-    if (obj.t == V_OBJ && key.t == V_NUM && obj.u.o->cls == CL_ARRAY) {
-        double d = key.u.n;
-        if (obj.u.o->fn_kind) return d == js_trunc(d) && d >= 0 && d < 2147483647.0 ? typed_put(obj.u.o, (int)d, v) : C_NORMAL;
-        if (d >= 0 && d == js_trunc(d) && d < obj.u.o->alen + SPARSE_GAP) {
-            JsObj *a = obj.u.o;
-            int i = (int)d;
-            if (i >= a->alen) arr_set_len(a, i + 1);
-            if (!js_oom && i < a->alen) a->arr[i] = real(v);
-            return C_NORMAL;
-        }
-    }
-    JsStr *k;
-    TRY(to_key(key, &k));
-    return put_value(obj, k, v);
-}
-
-static void function_own_props(JsObj *f);
-
-static int has_property(JsObj *o, JsStr *key) {
-    if (o && o->cls == CL_FUNCTION && (key == S_prototype || key == S_name || key == S_length)) function_own_props(o);
-    for (JsObj *p = o; p; p = p->proto) {
-        if ((p->cls == CL_ARRAY || p->cls == CL_ARGUMENTS) && (key == S_length || (key->index >= 0 && key->index < p->alen && !is_hole(p->arr[key->index])))) return 1;
-        if (own_prop(p, key)) return 1;
-        if (p->cls > CL_NODE) {
-            Value v;
-            int handled = 0;
-            dom_get(p, key, &v, &handled);
-            if (handled && v.t != V_UNDEF) return 1;
-        }
-    }
-    if (missing_on) note_missing(o, key, "tested with in");
-    return 0;
-}
+static JsObj *make_function_proto(JsObj *f);
+#include "js_object.c"
 
 static void define_hidden(JsObj *o, const char *name, Value v) { prop_set_raw(o, intern_c(name), v, P_HIDDEN); }
 
@@ -771,10 +656,14 @@ static JsObj *new_array(int n) {
     return a;
 }
 
+static JsObj *GeneratorFunctionProto, *AsyncFunctionProto, *AsyncGeneratorFunctionProto;
+
 static JsObj *make_function_proto(JsObj *f) {
+    int generator = f->fn && (f->fn->flags & F_GENERATOR);
     JsObj *p = new_object();
-    prop_set_raw(p, S_constructor, v_obj(f), P_HIDDEN);
-    prop_set_raw(f, S_prototype, v_obj(p), P_HIDDEN);
+    if (generator) p->proto = f->fn->flags & F_ASYNC ? AsyncGeneratorProto : GeneratorProto;
+    else prop_set_raw(p, S_constructor, v_obj(f), P_HIDDEN);
+    prop_set_raw(f, S_prototype, v_obj(p), P_HIDDEN | P_LOCKED);
     return p;
 }
 
@@ -783,19 +672,47 @@ static JsObj *make_function_proto(JsObj *f) {
    ("prototype" in f, hasOwnProperty, getOwnPropertyNames ...) makes them
    real first. */
 static void function_own_props(JsObj *f) {
-    if (!f || f->cls != CL_FUNCTION || own_prop(f, S_length)) return;
+    if (!f || f->cls != CL_FUNCTION || (f->frozen & OF_NAMED) || f->proxy) return;
     Value v;
-    if (get_value(v_obj(f), S_length, &v) == C_NORMAL) prop_set_raw(f, S_length, v, P_HIDDEN | P_READONLY);
+    if (!own_prop(f, S_length) && get_value(v_obj(f), S_length, &v) == C_NORMAL) prop_set_raw(f, S_length, v, P_HIDDEN | P_READONLY);
     if (!own_prop(f, S_name) && get_value(v_obj(f), S_name, &v) == C_NORMAL) prop_set_raw(f, S_name, v, P_HIDDEN | P_READONLY);
-    if (f->fn && (f->fn_kind == FN_NORMAL || f->fn_kind >= FN_CLASS) && !own_prop(f, S_prototype)) make_function_proto(f);
+    if (f->fn && (f->fn_kind == FN_NORMAL || f->fn_kind >= FN_CLASS || (f->fn->flags & F_GENERATOR)) && !own_prop(f, S_prototype) && !(f->fn->flags & F_ASYNC && !(f->fn->flags & F_GENERATOR)))
+        make_function_proto(f);
+    f->frozen |= OF_NAMED;
 }
+
+/* A function's name, from the key it is kept under ("get " and so on before it). */
+static JsStr *name_of_key(JsStr *key, const char *prefix) {
+    if (!prefix && !is_symbol_key(key)) return key;
+    Buf b = {0};
+    if (prefix) buf_c(&b, prefix);
+    if (is_private_key(key)) {
+        const char *p = strchr(key->s + 3, '#');
+        buf_c(&b, p ? p : "");
+    } else if (is_symbol_key(key)) {
+        int has;
+        JsStr *d = symbol_description(key, &has);
+        if (has) {
+            buf_ch(&b, '[');
+            buf_add(&b, d->s, d->len);
+            buf_ch(&b, ']');
+        }
+    } else buf_add(&b, key->s, key->len);
+    return buf_done(&b);
+}
+
+static void set_name(JsObj *f, JsStr *key, const char *prefix) { prop_set_raw(f, S_name, v_str(name_of_key(key, prefix)), P_HIDDEN | P_READONLY); }
 
 static JsObj *make_native(const char *name, Native fn, int nargs, int magic) {
     JsObj *f = obj_new_raw(CL_FUNCTION, FunctionProto);
     f->native = fn;
     f->magic = magic | nargs << 16;
     f->fn_kind = FN_NONE;
-    if (name) prop_set_raw(f, S_name, v_str(intern_c(name)), P_HIDDEN);
+    if (name) {
+        prop_set_raw(f, S_length, v_num(nargs), P_HIDDEN | P_READONLY);
+        prop_set_raw(f, S_name, v_str(intern_c(name)), P_HIDDEN | P_READONLY);
+        f->frozen = OF_NAMED;
+    }
     return f;
 }
 
@@ -806,11 +723,24 @@ static JsObj *define_method(JsObj *o, const char *name, Native fn, int nargs, in
 }
 
 static void define_getter(JsObj *o, const char *name, Native get, Native set, int magic) {
+    char full[48] = "get ";
+    int symbol = name[0] == '@' && name[1] == '@';
+    strncat_safe(full, symbol ? "[Symbol." : "", 10);
+    strncat_safe(full, symbol ? name + 2 : name, 30);
+    strncat_safe(full, symbol ? "]" : "", 2);
     Prop *p = prop_add(o, intern_c(name));
     p->flags = P_ACCESSOR | P_HIDDEN;
-    p->get = make_native(name, get, 0, magic);
-    p->set = set ? make_native(name, set, 1, magic) : NULL;
+    JsObj *g = make_native(full, get, 0, magic), *s = NULL;
+    if (set) {
+        full[0] = 's';
+        s = make_native(full, set, 1, magic);
+    }
+    p = own_prop(o, intern_c(name));
+    p->get = g;
+    p->set = s;
 }
+
+#include "js_iterate.c"
 
 /* ---------------------------------------------------------------- functions */
 
@@ -821,6 +751,7 @@ typedef struct {
     int nvars;
     int uses_arguments;
     int strict;      /* its body starts with "use strict" */
+    Ast *body;       /* (while collecting, in sloppy mode) */
 } FnInfo;
 
 static void collect_pattern_names(Ast *t, FnInfo *info);
@@ -861,7 +792,12 @@ static void scan_uses_arguments(Ast *n, FnInfo *info) {
         info->uses_arguments = 1;
         return;
     }
-    if (n->type == N_CLASS) return;
+    if (n->type == N_CLASS) { /* (what it extends and its computed names belong to this function) */
+        scan_uses_arguments(n->a, info);
+        for (Ast *m = n->list; m; m = m->next)
+            if (m->flags & F_COMPUTED) scan_uses_arguments(m->a, info);
+        return;
+    }
     scan_uses_arguments(n->a, info);
     scan_uses_arguments(n->b, info);
     scan_uses_arguments(n->c, info);
@@ -869,16 +805,34 @@ static void scan_uses_arguments(Ast *n, FnInfo *info) {
     for (Ast *c = n->list; c; c = c->next) scan_uses_arguments(c, info);
 }
 
+/* A statement list directly declares `name` with let, const or class. */
+static int declares_lexically(Ast *first, JsStr *name) {
+    for (Ast *s = first; s; s = s->next) {
+        if (s->type == N_CLASSDECL && s->a && s->a->str == name) return 1;
+        if (s->type != N_VAR || s->op == 'v') continue;
+        for (Ast *d = s->list; d; d = d->next)
+            if (d->a && d->a->type == N_IDENT && d->a->str == name) return 1;
+    }
+    return 0;
+}
+
 static void collect_vars(Ast *n, FnInfo *info) {
     if (!n) return;
     switch (n->type) {
+    case N_FUNCDECL: /* (only met inside a block: the top ones are declared as functions) */
+        if (info->body && n->a && n->a->str && !(n->a->flags & (F_ASYNC | F_GENERATOR)) && !declares_lexically(info->body->list, n->a->str)) {
+            n->flags |= F_LEXICAL; /* (exec gives the variable its value) */
+            add_var_name(info, n->a->str);
+        }
+        return;
     case N_VAR:
         if (n->op == 'v') {
             for (Ast *d = n->list; d; d = d->next) collect_pattern_names(d->a, info);
         }
         return;
     case N_BLOCK:
-        for (Ast *s = n->list; s; s = s->next) collect_vars(s, info);
+        for (Ast *s = n->list; s; s = s->next)
+            if (s->type != N_FUNCDECL || n != info->body) collect_vars(s, info);
         return;
     case N_IF: collect_vars(n->b, info); collect_vars(n->c, info); return;
     case N_FOR: collect_vars(n->a, info); collect_vars(n->d, info); return;
@@ -898,7 +852,10 @@ static void collect_vars(Ast *n, FnInfo *info) {
 static FnInfo *function_info(Ast *fn) {
     if (fn->cache) return fn->cache;
     FnInfo *info = arena_alloc(sizeof(FnInfo));
-    if (!(fn->flags & F_EXPR_BODY)) collect_vars(fn->a, info);
+    if (!(fn->flags & F_EXPR_BODY)) {
+        info->body = fn->a;
+        collect_vars(fn->a, info);
+    }
     if (!(fn->flags & F_EXPR_BODY) && fn->a && fn->a->list && fn->a->list->type == N_EXPR && fn->a->list->a->type == N_STR &&
         fn->a->list->a->str->len == 10 && !memcmp(fn->a->list->a->str->s, "use strict", 10))
         info->strict = 1;
@@ -911,14 +868,17 @@ static FnInfo *function_info(Ast *fn) {
 }
 
 static JsObj *make_closure(Ast *fn, Frame *f) {
-    JsObj *o = obj_new_raw(CL_FUNCTION, FunctionProto);
+    JsObj *o = obj_new_raw(CL_FUNCTION, !(fn->flags & (F_GENERATOR | F_ASYNC)) ? FunctionProto
+                                        : !(fn->flags & F_GENERATOR)           ? AsyncFunctionProto
+                                        : fn->flags & F_ASYNC                  ? AsyncGeneratorFunctionProto : GeneratorFunctionProto);
     o->fn = fn;
     o->scope = f->env;
     o->fn_kind = (fn->flags & F_ARROW) ? FN_ARROW : (fn->flags & F_METHOD) ? FN_METHOD : FN_NORMAL;
     int lazy = fn->a && fn->a->type == N_LAZY; /* (not parsed yet: its strictness was noted when skimmed) */
     o->strict = (unsigned char)(f->strict || (lazy ? (fn->flags & F_LAZY_STRICT) != 0 : function_info(fn)->strict));
     if (fn->flags & F_ARROW) {
-        o->this_val = f->this_v;
+        if (f->derived) o->strict |= 2;
+        else o->this_val = f->this_v;
         o->home = f->home;
         o->target = f->new_target;
     }
@@ -928,16 +888,12 @@ static JsObj *make_closure(Ast *fn, Frame *f) {
 static int eval(Ast *n, Frame *f, Value *out);
 static int exec(Ast *n, Frame *f, Value *out);
 static int exec_list(Ast *first, Frame *f, Value *out);
-static int bind_pattern(Ast *t, Value v, Frame *f, int mode);
 static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value *out);
 
 /* What custom elements have to be told about changes a built-in made to
    the page: done as it returns (js_elements.c). */
 static int reactions_n, reactions_base;
 static void run_reactions(void);
-
-/* `this` as a constructor left it: super() may have made another object. */
-static Value ctor_this;
 
 static void trace_stack(void) { /* the functions running, innermost first */
     printf("[stack] functions running (where each starts):");
@@ -987,6 +943,8 @@ static int check_limits(void) {
     return C_NORMAL;
 }
 
+static int bind_pattern(Ast *t, Value v, Frame *f, int mode);
+
 /* Run a JavaScript function's body. */
 static int run_function_body(JsObj *fo, Value this_v, Value *args, int argc, JsObj *new_target, Value *ret);
 
@@ -1014,6 +972,7 @@ static int run_function_body(JsObj *fo, Value this_v, Value *args, int argc, JsO
     Frame fr;
     fr.env = env;
     fr.var_env = env;
+    fr.derived = 0;
     fr.func = fo;
     fr.args = args;
     fr.argc = argc;
@@ -1021,20 +980,27 @@ static int run_function_body(JsObj *fo, Value this_v, Value *args, int argc, JsO
         fr.this_v = fo->this_val;
         fr.home = fo->home;
         fr.new_target = fo->target;
+        fr.derived = fo->strict >> 1;
     } else {
         fr.this_v = this_v;
         fr.home = fo->home;
         fr.new_target = new_target;
         /* sloppy mode: a missing this is the global object */
-        if (!fo->strict && is_nullish(this_v) && global_obj) fr.this_v = v_obj(global_obj);
+        if (!fo->strict && this_v.t != V_OBJ && global_obj) fr.this_v = is_nullish(this_v) ? v_obj(global_obj) : v_obj(to_object_or_null(this_v));
+        if (fo->fn_kind == FN_DERIVED && new_target) { /* super() makes `this` */
+            fr.derived = 1;
+            env_define(env, S_this, v_hole(), 0);
+            env_define(env, S_super, v_obj(fo), 1);
+        }
     }
-    fr.strict = fo->strict;
+    fr.strict = fo->strict & 1;
     if (info->uses_arguments) {
         JsObj *a = obj_new_raw(CL_ARGUMENTS, ObjectProto);
         arr_reserve(a, argc);
         for (int i = 0; i < argc; i++) arr_push(a, args[i]);
         Prop *values = own_prop(ArrayProto, S_iterator); /* (arguments is iterable, like an array) */
         if (values) prop_set_raw(a, S_iterator, values->v, P_HIDDEN);
+        if (!fo->strict) prop_set_raw(a, S_callee, v_obj(fo), P_HIDDEN);
         env_define(env, S_arguments, v_obj(a), 0);
     }
     for (int i = 0; i < info->nvars; i++) env_define(env, info->vars[i], v_undef(), 0);
@@ -1051,10 +1017,24 @@ static int run_function_body(JsObj *fo, Value this_v, Value *args, int argc, JsO
     if (fn->flags & F_EXPR_BODY) return eval(fn->a, &fr, ret);
     Value v = v_undef();
     int r = exec_list(fn->a ? fn->a->list : NULL, &fr, &v);
-    if (new_target) ctor_this = fr.this_v;
     if (r == C_THROW) return r;
     *ret = r == C_RETURN ? v : v_undef();
+    if (fr.derived && new_target && ret->t != V_OBJ) { /* what is made is `this`, which super() must have made */
+        if (ret->t != V_UNDEF) return throw_type("Derived constructors may only return object or undefined", NULL, NULL);
+        Value *made = env_slot(env, S_this);
+        if (is_hole(*made)) return throw_error(ReferenceErrorProto, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+        *ret = *made;
+    }
     return C_NORMAL;
+}
+
+static int is_constructor(Value v) {
+    if (v.t != V_OBJ || v.u.o->cls != CL_FUNCTION) return 0;
+    JsObj *f = v.u.o;
+    if (f->proxy) return f->extra_len; /* (as its target was when it was made) */
+    if (f->target && !f->fn && !f->native) return is_constructor(v_obj(f->target));
+    if (f->fn && (f->fn->flags & (F_GENERATOR | F_ASYNC))) return 0;
+    return f->fn_kind == FN_NORMAL || f->fn_kind >= FN_CLASS;
 }
 
 /* Too deep in the C stack to call anything more? (built-in functions can
@@ -1074,6 +1054,7 @@ static int call_function(JsObj *fo, Value this_v, Value *args, int argc, Value *
         }
         return throw_error(RangeErrorProto, "Maximum call stack size exceeded");
     }
+    if (fo->proxy) return proxy_call(fo, this_v, args, argc, ret);
     if (fo->native) {
         JsObj *saved = native_new_target;
         native_new_target = NULL;
@@ -1119,6 +1100,15 @@ static Value *lookup(Env *e, JsStr *name, Env **where) {
     return NULL;
 }
 
+static int not_defined(JsStr *name) {
+    Buf m = {0};
+    buf_add(&m, name->s, name->len);
+    buf_c(&m, " is not defined");
+    int r = throw_error(ReferenceErrorProto, m.p);
+    free(m.p);
+    return r;
+}
+
 static int read_variable(JsStr *name, Frame *f, Value *out) {
     Env *where;
     Value *slot = lookup(f->env, name, &where);
@@ -1127,12 +1117,12 @@ static int read_variable(JsStr *name, Frame *f, Value *out) {
             *out = v_undef();
             return C_NORMAL;
         }
-        Buf m = {0};
-        buf_add(&m, name->s, name->len);
-        buf_c(&m, " is not defined");
-        int r = throw_error(ReferenceErrorProto, m.p);
-        free(m.p);
-        return r;
+        int has;
+        if (global_obj->proto) { /* (the global object may have inherited it) */
+            TRY(has_prop(global_obj, name, &has));
+            if (has) return get_from(global_obj, name, v_obj(global_obj), out);
+        }
+        return not_defined(name);
     }
     if (where->object) {
         /* the global object: its properties may be accessors */
@@ -1147,134 +1137,174 @@ static int write_variable(JsStr *name, Value v, Frame *f) {
     Env *where;
     Value *slot = lookup(f->env, name, &where);
     if (!slot) {
-        env_define(global_env, name, v, 0); /* an undeclared variable becomes global */
-        return C_NORMAL;
+        int has = 0;
+        if (f->strict) TRY(has_prop(global_obj, name, &has));
+        if (f->strict && !has) return not_defined(name);
+        return set_prop(v_obj(global_obj), name, v, f->strict); /* an undeclared variable becomes global */
     }
-    if (where->object) return put_value(v_obj(where->object), name, v);
+    if (where->object) return set_prop(v_obj(where->object), name, v, f->strict);
     int index = (int)(slot - where->vals);
+    if (where->consts[index] == 2 && !f->strict) return C_NORMAL; /* (a function expression's own name) */
     if (where->consts[index]) return throw_type("Assignment to constant variable.", NULL, NULL);
     *slot = v;
     return C_NORMAL;
 }
 
-/* Give an anonymous function or class a name from where it is stored. */
-static void name_function(Value v, JsStr *name) {
-    if (v.t == V_OBJ && v.u.o->cls == CL_FUNCTION && v.u.o->fn && !v.u.o->fn->str && !own_prop(v.u.o, S_name))
-        prop_set_raw(v.u.o, S_name, v_str(name), P_HIDDEN);
-}
-
-/* ---------------------------------------------------------------- iteration */
-
-/* Collect the values an iterable yields (arrays, strings, Maps, Sets,
-   array-likes such as NodeLists and arguments). */
-static int iterate_to_array(Value v, JsObj **out) {
-    JsObj *a = new_array(0);
-    *out = a;
-    if (stack_exhausted()) return throw_error(RangeErrorProto, "Maximum call stack size exceeded");
-    if (v.t == V_STR) {
-        const unsigned char *s = (const unsigned char *)v.u.s->s;
-        for (int i = 0; i < v.u.s->len;) {
-            int n = s[i] < 0x80 ? 1 : s[i] < 0xE0 ? 2 : s[i] < 0xF0 ? 3 : 4;
-            if (i + n > v.u.s->len) n = v.u.s->len - i;
-            arr_push(a, v_str(str_new((const char *)s + i, n)));
-            i += n;
-        }
-        return C_NORMAL;
-    }
-    if (v.t != V_OBJ) return throw_type("value is not iterable", NULL, NULL);
-    JsObj *o = v.u.o;
-    if (o->cls == CL_ARRAY || o->cls == CL_ARGUMENTS) {
-        arr_reserve(a, o->alen);
-        for (int i = 0; i < o->alen; i++) arr_push(a, o->arr[i]);
-        return C_NORMAL;
-    }
-    if (o->cls == CL_MAP || o->cls == CL_SET) {
-        Value *entries = o->extra;
-        for (int i = 0; i < o->extra_len; i++) {
-            if (entries[2 * i].t == V_UNDEF && entries[2 * i + 1].t == V_NULL) continue; /* deleted */
-            if (o->cls == CL_SET) {
-                arr_push(a, entries[2 * i]);
-            } else {
-                JsObj *pair = new_array(2);
-                arr_push(pair, entries[2 * i]);
-                arr_push(pair, entries[2 * i + 1]);
-                arr_push(a, v_obj(pair));
-            }
-        }
-        return C_NORMAL;
-    }
-    /* an iterable: obj[Symbol.iterator]() gives an iterator */
-    Value iter_fn;
-    TRY(get_value(v, S_iterator, &iter_fn));
-    if (is_callable(iter_fn) && o->cls != CL_NODE) {
-        Value it;
-        TRY(call_function(iter_fn.u.o, v, NULL, 0, &it));
-        if (it.t == V_OBJ && it.u.o != o) return iterate_to_array(it, out);
-        if (it.t == V_OBJ) v = it; /* it is its own iterator: fall through to next() */
-        else return throw_type("Result of the Symbol.iterator method is not an object", NULL, NULL);
-        Value next;
-        TRY(get_value(v, intern_c("next"), &next));
-        if (is_callable(next)) {
-            for (int guard = 0; guard < 10000000; guard++) {
-                Value r, done, value;
-                TRY(call_function(next.u.o, v, NULL, 0, &r));
-                TRY(get_value(r, S_done, &done));
-                if (to_boolean(done)) break;
-                TRY(get_value(r, S_value, &value));
-                arr_push(a, value);
-            }
+/* Evaluate what is being stored under a name: an anonymous function or
+   class takes it. (The name of a function is left on its tree node, as
+   most are never asked for theirs.) */
+static int eval_class(Ast *c, Frame *f, JsStr *name, Value *out);
+static int eval_named(Ast *n, Frame *f, JsStr *name, Value *out) {
+    if (n->type == N_CLASS && !n->str) return eval_class(n, f, name, out);
+    if (n->type == N_FUNC && !n->str && !is_symbol_key(name)) {
+        if (!n->d) n->d = (Ast *)name;
+        if (n->d == (Ast *)name) {
+            *out = v_obj(make_closure(n, f));
             return C_NORMAL;
         }
     }
-    /* array-like: anything with a length (NodeList, HTMLCollection, ...) */
-    Value len;
-    TRY(get_value(v, S_length, &len));
-    if (len.t == V_NUM) {
-        for (int i = 0; i < (int)len.u.n && i < 10000000; i++) {
-            Value item;
-            TRY(get_index(v, v_num(i), &item));
-            arr_push(a, item);
-        }
-        return C_NORMAL;
-    }
-    /* an iterator protocol object: next() until done */
-    Value next;
-    TRY(get_value(v, intern_c("next"), &next));
-    if (is_callable(next)) {
-        for (int guard = 0; guard < 10000000; guard++) {
-            Value r, done, value;
-            TRY(call_function(next.u.o, v, NULL, 0, &r));
-            TRY(get_value(r, S_done, &done));
-            if (to_boolean(done)) break;
-            TRY(get_value(r, S_value, &value));
-            arr_push(a, value);
-        }
-        return C_NORMAL;
-    }
-    return throw_type("object is not iterable", NULL, NULL);
+    TRY(eval(n, f, out));
+    if (n->type == N_FUNC && !n->str) set_name(out->u.o, name, NULL);
+    return C_NORMAL;
 }
 
-/* The enumerable keys of an object, own and inherited (for...in). */
-static void enumerable_keys(JsObj *o, JsObj *out, int own_only) {
-    for (JsObj *p = o; p; p = p->proto) {
-        if (p->cls == CL_ARRAY || p->cls == CL_ARGUMENTS) {
-            for (int i = 0; i < p->alen; i++)
-                if (!is_hole(p->arr[i])) arr_push(out, v_str(number_str(i)));
-        } else if (p->cls == CL_STRING && p->this_val.t == V_STR) {
-            for (int i = 0; i < p->this_val.u.s->len; i++) arr_push(out, v_str(number_str(i)));
-        }
-        for (int i = 0; i < p->nprops; i++) {
-            if ((p->props[i].flags & P_HIDDEN) || is_symbol_key(p->props[i].key)) continue;
-            /* skip names already seen (shadowed) */
-            int seen = 0;
-            for (int k = 0; k < out->alen && !seen; k++) seen = out->arr[k].t == V_STR && out->arr[k].u.s == p->props[i].key;
-            if (!seen) arr_push(out, v_str(p->props[i].key));
-        }
-        if (own_only) break;
+/* `this`, where it is in the scope (a derived class's constructor, and arrow functions in one) */
+static int read_this(Frame *f, Value *out) {
+    *out = f->this_v;
+    if (!f->derived) return C_NORMAL;
+    Value *slot = lookup(f->env, S_this, NULL);
+    if (!slot || is_hole(*slot)) return throw_error(ReferenceErrorProto, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+    *out = *slot;
+    return C_NORMAL;
+}
+
+/* ---------------------------------------------------------------- private names (#x) */
+
+static int private_key(JsStr *name, Frame *f, JsStr **key) {
+    Value *slot = lookup(f->env, name, NULL);
+    if (!slot || slot->t != V_SYM) return throw_error(SyntaxErrorProto, "a private name is used that no class around it declares");
+    *key = slot->u.s;
+    return C_NORMAL;
+}
+
+/* (the methods are kept on the prototype, the fields on the object itself) */
+static Prop *private_prop(Value obj, JsStr *key) {
+    if (obj.t != V_OBJ) return NULL;
+    for (JsObj *p = obj.u.o; p; p = p->proxy ? NULL : p->proto) {
+        Prop *pr = own_prop(p, key);
+        if (pr) return pr;
     }
+    return NULL;
+}
+
+static int private_get(Value obj, JsStr *name, Frame *f, Value *out) {
+    JsStr *key;
+    TRY(private_key(name, f, &key));
+    Prop *p = private_prop(obj, key);
+    if (!p) return throw_type("Cannot read private member ", name->s, " from an object whose class did not declare it");
+    if (p->flags & P_ACCESSOR) {
+        if (!p->get) return throw_type("'", name->s, "' was defined without a getter");
+        return call_function(p->get, obj, NULL, 0, out);
+    }
+    *out = p->v;
+    return C_NORMAL;
+}
+
+static int private_put(Value obj, JsStr *name, Value v, Frame *f) {
+    JsStr *key;
+    TRY(private_key(name, f, &key));
+    Prop *p = private_prop(obj, key);
+    if (!p) return throw_type("Cannot write private member ", name->s, " to an object whose class did not declare it");
+    if (p->flags & P_ACCESSOR) {
+        Value ignored;
+        if (!p->set) return throw_type("'", name->s, "' was defined without a setter");
+        return call_function(p->set, obj, &v, 1, &ignored);
+    }
+    if (p->flags & P_READONLY) return throw_type("Private method '", name->s, "' is not writable");
+    p->v = v;
+    return C_NORMAL;
+}
+
+/* ---------------------------------------------------------------- references */
+
+/* Something that can be assigned to, its parts evaluated. */
+typedef struct {
+    Ast *t;
+    Value base, key;
+    JsObj *super; /* super.x: where the looking starts (base is `this`) */
+} Ref;
+
+static int super_base(Frame *f, JsObj **base) {
+    if (!f->home) return throw_error(SyntaxErrorProto, "'super' keyword unexpected here");
+    return get_proto(f->home, base);
+}
+
+static int ref_make(Ast *t, Frame *f, Ref *r) {
+    r->t = t;
+    r->base = r->key = v_undef();
+    r->super = NULL;
+    if (t->type != N_MEMBER && t->type != N_INDEX) return C_NORMAL;
+    if (t->a->type == N_SUPER) {
+        TRY(read_this(f, &r->base));
+        if (t->type == N_INDEX) TRY(eval(t->b, f, &r->key));
+        TRY(super_base(f, &r->super));
+        if (!r->super) return throw_type("Cannot read properties of null", NULL, NULL);
+        return C_NORMAL;
+    }
+    TRY(eval(t->a, f, &r->base));
+    if (t->type == N_INDEX) TRY(eval(t->b, f, &r->key));
+    return C_NORMAL;
+}
+
+static int ref_get(Ref *r, Frame *f, Value *out) {
+    Ast *t = r->t;
+    if (t->type == N_IDENT) return read_variable(t->str, f, out);
+    if (t->type != N_MEMBER && t->type != N_INDEX) return throw_error(ReferenceErrorProto, "Invalid left-hand side in assignment");
+    if (t->flags & F_PRIVATE) return private_get(r->base, t->str, f, out);
+    if (!r->super) {
+        if (t->type == N_MEMBER) return get_value(r->base, t->str, out);
+        if (r->key.t == V_OBJ && !is_nullish(r->base)) { /* (the key is converted once, for reading and writing) */
+            JsStr *k;
+            TRY(to_key(r->key, &k));
+            r->key = key_value(k);
+        }
+        return get_index(r->base, r->key, out);
+    }
+    JsStr *k = t->str;
+    if (t->type == N_INDEX) TRY(to_key(r->key, &k));
+    return get_from(r->super, k, r->base, out);
+}
+
+static int ref_put(Ref *r, Value v, Frame *f) {
+    Ast *t = r->t;
+    if (t->type == N_IDENT) return write_variable(t->str, v, f);
+    if (t->type != N_MEMBER && t->type != N_INDEX) return throw_error(ReferenceErrorProto, "Invalid left-hand side in assignment");
+    if (t->flags & F_PRIVATE) return private_put(r->base, t->str, v, f);
+    if (!r->super) return t->type == N_MEMBER ? set_prop(r->base, t->str, v, f->strict) : set_index(r->base, r->key, v, f->strict);
+    JsStr *k = t->str;
+    int ok;
+    if (t->type == N_INDEX) TRY(to_key(r->key, &k));
+    TRY(set_on(r->super, k, v, r->base, &ok));
+    return ok || !f->strict ? C_NORMAL : cannot_set(r->base, k);
 }
 
 /* ---------------------------------------------------------------- patterns */
+
+static int bind_pattern(Ast *t, Value v, Frame *f, int mode);
+
+/* An element of a pattern: where it goes is worked out before its value is
+   asked for. */
+static int element_ref(Ast *e, Frame *f, int mode, Ref *r) {
+    Ast *t = e->type == N_ASSIGN || e->type == N_SPREAD ? e->a : e;
+    r->t = NULL;
+    return mode || (t->type != N_MEMBER && t->type != N_INDEX) ? C_NORMAL : ref_make(t, f, r);
+}
+
+static int element_bind(Ast *e, Ref *r, Value v, Frame *f, int mode) {
+    if (!r->t) return bind_pattern(e, v, f, mode);
+    if (e->type == N_ASSIGN && v.t == V_UNDEF) TRY(eval(e->b, f, &v));
+    return ref_put(r, v, f);
+}
 
 /* Bind or assign a target: mode 0 assigns, 'v' / 'l' / 'c' declares. */
 static int bind_pattern(Ast *t, Value v, Frame *f, int mode) {
@@ -1292,59 +1322,54 @@ static int bind_pattern(Ast *t, Value v, Frame *f, int mode) {
             }
         }
         return write_variable(t->str, v, f);
-    case N_MEMBER: {
-        Value obj;
-        TRY(eval(t->a, f, &obj));
-        return put_value(obj, t->str, v);
-    }
-    case N_INDEX: {
-        Value obj, key;
-        TRY(eval(t->a, f, &obj));
-        TRY(eval(t->b, f, &key));
-        return put_index(obj, key, v);
+    case N_MEMBER: case N_INDEX: {
+        Ref r;
+        TRY(ref_make(t, f, &r));
+        return ref_put(&r, v, f);
     }
     case N_ASSIGN: /* a default value */
-        if (v.t == V_UNDEF) {
-            TRY(eval(t->b, f, &v));
-            if (t->a->type == N_IDENT) name_function(v, t->a->str);
-        }
+        if (v.t == V_UNDEF) TRY(t->a->type == N_IDENT ? eval_named(t->b, f, t->a->str, &v) : eval(t->b, f, &v));
         return bind_pattern(t->a, v, f, mode);
     case N_ARRAY: {
-        JsObj *items;
-        TRY(iterate_to_array(v, &items));
-        int i = 0;
-        for (Ast *e = t->list; e; e = e->next, i++) {
-            if (e->type == N_HOLE) continue;
+        Iter it;
+        TRY(iter_open(v, &it));
+        for (Ast *e = t->list; e; e = e->next) {
+            Value item = v_undef();
+            Ref ref;
+            int done, r;
+            if (e->type == N_HOLE) {
+                TRY(iter_next(&it, &item, &done));
+                continue;
+            }
+            r = element_ref(e, f, mode, &ref);
+            if (r != C_NORMAL) return iter_close(&it, r);
             if (e->type == N_SPREAD) {
                 JsObj *rest = new_array(0);
-                for (int k = i; k < items->alen; k++) arr_push(rest, items->arr[k]);
-                return bind_pattern(e->a, v_obj(rest), f, mode);
+                for (;;) {
+                    TRY(iter_next(&it, &item, &done));
+                    if (done) break;
+                    arr_push(rest, item);
+                    if (js_oom) return check_limits();
+                }
+                return ref.t ? ref_put(&ref, v_obj(rest), f) : bind_pattern(e->a, v_obj(rest), f, mode);
             }
-            TRY(bind_pattern(e, i < items->alen ? items->arr[i] : v_undef(), f, mode));
+            TRY(iter_next(&it, &item, &done));
+            r = element_bind(e, &ref, item, f, mode);
+            if (r != C_NORMAL) return iter_close(&it, r);
         }
-        return C_NORMAL;
+        return iter_close(&it, C_NORMAL);
     }
     case N_OBJECT: {
-        if (is_nullish(v)) return throw_type("Cannot destructure ", v.t == V_NULL ? "null" : "undefined", NULL);
+        if (is_nullish(v)) return throw_type("Cannot destructure '", v.t == V_NULL ? "null" : "undefined", "' as it is null or undefined");
         JsStr *used[64];
         int nused = 0;
         for (Ast *p = t->list; p; p = p->next) {
+            Ref ref;
             if (p->flags & F_SPREAD) {
                 JsObj *rest = new_object();
-                if (v.t == V_OBJ) {
-                    JsObj *keys = new_array(0);
-                    enumerable_keys(v.u.o, keys, 1);
-                    for (int k = 0; k < keys->alen; k++) {
-                        JsStr *key = interned(keys->arr[k].u.s);
-                        int skip = 0;
-                        for (int u = 0; u < nused && !skip; u++) skip = used[u] == key;
-                        if (skip) continue;
-                        Value item;
-                        TRY(get_value(v, key, &item));
-                        prop_set_raw(rest, key, item, 0);
-                    }
-                }
-                TRY(bind_pattern(p->b, v_obj(rest), f, mode));
+                TRY(element_ref(p->b, f, mode, &ref));
+                TRY(copy_properties(rest, v, used, nused, 0));
+                TRY(element_bind(p->b, &ref, v_obj(rest), f, mode));
                 continue;
             }
             JsStr *key = p->str;
@@ -1355,8 +1380,9 @@ static int bind_pattern(Ast *t, Value v, Frame *f, int mode) {
             }
             if (nused < 64) used[nused++] = key;
             Value item;
+            TRY(element_ref(p->b, f, mode, &ref));
             TRY(get_value(v, key, &item));
-            TRY(bind_pattern(p->b, item, f, mode));
+            TRY(element_bind(p->b, &ref, item, f, mode));
         }
         return C_NORMAL;
     }
@@ -1366,9 +1392,24 @@ static int bind_pattern(Ast *t, Value v, Frame *f, int mode) {
 
 /* ---------------------------------------------------------------- classes */
 
+/* One field of a class, on the object it is for. */
+static int define_field(JsObj *o, JsStr *key, Value v) {
+    if (is_private_key(key)) {
+        if (own_prop(o, key)) return throw_type("Cannot initialize a private field twice on the same object", NULL, NULL);
+        prop_add(o, key)->v = v;
+        return C_NORMAL;
+    }
+    if (o->cls == CL_OBJECT && !o->proxy && !o->frozen) {
+        prop_set_raw(o, key, v, 0);
+        return C_NORMAL;
+    }
+    return create_data_strict(o, key, v);
+}
+
+/* The instance fields of a class (cls->bound: their computed names). */
 static int init_fields(JsObj *cls, Value this_v) {
     Ast *c = cls->extra;
-    if (!c) return C_NORMAL;
+    if (!c || !cls->acap || this_v.t != V_OBJ) return C_NORMAL; /* (acap: how many it has) */
     Frame fr;
     memset(&fr, 0, sizeof(fr));
     fr.env = cls->scope;
@@ -1376,62 +1417,69 @@ static int init_fields(JsObj *cls, Value this_v) {
     fr.this_v = this_v;
     fr.home = cls->home;
     fr.func = cls;
+    fr.strict = 1;
+    int computed = 0;
     for (Ast *m = c->list; m; m = m->next) {
         if (!(m->flags & F_FIELD) || (m->flags & F_STATIC)) continue;
         JsStr *key = m->str;
-        if ((m->flags & F_COMPUTED) && m->a) {
-            Value k;
-            TRY(eval(m->a, &fr, &k));
-            TRY(to_key(k, &key));
-        }
+        if (m->flags & F_PRIVATE) TRY(private_key(m->str, &fr, &key));
+        if (m->flags & F_COMPUTED) key = cls->bound[computed++].u.s;
         Value v = v_undef();
-        if (m->b) TRY(eval(m->b, &fr, &v));
-        if (this_v.t == V_OBJ && key) prop_set_raw(this_v.u.o, key, v, 0);
+        if (m->b) TRY(eval_named(m->b, &fr, key, &v));
+        TRY(define_field(this_v.u.o, key, v));
     }
     return C_NORMAL;
 }
 
-static int eval_class(Ast *c, Frame *f, Value *out) {
+static int private_count;
+
+static int eval_class(Ast *c, Frame *f, JsStr *name, Value *out) {
+    Env *scope = env_new(f->env);
+    Frame cf = *f;
+    cf.env = scope;
+    cf.strict = 1;
+    Ast *ctor_ast = NULL;
+    int nfields = 0, ncomputed = 0;
+    for (Ast *m = c->list; m; m = m->next) {
+        if (m->flags & F_CTOR) ctor_ast = m->b;
+        if ((m->flags & F_PRIVATE) && !env_slot(scope, m->str)) { /* a new private name each time the class is made */
+            char t[16];
+            Buf b = {0};
+            number_to_text(++private_count, t);
+            buf_c(&b, "@@#");
+            buf_c(&b, t);
+            buf_add(&b, m->str->s, m->str->len);
+            env_define(scope, m->str, v_sym(interned(buf_done(&b))), 1);
+        }
+        if ((m->flags & F_FIELD) && !(m->flags & F_STATIC)) {
+            nfields++;
+            ncomputed += (m->flags & F_COMPUTED) != 0;
+        }
+    }
     Value parent = v_undef();
     JsObj *proto_parent = ObjectProto, *ctor_parent = FunctionProto;
     if (c->a) {
-        TRY(eval(c->a, f, &parent));
-        if (parent.t == V_NULL) {
-            proto_parent = NULL;
-        } else {
-            if (!is_callable(parent)) return throw_type("Class extends value is not a constructor", NULL, NULL);
+        TRY(eval(c->a, &cf, &parent));
+        if (parent.t == V_NULL) proto_parent = NULL;
+        else {
+            if (!is_constructor(parent)) return throw_type("Class extends value is not a constructor or null", NULL, NULL);
             Value pp;
             TRY(get_value(parent, S_prototype, &pp));
+            if (pp.t != V_OBJ && pp.t != V_NULL) return throw_type("Class extends value does not have valid prototype property", NULL, NULL);
             proto_parent = pp.t == V_OBJ ? pp.u.o : NULL;
             ctor_parent = parent.u.o;
         }
     }
-    Env *scope = env_new(f->env);
-    Ast *ctor_ast = NULL;
-    for (Ast *m = c->list; m; m = m->next) {
-        if (m->flags & F_CTOR) ctor_ast = m->b;
-    }
-    if (!ctor_ast) { /* a default constructor; a derived class's passes its arguments on: super(...arguments) */
-        ctor_ast = arena_alloc(sizeof(Ast));
-        ctor_ast->type = N_FUNC;
-        ctor_ast->flags = F_METHOD;
-        ctor_ast->a = arena_alloc(sizeof(Ast));
-        ctor_ast->a->type = N_BLOCK;
-        if (c->a) {
-            Ast *stmt = arena_alloc(sizeof(Ast)), *call = arena_alloc(sizeof(Ast)), *sup = arena_alloc(sizeof(Ast));
-            Ast *spread = arena_alloc(sizeof(Ast)), *args_id = arena_alloc(sizeof(Ast));
-            stmt->type = N_EXPR;
-            stmt->a = call;
-            call->type = N_CALL;
-            call->a = sup;
-            sup->type = N_SUPER;
-            call->list = spread;
-            spread->type = N_SPREAD;
-            spread->a = args_id;
-            args_id->type = N_IDENT;
-            args_id->str = S_arguments;
-            ctor_ast->a->list = stmt;
+    if (!ctor_ast) { /* a default constructor (op 'D'; construct() knows what a derived class's does) */
+        if (!c->b) {
+            c->b = arena_alloc(sizeof(Ast));
+            c->b->type = N_FUNC;
+            c->b->op = 'D';
+            c->b->flags = F_METHOD;
+            c->b->a = arena_alloc(sizeof(Ast));
+            c->b->a->type = N_BLOCK;
         }
+        ctor_ast = c->b;
     }
     JsObj *cls = obj_new_raw(CL_FUNCTION, ctor_parent);
     cls->strict = 1;
@@ -1439,52 +1487,79 @@ static int eval_class(Ast *c, Frame *f, Value *out) {
     cls->scope = scope;
     cls->fn_kind = c->a ? FN_DERIVED : FN_CLASS;
     cls->extra = c;
-    if (c->str) prop_set_raw(cls, S_name, v_str(c->str), P_HIDDEN);
     JsObj *proto = obj_new_raw(CL_OBJECT, proto_parent);
-    prop_set_raw(proto, S_constructor, v_obj(cls), P_HIDDEN);
-    prop_set_raw(cls, S_prototype, v_obj(proto), P_HIDDEN | P_READONLY);
     cls->home = proto;
-    if (c->str) env_define(scope, c->str, v_obj(cls), 1);
-    Frame cf = *f;
-    cf.env = scope;
-    cf.strict = 1;
-    for (Ast *m = c->list; m; m = m->next) {
-        if (m->flags & (F_CTOR | F_FIELD)) continue;
+    Value length;
+    TRY(get_value(v_obj(cls), S_length, &length));
+    prop_set_raw(cls, S_length, length, P_HIDDEN | P_READONLY);
+    set_name(cls, c->str ? c->str : name ? name : S_empty, NULL);
+    prop_set_raw(cls, S_prototype, v_obj(proto), P_HIDDEN | P_READONLY | P_LOCKED);
+    cls->frozen |= OF_NAMED;
+    prop_set_raw(proto, S_constructor, v_obj(cls), P_HIDDEN);
+    JsObj *static_keys = NULL;
+    if (ncomputed) {
+        cls->bound = malloc(sizeof(Value) * (size_t)ncomputed);
+        if (!cls->bound) return throw_error(RangeErrorProto, "out of memory");
+    }
+    for (Ast *m = c->list; m; m = m->next) { /* methods and computed names, in order */
+        if (m->flags & F_CTOR) continue;
         JsObj *target = (m->flags & F_STATIC) ? cls : proto;
         JsStr *key = m->str;
+        if (m->flags & F_PRIVATE) TRY(private_key(m->str, &cf, &key));
         if ((m->flags & F_COMPUTED) && m->a) {
             Value k;
             TRY(eval(m->a, &cf, &k));
             TRY(to_key(k, &key));
+            if (m->flags & F_FIELD) {
+                if (m->flags & F_STATIC) {
+                    if (!static_keys) static_keys = new_array(0);
+                    arr_push(static_keys, v_sym(key));
+                } else cls->bound[cls->nbound++] = v_sym(key);
+            }
         }
+        if (m->flags & F_FIELD) continue;
         JsObj *method = make_closure(m->b, &cf);
         method->home = target;
         method->fn_kind = FN_METHOD;
-        if (m->flags & (F_GETTER | F_SETTER)) {
+        int accessor = m->flags & (F_GETTER | F_SETTER);
+        if (accessor || (m->flags & (F_COMPUTED | F_PRIVATE))) set_name(method, key, !accessor ? NULL : m->flags & F_GETTER ? "get " : "set ");
+        if (m->flags & F_PRIVATE) {
             Prop *p = prop_add(target, key);
-            if (!(p->flags & P_ACCESSOR)) p->get = p->set = NULL;
-            p->flags = P_ACCESSOR | P_HIDDEN;
+            p->flags = P_HIDDEN | (accessor ? P_ACCESSOR : P_READONLY);
             if (m->flags & F_GETTER) p->get = method;
-            else p->set = method;
-        } else {
-            prop_set_raw(target, key, v_obj(method), P_HIDDEN);
+            else if (m->flags & F_SETTER) p->set = method;
+            else p->v = v_obj(method);
+            continue;
         }
+        Desc d = {accessor ? D_ENUMERABLE | D_CONFIGURABLE | (m->flags & F_GETTER ? D_GET : D_SET) : D_ALL_DATA, P_HIDDEN, v_obj(method), method, method};
+        int ok;
+        TRY(define_own(target, key, &d, &ok));
+        if (!ok) return throw_type("Cannot redefine property: ", key_name(key), NULL);
     }
+    cls->acap = nfields;
+    if (c->str) env_define(scope, c->str, v_obj(cls), 1);
     /* static fields and blocks, with this = the class */
     Frame sf = cf;
     sf.this_v = v_obj(cls);
     sf.home = cls;
+    sf.func = cls;
+    sf.new_target = NULL;
+    sf.derived = 0;
+    int computed = 0;
     for (Ast *m = c->list; m; m = m->next) {
         if (!(m->flags & F_FIELD) || !(m->flags & F_STATIC)) continue;
         JsStr *key = m->str;
-        if ((m->flags & F_COMPUTED) && m->a && m->a->type != N_STR) {
-            Value k;
-            TRY(eval(m->a, &sf, &k));
-            TRY(to_key(k, &key));
-        }
+        if (m->flags & F_PRIVATE) TRY(private_key(m->str, &sf, &key));
+        if ((m->flags & F_COMPUTED) && m->a) key = static_keys->arr[computed++].u.s;
         Value v = v_undef();
-        if (m->b) TRY(eval(m->b, &sf, &v));
-        if (key && key->len) prop_set_raw(cls, key, v, 0);
+        if (m->b && m->b->type == N_CALL && (m->b->flags & F_STATIC)) { /* static { ... } */
+            JsObj *block = make_closure(m->b->a, &sf);
+            block->home = cls;
+            TRY(call_function(block, v_obj(cls), NULL, 0, &v));
+            continue;
+        }
+        if (m->b) TRY(key ? eval_named(m->b, &sf, key, &v) : eval(m->b, &sf, &v));
+        if (key) TRY(define_field(cls, key, v)); /* (none: a static block) */
     }
     *out = v_obj(cls);
     return C_NORMAL;
@@ -1492,9 +1567,9 @@ static int eval_class(Ast *c, Frame *f, Value *out) {
 
 /* new F(args) */
 static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value *out) {
-    if (!fo || fo->cls != CL_FUNCTION || fo->fn_kind == FN_ARROW || fo->fn_kind == FN_METHOD)
-        return throw_type("not a constructor", NULL, NULL);
+    if (!is_constructor(v_obj(fo))) return throw_type("not a constructor", NULL, NULL);
     if (stack_exhausted()) return throw_error(RangeErrorProto, "Maximum call stack size exceeded");
+    if (fo->proxy) return proxy_construct(fo, args, argc, new_target, out);
     if (fo->target && !fo->fn && !fo->native) { /* a bound function: what it is bound to, with its arguments first */
         int total = fo->nbound + argc;
         Value small[16], *all = total <= 16 ? small : malloc(sizeof(Value) * (size_t)total);
@@ -1505,6 +1580,14 @@ static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value 
         int code = construct(fo->target, all, total, new_target == fo ? fo->target : new_target, out);
         free_args(all, small);
         return code;
+    }
+    if (fo->fn_kind == FN_DERIVED && !fo->native) {
+        if (fo->fn->op != 'D') return run_function(fo, v_undef(), args, argc, new_target, out);
+        JsObj *parent; /* constructor(...args) { super(...args); } */
+        TRY(get_proto(fo, &parent));
+        if (!parent || !is_constructor(v_obj(parent))) return throw_type("Super constructor is not a constructor", NULL, NULL);
+        TRY(construct(parent, args, argc, new_target, out));
+        return init_fields(fo, *out);
     }
     Value proto_v;
     TRY(get_value(v_obj(new_target), S_prototype, &proto_v));
@@ -1525,7 +1608,7 @@ static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value 
         if (code != C_NORMAL) return code;
         if (r.t == V_OBJ) {
             /* a built-in made its own object (Array, Date, Map...): give it the subclass's prototype */
-            if (new_target != fo && proto) r.u.o->proto = proto;
+            if (new_target != fo && proto_v.t == V_OBJ && !r.u.o->proxy) r.u.o->proto = proto;
             *out = r;
         } else {
             *out = v_obj(obj);
@@ -1536,33 +1619,22 @@ static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value 
     if (fo->fn_kind == FN_CLASS) TRY(init_fields(fo, this_v));
     Value r;
     TRY(run_function(fo, this_v, args, argc, new_target, &r));
-    *out = r.t == V_OBJ ? r : ctor_this;
+    *out = r.t == V_OBJ ? r : this_v;
     return C_NORMAL;
 }
 
-/* super(...) inside a derived class's constructor. */
+/* super(...) inside a derived class's constructor (or an arrow function there). */
 static int call_super(Frame *f, Value *args, int argc) {
-    JsObj *cls = f->func;
-    while (cls && cls->fn_kind == FN_ARROW) cls = NULL; /* arrows carry their frame's func */
-    if (!f->func) return throw_error(SyntaxErrorProto, "'super' keyword unexpected here");
-    cls = f->func;
-    JsObj *parent = cls->proto;
-    if (!parent || parent->cls != CL_FUNCTION) return throw_type("Super constructor is not a constructor", NULL, NULL);
-    if (parent->native || parent->target) {
-        /* a built-in that makes its own object (Array, Error, HTMLElement...): that is `this` */
-        Value r;
-        TRY(construct(parent, args, argc, f->new_target ? f->new_target : cls, &r));
-        f->this_v = r;
-    } else {
-        if (parent->fn_kind == FN_CLASS) TRY(init_fields(parent, f->this_v));
-        Value r;
-        Frame saved = *f;
-        TRY(run_function(parent, f->this_v, args, argc, f->new_target ? f->new_target : cls, &r));
-        Value made = r.t == V_OBJ ? r : ctor_this;
-        *f = saved;
-        f->this_v = made;
-    }
-    return init_fields(cls, f->this_v);
+    Value *cv = f->derived ? lookup(f->env, S_super, NULL) : NULL, made;
+    if (!cv || cv->t != V_OBJ) return throw_error(SyntaxErrorProto, "'super' keyword unexpected here");
+    JsObj *cls = cv->u.o, *parent;
+    TRY(get_proto(cls, &parent));
+    if (!parent || !is_constructor(v_obj(parent))) return throw_type("Super constructor is not a constructor", NULL, NULL);
+    TRY(construct(parent, args, argc, f->new_target ? f->new_target : cls, &made));
+    Value *slot = lookup(f->env, S_this, NULL);
+    if (!is_hole(*slot)) return throw_error(ReferenceErrorProto, "Super constructor may only be called once");
+    *slot = made;
+    return init_fields(cls, made);
 }
 
 /* ---------------------------------------------------------------- expressions */
@@ -1573,9 +1645,13 @@ static int eval_args(Ast *list, Frame *f, Value **out, int *count, Value *small,
     for (Ast *a = list; a; a = a->next) {
         if (a->type == N_SPREAD) {
             Value v;
-            TRY(eval(a->a, f, &v));
             JsObj *items;
-            TRY(iterate_to_array(v, &items));
+            int r = eval(a->a, f, &v);
+            if (r == C_NORMAL) r = iterate_to_array(v, &items);
+            if (r != C_NORMAL) {
+                free_args(args, small);
+                return r;
+            }
             for (int i = 0; i < items->alen; i++) {
                 if (n == cap) {
                     cap *= 2;
@@ -1685,8 +1761,8 @@ static int arith(int op, Value a, Value b, Value *out) {
     }
     if (op == '+') {
         Value pa, pb;
-        TRY(to_primitive(a, 'n', &pa));
-        TRY(to_primitive(b, 'n', &pb));
+        TRY(to_primitive(a, 'd', &pa));
+        TRY(to_primitive(b, 'd', &pb));
         if (pa.t == V_STR || pb.t == V_STR) {
             JsStr *sa, *sb;
             TRY(to_string(pa, &sa));
@@ -1769,34 +1845,43 @@ static int less_than(Value a, Value b, int *result) {
     return C_NORMAL;
 }
 
-static int instance_of(Value v, Value ctor, int *result) {
-    if (ctor.t == V_OBJ) { /* (a class may say itself what is an instance of it) */
-        static JsStr *key;
-        if (!key) key = intern_c("@@hasInstance");
-        Value own;
-        TRY(get_value(ctor, key, &own));
-        if (is_callable(own)) {
-            Value yes;
-            TRY(call_function(own.u.o, ctor, &v, 1, &yes));
-            *result = to_boolean(yes);
-            return C_NORMAL;
-        }
-    }
-    if (!is_callable(ctor)) return throw_type("Right-hand side of 'instanceof' is not callable", NULL, NULL);
+static int function_has_instance(JsObj *self, Value this_v, Value *args, int argc, Value *ret);
+
+static int ordinary_instance(Value v, Value ctor, int *result) {
     *result = 0;
-    if (v.t != V_OBJ) return C_NORMAL;
+    if (!is_callable(ctor)) return C_NORMAL;
     JsObj *c = ctor.u.o;
-    while (c->target && !c->fn && !c->native) c = c->target; /* bound */
+    while (c->target && !c->fn && !c->native && !c->proxy) c = c->target; /* bound */
+    if (v.t != V_OBJ) return C_NORMAL;
     Value proto;
     TRY(get_value(v_obj(c), S_prototype, &proto));
-    if (proto.t != V_OBJ) return C_NORMAL;
-    for (JsObj *p = v.u.o->proto; p; p = p->proto) {
+    if (proto.t != V_OBJ) return throw_type("Function has non-object prototype in instanceof check", NULL, NULL);
+    JsObj *p = v.u.o;
+    for (;;) {
+        TRY(get_proto(p, &p));
+        if (!p) return C_NORMAL;
         if (p == proto.u.o) {
             *result = 1;
             return C_NORMAL;
         }
     }
-    return C_NORMAL;
+}
+
+static int instance_of(Value v, Value ctor, int *result) {
+    if (ctor.t != V_OBJ) return throw_type("Right-hand side of 'instanceof' is not an object", NULL, NULL);
+    static JsStr *key;
+    if (!key) key = intern_c("@@hasInstance");
+    Value own; /* (a class may say itself what is an instance of it) */
+    TRY(get_value(ctor, key, &own));
+    if (!is_nullish(own) && !(own.t == V_OBJ && own.u.o->native == function_has_instance)) {
+        if (!is_callable(own)) return throw_type("Symbol.hasInstance is not a function", NULL, NULL);
+        Value yes;
+        TRY(call_function(own.u.o, ctor, &v, 1, &yes));
+        *result = to_boolean(yes);
+        return C_NORMAL;
+    }
+    if (!is_callable(ctor)) return throw_type("Right-hand side of 'instanceof' is not callable", NULL, NULL);
+    return ordinary_instance(v, ctor, result);
 }
 
 static int binary(int op, Value a, Value b, Value *out) {
@@ -1815,49 +1900,21 @@ static int binary(int op, Value a, Value b, Value *out) {
         if (b.t != V_OBJ) return throw_type("Cannot use 'in' operator to search for a key in a primitive", NULL, NULL);
         JsStr *k;
         TRY(to_key(a, &k));
-        *out = v_bool(has_property(b.u.o, k));
+        TRY(has_prop(b.u.o, k, &r));
+        *out = v_bool(r);
         return C_NORMAL;
     }
     }
     return arith(op, a, b, out);
 }
 
-/* Read the reference a target names (for ++, +=, ...). */
-static int read_target(Ast *t, Frame *f, Value *base, Value *key, Value *out) {
-    if (t->type == N_IDENT) return read_variable(t->str, f, out);
-    TRY(eval(t->a, f, base));
-    if (t->type == N_MEMBER) {
-        *key = v_str(t->str);
-        return get_value(*base, t->str, out);
-    }
-    TRY(eval(t->b, f, key));
-    return get_index(*base, *key, out);
-}
-
-static int write_target(Ast *t, Frame *f, Value base, Value key, Value v) {
-    if (t->type == N_IDENT) return write_variable(t->str, v, f);
-    if (t->type == N_MEMBER) return put_value(base, t->str, v);
-    return put_index(base, key, v);
-}
-
 static int eval_object(Ast *n, Frame *f, Value *out) {
     JsObj *o = new_object();
     for (Ast *p = n->list; p; p = p->next) {
+        Value v;
         if (p->flags & F_SPREAD) {
-            Value v;
             TRY(eval(p->b, f, &v));
-            if (v.t == V_OBJ) {
-                JsObj *keys = new_array(0);
-                enumerable_keys(v.u.o, keys, 1);
-                for (int i = 0; i < keys->alen; i++) {
-                    JsStr *k = interned(keys->arr[i].u.s);
-                    Value item;
-                    TRY(get_value(v, k, &item));
-                    prop_set_raw(o, k, item, 0);
-                }
-            } else if (v.t == V_STR) {
-                for (int i = 0; i < v.u.s->len; i++) prop_set_raw(o, intern_c(number_str(i)->s), v_str(str_new(v.u.s->s + i, 1)), 0);
-            }
+            TRY(copy_properties(o, v, NULL, 0, 0));
             continue;
         }
         JsStr *key = p->str;
@@ -1870,31 +1927,35 @@ static int eval_object(Ast *n, Frame *f, Value *out) {
             JsObj *m = make_closure(p->b, f);
             m->home = o;
             m->fn_kind = FN_METHOD;
-            if (p->flags & (F_GETTER | F_SETTER)) {
+            int accessor = p->flags & (F_GETTER | F_SETTER);
+            if (accessor || (p->flags & F_COMPUTED)) set_name(m, key, !accessor ? NULL : p->flags & F_GETTER ? "get " : "set ");
+            if (accessor) {
                 Prop *pr = prop_add(o, key);
                 if (!(pr->flags & P_ACCESSOR)) pr->get = pr->set = NULL;
                 pr->flags = P_ACCESSOR;
+                pr->v = v_undef();
                 if (p->flags & F_GETTER) pr->get = m;
                 else pr->set = m;
             } else {
-                if (p->flags & F_COMPUTED) prop_set_raw(m, S_name, v_str(key), P_HIDDEN);
                 prop_set_raw(o, key, v_obj(m), 0);
             }
             continue;
         }
-        Value v;
-        TRY(eval(p->b, f, &v));
-        name_function(v, key);
-        if (key == intern_c("__proto__") && !(p->flags & F_COMPUTED)) {
+        if (key == S_proto && !(p->flags & (F_COMPUTED | F_SHORTHAND))) {
+            TRY(eval(p->b, f, &v));
             if (v.t == V_OBJ) o->proto = v.u.o;
             else if (v.t == V_NULL) o->proto = NULL;
             continue;
         }
+        TRY(eval_named(p->b, f, key, &v));
         prop_set_raw(o, key, v, 0);
     }
     *out = v_obj(o);
     return C_NORMAL;
 }
+
+static int global_eval(JsObj *self, Value this_v, Value *args, int argc, Value *ret);
+static int direct_eval(Value code, Frame *f, Value *out); /* (js_lib.c) */
 
 static int eval_call(Ast *n, Frame *f, Value *out) {
     Ast *callee = n->a;
@@ -1910,16 +1971,10 @@ static int eval_call(Ast *n, Frame *f, Value *out) {
     }
     if (callee->type == N_MEMBER || callee->type == N_INDEX) {
         if (callee->a->type == N_SUPER) {
-            this_v = f->this_v;
-            JsObj *base = f->home ? f->home->proto : NULL;
-            JsStr *key = callee->str;
-            if (callee->type == N_INDEX) {
-                Value k;
-                TRY(eval(callee->b, f, &k));
-                TRY(to_key(k, &key));
-            }
-            if (!base) return throw_error(SyntaxErrorProto, "'super' keyword unexpected here");
-            TRY(get_from(base, key, this_v, &fn));
+            Ref r;
+            TRY(ref_make(callee, f, &r));
+            this_v = r.base;
+            TRY(ref_get(&r, f, &fn));
         } else {
             TRY(eval(callee->a, f, &this_v));
             if (optional_short) {
@@ -1948,7 +2003,8 @@ static int eval_call(Ast *n, Frame *f, Value *out) {
                 return r;
             }
             if (callee->type == N_MEMBER) {
-                TRY(get_value(this_v, callee->str, &fn));
+                if (callee->flags & F_PRIVATE) TRY(private_get(this_v, callee->str, f, &fn));
+                else TRY(get_value(this_v, callee->str, &fn));
             } else {
                 Value k;
                 TRY(eval(callee->b, f, &k));
@@ -2006,6 +2062,12 @@ static int eval_call(Ast *n, Frame *f, Value *out) {
     int argc;
     TRY(eval_args(n->list, f, &args, &argc, small, 8));
     js_call_pos = n->cache_len - 1;
+    if (fn.u.o->native == global_eval && callee->type == N_IDENT && !strcmp(callee->str->s, "eval") && !(n->flags & F_OPTIONAL)) {
+        int r = argc ? direct_eval(args[0], f, out) : C_NORMAL;
+        if (!argc) *out = v_undef();
+        free_args(args, small);
+        return r;
+    }
     if (fn.u.o->native) { /* (for built-ins' error messages: where they were called from) */
         native_call_line = n->line;
         native_call_pos = n->cache_len - 1;
@@ -2033,21 +2095,45 @@ __attribute__((noinline)) static int eval_seq(Ast *n, Frame *f, Value *out) {
     return eval(chain[0]->b, f, out);
 }
 
+/* tag`a ${b} c`: the tag is called with the pieces (the same array each time
+   this bit of the program runs: libraries remember things by it). */
+static JsObj *template_objects; /* (those arrays, kept alive) */
+
 __attribute__((noinline)) static int eval_tagged(Ast *n, Frame *f, Value *out) {
-    Value tag;
-    TRY(eval(n->a, f, &tag));
-    JsObj *strings = new_array(0);
-    Value args[9];
-    int argc = 1;
+    Value tag, this_v = v_undef();
+    if (n->a->type == N_MEMBER || n->a->type == N_INDEX) {
+        Ref r;
+        TRY(ref_make(n->a, f, &r));
+        TRY(ref_get(&r, f, &tag));
+        this_v = r.base;
+    } else TRY(eval(n->a, f, &tag));
+    JsObj *strings = n->cache;
+    if (!strings) {
+        JsObj *raw = new_array(0);
+        strings = new_array(0);
+        int i = 0;
+        for (Ast *p = n->b->list; p; p = p->next, i++) {
+            if (i % 2) continue;
+            arr_push(strings, p->str ? v_str(p->str) : v_undef());
+            arr_push(raw, v_str(p->a ? p->a->str : p->str));
+        }
+        prop_set_raw(strings, intern_c("raw"), v_obj(raw), P_HIDDEN | P_READONLY | P_LOCKED);
+        strings->frozen = raw->frozen = OF_FIXED | OF_SEALED | OF_FROZEN | OF_LENGTH;
+        if (!template_objects) template_objects = new_array(0);
+        arr_push(template_objects, v_obj(strings));
+        n->cache = strings;
+    }
+    JsObj *args = new_array(0);
+    arr_push(args, v_obj(strings));
     int i = 0;
     for (Ast *p = n->b->list; p; p = p->next, i++) {
-        if (i % 2 == 0) arr_push(strings, v_str(p->str));
-        else if (argc < 9) TRY(eval(p, f, &args[argc++]));
+        Value v;
+        if (i % 2 == 0) continue;
+        TRY(eval(p, f, &v));
+        arr_push(args, v);
     }
-    prop_set_raw(strings, intern_c("raw"), v_obj(strings), P_HIDDEN);
-    args[0] = v_obj(strings);
-    if (!is_callable(tag)) return throw_type("tag is not a function", NULL, NULL);
-    return call_function(tag.u.o, v_undef(), args, argc, out);
+    if (!is_callable(tag)) return throw_type("the tag of a template is not a function", NULL, NULL);
+    return call_function(tag.u.o, this_v, args->arr, args->alen, out);
 }
 
 __attribute__((noinline)) static int eval_regex(Ast *n, Value *out) {
@@ -2055,6 +2141,45 @@ __attribute__((noinline)) static int eval_regex(Ast *n, Value *out) {
     JsObj *re = regexp_new(n->str, n->a->str, error);
     if (!re) return throw_error(SyntaxErrorProto, error);
     *out = v_obj(re);
+    return C_NORMAL;
+}
+
+static int eval_delete(Ast *t, Frame *f, Value *out) {
+    int ok = 1;
+    *out = v_bool(1);
+    if (t->type == N_IDENT && t->op != 'k') { /* a variable: only properties of the global object go */
+        Env *where;
+        if (!lookup(f->env, t->str, &where)) return C_NORMAL;
+        ok = 0;
+        if (where->object) TRY(delete_own(where->object, t->str, &ok));
+        *out = v_bool(ok);
+        return C_NORMAL;
+    }
+    if (t->type != N_MEMBER && t->type != N_INDEX) {
+        TRY(eval(t, f, out));
+        *out = v_bool(1);
+        return C_NORMAL;
+    }
+    if (t->a->type == N_SUPER) {
+        Value ignored;
+        TRY(read_this(f, &ignored));
+        return throw_error(ReferenceErrorProto, "Unsupported reference to 'super'");
+    }
+    Value obj, k;
+    TRY(eval(t->a, f, &obj));
+    if (optional_short) { /* delete a?.b.c with nothing there */
+        optional_short = 0;
+        if (t->flags & F_CHAIN) return C_NORMAL;
+    }
+    if ((t->flags & F_OPTIONAL) && is_nullish(obj)) return C_NORMAL;
+    JsStr *key = t->str;
+    if (t->type == N_INDEX) TRY(eval(t->b, f, &k));
+    if (is_nullish(obj)) return throw_type("Cannot convert undefined or null to object", NULL, NULL);
+    if (t->type == N_INDEX) TRY(to_key(k, &key));
+    if (obj.t != V_OBJ) obj = v_obj(to_object_or_null(obj));
+    TRY(delete_own(obj.u.o, key, &ok));
+    *out = v_bool(ok);
+    if (!ok && f->strict) return throw_type("Cannot delete property '", key_name(key), "' of object");
     return C_NORMAL;
 }
 
@@ -2070,7 +2195,7 @@ static int eval(Ast *n, Frame *f, Value *out) {
             return C_NORMAL;
         }
         return read_variable(n->str, f, out);
-    case N_THIS: *out = f->this_v; return C_NORMAL;
+    case N_THIS: return read_this(f, out);
     case N_NEWTARGET: *out = f->new_target ? v_obj(f->new_target) : v_undef(); return C_NORMAL;
     case N_YIELD: return coro_yield(n, f, out);
     case N_TEMPLATE: {
@@ -2125,7 +2250,7 @@ static int eval(Ast *n, Frame *f, Value *out) {
             Frame inner = *f;
             inner.env = named;
             JsObj *fn = make_closure(n, &inner);
-            env_define(named, n->str, v_obj(fn), 0);
+            env_define(named, n->str, v_obj(fn), 2);
             *out = v_obj(fn);
             return C_NORMAL;
         }
@@ -2133,20 +2258,14 @@ static int eval(Ast *n, Frame *f, Value *out) {
         *out = v_obj(fn);
         return C_NORMAL;
     }
-    case N_CLASS: return eval_class(n, f, out);
+    case N_CLASS: return eval_class(n, f, NULL, out);
     case N_MEMBER:
     case N_INDEX: {
         Value obj;
         if (n->a->type == N_SUPER) {
-            JsObj *base = f->home ? f->home->proto : NULL;
-            if (!base) return throw_error(SyntaxErrorProto, "'super' keyword unexpected here");
-            JsStr *key = n->str;
-            if (n->type == N_INDEX) {
-                Value k;
-                TRY(eval(n->b, f, &k));
-                TRY(to_key(k, &key));
-            }
-            return get_from(base, key, f->this_v, out);
+            Ref r;
+            TRY(ref_make(n, f, &r));
+            return ref_get(&r, f, out);
         }
         TRY(eval(n->a, f, &obj));
         if (optional_short) {
@@ -2174,6 +2293,7 @@ static int eval(Ast *n, Frame *f, Value *out) {
                 free(m.p);
                 return r;
             }
+            if (n->flags & F_PRIVATE) return private_get(obj, n->str, f, out);
             return get_value(obj, n->str, out);
         }
         Value key;
@@ -2199,45 +2319,25 @@ static int eval(Ast *n, Frame *f, Value *out) {
     case N_NEW: {
         Value fn;
         TRY(eval(n->a, f, &fn));
-        if (!is_callable(fn)) {
-            const char *what = n->a->type == N_IDENT || n->a->type == N_MEMBER ? n->a->str->s : "expression";
-            return throw_type(what, " is not a constructor", NULL);
-        }
         Value small[8], *args;
         int argc;
         TRY(eval_args(n->list, f, &args, &argc, small, 8));
+        if (!is_constructor(fn)) {
+            const char *what = n->a->type == N_IDENT || n->a->type == N_MEMBER ? n->a->str->s : "expression";
+            free_args(args, small);
+            return throw_type(what, " is not a constructor", NULL);
+        }
         int r = construct(fn.u.o, args, argc, fn.u.o, out);
         free_args(args, small);
         return r;
     }
     case N_UNARY: {
-        if (n->op == 't' && n->a->type == N_IDENT && n->a->op != 'k' && !lookup(f->env, n->a->str, NULL)) {
+        if (n->op == 't' && n->a->type == N_IDENT && n->a->op != 'k' && !lookup(f->env, n->a->str, NULL) && !has_property(global_obj, n->a->str)) {
             if (missing_on) note_missing(global_obj, n->a->str, "typeof");
             *out = v_str(S_undefined); /* typeof an undeclared name */
             return C_NORMAL;
         }
-        if (n->op == 'd') {
-            Ast *t = n->a;
-            if (t->type == N_MEMBER || t->type == N_INDEX) {
-                Value obj;
-                TRY(eval(t->a, f, &obj));
-                JsStr *key = t->str;
-                if (t->type == N_INDEX) {
-                    Value k;
-                    TRY(eval(t->b, f, &k));
-                    TRY(to_key(k, &key));
-                }
-                if (obj.t == V_OBJ) {
-                    JsObj *o = obj.u.o;
-                    if ((o->cls == CL_ARRAY || o->cls == CL_ARGUMENTS) && key->index >= 0 && key->index < o->alen)
-                        o->arr[key->index] = v_hole();
-                    else if (!o->frozen)
-                        prop_delete(o, key);
-                }
-            }
-            *out = v_bool(1);
-            return C_NORMAL;
-        }
+        if (n->op == 'd') return eval_delete(n->a, f, out);
         Value v;
         TRY(eval(n->a, f, &v));
         double d;
@@ -2271,25 +2371,35 @@ static int eval(Ast *n, Frame *f, Value *out) {
         return C_NORMAL;
     }
     case N_UPDATE: {
-        Value base = v_undef(), key = v_undef(), old;
-        TRY(read_target(n->a, f, &base, &key, &old));
+        Value old;
+        Ref ref;
+        TRY(ref_make(n->a, f, &ref));
+        TRY(ref_get(&ref, f, &old));
         if (old.t == V_OBJ) TRY(to_primitive(old, 'n', &old));
         if (old.t == V_BIG) {
             const char *error = NULL;
             Value nv = v_big(big_arith(n->op == P2('+', '+') ? '+' : '-', old.u.s, big_small(1), &error));
-            TRY(write_target(n->a, f, base, key, nv));
+            TRY(ref_put(&ref, nv, f));
             *out = (n->flags & F_PREFIX) ? nv : old;
             return C_NORMAL;
         }
         double d;
         TRY(to_number(old, &d));
         double nd = n->op == P2('+', '+') ? d + 1 : d - 1;
-        TRY(write_target(n->a, f, base, key, v_num(nd)));
+        TRY(ref_put(&ref, v_num(nd), f));
         *out = v_num((n->flags & F_PREFIX) ? nd : d);
         return C_NORMAL;
     }
     case N_BINARY: {
         Value a, b;
+        if ((n->a->flags & F_PRIVATE) && n->a->type == N_STR) { /* #x in obj */
+            JsStr *key;
+            TRY(eval(n->b, f, &b));
+            if (b.t != V_OBJ) return throw_type("Cannot use 'in' operator to search for a private name in a primitive", NULL, NULL);
+            TRY(private_key(n->a->str, f, &key));
+            *out = v_bool(private_prop(b, key) != NULL);
+            return C_NORMAL;
+        }
         TRY(eval(n->a, f, &a));
         TRY(eval(n->b, f, &b));
         return binary(n->op, a, b, out);
@@ -2319,26 +2429,24 @@ static int eval(Ast *n, Frame *f, Value *out) {
                 *out = v;
                 return C_NORMAL;
             }
-            Value base = v_undef(), key = v_undef();
-            if (t->type == N_MEMBER || t->type == N_INDEX) {
-                TRY(eval(t->a, f, &base));
-                if (t->type == N_INDEX) TRY(eval(t->b, f, &key));
-            }
-            TRY(eval(n->b, f, &v));
-            if (t->type == N_IDENT) name_function(v, t->str);
-            TRY(write_target(t, f, base, key, v));
+            Ref ref;
+            TRY(ref_make(t, f, &ref));
+            TRY(t->type == N_IDENT ? eval_named(n->b, f, t->str, &v) : eval(n->b, f, &v));
+            TRY(ref_put(&ref, v, f));
             *out = v;
             return C_NORMAL;
         }
-        Value base = v_undef(), key = v_undef(), old, v;
-        TRY(read_target(t, f, &base, &key, &old));
+        Value old, v;
+        Ref ref;
+        TRY(ref_make(t, f, &ref));
+        TRY(ref_get(&ref, f, &old));
         if (n->op == P3('&', '&', '=') || n->op == P3('|', '|', '=') || n->op == P3('?', '?', '=')) {
             int keep = n->op == P3('&', '&', '=') ? !to_boolean(old) : n->op == P3('|', '|', '=') ? to_boolean(old) : !is_nullish(old);
             if (keep) {
                 *out = old;
                 return C_NORMAL;
             }
-            TRY(eval(n->b, f, &v));
+            TRY(t->type == N_IDENT ? eval_named(n->b, f, t->str, &v) : eval(n->b, f, &v));
         } else {
             Value rhs;
             TRY(eval(n->b, f, &rhs));
@@ -2349,7 +2457,7 @@ static int eval(Ast *n, Frame *f, Value *out) {
             else op = n->op & 0xFFFFFF;
             TRY(arith(op, old, rhs, &v));
         }
-        TRY(write_target(t, f, base, key, v));
+        TRY(ref_put(&ref, v, f));
         *out = v;
         return C_NORMAL;
     }
@@ -2415,8 +2523,106 @@ static int loop_continues(int r, JsStr *label, int *stop) {
 }
 
 static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label);
+static int exec_for_in(Ast *n, Frame *f, Value *out, JsStr *label);
 
 static int exec(Ast *n, Frame *f, Value *out) { return exec_labeled(n, f, out, NULL); }
+
+/* Give the loop's variable (or target) its value for a turn. */
+static int loop_bind(Ast *n, Frame *f, Frame *turn, Value v) {
+    *turn = *f;
+    if (n->a->type != N_VAR) return bind_pattern(n->a, v, turn, 0);
+    if (n->a->op != 'v') turn->env = env_new(f->env);
+    return bind_pattern(n->a->list->a, v, turn, n->a->op);
+}
+
+/* for await (x of y) */
+static int exec_for_await(Ast *n, Frame *f, Value *out, JsStr *label) {
+    Value subject, method, it, next;
+    TRY(eval(n->b, f, &subject));
+    if (is_nullish(subject)) return not_iterable(subject);
+    TRY(get_value(subject, intern_c("@@asyncIterator"), &method));
+    int sync = is_nullish(method); /* (a plain iterable: what it gives is waited for) */
+    if (sync) TRY(get_value(subject, S_iterator, &method));
+    if (!is_callable(method)) return not_iterable(subject);
+    TRY(call_function(method.u.o, subject, NULL, 0, &it));
+    if (it.t != V_OBJ) return throw_type("Result of the Symbol.asyncIterator method is not an object", NULL, NULL);
+    TRY(get_value(it, S_next, &next));
+    for (;;) {
+        Value step, done, v;
+        Frame turn;
+        if (!is_callable(next)) return throw_type("iterator.next is not a function", NULL, NULL);
+        TRY(call_function(next.u.o, it, NULL, 0, &step));
+        if (!sync) TRY(coro_await(step, &step));
+        if (step.t != V_OBJ) return throw_type("Iterator result is not an object", NULL, NULL);
+        TRY(get_value(step, S_done, &done));
+        if (to_boolean(done)) return C_NORMAL;
+        TRY(get_value(step, S_value, &v));
+        if (sync) TRY(coro_await(v, &v));
+        int r = loop_bind(n, f, &turn, v), stop = r != C_NORMAL;
+        if (!stop) r = loop_continues(exec(n->d, &turn, out), label, &stop);
+        if (!stop) {
+            TRY(check_limits());
+            continue;
+        }
+        Value saved = js_exception, fn, res = v_undef();
+        JsStr *saved_label = jump_label;
+        if (js_abort) return r;
+        int c = get_value(it, S_return, &fn), called = 0;
+        if (c == C_NORMAL && !is_nullish(fn)) {
+            called = 1;
+            c = is_callable(fn) ? call_function(fn.u.o, it, NULL, 0, &res) : throw_type("iterator.return is not a function", NULL, NULL);
+            if (c == C_NORMAL) c = coro_await(res, &res);
+        }
+        jump_label = saved_label;
+        if (r == C_THROW || js_abort) {
+            js_exception = saved;
+            return r;
+        }
+        if (c == C_THROW) return c;
+        if (called && res.t != V_OBJ) return throw_type("iterator.return() did not give an object", NULL, NULL);
+        js_exception = saved;
+        return r;
+    }
+}
+
+/* for (x of y), for (x in y) */
+static int exec_for_in(Ast *n, Frame *f, Value *out, JsStr *label) {
+    Value subject, v;
+    Frame turn;
+    int stop, r;
+    if (n->flags & F_ASYNC) return exec_for_await(n, f, out, label);
+    if (n->a->type == N_VAR && n->a->list->b) TRY(exec(n->a, f, out)); /* (for (var i = 0 in x): old, sloppy code) */
+    TRY(eval(n->b, f, &subject));
+    if (n->flags & F_FOR_OF) {
+        Iter it;
+        TRY(iter_open(subject, &it));
+        for (;;) {
+            int done;
+            TRY(iter_next(&it, &v, &done));
+            if (done) return C_NORMAL;
+            r = loop_bind(n, f, &turn, v);
+            if (r != C_NORMAL) return iter_close(&it, r);
+            r = loop_continues(exec(n->d, &turn, out), label, &stop);
+            if (stop) return iter_close(&it, r);
+            TRY(check_limits());
+        }
+    }
+    JsObj *o = to_object_or_null(subject), *keys = new_array(0);
+    if (!o) return C_NORMAL;
+    TRY(enumerable_names(o, keys, 0));
+    for (int i = 0; i < keys->alen; i++) {
+        if (i && !o->proxy) { /* (one removed since the loop began is left out) */
+            int there;
+            TRY(has_prop(o, interned(keys->arr[i].u.s), &there));
+            if (!there) continue;
+        }
+        TRY(loop_bind(n, f, &turn, keys->arr[i]));
+        r = loop_continues(exec(n->d, &turn, out), label, &stop);
+        if (stop) return r;
+        TRY(check_limits());
+    }
+    return C_NORMAL;
+}
 
 static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label) {
     if (!n) return C_NORMAL;
@@ -2431,16 +2637,20 @@ static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label) {
                 continue;
             }
             Value v;
-            TRY(eval(d->b, f, &v));
-            if (d->a->type == N_IDENT) name_function(v, d->a->str);
+            TRY(d->a->type == N_IDENT ? eval_named(d->b, f, d->a->str, &v) : eval(d->b, f, &v));
             TRY(bind_pattern(d->a, v, f, n->op));
         }
         return C_NORMAL;
     }
-    case N_FUNCDECL: return C_NORMAL; /* hoisted */
+    case N_FUNCDECL: /* hoisted; one in a block is also a variable of the function around it */
+        if ((n->flags & F_LEXICAL) && !f->strict && f->env != f->var_env && !f->env->object) {
+            Value *fn = env_slot(f->env, n->a->str), *var = lookup(f->var_env, n->a->str, NULL);
+            if (fn && var) *var = *fn;
+        }
+        return C_NORMAL;
     case N_CLASSDECL: {
         Value cls;
-        TRY(eval_class(n->a, f, &cls));
+        TRY(eval_class(n->a, f, NULL, &cls));
         env_define(f->env == global_lex ? global_lex : f->env, n->a->str, cls, 0);
         return C_NORMAL;
     }
@@ -2506,75 +2716,7 @@ static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label) {
             TRY(check_limits());
         }
     }
-    case N_FORIN: {
-        Value subject;
-        TRY(eval(n->b, f, &subject));
-        JsObj *items;
-        if ((n->flags & F_FOR_OF) && subject.t == V_OBJ && (subject.u.o->cls == CL_GENERATOR || subject.u.o->cls == CL_OBJECT)) {
-            /* a generator or a script's own iterator: one step at a time (it may never end) */
-            Value iter_fn, it, next;
-            TRY(get_value(subject, S_iterator, &iter_fn));
-            if (is_callable(iter_fn)) {
-                TRY(call_function(iter_fn.u.o, subject, NULL, 0, &it));
-                if (it.t != V_OBJ) return throw_type("Result of the Symbol.iterator method is not an object", NULL, NULL);
-                TRY(get_value(it, intern_c("next"), &next));
-                if (!is_callable(next)) return throw_type("iterator has no next method", NULL, NULL);
-                for (;;) {
-                    Value step, done, v;
-                    TRY(call_function(next.u.o, it, NULL, 0, &step));
-                    if (step.t != V_OBJ) return throw_type("Iterator result is not an object", NULL, NULL);
-                    TRY(get_value(step, S_done, &done));
-                    if (to_boolean(done)) return C_NORMAL;
-                    TRY(get_value(step, S_value, &v));
-                    Frame lf = *f;
-                    int r;
-                    if (n->a->type == N_VAR) {
-                        if (n->a->op != 'v') lf.env = env_new(f->env);
-                        r = bind_pattern(n->a->list->a, v, &lf, n->a->op);
-                    } else {
-                        r = bind_pattern(n->a, v, &lf, 0);
-                    }
-                    int stop = r != C_NORMAL;
-                    if (!stop) r = loop_continues(exec(n->d, &lf, out), label, &stop);
-                    if (stop) { /* left early: the iterator is told (it.return()) */
-                        Value ret_fn, ignored;
-                        Value saved = js_exception;
-                        JsStr *saved_label = jump_label;
-                        if (get_value(it, intern_c("return"), &ret_fn) == C_NORMAL && is_callable(ret_fn)) {
-                            int cr = call_function(ret_fn.u.o, it, NULL, 0, &ignored);
-                            if (cr == C_THROW && r != C_THROW) return cr;
-                        }
-                        js_exception = saved;
-                        jump_label = saved_label;
-                        return r;
-                    }
-                    TRY(check_limits());
-                }
-            }
-        }
-        if (n->flags & F_FOR_OF) {
-            TRY(iterate_to_array(subject, &items));
-        } else {
-            items = new_array(0);
-            if (subject.t == V_OBJ) enumerable_keys(subject.u.o, items, 0);
-            else if (subject.t == V_STR) {
-                for (int i = 0; i < subject.u.s->len; i++) arr_push(items, v_str(number_str(i)));
-            }
-        }
-        for (int i = 0; i < items->alen; i++) {
-            Frame lf = *f;
-            Value v = items->arr[i];
-            if (n->a->type == N_VAR) {
-                if (n->a->op != 'v') lf.env = env_new(f->env);
-                TRY(bind_pattern(n->a->list->a, v, &lf, n->a->op));
-            } else {
-                TRY(bind_pattern(n->a, v, &lf, 0));
-            }
-            int stop, r = loop_continues(exec(n->d, &lf, out), label, &stop);
-            if (stop) return r;
-        }
-        return C_NORMAL;
-    }
+    case N_FORIN: return exec_for_in(n, f, out, label);
     case N_RETURN:
         if (n->a) TRY(eval(n->a, f, out));
         else *out = v_undef();

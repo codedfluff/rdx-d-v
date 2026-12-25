@@ -331,7 +331,12 @@ static void realms_run_others(void) {
 
 /* Free what a realm's engine keeps between pages (it is going away). */
 static void realm_free_engine(void) {
-    for (int i = 0; i < intern_cap; i++) free(intern_table ? intern_table[i] : NULL);
+    for (int i = 0; i < intern_cap; i++) {
+        if (intern_table && intern_table[i]) free(intern_table[i]->wide);
+        free(intern_table ? intern_table[i] : NULL);
+    }
+    for (int i = 0; i < REGEX_KEPT; i++) regex_free(regex_kept[i]);
+    free(M.stack);
     free(intern_table);
     intern_table = NULL;
     intern_cap = intern_count = 0;

@@ -1517,13 +1517,8 @@ static int classlist_get(JsObj *o, JsStr *key, Value *out, int *handled) {
 }
 
 /* data-foo-bar <-> fooBar */
-static int dataset_get(JsObj *o, JsStr *key, Value *out, int *handled) {
-    Node *n = o->node;
-    if (!n || own_prop(ObjectProto, key)) {
-        *handled = 0;
-        return C_NORMAL;
-    }
-    char name[96] = "data-";
+static void data_name(JsStr *key, char name[96]) {
+    strcpy(name, "data-");
     int k = 5;
     for (int i = 0; i < key->len && k < 94; i++) {
         char c = key->s[i];
@@ -1535,6 +1530,16 @@ static int dataset_get(JsObj *o, JsStr *key, Value *out, int *handled) {
         }
     }
     name[k] = 0;
+}
+
+static int dataset_get(JsObj *o, JsStr *key, Value *out, int *handled) {
+    Node *n = o->node;
+    if (!n || own_prop(ObjectProto, key)) {
+        *handled = 0;
+        return C_NORMAL;
+    }
+    char name[96];
+    data_name(key, name);
     Value v = attr_value(n, name);
     *out = v.t == V_NULL ? v_undef() : v;
     return C_NORMAL;
@@ -1546,18 +1551,8 @@ static int dataset_set(JsObj *o, JsStr *key, Value v, int *handled) {
         *handled = 0;
         return C_NORMAL;
     }
-    char name[96] = "data-";
-    int k = 5;
-    for (int i = 0; i < key->len && k < 94; i++) {
-        char c = key->s[i];
-        if (c >= 'A' && c <= 'Z') {
-            name[k++] = '-';
-            name[k++] = (char)(c + 32);
-        } else {
-            name[k++] = c;
-        }
-    }
-    name[k] = 0;
+    char name[96];
+    data_name(key, name);
     JsStr *s;
     TRY(to_string(v, &s));
     set_attribute(n, name, s->s);
@@ -1574,7 +1569,7 @@ NATIVE(storage_method) {
     JsObj *map = st->target;
     int mode = self->magic & 0xFFFF; /* 0 getItem, 1 setItem, 2 removeItem, 3 clear, 4 key */
     if (mode == 3) {
-        map->extra_len = 0;
+        map_clear(map);
         *ret = v_undef();
         return C_NORMAL;
     }
@@ -1605,10 +1600,7 @@ NATIVE(storage_method) {
         map_put(map, kv, v_str(v));
         *ret = v_undef();
     } else {
-        if (at >= 0) {
-            ((Value *)map->extra)[2 * at] = v_undef();
-            ((Value *)map->extra)[2 * at + 1] = v_null();
-        }
+        if (at >= 0) map_remove(map, at);
         *ret = v_undef();
     }
     return C_NORMAL;
@@ -1625,6 +1617,43 @@ static int storage_get(JsObj *o, JsStr *key, Value *out, int *handled) {
     }
     int at = map_find(o->target, v_str(key));
     *out = at >= 0 ? ((Value *)o->target->extra)[2 * at + 1] : v_undef();
+    return C_NORMAL;
+}
+
+/* delete el.dataset.x, delete localStorage.x */
+static int dom_delete(JsObj *o, JsStr *key, int *handled) {
+    if (o->cls == CL_DATASET && o->node) {
+        char name[96];
+        data_name(key, name);
+        *handled = has_attr(o->node, name);
+        if (*handled) remove_attribute(o->node, name);
+    } else if (o->cls == CL_STORAGE) {
+        int at = map_find(o->target, v_str(key));
+        *handled = at >= 0;
+        if (at >= 0) map_remove(o->target, at);
+    }
+    return C_NORMAL;
+}
+
+/* The names of what they hold. */
+static int dom_keys(JsObj *o, JsObj *out) {
+    if (o->cls == CL_STORAGE) {
+        for (int i = 0; i < o->target->extra_len; i++)
+            if (!map_gone(o->target, i)) arr_push(out, map_item(o->target, i, 0));
+        return C_NORMAL;
+    }
+    JsStr *names[256];
+    int count = o->node ? ce_names(o->node, names, 256) : 0;
+    for (int i = 0; i < count; i++) {
+        const char *s = names[i]->s;
+        if (strncmp(s, "data-", 5)) continue;
+        Buf b = {0};
+        for (s += 5; *s; s++) {
+            if (*s == '-' && s[1] >= 'a' && s[1] <= 'z') buf_ch(&b, (char)(*++s - 32));
+            else buf_ch(&b, *s);
+        }
+        arr_push(out, v_str(buf_done(&b)));
+    }
     return C_NORMAL;
 }
 
@@ -3086,14 +3115,25 @@ NATIVE(base64) {
     TRY(arg_string(args, argc, 0, &s));
     Buf b = {0};
     if ((self->magic & 0xFFFF) == 0) {
-        const unsigned char *p = (const unsigned char *)s->s;
-        for (int i = 0; i < s->len; i += 3) {
-            unsigned v = p[i] << 16 | (i + 1 < s->len ? p[i + 1] << 8 : 0) | (i + 2 < s->len ? p[i + 2] : 0);
+        int n = str_units(s);
+        unsigned char *p = malloc((size_t)n + 1);
+        if (!p) return throw_error(RangeErrorProto, "out of memory");
+        for (int i = 0; i < n; i++) {
+            unsigned c = str_unit(s, i);
+            if (c > 255) {
+                free(p);
+                return throw_error(ErrorProto, "InvalidCharacterError: The string contains characters outside of the Latin1 range.");
+            }
+            p[i] = (unsigned char)c;
+        }
+        for (int i = 0; i < n; i += 3) {
+            unsigned v = (unsigned)p[i] << 16 | (i + 1 < n ? p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
             buf_ch(&b, B64[v >> 18 & 63]);
             buf_ch(&b, B64[v >> 12 & 63]);
-            buf_ch(&b, i + 1 < s->len ? B64[v >> 6 & 63] : '=');
-            buf_ch(&b, i + 2 < s->len ? B64[v & 63] : '=');
+            buf_ch(&b, i + 1 < n ? B64[v >> 6 & 63] : '=');
+            buf_ch(&b, i + 2 < n ? B64[v & 63] : '=');
         }
+        free(p);
     } else {
         unsigned acc = 0;
         int bits = 0;
@@ -3108,7 +3148,7 @@ NATIVE(base64) {
             bits += 6;
             if (bits >= 8) {
                 bits -= 8;
-                buf_ch(&b, (char)(acc >> bits & 255));
+                put_utf8(&b, acc >> bits & 255); /* (each byte is a character) */
             }
         }
     }
@@ -3252,20 +3292,21 @@ static int bytes_of(Value v, JsStr **out) {
         *out = str_new((char *)buf->extra + a->magic, a->alen * size);
         return C_NORMAL;
     }
-    if (v.t == V_OBJ && v.u.o->proto == DataViewProto && v.u.o->target) {
+    if (v.t == V_OBJ && v.u.o->cls == CL_DATAVIEW) {
         *out = str_new((char *)v.u.o->target->extra + v.u.o->magic, v.u.o->extra_len);
         return C_NORMAL;
     }
     return to_string(v, out);
 }
 
-/* (for the prelude) __rdxBytes(x): x's bytes as a string; __rdxBuffer(s): an ArrayBuffer of a string's bytes */
+/* (for the prelude) __rdxBytes(x): x's bytes as a string (only to pass on: it may not be text);
+   __rdxBuffer(s): an ArrayBuffer of a string's bytes; __rdxText(x): x's bytes read as text */
 NATIVE(rdx_bytes) {
     UNUSED;
     JsStr *s;
     TRY(bytes_of(ARG(0), &s));
-    if ((self->magic & 0xFFFF) == 0) {
-        *ret = v_str(s);
+    if ((self->magic & 0xFFFF) != 1) {
+        *ret = v_str((self->magic & 0xFFFF) == 2 ? utf8_clean(s->s, s->len) : s);
         return C_NORMAL;
     }
     JsObj *b = buffer_new(s->len);
@@ -3949,6 +3990,8 @@ static void gc_free(Gc *g) {
         free(e->names);
         free(e->vals);
         free(e->consts);
+    } else {
+        free(((JsStr *)g)->wide);
     }
     free(g);
 }
@@ -3966,17 +4009,20 @@ static void gc_mark_roots(void) {
     gc_push(&global_obj->gc);
     gc_push(&global_env->gc);
     gc_push(&global_lex->gc);
-    JsObj *roots[] = {ObjectProto, FunctionProto, ArrayProto, StringProto, NumberProto, BooleanProto, ErrorProto, TypeErrorProto,
+    JsObj *roots[] = {RegExpStringIteratorProto, RegExpCtor, URIErrorProto, ObjectProto, FunctionProto, ArrayProto, StringProto, NumberProto, BooleanProto, ErrorProto, TypeErrorProto,
                       RangeErrorProto, SyntaxErrorProto, ReferenceErrorProto, DateProto, RegExpProto, MapProto, SetProto,
                       PromiseProto, NodeProto, EventProto, DocumentProto, StyleProto, ClassListProto, DatasetProto, StorageProto,
                       microtasks, rejected, location_obj, local_storage, session_storage, SearchParamsProto, UrlProto,
                       TypedArrayProto, IteratorProto, SymbolProto, ArrayBufferProto, BigIntProto, DataViewProto, TextEncoderProto, TextDecoderProto,
-                      GeneratorProto, AsyncGeneratorProto};
+                      GeneratorProto, AsyncGeneratorProto, GeneratorFunctionProto, AsyncFunctionProto, AsyncGeneratorFunctionProto,
+                      ArrayIteratorProto, StringIteratorProto, MapIteratorProto, SetIteratorProto, ArrayCtor, template_objects};
     for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
         if (roots[i]) gc_push(&roots[i]->gc);
     }
-    for (int i = 0; i < 10; i++)
+    for (int i = 0; i < 12; i++) {
         if (TypedProtos[i]) gc_push(&TypedProtos[i]->gc);
+        if (TypedCtors[i]) gc_push(&TypedCtors[i]->gc);
+    }
     frames_js_mark();
     net_mark();
     media_mark();
@@ -3989,6 +4035,7 @@ static void gc_mark_roots(void) {
     gc_value(js_exception);
     gc_value(render_hook);
     if (html_all) gc_push(&html_all->gc);
+    if (legacy_text) gc_push(&legacy_text->gc);
     for (int i = 0; i < timer_count; i++) {
         gc_value(timers[i].fn);
         if (timers[i].args) gc_push(&timers[i].args->gc);
@@ -4447,6 +4494,7 @@ static void js_page_start(void) {
     media_page_start(w);
     define_method(w, "__rdxBytes", rdx_bytes, 1, 0);
     define_method(w, "__rdxBuffer", rdx_bytes, 1, 1);
+    define_method(w, "__rdxText", rdx_bytes, 1, 2);
     define_method(w, "__rdxZip", rdx_zip, 3, 0);
     events_start(w);
     JsObj *po = make_ctor("PerformanceObserver", observer_ctor, 1, 0, NULL);

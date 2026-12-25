@@ -37,6 +37,7 @@
 #include "web/fetch.c"
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 #include "web/js_core.c"
+#include "web/js_regex.c"
 #include "web/js_parse.c"
 #include "web/js_bigint.c"
 #include "web/js_eval.c"
