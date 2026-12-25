@@ -834,6 +834,13 @@ try:
         time.sleep(1.5)
         click_at(135, 300)
         type_keys("ps > ended.txt\r")
+        type_keys("write note.c int a;\r")
+        type_keys("open note.c\r")         # the text editor
+        time.sleep(1.0)
+        type_keys("// ")
+        type_keys("\x11")                   # Ctrl+Q: asks about the change...
+        type_keys("\r")                     # ...Enter: save it, then close
+        time.sleep(0.5)
         click_at(38, 783)
         click_at(148, 738)
         wait_for("desktop: logged out", 10)
@@ -842,6 +849,8 @@ try:
               run("ls /", "Kept") and wait_for("rdx> ", 5) and run("ls /Trash", "Gone") and wait_for("rdx> ", 5)
               and run("cat /Trash/.origins", "Gone\t/Gone") and wait_for("rdx> ", 5)
               and run("rm -r /Trash", "rdx> ") and run("rm -r /Kept", "rdx> "))
+        check("open shows a file in the editor, which asks before losing changes",
+              run("cat note.c", "// int a;") and wait_for("rdx> ", 5) and run("rm note.c", "rdx> "))
         run("cat ended.txt", "NAME")
         wait_for("rdx> ", 5)
         listing = log[log.rindex("cat ended.txt"):]

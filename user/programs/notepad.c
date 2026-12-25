@@ -12,7 +12,13 @@
    Find (Ctrl+F) selects the next match and Ctrl+G the one after;
    Replace (Ctrl+R) asks what to replace and with what, then replaces
    every match (capitals or not), which one Ctrl+Z puts back.
-   Ctrl+Q closes the window. */
+   Ctrl+L goes to a line by its number. Shift with the arrows (or a click)
+   selects, Ctrl+Left and Right go by words, Ctrl+Home and End to the
+   start and the end, and a double click selects a word. Tab with several
+   lines selected moves them in, Shift+Tab moves them out.
+   Programs (C, JavaScript, Rust, rx, Python, shell) are coloured and have
+   line numbers; Ctrl+K shows or hides the numbers for any text.
+   Ctrl+Q closes the window; what is not saved yet is asked about first. */
 #include "gui.h"
 
 #define TOOLBAR_H 34
@@ -45,8 +51,15 @@ static int asking;         /* 0 no, 1 to open, 2 to save, or one of these: */
 #define ASK_FIND 3         /* what to find */
 #define ASK_REPLACE 4      /* what to replace */
 #define ASK_WITH 5         /* what to replace it with */
+#define ASK_LINE 6         /* which line to go to */
+#define ASK_UNSAVED 7      /* save the changes first? */
 static char field[256];
 static int field_len;
+
+/* What was about to happen when there turned out to be unsaved changes. */
+enum { THEN_NOTHING, THEN_NEW, THEN_OPEN, THEN_CLOSE };
+static int then, closing;
+static int mods;           /* Shift, Ctrl... held with the last key or click */
 
 /* ---------------------------------------------------------------- the text */
 
@@ -399,6 +412,95 @@ static void replace_all(const char *with) {
     say(note, count ? NULL : find_text);
 }
 
+/* ---------------------------------------------------------------- colours for programs */
+
+enum { L_NONE, L_C, L_JS, L_RUST, L_RX, L_HASH };
+enum { S_TEXT, S_WORD, S_STRING, S_COMMENT, S_NUMBER, S_DIRECTIVE };
+static const unsigned STYLE_COLORS[] = {C_TEXT, 0x7A3EB1, 0x2B7A3D, 0x808898, 0xB3541E, 0x1F6FA8};
+static int numbers = -1; /* line numbers: 0, 1, or -1 for "if it is a program" */
+
+static int language(void) {
+    static const struct { const char *ending; int is; } KINDS[] = {
+        {".c", L_C}, {".h", L_C}, {".js", L_JS}, {".json", L_JS}, {".rs", L_RUST}, {".rx", L_RX},
+        {".py", L_HASH}, {".sh", L_HASH}, {".rc", L_HASH}, {".cfg", L_HASH},
+    };
+    size_t n = strlen(path);
+    for (size_t i = 0; i < sizeof(KINDS) / sizeof(KINDS[0]); i++) {
+        size_t m = strlen(KINDS[i].ending);
+        if (n > m && !strcmp(path + n - m, KINDS[i].ending)) return KINDS[i].is;
+    }
+    return L_NONE;
+}
+
+static int is_digit(char c) { return c >= '0' && c <= '9'; }
+static int is_word(char c) { return is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+
+static int is_keyword(int lang, const char *s, int n) {
+    static const char *WORDS[] = {
+        [L_NONE] = "",
+        [L_C] = " auto break case char const continue default do double else enum extern float for goto if inline int long register return"
+                " short signed sizeof static struct switch typedef union unsigned void volatile while NULL size_t u8 u16 u32 u64 i32 i64 ",
+        [L_JS] = " async await break case catch class const continue default delete do else export extends false finally for function if import"
+                 " in instanceof let new null of return static super switch this throw true try typeof undefined var void while yield ",
+        [L_RUST] = " as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref"
+                   " return self Self static struct super trait true type unsafe use where while bool u8 u16 u32 u64 usize i32 i64 str String ",
+        [L_RX] = " let fn if else while for in return break continue true false nil and or not ",
+        [L_HASH] = " and as break class continue def do done elif else except exit export False fi finally for from if import in is lambda None"
+                   " not or pass raise return set then True try unset while with yield ",
+    };
+    char word[24];
+    if (n > 20) return 0;
+    word[0] = ' ';
+    memcpy(word + 1, s, (size_t)n);
+    word[n + 1] = ' ';
+    word[n + 2] = 0;
+    return strstr(WORDS[lang], word) != NULL;
+}
+
+/* The style of each character from `from` up to `to`. The text is read
+   from its start: a comment may have begun long before. */
+static unsigned char *styles(int lang, int from, int to) {
+    static unsigned char *out;
+    static int room;
+    if (to - from + 1 > room) {
+        unsigned char *bigger = realloc(out, (size_t)(to - from + 1));
+        if (!bigger) return NULL;
+        out = bigger;
+        room = to - from + 1;
+    }
+    int hash = lang == L_HASH, slashes = !hash;
+    for (int i = 0; i < to;) {
+        int start = i, style = S_TEXT;
+        char ch = text[i];
+        if (slashes && ch == '/' && i + 1 < len && text[i + 1] == '/') {
+            style = S_COMMENT;
+            i = line_end(i);
+        } else if (slashes && ch == '/' && i + 1 < len && text[i + 1] == '*') {
+            style = S_COMMENT;
+            i += 2;
+            while (i < len && !(text[i] == '/' && text[i - 1] == '*' && i - 1 > start + 1)) i++;
+            if (i < len) i++;
+        } else if (ch == '#' && lang != L_JS) {
+            style = lang == L_C || lang == L_RUST ? S_DIRECTIVE : S_COMMENT;
+            if (style == S_COMMENT) i = line_end(i);
+            else for (i++; i < len && is_word(text[i]);) i++;
+        } else if (ch == '"' || ch == '`' || (ch == '\'' && !(lang == L_RUST && i + 2 < len && text[i + 1] != '\\' && text[i + 2] != '\''))) {
+            style = S_STRING;
+            for (i++; i < len && text[i] != ch && (text[i] != '\n' || ch == '`'); i++)
+                if (text[i] == '\\' && i + 1 < len) i++;
+            if (i < len && text[i] == ch) i++;
+        } else if (is_word(ch)) {
+            while (i < len && is_word(text[i])) i++;
+            if (is_digit(ch)) style = S_NUMBER;
+            else if (is_keyword(lang, text + start, i - start)) style = S_WORD;
+        } else {
+            i++;
+        }
+        for (int k = start > from ? start : from; k < i && k < to; k++) out[k - from] = (unsigned char)style;
+    }
+    return out;
+}
+
 /* ---------------------------------------------------------------- drawing */
 
 typedef struct {
@@ -406,11 +508,21 @@ typedef struct {
     int x, w;
 } Button;
 
+static Button choice[3] = {{"Save", 0, 0}, {"Discard", 0, 0}, {"Cancel", 0, 0}};
+
 #define TOOLS 5
 static Button tool[TOOLS] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}, {"Find", 0, 0}, {"Replace", 0, 0}};
 
 static int rows_shown(void) { return (win->height - TOOLBAR_H - STATUS_H - 2 * PAD) / CHAR_HEIGHT; }
-static int cols_shown(void) { return (win->width - 2 * PAD) / CHAR_WIDTH; }
+
+/* Where the text starts: after the line numbers, if they are shown. */
+static int text_x(void) {
+    if (numbers == 0 || (numbers < 0 && language() == L_NONE)) return PAD;
+    int digits = 3;
+    for (int n = line_count(); n >= 1000; n /= 10) digits++;
+    return PAD + digits * CHAR_WIDTH + 12;
+}
+static int cols_shown(void) { return (win->width - text_x() - PAD) / CHAR_WIDTH; }
 
 static void keep_cursor_in_view(void) {
     int line, col;
@@ -441,8 +553,19 @@ static void draw(void) {
         x += tool[i].w + 6;
     }
     x += 8;
-    if (asking) {
-        const char *q = asking == 1 ? "Open:" : asking == 2 ? "Save as:" : asking == ASK_FIND ? "Find:" : asking == ASK_REPLACE ? "Replace:" : "With:";
+    if (asking == ASK_UNSAVED) {
+        draw_text(c, x, (TOOLBAR_H - CHAR_HEIGHT) / 2, "Save the changes?", C_TEXT);
+        x += 17 * CHAR_WIDTH + 10;
+        for (int i = 0; i < 3; i++) {
+            choice[i].x = x;
+            choice[i].w = (int)strlen(choice[i].label) * CHAR_WIDTH + 14;
+            fill_rect(c, x, 5, choice[i].w, TOOLBAR_H - 10, i ? C_BUTTON_EDGE : C_CURSOR);
+            if (i) fill_rect(c, x + 1, 6, choice[i].w - 2, TOOLBAR_H - 12, C_BUTTON);
+            draw_text(c, x + 7, (TOOLBAR_H - CHAR_HEIGHT) / 2, choice[i].label, i ? C_TEXT : 0xFFFFFF);
+            x += choice[i].w + 6;
+        }
+    } else if (asking) {
+        const char *q = asking == ASK_LINE ? "Go to line:" : asking == 1 ? "Open:" : asking == 2 ? "Save as:" : asking == ASK_FIND ? "Find:" : asking == ASK_REPLACE ? "Replace:" : "With:";
         draw_text(c, x, (TOOLBAR_H - CHAR_HEIGHT) / 2, q, C_TEXT);
         int fx = x + (int)strlen(q) * CHAR_WIDTH + 8, fw = W - fx - 8;
         fill_rect(c, fx, 5, fw, TOOLBAR_H - 10, C_CURSOR);
@@ -462,25 +585,39 @@ static void draw(void) {
     where(cursor, &cur_line, &cur_col);
     int sel_from = 0, sel_to = 0;
     if (has_selection()) selection(&sel_from, &sel_to);
+    int lang = language(), left = text_x(), first = at, last = at;
+    unsigned char *style = NULL;
+    if (lang != L_NONE) {
+        for (int r = 0; r < rows && last < len; r++) last = line_end(last) + 1;
+        if (last > len) last = len;
+        style = styles(lang, first, last);
+    }
+    if (left > PAD) fill_rect(c, 0, TOOLBAR_H, left - 6, H - TOOLBAR_H - STATUS_H, 0xF3F5F9);
     for (int r = 0; r < rows && at <= len; r++) {
         int end = line_end(at);
         int y = TOOLBAR_H + PAD + r * CHAR_HEIGHT;
+        if (top_line + r == cur_line && !has_selection()) fill_rect(c, left - (left > PAD ? 6 : PAD), y, W, CHAR_HEIGHT, 0xF0F4FC);
+        if (left > PAD) {
+            char number[12];
+            snprintf(number, sizeof(number), "%d", top_line + r + 1);
+            draw_text(c, left - 12 - (int)strlen(number) * CHAR_WIDTH, y, number, top_line + r == cur_line ? C_CURSOR : 0xA3ABBB);
+        }
         for (int k = left_col; at + k <= end && k - left_col < cols; k++) {
-            int x = PAD + (k - left_col) * CHAR_WIDTH;
+            int x = left + (k - left_col) * CHAR_WIDTH;
             if (at + k >= sel_from && at + k < sel_to) fill_rect(c, x, y, CHAR_WIDTH, CHAR_HEIGHT, C_SELECT); /* (the line's end too) */
             if (at + k == end) break;
             char ch = text[at + k];
             if (ch == '\t') ch = ' ';
-            draw_char(c, x, y, ch, C_TEXT);
+            draw_char(c, x, y, ch, style && at + k < last ? STYLE_COLORS[style[at + k - first]] : C_TEXT);
         }
-        if (top_line + r == cur_line && !asking) fill_rect(c, PAD + (cur_col - left_col) * CHAR_WIDTH, y, 2, CHAR_HEIGHT, C_CURSOR);
+        if (top_line + r == cur_line && !asking) fill_rect(c, left + (cur_col - left_col) * CHAR_WIDTH, y, 2, CHAR_HEIGHT, C_CURSOR);
         if (end >= len) break;
         at = end + 1;
     }
     /* The status bar. */
     fill_rect(c, 0, H - STATUS_H, W, STATUS_H, C_STATUS);
     char status[160];
-    snprintf(status, sizeof(status), "Line %d, column %d   %s", cur_line + 1, cur_col + 1, message);
+    snprintf(status, sizeof(status), "Line %d of %d, column %d   %s", cur_line + 1, line_count(), cur_col + 1, message);
     draw_text(c, 8, H - STATUS_H + (STATUS_H - CHAR_HEIGHT) / 2, status, C_DIM);
     gui_update(win, 0, 0, W, H);
     set_title();
@@ -510,9 +647,41 @@ static void ask(int what) {
     field_len = (int)strlen(field);
 }
 
+/* Go on with what the unsaved changes held up. */
+static void go_on(void) {
+    int what = then;
+    then = THEN_NOTHING;
+    if (what == THEN_NEW) new_text();
+    else if (what == THEN_OPEN) ask(1);
+    else if (what == THEN_CLOSE) closing = 1;
+}
+
+/* Do something that loses the text: after asking, if it is not saved. */
+static void leave_for(int what) {
+    then = what;
+    if (modified && (len || path[0])) asking = ASK_UNSAVED;
+    else go_on();
+}
+
+static void answer(int button) { /* 0 save, 1 discard, 2 cancel */
+    asking = 0;
+    if (button == 2) then = THEN_NOTHING;
+    else if (button == 1) go_on();
+    else if (!path[0]) ask(2); /* (goes on once it has a name) */
+    else if (save(path)) go_on();
+    else then = THEN_NOTHING;
+}
+
 static void field_key(int key) {
+    if (asking == ASK_UNSAVED) {
+        if (key == '\n' || key == '\r' || key == 's' || key == 'y') answer(0);
+        else if (key == 'd' || key == 'n') answer(1);
+        else if (key == KEY_ESCAPE || key == 'c') answer(2);
+        return;
+    }
     if (key == KEY_ESCAPE) {
         asking = 0;
+        then = THEN_NOTHING;
     } else if (key == '\n' || key == '\r') {
         int what = asking;
         asking = 0;
@@ -522,7 +691,15 @@ static void field_key(int key) {
         }
         if (!field_len) return;
         if (what == 1) load(field);
-        else if (what == 2) save(field);
+        else if (what == 2) {
+            if (save(field)) go_on();
+            else then = THEN_NOTHING;
+        } else if (what == ASK_LINE) {
+            cursor = offset_of(atoi(field) > 1 ? atoi(field) - 1 : 0, 0);
+            anchor = -1;
+            top_line = atoi(field) - 1 - rows_shown() / 2; /* (in the middle) */
+            if (top_line < 0) top_line = 0;
+        }
         else {
             strncpy(find_text, field, sizeof(find_text) - 1);
             find_text[sizeof(find_text) - 1] = 0;
@@ -538,6 +715,46 @@ static void field_key(int key) {
         field[field_len++] = (char)key;
         field[field_len] = 0;
     }
+}
+
+/* The start of the word before `at`, or the end of the one after. */
+static int word_from(int at, int way) {
+    if (way < 0) {
+        while (at > 0 && !is_word(text[at - 1])) at--;
+        while (at > 0 && is_word(text[at - 1])) at--;
+    } else {
+        while (at < len && !is_word(text[at])) at++;
+        while (at < len && is_word(text[at])) at++;
+    }
+    return at;
+}
+
+/* Move the selected lines in by four spaces, or out again; one Ctrl+Z
+   puts them back. */
+static void indent_lines(int out) {
+    int from, to;
+    selection(&from, &to);
+    from = line_start(from);
+    if (to > from && text[to - 1] == '\n') to--; /* (a line only just touched stays) */
+    group_now = ++group_seq;
+    for (int at = from; at <= to;) {
+        if (!out) {
+            cursor = at;
+            insert("    ", 4);
+            to += 4;
+        } else {
+            int n = 0;
+            while (n < 4 && at + n < len && text[at + n] == ' ') n++;
+            if (!n && at < len && text[at] == '\t') n = 1;
+            erase(at, n);
+            to -= n;
+        }
+        at = line_end(at) + 1;
+        if (at > len) break;
+    }
+    group_now = 0;
+    anchor = from;
+    cursor = to > from ? to : from;
 }
 
 static void move_lines(int delta) {
@@ -557,6 +774,17 @@ static int key(int k) {
     if (asking) {
         field_key(k);
         return 1;
+    }
+    int moves = k == KEY_LEFT || k == KEY_RIGHT || k == KEY_UP || k == KEY_DOWN || k == KEY_HOME || k == KEY_END || k == KEY_PAGE_UP || k == KEY_PAGE_DOWN;
+    int extend = moves && (mods & MOD_SHIFT);
+    if (extend && anchor < 0) anchor = cursor;
+    if (k == '\t' && has_selection()) {
+        int from, to;
+        selection(&from, &to);
+        if ((mods & MOD_SHIFT) || line_end(from) < to) { /* several lines */
+            indent_lines(mods & MOD_SHIFT);
+            return 1;
+        }
     }
     if (k != KEY_UP && k != KEY_DOWN && k != KEY_PAGE_UP && k != KEY_PAGE_DOWN) want_col = -1;
     switch (k) { /* the selection: kept by these, replaced by what is typed, dropped by moving */
@@ -587,24 +815,34 @@ static int key(int k) {
     case CTRL('F'):
     case CTRL('G'):
     case CTRL('R'):
+    case CTRL('L'):
+    case CTRL('K'):
         break;
     default:
+        if (extend) break;
         if (k >= 32 && k < 127) delete_selection();
         else if (k == '\r' || k == '\n' || k == '\t') delete_selection();
         else anchor = -1;
     }
     switch (k) {
     case CTRL('Q'):
-        return 0;
+        leave_for(THEN_CLOSE);
+        return !closing;
+    case CTRL('L'):
+        ask(ASK_LINE);
+        break;
+    case CTRL('K'):
+        numbers = text_x() == PAD;
+        break;
     case CTRL('S'):
         if (path[0]) save(path);
         else ask(2);
         break;
     case CTRL('O'):
-        ask(1);
+        leave_for(THEN_OPEN);
         break;
     case CTRL('N'):
-        new_text();
+        leave_for(THEN_NEW);
         break;
     case CTRL('F'):
         ask(ASK_FIND);
@@ -622,10 +860,12 @@ static int key(int k) {
         if (!redo()) say("Nothing to redo", NULL);
         break;
     case KEY_LEFT:
-        if (cursor > 0) cursor--;
+        if (mods & MOD_CTRL) cursor = word_from(cursor, -1);
+        else if (cursor > 0) cursor--;
         break;
     case KEY_RIGHT:
-        if (cursor < len) cursor++;
+        if (mods & MOD_CTRL) cursor = word_from(cursor, 1);
+        else if (cursor < len) cursor++;
         break;
     case KEY_UP:
         move_lines(-1);
@@ -640,10 +880,10 @@ static int key(int k) {
         move_lines(rows_shown());
         break;
     case KEY_HOME:
-        cursor = line_start(cursor);
+        cursor = mods & MOD_CTRL ? 0 : line_start(cursor);
         break;
     case KEY_END:
-        cursor = line_end(cursor);
+        cursor = mods & MOD_CTRL ? len : line_end(cursor);
         break;
     case KEY_DELETE:
         if (cursor < len) erase(cursor, 1);
@@ -675,7 +915,7 @@ static int key(int k) {
 
 /* The offset of the character at a point in the text area. */
 static int offset_at(int x, int y) {
-    int line = top_line + (y - TOOLBAR_H - PAD) / CHAR_HEIGHT, col = left_col + (x - PAD + CHAR_WIDTH / 2) / CHAR_WIDTH;
+    int line = top_line + (y - TOOLBAR_H - PAD) / CHAR_HEIGHT, col = left_col + (x - text_x() + CHAR_WIDTH / 2) / CHAR_WIDTH;
     if (y < TOOLBAR_H + PAD) line = top_line - 1; /* (dragging above the text scrolls up) */
     if (line < 0) line = 0;
     if (col < 0) col = 0;
@@ -686,11 +926,20 @@ static int offset_at(int x, int y) {
 
 /* Returns 1 if the press went into the text (a selection may follow). */
 static int click(int x, int y) {
+    if (asking == ASK_UNSAVED) {
+        for (int i = 0; i < 3; i++)
+            if (y < TOOLBAR_H && x >= choice[i].x && x < choice[i].x + choice[i].w) {
+                answer(i);
+                break;
+            }
+        return 0; /* (nothing else until it is answered) */
+    }
     if (y < TOOLBAR_H) {
+        then = THEN_NOTHING;
         for (int i = 0; i < TOOLS; i++) {
             if (x < tool[i].x || x >= tool[i].x + tool[i].w) continue;
-            if (i == 0) new_text();
-            else if (i == 1) ask(1);
+            if (i == 0) leave_for(THEN_NEW);
+            else if (i == 1) leave_for(THEN_OPEN);
             else if (i == 3) ask(ASK_FIND);
             else if (i == 4) ask(ASK_REPLACE);
             else if (path[0]) save(path);
@@ -698,10 +947,28 @@ static int click(int x, int y) {
         }
         return 0;
     }
-    if (asking) asking = 0;
+    asking = 0;
+    then = THEN_NOTHING;
     if (y >= win->height - STATUS_H) return 0;
-    cursor = anchor = offset_at(x, y);
+    static u64 last_click;
+    static int last_at = -1;
+    int at = offset_at(x, y);
     want_col = -1;
+    if (mods & MOD_SHIFT) { /* up to here */
+        if (anchor < 0) anchor = cursor;
+        cursor = at;
+        return 1;
+    }
+    if (at == last_at && uptime_ms() - last_click < 450) { /* a double click: the word */
+        last_at = -1;
+        anchor = cursor = at;
+        while (anchor > 0 && is_word(text[anchor - 1])) anchor--;
+        while (cursor < len && is_word(text[cursor])) cursor++;
+        return 0;
+    }
+    last_at = at;
+    last_click = uptime_ms();
+    cursor = anchor = at;
     return 1;
 }
 
@@ -726,15 +993,21 @@ int main(int argc, char **argv) {
         int got = gui_next(&m, -1);
         if (got < 0) return 0;
         if (got == 0) continue;
-        if (m.type == MSG_CLOSE) break;
-        if (m.type == MSG_KEY) {
-            if (!key(m.a)) break;
+        if (m.type == MSG_CLOSE) {
+            leave_for(THEN_CLOSE);
+            if (closing) break;
+            draw();
+        } else if (m.type == MSG_KEY) {
+            mods = m.d;
+            if (!key(m.a) || closing) break;
             draw();
         } else if (m.type == MSG_MOUSE) {
             int pressed = m.c & ~buttons;
             buttons = m.c;
+            mods = m.d;
             if (pressed & MOUSE_LEFT) {
                 selecting = click(m.a, m.b);
+                if (closing) break;
                 draw();
             } else if (selecting && (m.c & MOUSE_LEFT)) { /* dragging: the selection follows */
                 int at = offset_at(m.a, m.b);
@@ -746,7 +1019,7 @@ int main(int argc, char **argv) {
                 selecting = 0;
                 if (anchor == cursor) anchor = -1;
             }
-            if (pressed & MOUSE_RIGHT) { /* (right click: paste) */
+            if ((pressed & MOUSE_RIGHT) && !asking) { /* (right click: paste) */
                 paste();
                 draw();
             }

@@ -2,8 +2,9 @@
    Usage: open <program> [arguments]   a text program gets its own terminal
                                        window ("Terminal - name.exe"); a
                                        graphical one is just started
-          open <page.html>             shows it in the browser
-          open <folder>                shows it in the file manager
+          open <file or folder>        shows it in the program for its kind
+                                       (as a double click in Files does)
+          open <http://... address>    shows it in the browser
    Returns at once: what it opened carries on by itself. */
 #include "gui.h"
 
@@ -23,13 +24,13 @@ int main(int argc, char **argv) {
     }
     char command[256];
     const char *target = argv[1];
-    if (ends_with(target, ".html") || ends_with(target, ".htm") || strncasecmp(target, "http://", 7) == 0) {
-        strcpy(command, "browser ");
-    } else if (file_stat(target, NULL, NULL) == 1) {
-        strcpy(command, "files ");
-    } else {
-        command[0] = 0;
+    if (file_stat(target, NULL, NULL) >= 0 && !ends_with(target, ".exe")) {
+        if (gui_open(target) >= 0) return 0;
+        printf("open: %s could not be opened\n", target);
+        return 1;
     }
+    command[0] = 0;
+    if (strncasecmp(target, "http://", 7) == 0 || strncasecmp(target, "https://", 8) == 0) strcpy(command, "browser ");
     size_t n = strlen(command);
     const char *rest = command_tail();
     for (size_t i = 0; rest[i] && n < sizeof(command) - 1; i++) command[n++] = rest[i];

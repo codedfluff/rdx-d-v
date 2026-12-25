@@ -48,7 +48,8 @@ What's in it:
   - a clipboard shared by all programs (select and copy in the terminal and
     the text editor), and 1000 lines of scrollback in the terminal;
   - in the text editor: undo and redo, find (Ctrl+F, then Ctrl+G for the
-    next match) and replace all (Ctrl+R);
+    next match) and replace all (Ctrl+R), go to a line (Ctrl+L), and line
+    numbers and colours for C, JavaScript, Rust, rx, Python and shell files;
   - an image viewer for PNG, JPEG, GIF, BMP and PPM with zoom and panning;
   - a Control panel: system information with live graphs; the network
     (adapter, DHCP or a fixed address, renew, traffic, a connection test);
