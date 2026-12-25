@@ -146,6 +146,10 @@ static void tip_tick(void) {
     if (!tip_at || uptime_ms() < tip_at) return;
     tip_at = 0;
     describe(pointer_x, pointer_y, tip, sizeof(tip));
+    if (!strncmp(tip, "Maximise (", 10)) { /* (more than a tip: the ways to share the screen) */
+        tip[0] = 0;
+        open_layouts(window_at(pointer_x, pointer_y));
+    }
     if (!tip[0]) return;
     tip_w = tip_h = 0;
     for (const char *p = tip; *p;) {

@@ -8,11 +8,18 @@
 
 /* The part of the screen a zone covers, frame included. */
 static void zone_rect(int zone, int *x, int *y, int *w, int *h) {
-    int half_w = screen.width / 2, half_h = work_height() / 2;
-    *x = zone == ZONE_RIGHT || zone == ZONE_TOP_RIGHT || zone == ZONE_BOTTOM_RIGHT ? half_w : 0;
-    *y = zone == ZONE_BOTTOM_LEFT || zone == ZONE_BOTTOM_RIGHT ? half_h : 0;
-    *w = zone == ZONE_FULL ? screen.width : *x ? screen.width - half_w : half_w;
-    *h = zone == ZONE_FULL || zone == ZONE_LEFT || zone == ZONE_RIGHT ? work_height() : *y ? work_height() - half_h : half_h;
+    static const unsigned char PARTS[][4] = { /* from and to, in sixths across and halves down */
+        [ZONE_NONE] = {0, 0, 0, 0},        [ZONE_LEFT] = {0, 3, 0, 2},          [ZONE_RIGHT] = {3, 6, 0, 2},
+        [ZONE_TOP_LEFT] = {0, 3, 0, 1},    [ZONE_TOP_RIGHT] = {3, 6, 0, 1},     [ZONE_BOTTOM_LEFT] = {0, 3, 1, 2},
+        [ZONE_BOTTOM_RIGHT] = {3, 6, 1, 2}, [ZONE_FULL] = {0, 6, 0, 2},         [ZONE_THIRD_LEFT] = {0, 2, 0, 2},
+        [ZONE_THIRD_MIDDLE] = {2, 4, 0, 2}, [ZONE_THIRD_RIGHT] = {4, 6, 0, 2},  [ZONE_TWO_LEFT] = {0, 4, 0, 2},
+        [ZONE_TWO_RIGHT] = {2, 6, 0, 2},
+    };
+    const unsigned char *p = PARTS[zone];
+    *x = screen.width * p[0] / 6;
+    *y = work_height() * p[2] / 2;
+    *w = screen.width * p[1] / 6 - *x;
+    *h = work_height() * p[3] / 2 - *y;
 }
 
 /* Where a window is, of the zones. */
@@ -126,6 +133,7 @@ static void drag_event(int x, int y, int released) {
         if (drag_zone != ZONE_NONE) {
             /* (back to where the drag began, for when it is restored) */
             put_in_zone(slot, drag_zone);
+            offer_beside(drag_zone);
         }
         drag_zone = ZONE_NONE;
     }

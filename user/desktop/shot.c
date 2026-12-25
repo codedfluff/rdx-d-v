@@ -76,6 +76,7 @@ static int help_open;
 static const char *HELP[][2] = {
     {"Super", "Start menu (then type to search)"},
     {"Super + arrows", "Snap the window: halves, quarters, all"},
+    {"Super + Z", "Share the screen between windows"},
     {"Alt + Tab", "Switch windows"},
     {"Alt + F4", "Close the window"},
     {"Super + Tab", "All windows and desktops"},
@@ -100,7 +101,8 @@ static const char *HELP[][2] = {
 };
 #define HELP_COUNT (int)(sizeof(HELP) / sizeof(HELP[0]))
 #define HELP_W 600
-#define HELP_H (HELP_COUNT * 24 + 64)
+#define HELP_ROW 23
+#define HELP_H (HELP_COUNT * HELP_ROW + 64)
 
 static void set_help(int open) {
     help_open = open;
@@ -114,8 +116,8 @@ static void draw_help(canvas *v, int ox, int oy) {
     ui_text(v, x + 52, y + 14, "Keyboard shortcuts", 15, 1, UI_DARK);
     ui_box(v, x + 20, y + 42, HELP_W - 40, 1, 0, UI_LINE, UI_LINE);
     for (int i = 0; i < HELP_COUNT; i++) {
-        text_at(v, x + 20, y + 52 + i * 24, HELP[i][0], UI_ACCENT);
-        text_at(v, x + 250, y + 52 + i * 24, HELP[i][1], UI_DARK);
+        text_at(v, x + 20, y + 52 + i * HELP_ROW, HELP[i][0], UI_ACCENT);
+        text_at(v, x + 250, y + 52 + i * HELP_ROW, HELP[i][1], UI_DARK);
     }
 }
 
@@ -183,6 +185,7 @@ static int desktop_key(int key) {
     switch (tolower(key)) {
     case 'd': case 'm': show_desktop(); break;
     case 'a': open_panel(TRAY_QUICK); break;
+    case 'z': if (window) open_layouts(focused); break;
     case 'v': set_clips(!clips_open); break;
     case 'e': launch("files"); break;
     case 't': launch("terminal"); break;

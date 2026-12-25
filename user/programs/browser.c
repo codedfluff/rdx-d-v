@@ -1514,6 +1514,7 @@ static void draw_tabs(void) {
 #define ADDRESS_X 148
 
 static void draw_bar(void) {
+    if (!dumping) gui_session(current_url);
     static const char *const SIGNS[4] = {"\xE2\x97\x84", "\xE2\x96\xBA", "\xE2\x86\xBB", "\xE2\x8C\x82"}; /* back, forward, again, home */
     canvas *c = &win->pixels;
     ui_toolbar(c, 0, TABS_H, W, BAR - TABS_H);

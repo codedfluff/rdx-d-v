@@ -285,6 +285,7 @@ void gui_recent_add(const char *path) {
     int n = snprintf(line, sizeof(line), "%s %s%s%s", program_name(), here, here[0] && here[strlen(here) - 1] != '/' ? "/" : "", path);
     if (n >= (int)sizeof(line) || strchr(line, '\n')) return;
     const char *full = strchr(line, ' ') + 1;
+    gui_session(full);
     char *old = read_all(RECENT_FILES, &len), *text = malloc(len + (size_t)n + 2);
     if (text) {
         size_t at = (size_t)snprintf(text, (size_t)n + 2, "%s\n", line);
@@ -417,6 +418,23 @@ int gui_notify(const char *text) {
         send_message(&m);
     }
     return 0;
+}
+
+void gui_session(const char *what) {
+    static char told[196];
+    int len = (int)strlen(what);
+    if (len >= (int)sizeof(told) || strchr(what, '"') || strchr(what, '\n') || strchr(what, '\t')) what = "", len = 0;
+    if (connection < 0 || !strcmp(told, what)) return;
+    strcpy(told, what);
+    for (int i = 0; i == 0 || i * 39 < len; i++) {
+        gui_message m;
+        memset(&m, 0, sizeof(m));
+        m.type = MSG_SESSION;
+        m.a = i;
+        int n = len - i * 39;
+        memcpy(m.text, what + i * 39, (size_t)(n > 39 ? 39 : n));
+        send_message(&m);
+    }
 }
 
 void gui_settings_changed(void) {
@@ -554,11 +572,56 @@ static int has_ending(const char *s, const char *tail) {
     return 1;
 }
 
-int gui_open(const char *path) {
+static const struct { const char *program, *label; } OPENERS[] = {
+    {"notepad", "Text editor"}, {"imgview", "Pictures"}, {"paint", "Paint"}, {"browser", "Web browser"}, {"media", "Media player"},
+};
+
+const char *gui_opener(int i, const char **label) {
+    if (i < 0 || i >= (int)(sizeof(OPENERS) / sizeof(OPENERS[0]))) return NULL;
+    if (label) *label = OPENERS[i].label;
+    return OPENERS[i].program;
+}
+
+/* The setting for files with this one's ending: "open.txt". -1: none. */
+static int opener_setting(const char *path, char *out, int max) {
+    const char *name = strrchr(path, '/'), *dot = strrchr(name ? name : path, '.');
+    if (!dot || !dot[1] || dot == (name ? name + 1 : path) || strlen(dot) > 12) return -1;
+    int n = snprintf(out, (size_t)max, "open%s", dot);
+    for (int i = 4; i < n; i++) {
+        out[i] = (char)tolower((unsigned char)out[i]);
+        if (i > 4 && !(out[i] >= 'a' && out[i] <= 'z') && !(out[i] >= '0' && out[i] <= '9')) return -1;
+    }
+    return 0;
+}
+
+int gui_opens_with(const char *path, char *program, int max) {
+    char name[24], value[32];
+    if (opener_setting(path, name, sizeof(name)) < 0 || gui_setting(name, value, sizeof(value)) != 0) return -1;
+    for (int i = 0; gui_opener(i, NULL); i++)
+        if (!strcmp(value, gui_opener(i, NULL))) {
+            snprintf(program, (size_t)max, "%s", value);
+            return 0;
+        }
+    return -1;
+}
+
+int gui_set_opener(const char *path, const char *program) {
+    char name[24];
+    return opener_setting(path, name, sizeof(name)) < 0 ? -1 : gui_setting_set(name, program);
+}
+
+int gui_open_with(const char *program, const char *path) {
     char line[300];
+    snprintf(line, sizeof(line), strchr(path, ' ') ? "%s \"%s\"" : "%s %s", program, path);
+    return gui_launch(line);
+}
+
+int gui_open(const char *path) {
+    char chosen[32];
     const char *program = "notepad";
     if (file_stat(path, NULL, NULL) == 1) program = "files";
     else if (has_ending(path, ".exe")) return gui_launch(path);
+    else if (gui_opens_with(path, chosen, sizeof(chosen)) == 0) program = chosen;
     else if (has_ending(path, ".png") || has_ending(path, ".jpg") || has_ending(path, ".jpeg") || has_ending(path, ".gif") ||
              has_ending(path, ".bmp") || has_ending(path, ".ppm"))
         program = "imgview";
@@ -568,8 +631,7 @@ int gui_open(const char *path) {
         program = "media";
     else if (has_ending(path, ".theme"))
         program = "control";
-    snprintf(line, sizeof(line), strchr(path, ' ') ? "%s \"%s\"" : "%s %s", program, path);
-    return gui_launch(line);
+    return gui_open_with(program, path);
 }
 
 int gui_desktop_put(const char *path) {

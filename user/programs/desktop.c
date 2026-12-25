@@ -67,6 +67,7 @@ typedef struct {
     unsigned char buf[sizeof(gui_message)];
     int have;
     char program[32]; /* its name (MSG_PROGRAM), or "" */
+    char session[200]; /* what it has open (MSG_SESSION) */
 } Client;
 
 static Window windows[MAX_WINDOWS];
@@ -89,7 +90,8 @@ static int menu_open;                       /* the start menu is showing */
 static int mods;                            /* MOD_ keys held */
 #define DESKS 4
 static int desk;                            /* the desktop being shown */
-enum { ZONE_NONE, ZONE_LEFT, ZONE_RIGHT, ZONE_TOP_LEFT, ZONE_TOP_RIGHT, ZONE_BOTTOM_LEFT, ZONE_BOTTOM_RIGHT, ZONE_FULL };
+enum { ZONE_NONE, ZONE_LEFT, ZONE_RIGHT, ZONE_TOP_LEFT, ZONE_TOP_RIGHT, ZONE_BOTTOM_LEFT, ZONE_BOTTOM_RIGHT, ZONE_FULL,
+       ZONE_THIRD_LEFT, ZONE_THIRD_MIDDLE, ZONE_THIRD_RIGHT, ZONE_TWO_LEFT, ZONE_TWO_RIGHT /* two thirds */ };
 static int quit;                            /* 1 log out, 2 restart, 3 shut down */
 static u64 last_click_ms;                   /* for double clicks */
 static int last_click_x, last_click_y, last_click_what = -1;
@@ -350,11 +352,16 @@ static void minimize(int slot) {
 }
 
 static void forget_popup_window(int slot);
+static void layouts_forget(int slot); /* (layouts.c) */
+static void offer_beside(int zone);
+static void open_layouts(int slot);
+static void session_place(int slot); /* (session.c) */
 
 static void remove_window(int slot) {
     Window *w = &windows[slot];
     if (!w->used) return;
     forget_popup_window(slot);
+    layouts_forget(slot);
     touch_peek(); /* (the pictures of its program's other windows move up) */
     motion_close(slot);
     touch_window(w);
@@ -461,6 +468,7 @@ static void create_window(int client, const gui_message *m) {
     order[window_count++] = slot;
     send_to(client, MSG_CREATED, w->id, w->w, w->h, 0, w->shm);
     raise_window(slot);
+    session_place(slot);
     motion_appear(slot);
 }
 
@@ -670,6 +678,13 @@ static void handle_message(int client, const gui_message *m) {
         memcpy(clients[client].program, m->text, sizeof(clients[client].program));
         clients[client].program[sizeof(clients[client].program) - 1] = 0;
         break;
+    case MSG_SESSION: {
+        char *what = clients[client].session;
+        if (m->a < 0 || m->a > 4 || (m->a && strlen(what) != (size_t)m->a * 39)) break;
+        memcpy(what + m->a * 39, m->text, 39);
+        what[m->a * 39 + 39] = 0;
+        break;
+    }
     case MSG_PROGRESS:
         if (slot >= 0) {
             windows[slot].progress = m->a < 0 ? 0 : 1 + (m->a > 100 ? 100 : m->a);
@@ -1155,7 +1170,7 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
 /* What a popup item does: start an app (ACT_APP + its index), or one of these. */
 enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_OPEN_ICON, ACT_REMOVE_ICON, ACT_LOCK, ACT_HELP, ACT_SNAP_LEFT, ACT_SNAP_RIGHT,
        ACT_LOG_OUT, ACT_RESTART, ACT_SHUT_DOWN, ACT_DISPLAY, ACT_NEW_WINDOW, ACT_PIN, ACT_CLOSE_ALL,
-       ACT_GADGET = 40, /* + which */
+       ACT_GADGET = 40, /* + which */ ACT_LAYOUTS = 48,
        ACT_DESK = 50, ACT_APP = 100, ACT_RECENT = 200, ACT_START = 300 /* the program of a start menu entry */, ACT_START_PIN };
 
 #define POPUP_MAX 24
@@ -1284,6 +1299,7 @@ static void popup_window_items(int slot) {
     if (w->resizable) {
         popup_add("Fill the left half", ACT_SNAP_LEFT);
         popup_add("Fill the right half", ACT_SNAP_RIGHT);
+        if (!w->minimized && w->desk == desk) popup_add("Side by side...", ACT_LAYOUTS);
     }
     popup_add(NULL, ACT_NONE);
     static const char *TO_DESK[DESKS] = {"Move to desktop 1", "Move to desktop 2", "Move to desktop 3", "Move to desktop 4"};
@@ -1378,6 +1394,8 @@ static void popup_choose(int item) {
                 send_to(windows[i].client, MSG_CLOSE, windows[i].id, 0, 0, 0, NULL);
     } else if (action >= ACT_GADGET && action < ACT_GADGET + GADGET_KINDS) {
         gadget_toggle(action - ACT_GADGET, popup_gadget_x, popup_gadget_y);
+    } else if (action == ACT_LAYOUTS) {
+        if (slot >= 0 && windows[slot].used) open_layouts(slot);
     } else if (action == ACT_DISPLAY) {
         launch("control themes");
     } else if (action == ACT_OPEN_ICON && icon >= 0 && icon < icon_count()) {
@@ -1619,6 +1637,8 @@ static void draw_lock(canvas *v, int ox, int oy) {
 }
 
 #include "desktop/tips.c"
+#include "desktop/layouts.c"
+#include "desktop/session.c"
 #include "desktop/drop.c"
 
 static int locked_now(void) { return locked; }
@@ -1679,6 +1699,8 @@ static void redraw(void) {
     if (panel) draw_panel(&v, -x0, -y0);
     draw_peek(&v, -x0, -y0);
     if (switching) draw_switcher(&v, -x0, -y0);
+    draw_offer(&v, -x0, -y0);
+    draw_layouts(&v, -x0, -y0);
     draw_files(&v, -x0, -y0);
     draw_tip(&v, -x0, -y0);
     if (clips_open) draw_clips(&v, -x0, -y0);
@@ -1879,6 +1901,10 @@ static void mouse_event(const input_event *e) {
         buttons = now;
         return;
     }
+    if (dragging < 0 && sizing < 0 && mouse_target < 0 && layouts_mouse(x, y, pressed)) {
+        buttons = now;
+        return;
+    }
     peek_hover(x, y);
     tip_moved();
     if (menu_open) menu_hover(x, y);
@@ -2042,6 +2068,11 @@ static void key_event(int key) {
         switch_key(key);
         return;
     }
+    if (lay_slot >= 0 || offer_layout >= 0) { /* (typing goes on where it was) */
+        close_layouts();
+        close_offer();
+        if (key == KEY_ESCAPE) return;
+    }
     if (files_from >= 0 && key == KEY_ESCAPE) {
         files_cancel();
         return;
@@ -2147,6 +2178,7 @@ int main(int argc, char **argv) {
     /* Started at boot with a password set: it has to be typed first. */
     if (boot && gui_lock_has_password()) lock_screen();
     last_input_ms = uptime_ms();
+    if (boot) session_restore();
     if (boot) sound_play(SOUND_START);
 
     u64 last_second = time_now();
@@ -2240,6 +2272,7 @@ int main(int argc, char **argv) {
                     clients[slot].fd = fd;
                     clients[slot].have = 0;
                     clients[slot].program[0] = 0;
+                    clients[slot].session[0] = 0;
                 } else if (fd >= 0) {
                     close(fd); /* too many programs */
                 }
@@ -2250,6 +2283,7 @@ int main(int argc, char **argv) {
     }
 
     note_save();
+    if (quit >= 2) session_save();
     /* Log out: every program loses its connection (and so its windows and
        usually itself), and the console gets the screen back. */
     for (int i = 0; i < MAX_CLIENTS; i++) {

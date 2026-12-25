@@ -153,11 +153,11 @@ RDX better by itself.
 
 - [~] Clipboard history (Super+V) for text and files done; pictures to do (S-M)
 - [x] Drag files between windows, onto programs and onto the taskbar (M)
-- [ ] Snap layouts: thirds and quarters, and an offer of what goes beside (M)
+- [x] Snap layouts: thirds and quarters, and an offer of what goes beside (M)
 - [x] An overview of every window and desktop (Super+Tab); drag a window onto a desktop (M)
-- [ ] Windows and desktops back as they were after a restart (M)
+- [x] Windows and desktops back as they were after a restart (M)
 - [ ] Do not disturb, and notifications grouped by program with buttons (S-M)
-- [ ] Choose which program opens which kind of file ("Open with") (S)
+- [x] Choose which program opens which kind of file ("Open with") (S)
 - [ ] A welcome tour at the first start, and a help program (S-M)
 
 ## 5. Everyday apps

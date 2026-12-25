@@ -56,6 +56,7 @@ typedef struct {
 /* Desktop -> program */
 #define MSG_DRAG 11    /* the files in gui_drag_files are being dragged: a = how many, b = icon */
 #define MSG_WANT_FILES 12 /* files may be dropped on this window; text = what that does ("Open here") */
+#define MSG_SESSION 13 /* what the program has open, in pieces like MSG_NOTIFY */
 #define MSG_CREATED 16 /* a = width, b = height, text = shared memory name */
 #define MSG_KEY 17     /* a = key, exactly as getchar() would give it (or KEY_F1...); d = MOD_ bits held;
                           b = 1: the desktop asks to paste (a is Ctrl+V) */
@@ -123,6 +124,9 @@ void gui_want_files(gui_window *w, const char *does);
 char *gui_dropped_files(void);
 /* The first of them that is no folder, into out. 0, or -1. */
 int gui_dropped_file(char *out, int max);
+/* Say what the program has open: what to start it with after a restart (a
+   path or an address; gui_recent_add does this too). */
+void gui_session(const char *what);
 /* Tell the desktop its settings file changed. */
 void gui_settings_changed(void);
 /* Show on the window's taskbar button how far some long work is: 0 to 100,
@@ -159,6 +163,16 @@ int gui_lock_has_password(void);
    start, folders open in Files, pictures in the image viewer, web pages in
    the browser, anything else in the text editor. Returns like gui_launch. */
 int gui_open(const char *path);
+/* The same with a program of choice. */
+int gui_open_with(const char *program, const char *path);
+/* The programs that open files: name and what it is called, for i = 0, 1...
+   NULL past the end. */
+const char *gui_opener(int i, const char **label);
+/* Which program opens files like this one from now on (NULL: as RDX comes),
+   by the ending of the name. 0, or -1 (it has no ending, or could not be
+   saved). gui_opens_with gives the one that was chosen, or -1. */
+int gui_set_opener(const char *path, const char *program);
+int gui_opens_with(const char *path, char *program, int max);
 
 /* The desktop's icons: where each is, as "name column row" lines. The name
    is a program's command, or (starting with /) a file the person put on

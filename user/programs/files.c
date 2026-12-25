@@ -267,6 +267,7 @@ static void visit(const char *where) {
         return;
     }
     getcwd(here, sizeof(here));
+    gui_session(here);
     query[0] = 0;
     searching = 0;
     status[0] = 0;
@@ -629,7 +630,7 @@ static void finish_box(void) {
 
 /* ---- the right-click menu ---- */
 
-enum { DO_NOTHING, DO_OPEN, DO_EDIT, DO_CUT, DO_COPY, DO_PASTE, DO_RENAME, DO_DESKTOP, DO_TRASH, DO_RESTORE, DO_DELETE, DO_EMPTY,
+enum { DO_NOTHING, DO_OPEN, DO_EDIT, DO_WITH, DO_CUT, DO_COPY, DO_PASTE, DO_RENAME, DO_DESKTOP, DO_TRASH, DO_RESTORE, DO_DELETE, DO_EMPTY,
        DO_NEW_FOLDER, DO_NEW_FILE, DO_ALL, DO_TERMINAL, DO_HIDDEN, DO_ABOUT };
 
 static int menu_open, menu_x, menu_y, menu_count, menu_hover = -1;
@@ -653,7 +654,7 @@ static void open_menu(int x, int y) {
         if (count) item("Empty the Trash...", DO_EMPTY);
     } else if (n) {
         item("Open", DO_OPEN);
-        if (n == 1 && !entries[cursor < 0 ? 0 : cursor].folder) item("Open in the text editor", DO_EDIT);
+        if (n == 1 && !entries[cursor < 0 ? 0 : cursor].folder) item("Open with...", DO_WITH);
         item("Cut", DO_CUT);
         item("Copy", DO_COPY);
         if (n == 1) {
@@ -682,10 +683,61 @@ static int menu_at(int x, int y) {
     return (y - menu_y - 4) / MENU_ROW;
 }
 
+/* Which program? For this file now, or for all with its ending from now on. */
+static int with_pending;
+static void draw(void);
+
+static void open_with(void) {
+    char path[PATH_ROOM], usual[32] = "", always[60];
+    gui_menu_item items[12];
+    with_pending = 0;
+    if (cursor < 0 || cursor >= count) return;
+    path_of(&entries[cursor], path);
+    const char *ending = strrchr(path_name(path), '.'), *label;
+    gui_opens_with(path, usual, sizeof(usual));
+    snprintf(always, sizeof(always), "Always open %s files with", ending ? ending : "");
+    for (int all = 0; all < 2; all++) {
+        int n = 0, programs;
+        memset(items, 0, sizeof(items));
+        if (all) items[n].label = always, items[n].off = 1, n++, n++; /* (a title and a line) */
+        int first = n;
+        for (; gui_opener(n - first, &label); n++) {
+            items[n].label = label;
+            items[n].icon = ui_icon_for_command(gui_opener(n - first, NULL));
+            if (!strcmp(usual, gui_opener(n - first, NULL))) items[n].keys = "always";
+        }
+        programs = n - first;
+        if (all) items[n++].label = "As RDX comes";
+        else if (ending && ending != path_name(path)) n++, items[n++].label = "Always...";
+        draw();
+        int chosen = gui_menu(win, menu_x, menu_y, items, n) - first;
+        if (chosen < 0) return;
+        if (!all && chosen < programs) {
+            snprintf(status, sizeof(status), gui_open_with(gui_opener(chosen, NULL), path) < 0 ? "Could not open %s" : "Opened %s", path_name(path));
+            return;
+        }
+        for (gui_message m; !all;) { /* (the click must be over before the next menu) */
+            int got = gui_next(&m, 1000);
+            if (got <= 0 || (m.type == MSG_MOUSE && !m.c) || m.type == MSG_KEY) break;
+            if (m.type == MSG_CLOSE || m.type == MSG_RESIZED || m.type == MSG_THEME) {
+                gui_put_back(&m);
+                return;
+            }
+        }
+        if (all) {
+            int ok = gui_set_opener(path, chosen < programs ? gui_opener(chosen, &label) : NULL) == 0;
+            if (chosen >= programs) label = "the usual program";
+            if (ok) snprintf(status, sizeof(status), "%s files open with %s now", ending, label);
+            else strcpy(status, "Could not save that");
+        }
+    }
+}
+
 static void act(int what) {
     char path[PATH_ROOM];
     switch (what) {
     case DO_OPEN: open_chosen(); break;
+    case DO_WITH: with_pending = 1; break; /* (once the button is up) */
     case DO_EDIT:
         path_of(&entries[cursor], path);
         char line[PATH_ROOM + 20];
@@ -870,12 +922,13 @@ static void arrow_button(int x, int back, int on) {
     fill_rect(c, back ? x + 13 : x + 8, y + 12, 8, 4, ink);
 }
 
-#define SEARCH_W 190
+#define SEARCH_W (W < 560 ? 110 : 190)
 #define VIEW_W 56
 static int search_x(void) { return W - SEARCH_W - 10; }
 static int view_x(void) { return search_x() - VIEW_W - 8; }
+static int dates(void) { return W >= 560; }
 static int kind_w(void) { return W < 760 ? 0 : 120; } /* (in a narrow window the names need the room) */
-static int col_size(void) { return W - 270 - kind_w(); }
+static int col_size(void) { return W - (dates() ? 270 : 100) - kind_w(); }
 
 /* The parts of the path in the top bar: where part k is; 0 past the last. */
 static int crumb(int k, int *x, int *w, char *path) {
@@ -1012,7 +1065,7 @@ static void draw(void) {
         const char *names[] = {"Name", "Size", "Kind", "Changed"};
         int at[] = {SIDE + 38, col_size(), col_size() + 84, col_size() + 84 + kind_w()};
         for (int i = 0; i < 4; i++) {
-            if (i == 2 && !kind_w()) continue;
+            if ((i == 2 && !kind_w()) || (i == 3 && !dates())) continue;
             text_in(at[i], TOP + 5, names[i], 100, sort_by == i ? UI_BLUE : UI_FAINT);
             if (i) fill_rect(c, at[i] - 10, TOP + 4, 1, HEAD - 9, UI_RULE);
             for (int k = 0; k < 4 && sort_by == i; k++) /* which way it is sorted */
@@ -1051,7 +1104,7 @@ static void draw(void) {
             text_in(col_size(), y + 4, text, 76, UI_FAINT);
         }
         if (kind_w()) text_in(col_size() + 84, y + 4, kind_of(e), 112, UI_FAINT);
-        if (e->modified) {
+        if (e->modified && dates()) {
             time_text(e->modified, text);
             text_in(col_size() + 84 + kind_w(), y + 4, text, 160, UI_FAINT);
         }
@@ -1093,7 +1146,7 @@ static void draw(void) {
         ui_text(c, x + 6, 13, k ? path_name(path) : "Computer", UI_SIZE, 0, !strcmp(path, here) ? UI_INK : UI_BLUE);
     }
     ui_button(c, view_x(), 8, VIEW_W, TOP - 16, icons ? "List" : "Icons", pointer_x >= 0 && pointer_y < TOP && pointer_x >= view_x() && pointer_x < view_x() + VIEW_W ? UI_LIT : 0);
-    ui_field(c, search_x(), 8, SEARCH_W, TOP - 16, query, searching ? (int)strlen(query) : -1, "Search this folder");
+    ui_field(c, search_x(), 8, SEARCH_W, TOP - 16, query, searching ? (int)strlen(query) : -1, W < 560 ? "Search" : "Search this folder");
     if (!query[0]) ui_icon(c, search_x() + SEARCH_W - 22, 13, 16, ICON_SEARCH);
 
     if (carrying && pointer_x >= 0) { /* what is being dragged, at the pointer */
@@ -1450,6 +1503,7 @@ int main(int argc, char **argv) {
                 continue;
             }
             resting = 0;
+            if (with_pending && !buttons) open_with();
         } else if (m.type == MSG_DROP) {
             mods = m.d;
             dropped(m.a, m.b);

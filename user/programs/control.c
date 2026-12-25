@@ -79,7 +79,7 @@ static const struct { const char *name, *words; int page; } SETTINGS[] = {
     {"Accent colour", "color blue green theme highlight", PAGE_THEMES}, {"Window animations", "motion fade slide effects", PAGE_THEMES}, {"Glass", "transparent clear windows taskbar colour aero", PAGE_THEMES},
     {"Text size", "larger bigger letters font read small eyes", PAGE_SEEING}, {"Icon size", "larger bigger desktop icons small", PAGE_SEEING},
     {"Pointer size", "larger bigger mouse cursor arrow", PAGE_SEEING}, {"Magnifier", "zoom larger bigger screen", PAGE_SEEING},
-    {"Start the desktop at boot", "startup console autostart", PAGE_DESKTOP}, {"Lock screen password", "security lock", PAGE_DESKTOP},
+    {"Start the desktop at boot", "startup console autostart", PAGE_DESKTOP}, {"Windows open again after a restart", "session restore reopen startup", PAGE_DESKTOP}, {"Lock screen password", "security lock", PAGE_DESKTOP},
     {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP},
 };
 #define SETTING_COUNT (int)(sizeof(SETTINGS) / sizeof(SETTINGS[0]))
@@ -121,7 +121,7 @@ enum {
     ID_ACCENT = 620,     /* + colour */
     ID_GLASS = 640,      /* + colour */
     ID_DARK = 660,       /* + 0 light, 1 dark */
-    ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN, ID_MOTION, 
+    ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN, ID_MOTION, ID_SESSION,
 };
 
 static void hit(int x, int y, int w, int h, int id) {
@@ -1368,8 +1368,11 @@ static const int AFTER[] = {0, 5, 15, 30};
 static const char *AFTER_NAMES[] = {"Never", "5 min", "15 min", "30 min"};
 #define AFTER_COUNT 4
 
+static int session_on = 1; /* windows come back after a restart */
+
 static void load_desktop(void) {
     char text[64];
+    session_on = gui_setting("session", text, sizeof(text)) != 0 || atoi(text);
     if (gui_setting("wallpaper", own_picture, sizeof(own_picture)) != 0) own_picture[0] = 0;
     background = gui_setting("background", text, sizeof(text)) == 0 ? atoi(text) : DESKTOP_BACKGROUND_FIRST;
     if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = DESKTOP_BACKGROUND_FIRST;
@@ -1462,7 +1465,7 @@ static void draw_desktop(canvas *c) {
 
     heading(c, 150, "Start-up");
     tick(c, LEFT, 182, "Start the desktop when RDX boots", autostart, 0, ID_AUTOSTART);
-    put(c, LEFT + 24, 204, "If not, RDX starts in the text console; type desktop there", C_DIM);
+    tick(c, LEFT, 206, "Open the windows again that were open before a restart", session_on, 0, ID_SESSION);
 
     heading(c, 240, "You and the lock screen");
     put(c, LEFT, 275, "Your name", C_TEXT);
@@ -1587,6 +1590,8 @@ static void theme_click(int id) {
         int row = (id - ID_SEEING) / 10, value = SEEING[row].values[(id - ID_SEEING) % 10];
         look_set(SEEING[row].setting, value == SEEING[row].usual ? -1 : value);
         load_seeing();
+    } else if (id == ID_SESSION) {
+        look_set("session", session_on ? 0 : -1);
     } else if (id == ID_MOTION) {
         look_set("motion", !window_motion);
     } else if (id == ID_GLASS_SAME) {
@@ -1752,6 +1757,7 @@ static void draw(void) {
 
 static void show_page(int p) {
     page = p;
+    gui_session(PAGE_ARGS[p]);
     focus = -1;
     note[0] = 0;
     if (p == PAGE_NETWORK) {
