@@ -54,7 +54,7 @@ What's in it:
     next match) and replace all (Ctrl+R), go to a line (Ctrl+L), and line
     numbers and colours for C, JavaScript, Rust, rx, Python and shell files;
   - an image viewer for PNG, JPEG, GIF, BMP and PPM with zoom and panning;
-  - a Control panel: system information with live graphs; the network
+  - a Control panel with a search box for settings: system information with live graphs; the network
     (adapter, DHCP or a fixed address, renew, traffic, a connection test);
     every PCI device and the driver running it; USB devices, with Eject for
     a USB RDX disk; every disk and what is on it; the screen mode (from

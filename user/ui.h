@@ -41,7 +41,8 @@ enum {
     ICON_MONITOR, ICON_CONTROL, ICON_PROGRAM, ICON_CONSOLE, ICON_FOLDER, ICON_DOCUMENTS, ICON_PICTURES, ICON_MUSIC,
     ICON_DOWNLOADS, ICON_COMPUTER, ICON_TRASH, ICON_TRASH_FULL, ICON_FILE, ICON_TEXT, ICON_CODE, ICON_SCRIPT, ICON_PICTURE,
     ICON_WEB, ICON_SOUND, ICON_VIDEO, ICON_FONT, ICON_SETTINGS_FILE, ICON_CERTIFICATE, ICON_USER, ICON_SEARCH, ICON_POWER,
-    ICON_LOCK, ICON_LOG_OUT, ICON_RESTART, ICON_HELP, ICON_INFO, ICON_WARNING, ICON_LOG, ICON_BUILT_IN
+    ICON_LOCK, ICON_LOG_OUT, ICON_RESTART, ICON_HELP, ICON_INFO, ICON_WARNING, ICON_LOG,
+    ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_MOUSE, ICON_CLOCK, ICON_SPEAKER, ICON_BUILT_IN
 };
 
 /* Draw an icon size x size pixels. */
@@ -70,8 +71,18 @@ void ui_card(canvas *c, int x, int y, int w, int h);
 /* Behind the item of a list that is chosen (strong) or pointed at. */
 void ui_pick(canvas *c, int x, int y, int w, int h, int strong);
 /* A button; `state` is made of these. */
-enum { UI_LIT = 1, UI_OFF = 2, UI_DANGER = 4 };
+enum { UI_LIT = 1, UI_OFF = 2, UI_DANGER = 4, UI_ON = 8 /* the chosen one of several */ };
 void ui_button(canvas *c, int x, int y, int w, int h, const char *label, int state);
+/* A box to tick (round: one choice of several), with its label. Returns how
+   wide it is with the label, for finding clicks; it is 18 high. */
+int ui_tick(canvas *c, int x, int y, const char *label, int on, int round, int state);
+/* A slider `w` wide and 20 high, its knob at `at` of `all`. */
+void ui_slider(canvas *c, int x, int y, int w, int at, int all, int state);
+/* A bar showing `used` of `all`, in shades of `color`. */
+void ui_meter(canvas *c, int x, int y, int w, int h, u64 used, u64 all, unsigned color);
+/* Text over several lines, none wider than `room`, each 17 lower than the
+   last. Returns the y below it. */
+int ui_paragraph(canvas *c, int x, int y, int room, const char *text, int size, unsigned color);
 /* The bar at the top of a window with tools on it. */
 void ui_toolbar(canvas *c, int x, int y, int w, int h);
 /* A box to type in: the text, and the caret at byte `caret` (-1: it does

@@ -1,8 +1,9 @@
 /* control - the Control panel.
 
-   Usage: control [system | network | devices | usb | storage | display | power | input | time | desktop]
+   Usage: control [system | network | devices | usb | storage | display | power | input | sound | time | desktop]
 
-   Pages, chosen down the left side:
+   Pages, chosen down the left side; the box above them finds a setting by
+   what it is called (just start typing):
      System   - the version, processors, memory and disk, with graphs of
                 how busy the processors are and how much memory is used.
      Network  - the adapter, how the address is got (DHCP or a fixed one,
@@ -16,6 +17,7 @@
      Power    - restart, shut down, lock; the screen going black when idle.
      Mouse and keyboard - the layout, key repeat (with a box to try it), pointer
                 speed, double-click speed (with a box to try it), wheel.
+     Sound    - how loud, mute, the sound card, and a test sound.
      Date and time - time zone, 12/24-hour clock, setting the date and
                 time, and the time from the internet (NTP), now or at
                 every start-up.
@@ -26,20 +28,19 @@
    between boxes, Enter applies, Esc (or Ctrl+Q) closes. */
 #include "gui.h"
 #include "ntp.h"
+#include "ui.h"
 
 #define W 820
-#define H 580
-#define SIDE 190
-#define LEFT (SIDE + 26)
+#define H 580    /* a page */
+#define HEAD 56  /* above it: its icon and name */
+#define WH (H + HEAD)
+#define SIDE 200
+#define LEFT (SIDE + 20)
+#define ROOM (W - LEFT - 20) /* how wide a page's contents are */
 
-#define C_BG 0xF4F6FA
-#define C_SIDE 0x232A3B
-#define C_SIDE_ON 0x3D5A99
-#define C_TEXT 0x1E2230
-#define C_DIM 0x5D6578
-#define C_HEAD 0x2D3A5C
-#define C_LINE 0xD5DAE3
-#define C_ACCENT 0x3D5A99
+#define C_TEXT UI_INK
+#define C_DIM UI_FAINT
+#define C_ACCENT UI_BLUE
 #define C_GOOD 0x2E8B57
 #define C_BAD 0xC0392B
 
@@ -47,10 +48,37 @@ static gui_window *win;
 static char note[120];       /* a message at the bottom, until the next click or key */
 static unsigned note_color = C_ACCENT;
 
-enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_USB, PAGE_STORAGE, PAGE_DISPLAY, PAGE_POWER, PAGE_INPUT, PAGE_TIME, PAGE_DESKTOP, PAGES };
-static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "USB", "Storage", "Display", "Power", "Mouse and keyboard", "Date and time", "Desktop"};
-static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "usb", "storage", "display", "power", "input", "time", "desktop"};
+enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_USB, PAGE_STORAGE, PAGE_DISPLAY, PAGE_POWER, PAGE_INPUT, PAGE_SOUND, PAGE_TIME, PAGE_DESKTOP, PAGES };
+static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "USB", "Storage", "Display", "Power", "Mouse and keyboard", "Sound", "Date and time", "Desktop"};
+static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "usb", "storage", "display", "power", "input", "sound", "time", "desktop"};
+static const int PAGE_ICONS[PAGES] = {ICON_COMPUTER, ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_POWER, ICON_MOUSE, ICON_SPEAKER, ICON_CLOCK, ICON_PICTURE};
+static const char *PAGE_ABOUT[PAGES] = {
+    "The version, processors, memory and disk", "The adapter, its address, and whether the internet can be reached",
+    "The hardware in this computer and its drivers", "What is plugged in, and safe removal", "Disks, and how full the RDX disk is",
+    "How many pixels the screen shows", "Shut down, restart, and the screen going black", "Layout, key repeat, pointer and wheel",
+    "How loud RDX is, and a test sound", "The time zone, the clock, and time from the internet", "Background, start-up, your name and the lock screen"};
 static int page;
+
+/* What the search box finds: settings, by what people call them. */
+static const struct { const char *name, *words; int page; } SETTINGS[] = {
+    {"RDX version", "about information kernel", PAGE_SYSTEM}, {"Processors and memory", "cpu ram busy graph speed", PAGE_SYSTEM},
+    {"Kernel log", "messages errors boot", PAGE_SYSTEM}, {"Automatic address (DHCP)", "ip internet network renew", PAGE_NETWORK},
+    {"Fixed address", "ip static gateway mask dns network", PAGE_NETWORK}, {"Test the connection", "internet network ping online wifi", PAGE_NETWORK},
+    {"Network traffic", "sent received bytes internet", PAGE_NETWORK}, {"Hardware and drivers", "pci devices graphics card", PAGE_DEVICES},
+    {"USB devices", "flash drive stick plugged", PAGE_USB}, {"Eject the USB drive", "remove unplug safely flash stick", PAGE_USB},
+    {"Disk space", "storage full free drive", PAGE_STORAGE}, {"Screen resolution", "display mode pixels size monitor", PAGE_DISPLAY},
+    {"Shut down or restart", "power off reboot turn", PAGE_POWER}, {"Screen goes black when idle", "blank sleep timeout power saving", PAGE_POWER},
+    {"Keyboard layout", "language german french uk us dvorak keys", PAGE_INPUT}, {"Key repeat", "keyboard hold delay rate", PAGE_INPUT},
+    {"Pointer speed", "mouse cursor fast slow", PAGE_INPUT}, {"Double-click speed", "mouse", PAGE_INPUT}, {"Wheel speed", "mouse scroll", PAGE_INPUT},
+    {"Volume", "sound loud quiet mute speaker", PAGE_SOUND}, {"Test the sound", "speaker sound card beep", PAGE_SOUND},
+    {"Time zone", "clock utc hours", PAGE_TIME}, {"24-hour clock", "12 am pm time", PAGE_TIME}, {"Set the date and time", "clock calendar change", PAGE_TIME},
+    {"Internet time", "sync ntp clock", PAGE_TIME}, {"Background", "wallpaper desktop picture colour theme", PAGE_DESKTOP},
+    {"Start the desktop at boot", "startup console autostart", PAGE_DESKTOP}, {"Lock screen password", "security lock", PAGE_DESKTOP},
+    {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP},
+};
+#define SETTING_COUNT (int)(sizeof(SETTINGS) / sizeof(SETTINGS[0]))
+#define FOUND_ROWS 12
+static int found[FOUND_ROWS], found_count, found_pick;
 
 /* ---------------------------------------------------------------- small helpers */
 
@@ -61,6 +89,8 @@ typedef struct {
 #define MAX_HITS 128
 static Hit hits[MAX_HITS];
 static int hit_count;
+static int page_top; /* where the canvas being drawn on starts in the window */
+static int hovered;  /* what the pointer is over */
 
 enum {
     ID_NONE,
@@ -79,10 +109,12 @@ enum {
     ID_PAGE = 100,       /* + page */
     ID_DEVICE = 200,     /* + row */
     ID_MODE = 300,       /* + screen mode */
+    ID_FOUND = 400,      /* + row of what the search found */
+    ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST,
 };
 
 static void hit(int x, int y, int w, int h, int id) {
-    if (hit_count < MAX_HITS) hits[hit_count++] = (Hit){x, y, w, h, id};
+    if (hit_count < MAX_HITS) hits[hit_count++] = (Hit){x, y + page_top, w, h, id};
 }
 
 static int hit_at(int x, int y) {
@@ -124,31 +156,34 @@ static void value_of(const char *text, const char *name, char *out, int max) {
     }
 }
 
+/* UI_LIT if the pointer is over it. */
+static int lit(int id) { return hovered == id ? UI_LIT : 0; }
+
+static int put(canvas *c, int x, int y, const char *text, unsigned color) { return ui_text_fit(c, x, y, W - 16 - x, text, UI_SIZE, 0, color); }
+
+/* Something's name in grey, and what it is. */
+static void fact(canvas *c, int y, const char *name, const char *value) {
+    put(c, LEFT, y, name, C_DIM);
+    put(c, LEFT + 110, y, value, C_TEXT);
+}
+
+static void rule(canvas *c, int y) { ui_box(c, LEFT, y, ROOM, 1, 0, UI_RULE, UI_RULE); }
+
 static void heading(canvas *c, int y, const char *text) {
-    draw_text(c, LEFT, y, text, C_HEAD);
-    fill_rect(c, LEFT, y + CHAR_HEIGHT + 4, W - LEFT - 24, 1, C_LINE);
+    int w = ui_text(c, LEFT, y, text, 15, 0, UI_BLUE);
+    ui_box(c, LEFT + w + 10, y + 10, ROOM - w - 10, 1, 0, UI_RULE, UI_RULE);
 }
 
 static void button(canvas *c, int x, int y, int w, const char *label, int id, int enabled) {
-    fill_rect(c, x, y, w, 26, enabled ? C_ACCENT : C_LINE);
-    int tw = (int)strlen(label) * CHAR_WIDTH;
-    draw_text(c, x + (w - tw) / 2, y + 5, label, enabled ? 0xFFFFFF : C_DIM);
+    ui_button(c, x, y, w, 26, label, enabled ? lit(id) : UI_OFF);
     if (enabled) hit(x, y, w, 26, id);
 }
 
-static void radio(canvas *c, int x, int y, const char *label, int on, int id) {
-    fill_rect(c, x, y + 1, 14, 14, C_DIM);
-    fill_rect(c, x + 1, y + 2, 12, 12, 0xFFFFFF);
-    if (on) fill_rect(c, x + 4, y + 5, 6, 6, C_ACCENT);
-    draw_text(c, x + 22, y, label, C_TEXT);
-    hit(x - 2, y - 3, 26 + (int)strlen(label) * CHAR_WIDTH, 22, id);
+static void tick(canvas *c, int x, int y, const char *label, int on, int round, int id) {
+    hit(x - 2, y - 3, ui_tick(c, x, y, label, on, round, lit(id)) + 6, 24, id);
 }
 
-/* A bar showing used out of total. */
-static void bar(canvas *c, int x, int y, int w, u64 used, u64 total, unsigned color) {
-    fill_rect(c, x, y, w, 12, C_LINE);
-    if (total) fill_rect(c, x, y, (int)((u64)w * (used > total ? total : used) / total), 12, color);
-}
+static void bar(canvas *c, int x, int y, int w, u64 used, u64 total, unsigned color) { ui_meter(c, x, y, w, 14, used, total, color); }
 
 static void human_bytes(u64 n, char *out, int max) {
     if (n >= 1024ull * 1024 * 1024) snprintf(out, (size_t)max, "%d.%d GiB", (int)(n >> 30), (int)((n >> 20) % 1024 * 10 / 1024));
@@ -169,8 +204,9 @@ typedef struct {
 static Field net_field[NET_FIELDS];
 static const char *NET_LABELS[NET_FIELDS] = {"Address", "Mask", "Gateway", "DNS server"};
 static Field password = {"", 0, 1};
-static Field date_box, time_box, try_box, name_box;
+static Field date_box, time_box, try_box, name_box, search_box;
 static int focus = -1; /* a field number (ID_FIELD + n), or -1 */
+#define FOCUS_SEARCH 4
 #define FOCUS_DATE 5
 #define FOCUS_TIME 6
 #define FOCUS_TRY 7
@@ -180,6 +216,7 @@ static int focus = -1; /* a field number (ID_FIELD + n), or -1 */
 static Field *focused_field(void) {
     if (focus == FOCUS_PASSWORD) return &password;
     if (focus == FOCUS_NAME) return &name_box;
+    if (focus == FOCUS_SEARCH) return &search_box;
     if (focus == FOCUS_DATE) return &date_box;
     if (focus == FOCUS_TIME) return &time_box;
     if (focus == FOCUS_TRY) return &try_box;
@@ -194,15 +231,21 @@ static void set_field(Field *f, const char *text) {
 
 static void draw_field(canvas *c, int x, int y, int w, Field *f, int which, int enabled) {
     int on = focus == which && enabled;
-    fill_rect(c, x, y, w, 26, on ? C_ACCENT : C_LINE);
-    fill_rect(c, x + 1, y + 1, w - 2, 24, enabled ? 0xFFFFFF : 0xECEFF4);
-    if (f->secret) {
-        for (int i = 0; i < f->len && 10 + i * 12 < w - 12; i++) fill_rect(c, x + 8 + i * 12, y + 9, 8, 8, C_TEXT);
-    } else {
-        draw_text(c, x + 8, y + 5, f->text, enabled ? C_TEXT : C_DIM);
+    if (!enabled) {
+        ui_box(c, x, y, w, 26, 3, 0xF1F4F8, 0xF1F4F8);
+        ui_frame(c, x, y, w, 26, 3, 0xC9D1DC);
+        ui_text_fit(c, x + 8, y + 5, w - 14, f->text, UI_SIZE, 0, C_DIM);
+        return;
     }
-    if (on) fill_rect(c, x + 8 + (f->secret ? f->len * 12 : f->len * CHAR_WIDTH), y + 5, 2, 16, C_ACCENT);
-    if (enabled) hit(x, y, w, 26, ID_FIELD + which);
+    if (f->secret) {
+        char dots[3 * sizeof(f->text) + 1];
+        for (int i = 0; i < f->len; i++) memcpy(dots + 3 * i, "\xE2\x80\xA2", 3); /* (a round dot for each) */
+        dots[3 * f->len] = 0;
+        ui_field(c, x, y, w, 26, dots, on ? 3 * f->len : -1, NULL);
+    } else {
+        ui_field(c, x, y, w, 26, f->text, on ? f->len : -1, NULL);
+    }
+    hit(x, y, w, 26, ID_FIELD + which);
 }
 
 /* ---------------------------------------------------------------- System */
@@ -241,16 +284,20 @@ static void sample(void) {
 }
 
 static void graph(canvas *c, int x, int y, int w, int h, const int *history, unsigned color, const char *title) {
-    fill_rect(c, x, y, w, h, 0x1B2130);
-    for (int k = 1; k < 4; k++) fill_rect(c, x, y + h * k / 4, w, 1, 0x2A3144);
-    int step = w / HISTORY;
-    for (int i = 0; i < HISTORY; i++) {
-        int v = history[i], bh = v * (h - 2) / 100;
-        if (bh) fill_rect(c, x + i * step, y + h - 1 - bh, step > 1 ? step - 1 : 1, bh, color);
+    ui_box(c, x, y, w, h, 3, 0xFFFFFF, 0xF1F6FB);
+    for (int k = 1; k < 4; k++) ui_box(c, x, y + h * k / 4, w, 1, 0, 0xE1E8F0, 0xE1E8F0);
+    for (int px = 1; px < w - 1; px++) { /* a filled line through the samples */
+        int at = px * (HISTORY - 1) * 256 / (w - 2), i = at >> 8, part = at & 255;
+        int v = i + 1 < HISTORY ? history[i] * (256 - part) + history[i + 1] * part : history[HISTORY - 1] * 256;
+        int bh = 1 + v * (h - 30) / 25600;
+        ui_box(c, x + px, y + h - 1 - bh, 1, bh, 0, 0x60000000 | color, 0xB0000000 | color);
+        ui_box(c, x + px, y + h - 2 - bh, 1, 2, 0, color, color);
     }
-    char label[48];
-    snprintf(label, sizeof(label), "%s  %d%%", title, history[HISTORY - 1]);
-    draw_text(c, x + 8, y + 6, label, 0xFFFFFF);
+    ui_frame(c, x, y, w, h, 3, 0x9FB2C8);
+    char label[16];
+    snprintf(label, sizeof(label), "%d%%", history[HISTORY - 1]);
+    ui_text(c, x + 10, y + 6, title, UI_SIZE, 0, C_TEXT);
+    ui_text(c, x + w - 10 - ui_text_width(label, UI_SIZE, 1), y + 6, label, UI_SIZE, 1, color);
 }
 
 /* The first line of a file that starts with `prefix` (or the first line). */
@@ -272,55 +319,56 @@ static void line_of(const char *path, const char *prefix, char *out, int max) {
 static void draw_system(canvas *c) {
     sys_info info;
     if (sysinfo(&info) != 0) memset(&info, 0, sizeof(info));
-    draw_text_scaled(c, LEFT, 22, "RDX", 3, C_HEAD);
     char line[160], a[32], b[32];
-    snprintf(line, sizeof(line), "version %s - a from-scratch x86_64 kernel in Rust", info.version);
-    draw_text(c, LEFT + 92, 36, line, C_DIM);
+    ui_icon(c, LEFT, 18, 64, ICON_RDX);
+    ui_text(c, LEFT + 78, 20, "RDX", 26, 1, UI_BLUE);
+    snprintf(line, sizeof(line), "Version %s, a from-scratch x86-64 system with its kernel in Rust", info.version);
+    put(c, LEFT + 78, 56, line, C_DIM);
 
-    heading(c, 90, "This computer");
-    int y = 120;
-    u64 up = info.uptime_ms / 1000;
-    snprintf(line, sizeof(line), "Processors: %d        Up for %dh %02dm %02ds", (int)info.cpus, (int)(up / 3600), (int)(up / 60 % 60), (int)(up % 60));
-    draw_text(c, LEFT, y, line, C_TEXT);
+    heading(c, 98, "This computer");
+    int y = 126;
+    line_of("/proc/cpu", "model:", line, sizeof(line));
+    char *model = strncmp(line, "model:", 6) == 0 ? line + 6 : "unknown";
+    while (*model == ' ') model++;
+    char shown[200];
+    snprintf(shown, sizeof(shown), "%s (%d core%s)", model, (int)info.cpus, info.cpus == 1 ? "" : "s");
+    fact(c, y, "Processor", shown);
     y += 24;
     human_bytes(info.mem_used, a, sizeof(a));
     human_bytes(info.mem_total, b, sizeof(b));
-    snprintf(line, sizeof(line), "Memory: %s used of %s", a, b);
-    draw_text(c, LEFT, y, line, C_TEXT);
-    bar(c, LEFT + 330, y + 2, 230, info.mem_used, info.mem_total, C_ACCENT);
+    snprintf(line, sizeof(line), "%s used of %s", a, b);
+    fact(c, y, "Memory", line);
+    bar(c, LEFT + 330, y + 1, ROOM - 330, info.mem_used, info.mem_total, C_ACCENT);
     y += 24;
     if (info.disk_capacity) {
         human_bytes(info.disk_used, a, sizeof(a));
         human_bytes(info.disk_capacity, b, sizeof(b));
-        snprintf(line, sizeof(line), "RDX disk: %s used of %s", a, b);
-        draw_text(c, LEFT, y, line, C_TEXT);
-        bar(c, LEFT + 330, y + 2, 230, info.disk_used, info.disk_capacity, C_GOOD);
+        snprintf(line, sizeof(line), "%s used of %s", a, b);
+        bar(c, LEFT + 330, y + 1, ROOM - 330, info.disk_used, info.disk_capacity, C_GOOD);
     } else {
-        draw_text(c, LEFT, y, "RDX disk: none (new files are lost when RDX restarts)", C_TEXT);
+        snprintf(line, sizeof(line), "none (new files are lost when RDX restarts)");
     }
+    fact(c, y, "RDX disk", line);
     y += 24;
     human_bytes(info.file_bytes, a, sizeof(a));
-    snprintf(line, sizeof(line), "Files: %d, %s", (int)info.file_count, a);
-    draw_text(c, LEFT, y, line, C_TEXT);
+    snprintf(line, sizeof(line), "%d, %s", (int)info.file_count, a);
+    fact(c, y, "Files", line);
     y += 24;
     line_of("/proc/display", NULL, line, sizeof(line));
-    draw_text(c, LEFT, y, line, C_TEXT);
+    char *screen = strncmp(line, "screen:", 7) == 0 ? line + 7 : line;
+    while (*screen == ' ') screen++;
+    fact(c, y, "Screen", screen);
     y += 24;
-    line_of("/proc/cpu", "model:", line, sizeof(line));
-    if (strncmp(line, "model:", 6) == 0) {
-        char *m = line + 6;
-        while (*m == ' ') m++;
-        char shown[80];
-        snprintf(shown, sizeof(shown), "Processor: %s", m);
-        draw_text(c, LEFT, y, shown, C_TEXT);
-    }
+    u64 up = info.uptime_ms / 1000;
+    snprintf(line, sizeof(line), "%d h %02d min %02d s", (int)(up / 3600), (int)(up / 60 % 60), (int)(up % 60));
+    fact(c, y, "Running for", line);
 
-    heading(c, 300, "The last minute");
-    graph(c, LEFT, 332, 270, 130, cpu_history, 0x5B8DEF, "Processors busy");
-    graph(c, LEFT + 300, 332, 270, 130, mem_history, 0x4CAF7A, "Memory used");
-    draw_text(c, LEFT, 474, "(one bar a second; the newest on the right)", C_DIM);
-    button(c, LEFT, 500, 140, "Kernel log", ID_KLOG, 1);
-    draw_text(c, LEFT + 156, 505, "what RDX itself reported, since it started", C_DIM);
+    heading(c, 286, "The last minute");
+    int w = (ROOM - 20) / 2;
+    graph(c, LEFT, 316, w, 150, cpu_history, UI_BLUE, "Processors busy");
+    graph(c, LEFT + w + 20, 316, w, 150, mem_history, C_GOOD, "Memory used");
+    button(c, LEFT, 486, 120, "Kernel log", ID_KLOG, 1);
+    put(c, LEFT + 134, 491, "What RDX itself reported, since it started", C_DIM);
 }
 
 /* ---------------------------------------------------------------- Network */
@@ -427,7 +475,7 @@ static void renew(void) {
 static void draw(void);
 
 static void test_step(int i, int ok, const char *text) {
-    snprintf(test_result[i], sizeof(test_result[i]), "%s  %s", ok ? "ok    " : "failed", text);
+    snprintf(test_result[i], sizeof(test_result[i]), "%s: %s", ok ? "OK" : "Failed", text);
     test_color[i] = ok ? C_GOOD : C_BAD;
     draw();
 }
@@ -479,40 +527,38 @@ static void draw_network(canvas *c) {
     value_of(netinfo, "adapter", v, sizeof(v));
     heading(c, 22, "Adapter");
     if (strcmp(v, "none") == 0 || !v[0]) {
-        draw_text(c, LEFT, 52, "No network adapter that RDX has a driver for was found.", C_TEXT);
-        draw_text(c, LEFT, 72, "(RDX drives Intel e1000 adapters; see the Devices page.)", C_DIM);
+        put(c, LEFT, 52, "No network adapter that RDX has a driver for was found.", C_TEXT);
+        put(c, LEFT, 72, "(RDX drives Intel e1000 adapters; see the Devices page.)", C_DIM);
         return;
     }
     char mac[32], link[16], driver[16];
     value_of(netinfo, "mac", mac, sizeof(mac));
     value_of(netinfo, "link", link, sizeof(link));
     value_of(netinfo, "driver", driver, sizeof(driver));
-    draw_text(c, LEFT, 52, v, C_TEXT);
-    snprintf(line, sizeof(line), "Hardware address %s    driver %s    link", mac, driver);
-    draw_text(c, LEFT, 72, line, C_DIM);
-    int lx = LEFT + (int)strlen(line) * CHAR_WIDTH + 8;
+    put(c, LEFT, 52, v, C_TEXT);
+    snprintf(line, sizeof(line), "Hardware address %s, driver %s, link", mac, driver);
+    int lx = LEFT + put(c, LEFT, 72, line, C_DIM) + 8;
     int up = strcmp(link, "up") == 0;
-    fill_rect(c, lx, 76, 9, 9, up ? C_GOOD : C_BAD);
-    draw_text(c, lx + 14, 72, up ? "up" : "down (no cable?)", up ? C_GOOD : C_BAD);
+    ui_box(c, lx, 76, 9, 9, 4, up ? C_GOOD : C_BAD, up ? C_GOOD : C_BAD);
+    put(c, lx + 14, 72, up ? "up" : "down (no cable?)", up ? C_GOOD : C_BAD);
 
     heading(c, 104, "Address");
-    radio(c, LEFT, 134, "Automatic (DHCP)", net_choice == 0, ID_DHCP);
-    radio(c, LEFT + 200, 134, "Fixed address", net_choice == 1, ID_FIXED);
+    tick(c, LEFT, 134, "Automatic (DHCP)", net_choice == 0, 1, ID_DHCP);
+    tick(c, LEFT + 170, 134, "Fixed address", net_choice == 1, 1, ID_FIXED);
     char state[16];
     value_of(netinfo, "state", state, sizeof(state));
     value_of(netinfo, "address", v, sizeof(v));
     if (strcmp(state, "ready") == 0) snprintf(line, sizeof(line), "In use: %s", v);
     else snprintf(line, sizeof(line), "Waiting for an address...");
-    draw_text(c, LEFT + 380, 134, line, strcmp(state, "ready") == 0 ? C_GOOD : C_DIM);
+    put(c, LEFT + 340, 135, line, strcmp(state, "ready") == 0 ? C_GOOD : C_DIM);
     for (int i = 0; i < NET_FIELDS; i++) {
         int y = 164 + i * 32;
-        draw_text(c, LEFT, y + 5, NET_LABELS[i], C_TEXT);
+        put(c, LEFT, y + 5, NET_LABELS[i], C_TEXT);
         draw_field(c, LEFT + 110, y, 200, &net_field[i], i, net_choice == 1);
     }
     button(c, LEFT + 340, 164, 150, "Apply", ID_APPLY, 1);
     button(c, LEFT + 340, 196, 150, "Renew address", ID_RENEW, net_choice == 0);
-    draw_text(c, LEFT + 340, 234, net_choice ? "Gateway and DNS may" : "DHCP fills these in.", C_DIM);
-    draw_text(c, LEFT + 340, 252, net_choice ? "be left empty." : "", C_DIM);
+    ui_paragraph(c, LEFT + 340, 234, ROOM - 340, net_choice ? "The gateway and the DNS server may be left empty." : "The DHCP server fills these in.", UI_SIZE, C_DIM);
 
     heading(c, 300, "Traffic");
     char sp[24], rp[24], sb[24], rb[24], ri[24], ro[24];
@@ -524,20 +570,20 @@ static void draw_network(canvas *c) {
     human_bytes((u64)atoi(v), rb, sizeof(rb));
     human_bytes((u64)rate_out, ro, sizeof(ro));
     human_bytes((u64)rate_in, ri, sizeof(ri));
-    snprintf(line, sizeof(line), "Sent:     %s packets, %s   (now %s/s)", sp, sb, ro);
-    draw_text(c, LEFT, 330, line, C_TEXT);
-    snprintf(line, sizeof(line), "Received: %s packets, %s   (now %s/s)", rp, rb, ri);
-    draw_text(c, LEFT, 350, line, C_TEXT);
+    snprintf(line, sizeof(line), "%s packets, %s (now %s/s)", sp, sb, ro);
+    fact(c, 330, "Sent", line);
+    snprintf(line, sizeof(line), "%s packets, %s (now %s/s)", rp, rb, ri);
+    fact(c, 350, "Received", line);
     int neighbours = 0;
     for (const char *p = strstr(netinfo, "arp="); p; p = strstr(p + 4, "arp=")) neighbours++;
     value_of(netinfo, "sockets", v, sizeof(v));
-    snprintf(line, sizeof(line), "Open connections: %s    Known machines nearby: %d", v, neighbours);
-    draw_text(c, LEFT, 370, line, C_DIM);
+    snprintf(line, sizeof(line), "%s open, %d machines known nearby", v, neighbours);
+    fact(c, 370, "Connections", line);
 
     heading(c, 404, "Test connection");
     button(c, LEFT, 434, 120, "Test", ID_TEST, 1);
     for (int i = 0; i < 3; i++)
-        if (test_result[i][0]) draw_text(c, LEFT + 136, 438 + i * 20, test_result[i], test_color[i]);
+        if (test_result[i][0]) put(c, LEFT + 136, 438 + i * 20, test_result[i], test_color[i]);
 }
 
 /* ---------------------------------------------------------------- Devices */
@@ -588,38 +634,37 @@ static void draw_devices(canvas *c) {
     for (int i = 0; i < device_count; i++) driven += strcmp(devices[i].driver, "none") != 0;
     snprintf(line, sizeof(line), "PCI devices: %d, of which RDX uses %d", device_count, driven);
     heading(c, 22, line);
-    draw_text(c, LEFT, 52, "Kind", C_DIM);
-    draw_text(c, LEFT + 208, 52, "Device", C_DIM);
-    draw_text(c, LEFT + 464, 52, "Driver", C_DIM);
+    put(c, LEFT, 52, "Kind", C_DIM);
+    put(c, LEFT + 200, 52, "Device", C_DIM);
+    put(c, LEFT + 464, 52, "Driver", C_DIM);
     for (int r = 0; r < DEVICE_ROWS && device_scroll + r < device_count; r++) {
         int i = device_scroll + r, y = DEVICE_TOP + r * DEVICE_ROW;
         const Device *d = &devices[i];
-        if (i == device_pick) fill_rect(c, LEFT - 6, y - 3, W - LEFT - 12, DEVICE_ROW, 0xCFE0FF);
-        draw_text(c, LEFT, y, d->kind, C_TEXT);
+        if (i == device_pick || lit(ID_DEVICE + i)) ui_pick(c, LEFT - 6, y - 4, ROOM + 6, DEVICE_ROW, i == device_pick);
+        ui_text_fit(c, LEFT, y, 190, d->kind, UI_SIZE, 0, C_TEXT);
         char name[80];
         snprintf(name, sizeof(name), "%s %s", d->maker, d->name);
-        if (strlen(name) > 31) strcpy(name + 29, "..");
-        draw_text(c, LEFT + 208, y, name, C_TEXT);
+        ui_text_fit(c, LEFT + 200, y, 260, name, UI_SIZE, 0, C_TEXT);
         int none = strcmp(d->driver, "none") == 0;
-        draw_text(c, LEFT + 464, y, none ? "no driver" : d->driver, none ? C_DIM : C_GOOD);
-        hit(LEFT - 6, y - 3, W - LEFT - 12, DEVICE_ROW, ID_DEVICE + i);
+        put(c, LEFT + 464, y, none ? "no driver" : d->driver, none ? C_DIM : C_GOOD);
+        hit(LEFT - 6, y - 4, ROOM + 6, DEVICE_ROW, ID_DEVICE + i);
     }
-    if (device_count > DEVICE_ROWS) draw_text(c, LEFT, DEVICE_TOP + DEVICE_ROWS * DEVICE_ROW, "(the wheel scrolls)", C_DIM);
+    ui_scrollbar(c, LEFT + ROOM + 4, DEVICE_TOP - 4, 12, DEVICE_ROWS * DEVICE_ROW, device_scroll, DEVICE_ROWS, device_count);
     int y = 448;
-    fill_rect(c, LEFT, y - 10, W - LEFT - 24, 1, C_LINE);
+    rule(c, y - 10);
     if (device_pick < 0) {
-        draw_text(c, LEFT, y, "Click a device to see more about it.", C_DIM);
+        put(c, LEFT, y, "Click a device to see more about it.", C_DIM);
         return;
     }
     const Device *d = &devices[device_pick];
     snprintf(line, sizeof(line), "%s %s", d->maker, d->name[0] ? d->name : "(a device RDX has no name for)");
-    draw_text(c, LEFT, y, line, C_TEXT);
-    snprintf(line, sizeof(line), "Slot %s    vendor:device %s    class %s", d->slot, d->ids, d->cls);
-    draw_text(c, LEFT, y + 20, line, C_DIM);
+    put(c, LEFT, y, line, C_TEXT);
+    snprintf(line, sizeof(line), "Slot %s, vendor:device %s, class %s", d->slot, d->ids, d->cls);
+    put(c, LEFT, y + 20, line, C_DIM);
     if (strcmp(d->driver, "none") == 0) snprintf(line, sizeof(line), "RDX has no driver for this %s.", d->kind);
     else if (strcmp(d->driver, "framebuffer") == 0) snprintf(line, sizeof(line), "RDX draws on the screen the firmware set up (no driver of its own).");
     else snprintf(line, sizeof(line), "Run by RDX's %s driver.", d->driver);
-    draw_text(c, LEFT, y + 40, line, strcmp(d->driver, "none") == 0 ? C_DIM : C_GOOD);
+    put(c, LEFT, y + 40, line, strcmp(d->driver, "none") == 0 ? C_DIM : C_GOOD);
 }
 
 /* ---------------------------------------------------------------- USB and Storage */
@@ -635,11 +680,6 @@ static int split_tabs(char *line, char **field, int max) {
         p = tab + 1;
     }
     return n;
-}
-
-/* Text cut to fit `chars` characters, with ".." at the end if cut. */
-static void fit(char *text, int chars) {
-    if ((int)strlen(text) > chars) strcpy(text + chars - 2, "..");
 }
 
 /* Is the RDX disk on a USB drive, and in use? (from /proc/disks) */
@@ -686,37 +726,33 @@ static void draw_usb(canvas *c) {
         char *f[8];
         if (split_tabs(row, f, 8) == 8) {
             /* f: controller, port, speed, ids, maker, product, kind, state */
-            fill_rect(c, LEFT, y, 6, 54, kind_color(f[6]));
+            ui_box(c, LEFT, y, 5, 54, 2, kind_color(f[6]), kind_color(f[6]));
             char name[96];
             if (strcmp(f[5], "-") == 0) snprintf(name, sizeof(name), "A USB device RDX has no name for");
             else if (strcmp(f[4], "-") == 0 || strncmp(f[5], f[4], strlen(f[4])) == 0) snprintf(name, sizeof(name), "%s", f[5]);
             else snprintf(name, sizeof(name), "%s %s", f[4], f[5]);
-            fit(name, 52);
-            draw_text(c, LEFT + 16, y + 2, name, C_TEXT);
+            ui_text_fit(c, LEFT + 16, y + 2, ROOM - 110, name, UI_SIZE, 0, C_TEXT);
             char kind[24];
             snprintf(kind, sizeof(kind), "%s", f[6]);
             kind[0] = (char)(kind[0] - 32 * (kind[0] >= 'a' && kind[0] <= 'z'));
-            draw_text(c, W - 24 - (int)strlen(kind) * CHAR_WIDTH, y + 2, kind, kind_color(f[6]));
+            put(c, LEFT + ROOM - ui_text_width(kind, UI_SIZE, 0), y + 2, kind, kind_color(f[6]));
             snprintf(line, sizeof(line), "%s", f[7]);
-            fit(line, 60);
-            draw_text(c, LEFT + 16, y + 20, line, strcmp(f[6], "error") == 0 ? C_BAD : C_GOOD);
-            snprintf(line, sizeof(line), "Port %s    %s    %s    controller %s", f[1], f[2], f[3], f[0]);
-            draw_text(c, LEFT + 16, y + 38, line, C_DIM);
+            put(c, LEFT + 16, y + 20, line, strcmp(f[6], "error") == 0 ? C_BAD : C_GOOD);
+            snprintf(line, sizeof(line), "Port %s, %s, %s, controller %s", f[1], f[2], f[3], f[0]);
+            put(c, LEFT + 16, y + 38, line, C_DIM);
             if (strcmp(f[6], "drive") == 0 && in_use && strstr(f[7], "in use")) {
-                button(c, W - 120, y + 26, 96, "Eject", ID_EJECT, 1);
+                button(c, LEFT + ROOM - 90, y + 26, 90, "Eject", ID_EJECT, 1);
             } else if (strcmp(f[6], "drive") == 0 && ejected) {
-                draw_text(c, W - 130, y + 30, "safe to unplug", C_GOOD);
+                put(c, LEFT + ROOM - ui_text_width("safe to unplug", UI_SIZE, 0), y + 30, "safe to unplug", C_GOOD);
             }
             y += 66;
         }
         if (!end) break;
         row = end + 1;
     }
-    if (count == 0) draw_text(c, LEFT, y, "Nothing is plugged in (or the USB driver is still starting).", C_DIM);
-    fill_rect(c, LEFT, H - 112, W - LEFT - 24, 1, C_LINE);
-    draw_text(c, LEFT, H - 100, "RDX drives USB keyboards, mice, QEMU's tablet and drives (flash", C_DIM);
-    draw_text(c, LEFT, H - 84, "drives, external disks). Hubs are not supported yet: plug devices", C_DIM);
-    draw_text(c, LEFT, H - 68, "straight into the computer. The list follows plugging and unplugging.", C_DIM);
+    if (count == 0) put(c, LEFT, y, "Nothing is plugged in (or the USB driver is still starting).", C_DIM);
+    rule(c, H - 112);
+    ui_paragraph(c, LEFT, H - 100, ROOM, "RDX drives USB keyboards, mice, QEMU's tablet and drives (flash drives, external disks). Hubs are not supported yet: plug devices straight into the computer. The list follows plugging and unplugging.", UI_SIZE, C_DIM);
     free(text);
     free(disks);
 }
@@ -739,41 +775,38 @@ static void draw_storage(canvas *c) {
             /* f: kind, place, model, bytes, state, layout */
             int in_use = strcmp(f[4], "in use") == 0;
             int rdx = in_use || strcmp(f[4], "RDX disk, not in use") == 0 || strcmp(f[4], "ejected") == 0;
-            fill_rect(c, LEFT, y, 6, in_use ? 80 : 58, in_use ? C_GOOD : rdx ? C_ACCENT : C_LINE);
+            unsigned edge = in_use ? C_GOOD : rdx ? C_ACCENT : 0xB9C5D4;
+            ui_box(c, LEFT, y, 5, in_use ? 80 : 58, 2, edge, edge);
             char size[24];
             u64 bytes = 0;
             for (const char *d = f[3]; *d >= '0' && *d <= '9'; d++) bytes = bytes * 10 + (u64)(*d - '0');
             human_bytes(bytes, size, sizeof(size));
             snprintf(line, sizeof(line), "%s  (%s, %s)", f[2], f[1], size);
-            draw_text(c, LEFT + 16, y + 2, line, C_TEXT);
+            put(c, LEFT + 16, y + 2, line, C_TEXT);
             snprintf(line, sizeof(line), "%s", f[5]);
-            fit(line, 70);
-            draw_text(c, LEFT + 16, y + 20, line, C_DIM);
+            put(c, LEFT + 16, y + 20, line, C_DIM);
             const char *what = in_use ? "RDX's disk: your files are saved here"
                                : strcmp(f[4], "ejected") == 0 ? "RDX's disk, ejected: safe to unplug"
                                : rdx ? "An RDX disk, not in use (another one is)"
                                      : "Not an RDX disk: RDX only reads it, to show what is on it";
-            draw_text(c, LEFT + 16, y + 38, what, in_use ? C_GOOD : rdx ? C_ACCENT : C_DIM);
+            put(c, LEFT + 16, y + 38, what, in_use ? C_GOOD : rdx ? C_ACCENT : C_DIM);
             if (in_use) {
                 bar(c, LEFT + 16, y + 60, 220, info.disk_used, info.disk_capacity, C_ACCENT);
                 char used[24], total[24];
                 human_bytes(info.disk_used, used, sizeof(used));
                 human_bytes(info.disk_capacity, total, sizeof(total));
                 snprintf(line, sizeof(line), "%s of %s used", used, total);
-                draw_text(c, LEFT + 250, y + 56, line, C_TEXT);
-                if (strcmp(f[0], "USB") == 0) button(c, W - 120, y + 50, 96, "Eject", ID_EJECT, 1);
+                put(c, LEFT + 250, y + 56, line, C_TEXT);
+                if (strcmp(f[0], "USB") == 0) button(c, LEFT + ROOM - 90, y + 50, 90, "Eject", ID_EJECT, 1);
             }
             y += in_use ? 98 : 74;
         }
         if (!end) break;
         row = end + 1;
     }
-    if (count == 0) draw_text(c, LEFT, y, "No disks were found.", C_DIM);
-    fill_rect(c, LEFT, H - 136, W - LEFT - 24, 1, C_LINE);
-    draw_text(c, LEFT, H - 124, "RDX only ever writes to a disk that starts with its own signature", C_DIM);
-    draw_text(c, LEFT, H - 108, "(RDXDISK1); every other disk, like one with Windows or Linux on it,", C_DIM);
-    draw_text(c, LEFT, H - 92, "is left as it is. run.cmd and build.cmd make RDX disks. Half of an", C_DIM);
-    draw_text(c, LEFT, H - 76, "RDX disk holds your files; the other half the copy before the last save.", C_DIM);
+    if (count == 0) put(c, LEFT, y, "No disks were found.", C_DIM);
+    rule(c, H - 136);
+    ui_paragraph(c, LEFT, H - 124, ROOM, "RDX only ever writes to a disk that starts with its own signature (RDXDISK1); every other disk, like one with Windows or Linux on it, is left as it is. run.cmd and build.cmd make RDX disks. Half of an RDX disk holds your files; the other half the copy before the last save.", UI_SIZE, C_DIM);
     free(text);
 }
 
@@ -830,7 +863,7 @@ static void draw_display(canvas *c) {
     char line[120];
     heading(c, 22, "Screen");
     snprintf(line, sizeof(line), "Now: %s", mode_current >= 0 ? modes[mode_current] : "no graphics mode");
-    draw_text(c, LEFT, 52, line, C_TEXT);
+    put(c, LEFT, 52, line, C_TEXT);
     if (mode_wanted[0]) {
         char wh[24];
         snprintf(wh, sizeof(wh), "%s", mode_wanted);
@@ -838,30 +871,26 @@ static void draw_display(canvas *c) {
         if (space) *space = 0;
         int missing = strstr(mode_wanted, "missing") != NULL;
         snprintf(line, sizeof(line), missing ? "The RDX disk asked for %s, which the firmware does not offer" : "(%s, as chosen here)", wh);
-        draw_text(c, LEFT + 180, 52, line, missing ? C_BAD : C_DIM);
+        put(c, LEFT + 180, 52, line, missing ? C_BAD : C_DIM);
     }
 
     heading(c, 84, "Mode from the next start");
     int auto_on = strcmp(mode_setting, "auto") == 0;
-    fill_rect(c, LEFT, 114, 270, 26, auto_on ? C_ACCENT : C_LINE);
-    draw_text(c, LEFT + 10, 119, "The firmware's choice", auto_on ? 0xFFFFFF : C_TEXT);
+    ui_button(c, LEFT, 114, 270, 26, "The firmware's choice", (auto_on ? UI_ON : 0) | lit(ID_MODE_AUTO));
     hit(LEFT, 114, 270, 26, ID_MODE_AUTO);
     for (int i = 0; i < mode_count; i++) {
         int x = LEFT + (i % 4) * 142, y = 150 + (i / 4) * 32;
         int on = strcmp(modes[i], mode_setting) == 0;
-        fill_rect(c, x, y, 134, 26, on ? C_ACCENT : i == mode_current ? 0xCFE0FF : C_LINE);
-        int tw = (int)strlen(modes[i]) * CHAR_WIDTH;
-        draw_text(c, x + (134 - tw) / 2, y + 5, modes[i], on ? 0xFFFFFF : C_TEXT);
+        char label[32];
+        snprintf(label, sizeof(label), i == mode_current ? "%s (now)" : "%s", modes[i]);
+        ui_button(c, x, y, 134, 26, label, (on ? UI_ON : 0) | lit(ID_MODE + i));
         hit(x, y, 134, 26, ID_MODE + i);
     }
-    if (mode_count == 0) draw_text(c, LEFT, 152, "The firmware offered no modes RDX can use.", C_DIM);
+    if (mode_count == 0) put(c, LEFT, 152, "The firmware offered no modes RDX can use.", C_DIM);
     int y = 150 + ((mode_count + 3) / 4) * 32 + 14;
     button(c, LEFT, y, 140, "Restart now", ID_RESTART, 1);
-    draw_text(c, LEFT + 156, y + 5, "(the light blue one is in use now)", C_DIM);
-    fill_rect(c, LEFT, H - 104, W - LEFT - 24, 1, C_LINE);
-    draw_text(c, LEFT, H - 92, "These are the modes the computer's firmware offers. RDX picks one", C_DIM);
-    draw_text(c, LEFT, H - 76, "before it starts, so a change needs a restart. The choice is kept in", C_DIM);
-    draw_text(c, LEFT, H - 60, "the RDX disk's first sector; nothing is written to the firmware.", C_DIM);
+    rule(c, H - 104);
+    ui_paragraph(c, LEFT, H - 92, ROOM, "These are the modes the computer's firmware offers. RDX picks one before it starts, so a change needs a restart. The choice is kept in the RDX disk's first sector; nothing is written to the firmware.", UI_SIZE, C_DIM);
 }
 
 static int blank_after;
@@ -878,28 +907,22 @@ static void draw_power(canvas *c) {
     button(c, LEFT, 54, 120, "Shut down", ID_SHUT_DOWN, 1);
     button(c, LEFT + 132, 54, 120, "Restart", ID_RESTART, 1);
     button(c, LEFT + 264, 54, 120, "Lock", ID_LOCK_NOW, 1);
-    draw_text(c, LEFT, 92, "Windows are closed first, as with the start menu. Files are saved", C_DIM);
-    draw_text(c, LEFT, 108, "as they change, so nothing is lost.", C_DIM);
+    ui_paragraph(c, LEFT, 92, ROOM, "Windows are closed first, as with the start menu. Files are saved as they change, so nothing is lost.", UI_SIZE, C_DIM);
 
     heading(c, 144, "When the computer is not used");
-    draw_text(c, LEFT, 179, "Screen black after", C_TEXT);
+    put(c, LEFT, 179, "Screen black after", C_TEXT);
     int chosen = 0;
     for (int i = 0; i < 4; i++)
         if (BLANK[i] == blank_after) chosen = i;
     for (int i = 0; i < 4; i++) {
-        int on = i == chosen, x = LEFT + 170 + i * 92;
-        fill_rect(c, x, 174, 86, 26, on ? C_ACCENT : C_LINE);
-        int tw = (int)strlen(BLANK_NAMES[i]) * CHAR_WIDTH;
-        draw_text(c, x + (86 - tw) / 2, 179, BLANK_NAMES[i], on ? 0xFFFFFF : C_TEXT);
+        int x = LEFT + 150 + i * 92;
+        ui_button(c, x, 174, 86, 26, BLANK_NAMES[i], (i == chosen ? UI_ON : 0) | lit(ID_BLANK + i));
         hit(x, 174, 86, 26, ID_BLANK + i);
     }
-    draw_text(c, LEFT, 214, "(a key or the mouse brings it back; locking after a while is on the", C_DIM);
-    draw_text(c, LEFT, 230, "Desktop page)", C_DIM);
+    ui_paragraph(c, LEFT, 212, ROOM, "A key or the mouse brings it back. Locking after a while is on the Desktop page.", UI_SIZE, C_DIM);
 
     heading(c, 266, "Battery");
-    draw_text(c, LEFT, 296, "RDX cannot read a laptop's battery yet: that needs ACPI's own", C_DIM);
-    draw_text(c, LEFT, 312, "language (AML), which RDX does not run.", C_DIM);
-    draw_text(c, LEFT, 340, "When nothing is running, the processors halt until the next interrupt.", C_DIM);
+    ui_paragraph(c, LEFT, 296, ROOM, "RDX cannot read a laptop's battery yet: that needs ACPI's own language (AML), which RDX does not run. When nothing is running, the processors halt until the next interrupt.", UI_SIZE, C_DIM);
 }
 
 /* ---------------------------------------------------------------- kernel settings */
@@ -934,20 +957,17 @@ static void set_desktop(const char *name, int value) {
 /* [-] value [+] */
 static void stepper(canvas *c, int x, int y, const char *value, int down, int up) {
     button(c, x, y, 30, "-", down, 1);
-    fill_rect(c, x + 34, y, 130, 26, 0xFFFFFF);
-    fill_rect(c, x + 34, y + 25, 130, 1, C_LINE);
-    int tw = (int)strlen(value) * CHAR_WIDTH;
-    draw_text(c, x + 34 + (130 - tw) / 2, y + 5, value, C_TEXT);
+    ui_box(c, x + 34, y, 130, 26, 3, 0xFFFFFF, 0xFFFFFF);
+    ui_frame(c, x + 34, y, 130, 26, 3, 0x9FB2C8);
+    int tw = ui_text_width(value, UI_SIZE, 0);
+    put(c, x + 34 + (130 - tw) / 2, y + 5, value, C_TEXT);
     button(c, x + 168, y, 30, "+", up, 1);
 }
 
 /* Buttons for a few choices, the chosen one lit. */
 static void choices(canvas *c, int x, int y, const char **names, int count, int chosen, int id) {
     for (int i = 0; i < count; i++) {
-        int on = i == chosen;
-        fill_rect(c, x + i * 92, y, 86, 26, on ? C_ACCENT : C_LINE);
-        int tw = (int)strlen(names[i]) * CHAR_WIDTH;
-        draw_text(c, x + i * 92 + (86 - tw) / 2, y + 5, names[i], on ? 0xFFFFFF : C_TEXT);
+        ui_button(c, x + i * 92, y, 86, 26, names[i], (i == chosen ? UI_ON : 0) | lit(id + i));
         hit(x + i * 92, y, 86, 26, id + i);
     }
 }
@@ -984,37 +1004,33 @@ static void load_input(void) {
 static void draw_input(canvas *c) {
     char v[48];
     heading(c, 22, "Keyboard");
-    draw_text(c, LEFT, 61, "Layout", C_TEXT);
+    put(c, LEFT, 61, "Layout", C_TEXT);
     choices(c, LEFT + 100, 56, LAYOUT_NAMES, LAYOUTS, layout, ID_LAYOUT);
-    draw_text(c, LEFT, 97, "Repeat delay", C_TEXT);
+    put(c, LEFT, 97, "Repeat delay", C_TEXT);
     snprintf(v, sizeof(v), "%d ms", repeat_delay);
     stepper(c, LEFT + 150, 92, v, ID_DELAY_DOWN, ID_DELAY_UP);
-    draw_text(c, LEFT + 370, 97, "(then a held key repeats)", C_DIM);
-    draw_text(c, LEFT, 133, "Repeat rate", C_TEXT);
+    put(c, LEFT + 370, 97, "then a held key repeats", C_DIM);
+    put(c, LEFT, 133, "Repeat rate", C_TEXT);
     snprintf(v, sizeof(v), "%d a second", repeat_rate);
     stepper(c, LEFT + 150, 128, v, ID_RATE_DOWN, ID_RATE_UP);
-    draw_text(c, LEFT, 169, "Try it here", C_TEXT);
+    put(c, LEFT, 169, "Try it here", C_TEXT);
     draw_field(c, LEFT + 150, 164, 380, &try_box, FOCUS_TRY, 1);
-    draw_text(c, LEFT + 150, 196, "(click the box, then type or hold a key down)", C_DIM);
+    put(c, LEFT + 150, 196, "Click the box, then type or hold a key down", C_DIM);
 
     heading(c, 228, "Mouse");
-    draw_text(c, LEFT, 267, "Pointer speed", C_TEXT);
+    put(c, LEFT, 267, "Pointer speed", C_TEXT);
     snprintf(v, sizeof(v), "%d %%", pointer_speed);
     stepper(c, LEFT + 150, 262, v, ID_SPEED_DOWN, ID_SPEED_UP);
-    draw_text(c, LEFT + 370, 260, "(for a mouse; a tablet", C_DIM);
-    draw_text(c, LEFT + 370, 276, "says where it goes)", C_DIM);
-    draw_text(c, LEFT, 309, "Double-click", C_TEXT);
+    ui_paragraph(c, LEFT + 370, 259, ROOM - 370, "for a mouse (a tablet says where it goes)", UI_SIZE, C_DIM);
+    put(c, LEFT, 309, "Double-click", C_TEXT);
     int chosen = dclick_ms >= 600 ? 0 : dclick_ms >= 400 ? 1 : 2;
     choices(c, LEFT + 150, 304, DCLICK_NAMES, 3, chosen, ID_DCLICK);
     int bx = LEFT + 440, by = 298;
-    fill_rect(c, bx, by, 130, 38, test_click_seen ? C_GOOD : C_DIM);
-    draw_text(c, bx + 10, by + 3, test_click_seen ? "Seen! Again" : "Double-click", 0xFFFFFF);
-    draw_text(c, bx + 10, by + 19, test_click_seen ? "to reset." : "this box", 0xFFFFFF);
-    hit(bx, by, 130, 38, ID_DCLICK_TEST);
-    draw_text(c, LEFT, 355, "Wheel", C_TEXT);
+    ui_button(c, bx, by, 120, 38, test_click_seen ? "Seen! Try again" : "Double-click me", (test_click_seen ? UI_ON : 0) | lit(ID_DCLICK_TEST));
+    hit(bx, by, 120, 38, ID_DCLICK_TEST);
+    put(c, LEFT, 355, "Wheel", C_TEXT);
     choices(c, LEFT + 150, 350, WHEEL_NAMES, 3, wheel_speed - 1, ID_WHEEL);
-    draw_text(c, LEFT, 400, "Changes take effect at once and are kept for the next boot.", C_DIM);
-    draw_text(c, LEFT, 418, "Letters outside ASCII (like the German umlauts) do not type yet.", C_DIM);
+    ui_paragraph(c, LEFT, 400, ROOM, "Changes take effect at once and are kept for the next boot. Letters outside ASCII (like the German umlauts) do not type yet.", UI_SIZE, C_DIM);
 }
 
 static void input_click(int id) {
@@ -1061,6 +1077,93 @@ static void input_click(int id) {
             set_desktop("wheel_speed", wheel_speed);
         }
     }
+}
+
+/* ---------------------------------------------------------------- Sound */
+
+static int volume = 70, muted, volume_dragging;
+static char sound_card[80]; /* empty: there is none */
+
+static void load_sound(void) { /* (each line: name, tab, value) */
+    char *text = slurp("/proc/sound");
+    sound_card[0] = 0;
+    for (char *line = text; line && *line;) {
+        char *end = strchr(line, '\n'), *f[2];
+        if (end) *end = 0;
+        if (split_tabs(line, f, 2) == 2) {
+            if (!strcmp(f[0], "card") && strncmp(f[1], "none", 4) && strcmp(f[1], "starting")) snprintf(sound_card, sizeof(sound_card), "%s", f[1]);
+            if (!strcmp(f[0], "volume") && !volume_dragging) volume = atoi(f[1]);
+            if (!strcmp(f[0], "muted")) muted = atoi(f[1]);
+        }
+        line = end ? end + 1 : NULL;
+    }
+    free(text);
+}
+
+static void set_sound(int to, int mute) {
+    to = to < 0 ? 0 : to > 100 ? 100 : to;
+    if (set_kernel("sound.volume", to) == 0) volume = to;
+    if (mute != muted && set_kernel("sound.muted", mute) == 0) muted = mute;
+}
+
+#define SLIDER_X (LEFT + 100)
+#define SLIDER_W 340
+static void volume_to(int x) { set_sound((x - SLIDER_X - 6) * 100 / (SLIDER_W - 12), 0); }
+
+/* Two soft notes, the first on the left and the second on the right. */
+static void test_sound(void) {
+    enum { RATE = 48000, NOTE = RATE / 2 };
+    static short part[2 * 480];
+    static const float TURN[2] = {1.9966836f, 1.9947365f}; /* 2 cos(2 pi f / RATE), for 440 and 554 Hz */
+    static const float FIRST[2] = {0.0575640f, 0.0725025f}; /* sin(2 pi f / RATE) */
+    int id = sound_open(RATE);
+    if (id < 0) {
+        say(C_BAD, "No sound: there is no sound card that RDX can use");
+        return;
+    }
+    for (int note = 0; note < 2; note++) {
+        float a = 0, b = FIRST[note]; /* (each sample of a sine from the two before) */
+        for (int at = 0; at < NOTE; at += 480) {
+            for (int i = 0; i < 480; i++) {
+                int left = NOTE - at - i, loud = at + i < 480 ? (at + i) * 20 : left * 9600 / NOTE;
+                float next = TURN[note] * b - a;
+                a = b;
+                b = next;
+                short v = (short)(a * (float)loud);
+                part[2 * i] = note ? v / 4 : v;
+                part[2 * i + 1] = note ? v : v / 4;
+            }
+            int tries = 0;
+            for (int done = 0; done < 480 && tries < 400;) {
+                int took = sound_write(id, part + 2 * done, 480 - done);
+                if (took < 0) break;
+                done += took;
+                if (!took) sleep_ms(5), tries++;
+            }
+        }
+    }
+    for (int tries = 0; sound_waiting(id) > 0 && tries < 300; tries++) sleep_ms(5);
+    sound_close(id);
+    say(C_GOOD, muted || !volume ? "Played, but the sound is off" : "That was two notes: left, then right");
+}
+
+static void draw_sound(canvas *c) {
+    char line[40];
+    heading(c, 22, "Volume");
+    put(c, LEFT, 62, "How loud", C_TEXT);
+    ui_slider(c, SLIDER_X, 60, SLIDER_W, volume, 100, !sound_card[0] || muted ? UI_OFF : lit(ID_VOLUME));
+    hit(SLIDER_X, 56, SLIDER_W, 28, ID_VOLUME);
+    snprintf(line, sizeof(line), "%d%%", volume);
+    ui_text(c, SLIDER_X + SLIDER_W + 16, 58, line, 18, 0, muted ? C_DIM : UI_BLUE);
+    tick(c, SLIDER_X, 96, "Mute", muted, 0, ID_MUTE);
+    put(c, LEFT, 132, "The volume keys on a keyboard and the speaker by the clock change it too.", C_DIM);
+
+    heading(c, 172, "Sound card");
+    put(c, LEFT, 202, sound_card[0] ? sound_card : "None that RDX has a driver for (it drives Intel HD Audio).", sound_card[0] ? C_TEXT : C_DIM);
+
+    heading(c, 242, "Try it");
+    button(c, LEFT, 272, 120, "Play a test", ID_SOUND_TEST, sound_card[0] != 0);
+    put(c, LEFT + 134, 277, "Two soft notes: the left speaker, then the right", C_DIM);
 }
 
 /* ---------------------------------------------------------------- Date and time */
@@ -1189,40 +1292,35 @@ static void draw_time(canvas *c) {
         two_digits(hh, hour % 12 ? hour % 12 : 12);
         snprintf(shown, sizeof(shown), "%s%s %s", hh[0] == '0' ? hh + 1 : hh, now + 13, hour < 12 ? "am" : "pm");
     }
-    draw_text_scaled(c, LEFT, 22, shown, 3, C_HEAD);
+    ui_text(c, LEFT, 18, shown, 40, 0, UI_BLUE);
     now[10] = 0;
     char z[16], utc[20];
     zone_text(z, sizeof(z), zone);
     format_time(time_now(), utc);
-    snprintf(line, sizeof(line), "%s (%s)    UTC: %s", now, z, utc + 11);
-    draw_text(c, LEFT, 78, line, C_DIM);
+    snprintf(line, sizeof(line), "%s (%s), and in UTC %s", now, z, utc + 11);
+    put(c, LEFT, 78, line, C_DIM);
 
     heading(c, 110, "Time zone");
     stepper(c, LEFT, 140, z, ID_ZONE_DOWN, ID_ZONE_UP);
-    draw_text(c, LEFT + 220, 136, "Steps of half an hour. RDX takes the computer's", C_DIM);
-    draw_text(c, LEFT + 220, 152, "hardware clock to be UTC.", C_DIM);
+    ui_paragraph(c, LEFT + 220, 136, ROOM - 220, "Steps of half an hour. RDX takes the computer's hardware clock to be UTC.", UI_SIZE, C_DIM);
 
     heading(c, 184, "Clock");
-    radio(c, LEFT, 214, "24-hour (14:05)", clock_24, ID_CLOCK24);
-    radio(c, LEFT + 220, 214, "12-hour (2:05 pm)", !clock_24, ID_CLOCK12);
+    tick(c, LEFT, 214, "24-hour (14:05)", clock_24, 1, ID_CLOCK24);
+    tick(c, LEFT + 220, 214, "12-hour (2:05 pm)", !clock_24, 1, ID_CLOCK12);
 
     heading(c, 250, "Set the date and time");
-    draw_text(c, LEFT, 285, "Date", C_TEXT);
+    put(c, LEFT, 285, "Date", C_TEXT);
     draw_field(c, LEFT + 50, 280, 120, &date_box, FOCUS_DATE, 1);
-    draw_text(c, LEFT + 190, 285, "Time", C_TEXT);
+    put(c, LEFT + 190, 285, "Time", C_TEXT);
     draw_field(c, LEFT + 240, 280, 80, &time_box, FOCUS_TIME, 1);
     button(c, LEFT + 336, 280, 70, "Set", ID_TIME_SET, 1);
-    draw_text(c, LEFT, 314, "Like 2026-12-31 and 14:05, in the zone above; kept until the next boot.", C_DIM);
+    put(c, LEFT, 314, "Like 2026-12-31 and 14:05, in the zone above; kept until the next boot.", C_DIM);
 
     heading(c, 346, "Internet time");
     button(c, LEFT, 376, 120, "Sync now", ID_SYNC, 1);
-    if (sync_text[0]) draw_text(c, LEFT + 136, 381, sync_text, sync_color);
-    fill_rect(c, LEFT, 418, 18, 18, C_DIM);
-    fill_rect(c, LEFT + 1, 419, 16, 16, 0xFFFFFF);
-    if (sync_at_start) fill_rect(c, LEFT + 4, 422, 10, 10, C_ACCENT);
-    draw_text(c, LEFT + 28, 419, "Set the time from the internet at each start-up", C_TEXT);
-    hit(LEFT - 2, 416, 30 + 48 * CHAR_WIDTH, 22, ID_SYNC_START);
-    draw_text(c, LEFT + 28, 439, "(runs timesync from startup.rc; pool.ntp.org, over UDP)", C_DIM);
+    if (sync_text[0]) put(c, LEFT + 136, 381, sync_text, sync_color);
+    tick(c, LEFT, 418, "Set the time from the internet at each start-up", sync_at_start, 0, ID_SYNC_START);
+    put(c, LEFT + 24, 440, "Runs timesync from startup.rc (pool.ntp.org, over UDP)", C_DIM);
 }
 
 static void time_click(int id) {
@@ -1340,84 +1438,129 @@ static void set_password(void) {
     password.len = 0;
 }
 
-static unsigned mix(unsigned a, unsigned b, int t) {
-    unsigned out = 0;
-    for (int shift = 0; shift <= 16; shift += 8) {
-        int x = (int)(a >> shift & 255), y = (int)(b >> shift & 255);
-        out |= (unsigned)(x + (y - x) * t / 255) << shift;
-    }
-    return out;
-}
-
 static void draw_desktop(canvas *c) {
     heading(c, 22, "Background");
+    int step = (ROOM + 10) / DESKTOP_BACKGROUNDS, bw = step - 10;
     for (int i = 0; i < DESKTOP_BACKGROUNDS; i++) {
-        int x = LEFT + i * 82, y = 56;
-        if (i == background) fill_rect(c, x - 3, y - 3, 78, 54, C_ACCENT);
-        for (int k = 0; k < 48; k++) fill_rect(c, x, y + k, 72, 1, mix(BACKGROUNDS[i][0], BACKGROUNDS[i][1], k * 255 / 48));
-        int tw = (int)strlen(BACKGROUND_NAMES[i]) * CHAR_WIDTH;
-        draw_text(c, x + (72 - tw) / 2, y + 56, BACKGROUND_NAMES[i], i == background ? C_ACCENT : C_DIM);
-        hit(x, y, 72, 72, ID_BACKGROUND + i);
+        int x = LEFT + i * step, y = 54, on = i == background, over = lit(ID_BACKGROUND + i);
+        if (on || over) ui_pick(c, x - 4, y - 4, bw + 8, 78, on);
+        ui_box(c, x, y, bw, 48, 2, BACKGROUNDS[i][0], BACKGROUNDS[i][1]);
+        ui_frame(c, x, y, bw, 48, 2, 0x5D6B80);
+        const char *name = BACKGROUND_NAMES[i];
+        ui_text(c, x + (bw - ui_text_width(name, 12, 0)) / 2, y + 54, name, 12, 0, on ? UI_BLUE : C_DIM);
+        hit(x - 4, y - 4, bw + 8, 78, ID_BACKGROUND + i);
     }
 
     heading(c, 150, "Start-up");
-    fill_rect(c, LEFT, 184, 18, 18, C_DIM);
-    fill_rect(c, LEFT + 1, 185, 16, 16, 0xFFFFFF);
-    if (autostart) fill_rect(c, LEFT + 4, 188, 10, 10, C_ACCENT);
-    draw_text(c, LEFT + 28, 185, "Start the desktop when RDX boots", C_TEXT);
-    draw_text(c, LEFT + 28, 205, "(off: RDX starts in the text console; type desktop there)", C_DIM);
-    hit(LEFT - 2, 182, 30 + 33 * CHAR_WIDTH, 22, ID_AUTOSTART);
+    tick(c, LEFT, 182, "Start the desktop when RDX boots", autostart, 0, ID_AUTOSTART);
+    put(c, LEFT + 24, 204, "If not, RDX starts in the text console; type desktop there", C_DIM);
 
-    heading(c, 244, "Lock screen");
-    draw_text(c, LEFT, 279, "Password:", C_TEXT);
-    draw_field(c, LEFT + 90, 274, 220, &password, FOCUS_PASSWORD, 1);
-    button(c, LEFT + 320, 274, 60, "Set", ID_LOCK_SET, 1);
-    button(c, LEFT + 390, 274, 80, "Remove", ID_LOCK_REMOVE, has_password);
-    draw_text(c, LEFT, 308, has_password ? "A password is set." : "No password: a click opens the lock screen.", C_DIM);
-    draw_text(c, LEFT, 341, "Lock after:", C_TEXT);
-    for (int i = 0; i < AFTER_COUNT; i++) {
-        int x = LEFT + 100 + i * 88, on = lock_after == AFTER[i];
-        fill_rect(c, x, 336, 80, 26, on ? C_ACCENT : C_LINE);
-        int tw = (int)strlen(AFTER_NAMES[i]) * CHAR_WIDTH;
-        draw_text(c, x + (80 - tw) / 2, 341, AFTER_NAMES[i], on ? 0xFFFFFF : C_TEXT);
-        hit(x, 336, 80, 26, ID_AFTER + i);
+    heading(c, 240, "You and the lock screen");
+    put(c, LEFT, 275, "Your name", C_TEXT);
+    draw_field(c, LEFT + 100, 270, 220, &name_box, FOCUS_NAME, 1);
+    button(c, LEFT + 330, 270, 80, "Set", ID_NAME_SET, 1);
+    put(c, LEFT, 309, "Password", C_TEXT);
+    draw_field(c, LEFT + 100, 304, 220, &password, FOCUS_PASSWORD, 1);
+    button(c, LEFT + 330, 304, 80, "Set", ID_LOCK_SET, 1);
+    button(c, LEFT + 418, 304, 80, "Remove", ID_LOCK_REMOVE, has_password);
+    put(c, LEFT + 100, 336, has_password ? "A password is set." : "No password: a click opens the lock screen.", C_DIM);
+    put(c, LEFT, 369, "Lock after", C_TEXT);
+    int chosen = 0;
+    for (int i = 0; i < AFTER_COUNT; i++)
+        if (lock_after == AFTER[i]) chosen = i;
+    choices(c, LEFT + 100, 364, AFTER_NAMES, AFTER_COUNT, chosen, ID_AFTER);
+    ui_paragraph(c, LEFT, 414, ROOM, "Only a salted hash of the password is kept. The lock guards the desktop, not the disk: the files on it are not encrypted.", UI_SIZE, C_DIM);
+}
+
+/* ---------------------------------------------------------------- searching */
+
+/* Does a word of the text start with this one? */
+static int contains_word(const char *text, const char *word, int len) {
+    for (const char *from = text; *text; text++) {
+        if (text > from && text[-1] != ' ' && text[-1] != '(' && text[-1] != '-') continue;
+        int i = 0;
+        while (i < len && tolower((unsigned char)text[i]) == tolower((unsigned char)word[i])) i++;
+        if (i == len) return 1;
     }
-    draw_text(c, LEFT, 379, "Your name:", C_TEXT);
-    draw_field(c, LEFT + 100, 374, 210, &name_box, FOCUS_NAME, 1);
-    button(c, LEFT + 320, 374, 60, "Set", ID_NAME_SET, 1);
-    draw_text(c, LEFT, 414, "Only a salted hash of the password is kept. The lock guards the", C_DIM);
-    draw_text(c, LEFT, 432, "desktop, not the disk: the files on it are not encrypted.", C_DIM);
+    return 0;
+}
+
+/* Every word typed must be in the setting's name, its words or its page's
+   name; those with the first word in their name come first. */
+static void search(void) {
+    found_count = found_pick = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < SETTING_COUNT && found_count < FOUND_ROWS; i++) {
+            int all = 1, any = 0, named = 0;
+            for (const char *p = search_box.text; *p && all;) {
+                while (*p == ' ') p++;
+                int n = 0;
+                while (p[n] && p[n] != ' ') n++;
+                if (!n) break;
+                int in_name = contains_word(SETTINGS[i].name, p, n);
+                if (!any) named = in_name;
+                any = 1;
+                all = in_name || contains_word(SETTINGS[i].words, p, n) || contains_word(PAGE_NAMES[SETTINGS[i].page], p, n);
+                p += n;
+            }
+            if (any && all && named == !pass) found[found_count++] = i;
+        }
+    }
 }
 
 /* ---------------------------------------------------------------- the window */
 
-static void draw(void) {
-    canvas *c = &win->pixels;
-    hit_count = 0;
-    fill_rect(c, 0, 0, W, H, C_BG);
-    fill_rect(c, 0, 0, SIDE, H, C_SIDE);
-    draw_text(c, 20, 18, "Control panel", 0xFFFFFF);
+static void draw_side(canvas *c) {
+    ui_box(c, 0, 0, SIDE, WH, 0, 0xF4F8FC, 0xDFE9F4);
+    ui_box(c, SIDE - 1, 0, 1, WH, 0, 0xB4C5D8, 0xB4C5D8);
+    ui_field(c, 12, 15, SIDE - 24, 26, search_box.text, focus == FOCUS_SEARCH ? search_box.len : -1, "Find a setting");
+    if (!search_box.len) ui_icon(c, SIDE - 34, 20, 16, ICON_SEARCH);
+    hit(12, 15, SIDE - 24, 26, ID_FIELD + FOCUS_SEARCH);
+    if (search_box.len) {
+        for (int i = 0; i < found_count; i++) {
+            int y = HEAD + i * 44;
+            if (i == found_pick || lit(ID_FOUND + i)) ui_pick(c, 8, y, SIDE - 17, 42, i == found_pick);
+            ui_icon(c, 14, y + 9, 24, PAGE_ICONS[SETTINGS[found[i]].page]);
+            ui_text_fit(c, 46, y + 5, SIDE - 58, SETTINGS[found[i]].name, UI_SIZE, 0, C_TEXT);
+            ui_text_fit(c, 46, y + 21, SIDE - 58, PAGE_NAMES[SETTINGS[found[i]].page], 12, 0, C_DIM);
+            hit(8, y, SIDE - 17, 42, ID_FOUND + i);
+        }
+        if (!found_count) ui_paragraph(c, 16, HEAD + 8, SIDE - 32, "Nothing is called that. Try another word.", UI_SIZE, C_DIM);
+        return;
+    }
     for (int i = 0; i < PAGES; i++) {
-        int y = 56 + i * 40;
-        if (i == page) fill_rect(c, 0, y, SIDE, 36, C_SIDE_ON);
-        draw_text(c, 24, y + 10, PAGE_NAMES[i], i == page ? 0xFFFFFF : 0xB8C2D8);
-        hit(0, y, SIDE, 36, ID_PAGE + i);
+        int y = HEAD + i * 40;
+        if (i == page || lit(ID_PAGE + i)) ui_pick(c, 8, y, SIDE - 17, 36, i == page);
+        ui_icon(c, 14, y + 6, 24, PAGE_ICONS[i]);
+        ui_text(c, 46, y + 10, PAGE_NAMES[i], UI_SIZE, 0, i == page ? UI_BLUE : C_TEXT);
+        hit(8, y, SIDE - 17, 38, ID_PAGE + i);
     }
-    if (page == PAGE_SYSTEM) draw_system(c);
-    else if (page == PAGE_NETWORK) draw_network(c);
-    else if (page == PAGE_DEVICES) draw_devices(c);
-    else if (page == PAGE_USB) draw_usb(c);
-    else if (page == PAGE_STORAGE) draw_storage(c);
-    else if (page == PAGE_DISPLAY) draw_display(c);
-    else if (page == PAGE_POWER) draw_power(c);
-    else if (page == PAGE_INPUT) draw_input(c);
-    else if (page == PAGE_TIME) draw_time(c);
-    else draw_desktop(c);
+}
+
+static void draw(void) {
+    canvas *all = &win->pixels;
+    hit_count = 0;
+    page_top = 0;
+    fill_rect(all, 0, 0, W, WH, 0xFFFFFF);
+    draw_side(all);
+    ui_toolbar(all, SIDE, 0, W - SIDE, HEAD);
+    ui_icon(all, LEFT, 8, 40, PAGE_ICONS[page]);
+    ui_text(all, LEFT + 52, 6, PAGE_NAMES[page], 18, 0, UI_BLUE);
+    ui_text(all, LEFT + 52, 31, PAGE_ABOUT[page], 12, 0, C_DIM);
+    /* The page draws on the part below its name. */
+    page_top = HEAD;
+    canvas below = {all->pixels + (size_t)HEAD * (size_t)all->stride, all->width, all->height - HEAD, all->stride}, *c = &below;
+    static void (*const DRAW[PAGES])(canvas *) = {draw_system, draw_network, draw_devices, draw_usb, draw_storage, draw_display,
+                                                  draw_power, draw_input, draw_sound, draw_time, draw_desktop};
+    DRAW[page](c);
     if (note[0]) {
-        fill_rect(c, SIDE, H - 34, W - SIDE, 34, 0xE6EAF2);
-        draw_text(c, LEFT, H - 25, note, note_color);
+        ui_box(c, SIDE, H - 34, W - SIDE, 34, 0, 0xF8FBFE, 0xE4EDF6);
+        ui_box(c, SIDE, H - 34, W - SIDE, 1, 0, 0xB4C5D8, 0xB4C5D8);
+        ui_icon(c, LEFT, H - 26, 18, note_color == C_BAD ? ICON_WARNING : ICON_INFO);
+        put(c, LEFT + 26, H - 25, note, note_color);
     }
-    gui_update(win, 0, 0, W, H);
+    page_top = 0;
+    gui_update(win, 0, 0, W, WH);
 }
 
 static void show_page(int p) {
@@ -1437,15 +1580,34 @@ static void show_page(int p) {
         load_power();
     } else if (p == PAGE_INPUT) {
         load_input();
+    } else if (p == PAGE_SOUND) {
+        load_sound();
     } else if (p == PAGE_TIME) {
         load_time();
     }
 }
 
+static void open_found(int i) {
+    if (i < 0 || i >= found_count) return;
+    int p = SETTINGS[found[i]].page;
+    set_field(&search_box, "");
+    show_page(p);
+}
+
 static void click(int x, int y) {
     note[0] = 0;
     int id = hit_at(x, y);
-    if (id >= ID_MODE) {
+    if (id == ID_VOLUME) {
+        focus = -1;
+        volume_dragging = 1;
+        volume_to(x);
+    } else if (id == ID_MUTE) {
+        set_sound(volume, !muted);
+    } else if (id == ID_SOUND_TEST) {
+        test_sound();
+    } else if (id >= ID_FOUND) {
+        open_found(id - ID_FOUND);
+    } else if (id >= ID_MODE) {
         if (id - ID_MODE < mode_count) choose_mode(modes[id - ID_MODE]);
     } else if (id >= ID_DEVICE) {
         device_pick = id - ID_DEVICE;
@@ -1512,6 +1674,15 @@ static void click(int x, int y) {
     }
 }
 
+static void type_in(Field *f, int k) {
+    if (k == '\b' || k == 127) {
+        if (f->len) f->text[--f->len] = 0;
+    } else if (k >= 32 && k < 127 && f->len < (int)sizeof(f->text) - 1) {
+        f->text[f->len++] = (char)k;
+        f->text[f->len] = 0;
+    }
+}
+
 /* Returns 0 to close the window. */
 static int key(int k) {
     Field *f = focused_field();
@@ -1521,6 +1692,24 @@ static int key(int k) {
         else if (page == PAGE_DESKTOP) focus = focus == FOCUS_PASSWORD ? FOCUS_NAME : FOCUS_PASSWORD;
         else if (page == PAGE_TIME) focus = focus == FOCUS_DATE ? FOCUS_TIME : FOCUS_DATE;
         else if (page == PAGE_INPUT) focus = FOCUS_TRY;
+        return 1;
+    }
+    if (k == CTRL('F')) {
+        focus = FOCUS_SEARCH;
+        return 1;
+    }
+    if (focus < 0 && k > 32 && k < 127) focus = FOCUS_SEARCH, f = &search_box; /* typing finds a setting */
+    if (focus == FOCUS_SEARCH) {
+        if (k == KEY_DOWN && found_count) found_pick = (found_pick + 1) % found_count;
+        else if (k == KEY_UP && found_count) found_pick = (found_pick + found_count - 1) % found_count;
+        else if (k == '\n' || k == '\r') open_found(found_pick);
+        else if (k == KEY_ESCAPE) {
+            set_field(&search_box, "");
+            focus = -1;
+        } else {
+            type_in(f, k);
+            search();
+        }
         return 1;
     }
     if (k == KEY_ESCAPE) {
@@ -1542,14 +1731,13 @@ static int key(int k) {
         if (device_pick >= 0 && device_pick < device_scroll) device_scroll = device_pick;
         return 1;
     }
-    if (!f) return 1;
-    note[0] = 0;
-    if (k == '\b' || k == 127) {
-        if (f->len) f->text[--f->len] = 0;
-    } else if (k >= 32 && k < 127 && f->len < (int)sizeof(f->text) - 1) {
-        f->text[f->len++] = (char)k;
-        f->text[f->len] = 0;
+    if (!f) {
+        if (k == KEY_DOWN) show_page((page + 1) % PAGES);
+        if (k == KEY_UP) show_page((page + PAGES - 1) % PAGES);
+        return 1;
     }
+    note[0] = 0;
+    type_in(f, k);
     return 1;
 }
 
@@ -1559,8 +1747,9 @@ int main(int argc, char **argv) {
         printf("control: the desktop is not running (start it with: desktop)\n");
         return 1;
     }
-    win = gui_window_new(W, H, "Control panel");
+    win = gui_window_new(W, WH, "Control panel");
     if (!win) return 1;
+    gui_want_hover(win);
     int first = PAGE_SYSTEM;
     for (int i = 0; argc > 1 && i < PAGES; i++)
         if (strcmp(argv[1], PAGE_ARGS[i]) == 0) first = i;
@@ -1581,9 +1770,23 @@ int main(int argc, char **argv) {
             } else if (m.type == MSG_MOUSE) {
                 int down = m.c & ~buttons;
                 buttons = m.c;
+                int over = m.a < 0 ? ID_NONE : hit_at(m.a, m.b);
                 if (down & MOUSE_LEFT) {
                     click(m.a, m.b);
+                    if (focus != FOCUS_SEARCH) set_field(&search_box, ""); /* (done searching: the pages again) */
+                    hovered = ID_NONE;
                     draw();
+                    hovered = hit_at(m.a, m.b); /* (what is there now) */
+                    draw();
+                } else if (volume_dragging && buttons & MOUSE_LEFT) {
+                    volume_to(m.a);
+                    draw();
+                } else {
+                    volume_dragging = 0;
+                    if (over != hovered) {
+                        hovered = over;
+                        draw();
+                    }
                 }
             } else if (m.type == MSG_WHEEL && page == PAGE_DEVICES) {
                 device_scroll += m.c;
@@ -1595,11 +1798,12 @@ int main(int argc, char **argv) {
         if (uptime_ms() - last >= 1000) { /* once a second: the graphs and the counters */
             last = uptime_ms();
             sample();
+            if (page == PAGE_SOUND) load_sound();
             if (page == PAGE_NETWORK) {
                 read_netinfo();
                 if (net_choice == 0) fill_net_values(); /* (what DHCP gave, once it has) */
             }
-            if (page == PAGE_SYSTEM || page == PAGE_NETWORK || page == PAGE_TIME || page == PAGE_USB || page == PAGE_STORAGE) draw();
+            if (page == PAGE_SYSTEM || page == PAGE_NETWORK || page == PAGE_TIME || page == PAGE_SOUND || page == PAGE_USB || page == PAGE_STORAGE) draw();
         }
     }
     gui_window_close(win);

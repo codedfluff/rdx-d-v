@@ -275,6 +275,29 @@ static const Shape SHAPES[ICON_BUILT_IN][24] = {
         {LINE, 0x3A2A08, 0x3A2A08, {32, 24, 32, 39, 6}}, {OVAL, 0x3A2A08, 0x3A2A08, {32, 48, 3.4f, 3.4f}}},
     [ICON_LOG] = {PAPER, {OVAL, 0x3FA24A, 0x3FA24A, {19, 22, 2.6f, 2.6f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {25, 22, 46, 22, 2.2f}}, {OVAL, 0x3FA24A, 0x3FA24A, {19, 32, 2.6f, 2.6f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {25, 32, 42, 32, 2.2f}},
         {OVAL, 0xEE8A20, 0xEE8A20, {19, 42, 2.6f, 2.6f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {25, 42, 46, 42, 2.2f}}, {OVAL, 0xD8483A, 0xD8483A, {19, 52, 2.6f, 2.6f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {25, 52, 38, 52, 2.2f}}},
+    [ICON_NETWORK] = {{BOX, 0xA0000000, 0xA0000000, {7, 6, 38, 30, 3}}, {BOX, 0xDCE4ED, 0x8493A8, {5, 4, 38, 29, 3}}, {BOX, 0x7CC3F5, 0x1D5AA8, {8, 7, 32, 23, 1}}, {BOX, 0xA9B7CA, 0x76869C, {19, 33, 10, 5, 0}},
+        {BOX, 0xDCE4ED, 0x8493A8, {13, 37, 22, 4, 1}}, {OVAL, 0xA0000000, 0xA0000000, {45, 46, 17, 16}}, {OVAL, 0x174C92, 0x174C92, {44, 44, 17, 17}}, {OVAL, 0x9AD9FC, 0x1E62B8, {44, 44, 16, 16}},
+        {POLY, 0x9BE08A, 0x49A84E, {32, 38, 43, 31, 47, 39, 36, 46, -1, -1}}, {POLY, 0x7DD070, 0x3E9A48, {46, 46, 57, 42, 55, 52, 47, 57, -1, -1}}},
+    [ICON_CHIP] = {{LINE, 0xC9A24A, 0xC9A24A, {8, 20, 56, 20, 4}}, {LINE, 0xC9A24A, 0xC9A24A, {8, 32, 56, 32, 4}}, {LINE, 0xC9A24A, 0xC9A24A, {8, 44, 56, 44, 4}}, {LINE, 0xC9A24A, 0xC9A24A, {20, 8, 20, 56, 4}},
+        {LINE, 0xC9A24A, 0xC9A24A, {32, 8, 32, 56, 4}}, {LINE, 0xC9A24A, 0xC9A24A, {44, 8, 44, 56, 4}}, {BOX, 0x1E4D2B, 0x1E4D2B, {13, 13, 38, 38, 4}}, {BOX, 0x5DB673, 0x2E7D45, {14, 14, 36, 36, 3}},
+        {BOX, 0x4B5568, 0x1C222D, {21, 21, 22, 22, 2}}, {LINE, 0x8D9AAF, 0x8D9AAF, {25, 28, 37, 28, 2}}, {LINE, 0x8D9AAF, 0x8D9AAF, {25, 33, 34, 33, 2}}},
+    [ICON_USB] = {{BOX, 0xA0000000, 0xA0000000, {21, 24, 26, 38, 5}}, {BOX, 0x8493A8, 0x8493A8, {22, 4, 20, 22, 1}}, {BOX, 0xF1F5FA, 0xB9C5D4, {23, 5, 18, 20, 1}}, {BOX, 0x5C6B80, 0x5C6B80, {26, 10, 4, 6, 0}},
+        {BOX, 0x5C6B80, 0x5C6B80, {34, 10, 4, 6, 0}}, {BOX, 0x174C92, 0x174C92, {18, 22, 28, 38, 5}}, {BOX, 0x7FB8EE, 0x2C6EC0, {19, 23, 26, 36, 4}}, {LINE, WHITE, WHITE, {32, 30, 32, 51, 2.6f}},
+        {OVAL, WHITE, WHITE, {32, 52, 3.4f, 3.4f}}, {POLY, WHITE, WHITE, {32, 26, 36, 32, 28, 32, -1, -1}}, {LINE, WHITE, WHITE, {32, 46, 39, 41, 2.2f}}, {LINE, WHITE, WHITE, {39, 41, 39, 37, 2.2f}},
+        {LINE, WHITE, WHITE, {32, 43, 25.5f, 39, 2.2f}}, {OVAL, WHITE, WHITE, {25.5f, 38, 2.4f, 2.4f}}},
+    [ICON_DISK] = {{BOX, 0xA0000000, 0xA0000000, {6, 18, 55, 36, 5}}, {BOX, 0x7E8EA3, 0x5D6B80, {4, 14, 56, 37, 5}}, {POLY, 0xF4F8FC, 0xC3D0DE, {12, 15, 52, 15, 59, 35, 5, 35, -1, -1}}, {BOX, 0xD3DDE8, 0x93A5BA, {5, 34, 54, 16, 3}},
+        {BOX, 0x5C6B80, 0x3A465A, {10, 40, 28, 4, 1}}, {OVAL, 0x9BF29A, 0x2F9A3C, {51, 42, 3.2f, 3.2f}}},
+    [ICON_SCREEN] = {{BOX, 0xA0000000, 0xA0000000, {4, 9, 57, 40, 4}}, {BOX, 0x4A5567, 0x20262F, {3, 6, 58, 41, 4}}, {BOX, 0xF7A8C4, 0x5A6CE0, {6, 9, 52, 34, 2}}, {POLY, 0x7FE0D0, 0x2C8FC6, {6, 43, 6, 32, 24, 20, 44, 43, -1, -1}},
+        {POLY, 0x9BE08A, 0x3E9A48, {26, 43, 46, 26, 58, 34, 58, 43, -1, -1}}, {OVAL, 0xFFF2C4, 0xFFD25A, {46, 18, 4.5f, 4.5f}}, {BOX, 0x5D6B80, 0x3A465A, {26, 47, 12, 7, 0}}, {BOX, 0x7E8EA3, 0x4A5567, {17, 53, 30, 5, 2}}},
+    [ICON_MOUSE] = {{BOX, 0xA0000000, 0xA0000000, {4, 34, 46, 24, 4}}, {BOX, 0x7E8EA3, 0x5D6B80, {2, 31, 46, 24, 4}}, {BOX, 0xF1F5FA, 0xC3D0DE, {3, 32, 44, 22, 3}}, {LINE, 0x6F8098, 0x6F8098, {8, 38, 42, 38, 3}},
+        {LINE, 0x6F8098, 0x6F8098, {8, 43.5f, 42, 43.5f, 3}}, {LINE, 0x6F8098, 0x6F8098, {15, 49, 35, 49, 3}}, {OVAL, 0xA0000000, 0xA0000000, {48, 28, 13, 19}}, {OVAL, 0x5D6B80, 0x3A465A, {47, 25, 13, 19}},
+        {OVAL, WHITE, 0xB9C5D4, {47, 25, 12, 18}}, {LINE, 0x8493A8, 0x8493A8, {36, 22, 58, 22, 1.6f}}, {LINE, 0x8493A8, 0x8493A8, {47, 8, 47, 22, 1.6f}}, {LINE, 0x2C6EC0, 0x2C6EC0, {47, 12, 47, 18, 4}}},
+    [ICON_CLOCK] = {DISC(0xDCE4ED, 0x7E8EA3, 0x5D6B80), {OVAL, WHITE, 0xE4ECF5, {32, 32, 21.5f, 21.5f}}, {LINE, 0x5D6B80, 0x5D6B80, {32, 13, 32, 16, 3}}, {LINE, 0x5D6B80, 0x5D6B80, {32, 48, 32, 51, 3}},
+        {LINE, 0x5D6B80, 0x5D6B80, {13, 32, 16, 32, 3}}, {LINE, 0x5D6B80, 0x5D6B80, {48, 32, 51, 32, 3}}, {LINE, 0x1D3557, 0x1D3557, {32, 32, 32, 19, 3.6f}}, {LINE, 0x1D3557, 0x1D3557, {32, 32, 41, 37, 3.6f}},
+        {LINE, 0xD8483A, 0xD8483A, {32, 32, 22, 42, 1.8f}}, {OVAL, 0xD8483A, 0xD8483A, {32, 32, 3, 3}}},
+    [ICON_SPEAKER] = {{POLY, 0xA0000000, 0xA0000000, {9, 25, 20, 25, 36, 11, 36, 57, 20, 43, 9, 43}}, {POLY, 0x5D6B80, 0x3A465A, {6, 22, 18, 22, 35, 7, 35, 57, 18, 42, 6, 42}}, {POLY, 0xF1F5FA, 0x9FB2C8, {8, 24, 19, 24, 33, 11.5f, 33, 52.5f, 19, 40, 8, 40}},
+        {LINE, 0x7E8EA3, 0x7E8EA3, {19, 24, 19, 40, 2}}, {LINE, 0x2C6EC0, 0x2C6EC0, {42, 24, 45, 32, 4}}, {LINE, 0x2C6EC0, 0x2C6EC0, {45, 32, 42, 40, 4}}, {LINE, 0x4A90DC, 0x4A90DC, {49, 17, 54, 32, 4}},
+        {LINE, 0x4A90DC, 0x4A90DC, {54, 32, 49, 47, 4}}},
 };
 
 /* Is a point inside a shape? */
@@ -540,12 +563,60 @@ void ui_pick(canvas *c, int x, int y, int w, int h, int strong) {
 }
 
 void ui_button(canvas *c, int x, int y, int w, int h, const char *label, int state) {
-    int lit = state & UI_LIT, danger = state & UI_DANGER, off = state & UI_OFF;
-    unsigned top = off ? 0xF4F6F9 : danger ? 0xE4705F : lit ? 0xEAF6FD : 0xF9FBFD, bottom = off ? 0xECEFF4 : danger ? 0xB93222 : lit ? 0xB6DDF7 : 0xDBE4EE;
+    int lit = state & UI_LIT, danger = state & UI_DANGER, off = state & UI_OFF, on = state & UI_ON;
+    unsigned top = off ? 0xF4F6F9 : danger ? 0xE4705F : on ? (lit ? 0x6FB1EA : 0x5B9FDD) : lit ? 0xEAF6FD : 0xF9FBFD;
+    unsigned bottom = off ? 0xECEFF4 : danger ? 0xB93222 : on ? UI_BLUE : lit ? 0xB6DDF7 : 0xDBE4EE;
     ui_box(c, x, y, w, h, 3, top, bottom);
-    ui_frame(c, x, y, w, h, 3, off ? 0xC9D1DC : danger ? 0x8E2317 : lit ? 0x3C7FB1 : 0x8D9DB2);
+    ui_frame(c, x, y, w, h, 3, off ? 0xC9D1DC : danger ? 0x8E2317 : on ? 0x174C85 : lit ? 0x3C7FB1 : 0x8D9DB2);
     int tw = ui_text_width(label, UI_SIZE, 0);
-    ui_text_fit(c, x + (tw < w - 8 ? (w - tw) / 2 : 4), y + (h - 16) / 2, w - 8, label, UI_SIZE, 0, off ? 0xA3AEBD : danger ? 0xFFFFFF : UI_INK);
+    ui_text_fit(c, x + (tw < w - 8 ? (w - tw) / 2 : 4), y + (h - 16) / 2, w - 8, label, UI_SIZE, 0, off ? 0xA3AEBD : danger || on ? 0xFFFFFF : UI_INK);
+}
+
+int ui_tick(canvas *c, int x, int y, const char *label, int on, int round, int state) {
+    int lit = state & UI_LIT, off = state & UI_OFF, r = round ? 8 : 3;
+    ui_box(c, x, y + 1, 16, 16, r, lit ? 0xEAF6FD : 0xFFFFFF, lit ? 0xCDE8FA : 0xEDF2F8);
+    ui_frame(c, x, y + 1, 16, 16, r, off ? 0xC9D1DC : lit ? 0x3C7FB1 : 0x7F90A6);
+    unsigned mark = off ? 0xA3AEBD : UI_BLUE;
+    if (on && round) ui_box(c, x + 4, y + 5, 8, 8, 4, off ? mark : 0x5B9FDD, mark);
+    if (on && !round) { /* a tick: down from the left, then up to the right */
+        for (int i = 0; i < 4; i++) ui_box(c, x + 3 + i, y + 8 + i, 2, 3, 0, mark, mark);
+        for (int i = 0; i < 6; i++) ui_box(c, x + 6 + i, y + 11 - i, 2, 3, 0, mark, mark);
+    }
+    return 24 + ui_text(c, x + 24, y + 1, label, UI_SIZE, 0, off ? 0xA3AEBD : UI_INK);
+}
+
+void ui_slider(canvas *c, int x, int y, int w, int at, int all, int state) {
+    int off = state & UI_OFF, lit = state & UI_LIT;
+    at = at < 0 || all <= 0 ? 0 : at > all ? all : at;
+    int k = (w - 12) * at / (all > 0 ? all : 1);
+    ui_box(c, x, y + 7, w, 6, 3, 0xD5DEE9, 0xEDF2F8);
+    ui_frame(c, x, y + 7, w, 6, 3, 0xA9BBD0);
+    if (k > 0 && !off) ui_box(c, x + 1, y + 8, k + 4, 4, 2, 0x7DB8EA, UI_BLUE);
+    ui_box(c, x + k, y, 12, 20, 3, off ? 0xF4F6F9 : lit ? 0xEAF6FD : 0xFFFFFF, off ? 0xECEFF4 : lit ? 0x9BD0F3 : 0xD3DEEA);
+    ui_frame(c, x + k, y, 12, 20, 3, off ? 0xC9D1DC : lit ? 0x3C7FB1 : 0x7F90A6);
+}
+
+void ui_meter(canvas *c, int x, int y, int w, int h, u64 used, u64 all, unsigned color) {
+    int full = all ? (int)((u64)(w - 2) * (used > all ? all : used) / all) : 0;
+    ui_box(c, x, y, w, h, 3, 0xDDE5EE, 0xF1F5FA);
+    if (full > 2) ui_box(c, x + 1, y + 1, full, h - 2, 2, between(color, 0xFFFFFF, 90, 256), color);
+    ui_frame(c, x, y, w, h, 3, 0x9FB2C8);
+}
+
+int ui_paragraph(canvas *c, int x, int y, int room, const char *text, int size, unsigned color) {
+    char line[256];
+    while (*text) {
+        int n = ui_text_break(text, room, size, 0);
+        if (n < 1) break;
+        if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1;
+        memcpy(line, text, (size_t)n);
+        line[n] = 0;
+        ui_text(c, x, y, line, size, 0, color);
+        y += 17;
+        text += n;
+        while (*text == ' ' || *text == '\n') text++;
+    }
+    return y;
 }
 
 void ui_toolbar(canvas *c, int x, int y, int w, int h) {

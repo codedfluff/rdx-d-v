@@ -117,13 +117,13 @@ RDX better by itself.
 
 ### Wave 2: every program gets the new look
 
-- [~] Shared controls in `ui.h`: buttons, text boxes, picks in lists, scroll bars, cards, hover details done; tabs, tick boxes, menus to do (M)
+- [~] Shared controls in `ui.h`: buttons, text boxes, tick boxes, sliders, meters, picks in lists, scroll bars, cards, hover details done; tabs, menus to do (M)
 - [x] Files: the new icons and text, hover details, thumbnails of pictures, a details strip, an address bar with clickable folders (M)
-- [ ] Control panel: icons per page, the new controls, a search box, a Sound page (M)
+- [x] Control panel: icons per page, the new controls, a search box, a Sound page (M)
 - [ ] Task manager, text editor, calculator, paint, mines, log and picture viewer (M)
 - [ ] Browser: toolbar and tabs in the same style (S-M)
 - [ ] Terminal: smooth monospaced text, any size (S-M)
-- [~] Hover inside programs: `gui_want_hover` and `ui_tip`; used by Files, the others to follow (S)
+- [~] Hover inside programs: `gui_want_hover` and `ui_tip`; used by Files and the Control panel, the others to follow (S)
 - [ ] One set of Open and Save windows for all programs (M)
 
 ### Wave 3: a better taskbar and start menu

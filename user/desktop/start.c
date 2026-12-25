@@ -33,6 +33,7 @@ static const struct { const char *label, *words, *command; } PAGES[] = {
     {"Display settings", "screen resolution mode", "control display"},
     {"Power settings", "sleep idle blank", "control power"},
     {"Mouse and keyboard", "layout pointer speed repeat language", "control input"},
+    {"Sound settings", "volume speaker mute loud", "control sound"},
     {"Date and time", "clock zone sync", "control time"},
     {"Background and lock screen", "wallpaper password desktop theme", "control desktop"},
 };
