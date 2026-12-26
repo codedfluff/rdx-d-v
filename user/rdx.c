@@ -265,6 +265,37 @@ int ping_send(const unsigned char ip[4], int sequence) { return (int)syscall(59,
 i64 ping_reply(int sequence) { return syscall(60, sequence, 0, 0); }
 int file_rename(const char *from, const char *to) { return (int)syscall(73, (i64)from, (i64)to, 0); }
 
+i64 proc_read(int pid, u64 address, void *buf, size_t len) {
+    size_t done = 0; /* (the kernel does at most 1 MiB at a time) */
+    do {
+        i64 n = syscall5(75, 0, pid, (i64)(address + done), (i64)((char *)buf + done), (i64)(len - done));
+        if (n < 0) return -1;
+        done += (size_t)n;
+    } while (done < len);
+    return (i64)done;
+}
+i64 proc_write(int pid, u64 address, const void *buf, size_t len) {
+    size_t done = 0;
+    do {
+        i64 n = syscall5(75, 1, pid, (i64)(address + done), (i64)((const char *)buf + done), (i64)(len - done));
+        if (n < 0) return -1;
+        done += (size_t)n;
+    } while (done < len);
+    return (i64)done;
+}
+u64 proc_alloc(int pid, size_t len, int rights) {
+    i64 r = syscall5(75, 2, pid, (i64)len, rights, 0);
+    return r == -1 ? 0 : (u64)r;
+}
+int proc_protect(int pid, u64 address, size_t len, int rights) { return (int)syscall5(75, 3, pid, (i64)address, (i64)len, rights); }
+void *proc_map(int pid, u64 address, size_t len) {
+    i64 r = syscall5(75, 4, pid, (i64)address, (i64)len, 0);
+    return r == -1 ? NULL : (void *)r;
+}
+int proc_unmap(void *pointer) { return (int)syscall5(75, 5, (i64)pointer, 0, 0, 0); }
+int proc_thread(int pid, u64 function, u64 arg) { return (int)syscall5(75, 6, pid, (i64)function, (i64)arg, 0); }
+int proc_region(int pid, u64 from, mem_region *out) { return (int)syscall5(75, 7, pid, (i64)from, (i64)out, 0); }
+
 int sound_open(int rate) { return (int)syscall5(72, 0, rate, 0, 0, 0); }
 int sound_write(int id, const short *stereo, int frames) { return (int)syscall5(72, 1, id, (i64)stereo, frames, 0); }
 int sound_waiting(int id) { return (int)syscall5(72, 2, id, 0, 0, 0); }
@@ -1231,8 +1262,23 @@ static char own_name[32];
 
 const char *program_name(void) { return own_name; }
 
+/* Functions with arrays keep a secret number between them and the return
+   address, and look at it before they return (clang's -fstack-protector):
+   writing past the end of an array is found out before it can do harm. */
+u64 __security_cookie = 0x2B992DDFA232;
+
+__attribute__((noinline, noreturn, used)) void stack_was_overwritten(void) {
+    for (;;) __asm__ volatile("ud2"); /* (crashlog knows this name) */
+}
+
+__attribute__((no_stack_protector)) void __security_check_cookie(u64 found) {
+    if (found != __security_cookie) stack_was_overwritten();
+}
+
 /* The kernel jumps here with the command line as the only argument. */
-void _start(char *cmdline) {
+__attribute__((no_stack_protector)) void _start(char *cmdline) {
+    getrandom(&__security_cookie, sizeof(__security_cookie));
+    __security_cookie &= 0xFFFFFFFFFFFFull << 8; /* (a zero byte first: text that runs over stops there) */
     static char *argv[16];
     int argc = 0;
     char *p = cmdline;

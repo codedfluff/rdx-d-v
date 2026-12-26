@@ -242,6 +242,13 @@ pub struct Frame {
     pub ss: u64,
 }
 
+impl Frame {
+    pub const ZERO: Frame = Frame {
+        r15: 0, r14: 0, r13: 0, r12: 0, r11: 0, r10: 0, r9: 0, r8: 0, rbp: 0, rdi: 0, rsi: 0, rdx: 0, rcx: 0, rbx: 0, rax: 0,
+        vector: 0, error: 0, rip: 0, cs: 0, rflags: 0, rsp: 0, ss: 0,
+    };
+}
+
 /// Size of the FXSAVE area the stubs keep directly below every `Frame`.
 pub const FX_AREA: usize = 512;
 
@@ -568,6 +575,7 @@ extern "sysv64" fn interrupt_dispatch(frame: *mut Frame) -> *mut Frame {
         // Another CPU made a task runnable and saw this one idle.
         timer::VEC_RESCHEDULE => {
             timer::eoi();
+            crate::memory::flush_tlb(); // (or page tables changed: see memory::flush_everywhere)
             sched::schedule(frame, false)
         }
         VEC_KEYBOARD => {
@@ -607,6 +615,12 @@ fn handle_exception(frame: *mut Frame) -> *mut Frame {
         return frame;
     }
 
+    // The pages may have got other rights a moment ago, on another processor.
+    if f.vector == 14 && f.cs & 3 == 3 && f.error & 1 != 0 && crate::memory::allows(crate::memory::current_address_space(), read_cr2(), f.error) {
+        crate::memory::flush_tlb();
+        return frame;
+    }
+
     // A program's main stack grows on demand: a user-mode fault on a page
     // not mapped yet, just below what is, within its limit, gets a page.
     if f.vector == 14 && f.cs & 3 == 3 && f.error & 1 == 0 {
@@ -624,6 +638,10 @@ fn handle_exception(frame: *mut Frame) -> *mut Frame {
 
     // A fault inside an ordinary task kills that task, not the kernel.
     if f.vector != 8 && f.vector != 18 {
+        let address = if f.vector == 14 { read_cr2() } else { 0 };
+        if f.cs & 3 == 3 {
+            crate::crash::record(f, address); // (for the report: see crash.rs)
+        }
         if let Some((id, program, next)) = sched::kill_current(frame) {
             let end = program.iter().position(|&b| b == 0).unwrap_or(program.len());
             let program = core::str::from_utf8(&program[..end]).unwrap_or("?");
@@ -632,8 +650,8 @@ fn handle_exception(frame: *mut Frame) -> *mut Frame {
             crate::print!("task {} ({}) crashed in {} mode: {} (error {:#x}) at rip {:#x}", id, program, ring, name, f.error, f.rip);
             crate::klog::write_fmt(format_args!("[crash] task {} ({}) crashed in {} mode: {} (error {:#x}) at rip {:#x}", id, program, ring, name, f.error, f.rip));
             if f.vector == 14 {
-                crate::print!(", address {:#x}", read_cr2());
-                crate::klog::write_fmt(format_args!(", address {:#x}", read_cr2()));
+                crate::print!(", address {:#x}", address);
+                crate::klog::write_fmt(format_args!(", address {:#x}", address));
             }
             crate::println!();
             crate::klog::write("\n");
@@ -642,6 +660,9 @@ fn handle_exception(frame: *mut Frame) -> *mut Frame {
         }
     }
 
+    if f.vector == 8 && crate::memory::below_kernel_stack(read_cr2()) {
+        panic!("a kernel thread ran out of stack (rip={:#x} rsp={:#x})", f.rip, f.rsp);
+    }
     panic!(
         "CPU exception {}: {}\n  error={:#x} rip={:#x} cs={:#x} rflags={:#x}\n  rsp={:#x} ss={:#x} cr2={:#x}\n  rax={:#018x} rbx={:#018x} rcx={:#018x}\n  rdx={:#018x} rsi={:#018x} rdi={:#018x}\n  rbp={:#018x} r8 ={:#018x} r9 ={:#018x}",
         f.vector, name, f.error, f.rip, f.cs, f.rflags, f.rsp, f.ss, read_cr2(),

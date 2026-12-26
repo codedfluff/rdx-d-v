@@ -524,6 +524,60 @@ try:
               run("evil", "(evil.exe) crashed in user mode: page fault") and "protection is broken" not in log
               and run("echo kernel-ok", "kernel-ok\r\n"))
 
+        # ---- crashes: stopped, and explained by a report in /crashes ----
+        def crash_report(how):
+            """Crash in this way and return the report (it is the only one there)."""
+            if not (run("crashtest " + how, "a report in /crashes", 10) and wait_for("rdx> ", 5)):
+                return ""
+            for _ in range(20):
+                if run("ls /crashes", "rdx> ") and "crashtest.txt" in log[log.rindex("ls /crashes"):]:
+                    break
+                time.sleep(0.2)
+            time.sleep(0.3)
+            name = re.findall(r"(\d{4}-\S+_crashtest\.txt)", log[log.rindex("ls /crashes"):])
+            if not name:
+                return ""
+            run("cat /crashes/" + name[-1], "last messages", 10) and wait_for("rdx> ", 5)
+            text = log[log.rindex("cat /crashes/"):]
+            run("rm -r /crashes", "rdx> ")
+            return text
+
+        def in_order(text, *names):
+            at = 0
+            for name in names:
+                at = text.find(name, at)
+                if at < 0:
+                    return False
+            return True
+
+        text = crash_report("null")
+        check("a crash report says what happened and names the calls",
+              "used something that was not there" in text and "In function: third_function" in text
+              and in_order(text, "Calls,", "third_function", "second_function", "first_function", "main", "_start"))
+        text = crash_report("stack")
+        check("running out of stack is stopped and explained", "ran out of stack" in text and "calls_itself" in text)
+        text = crash_report("smash")
+        check("writing past the end of an array is found out", "past the end of a piece" in text and "writes_too_much" in text)
+        check("data cannot be run as code (static, heap, stack)",
+              all("not code" in crash_report(how) for how in ("data", "data heap", "data stack")) and "DATA RAN" not in log)
+        check("code cannot be changed", "tried to change memory" in crash_report("code") and "CODE WAS" not in log)
+        check("a crash in a thread is reported", in_order(crash_report("thread"), "third_function", "first_function", "thread_start"))
+        check("dividing by zero is reported", "divided by zero" in crash_report("divide"))
+
+        ok = run("memtest", "memtest: ", 20) and wait_for("rdx> ", 10)
+        check("programs can read, change, map and run code in each other", ok and "memtest: all good" in log)
+        for _ in range(20):
+            if run("ls /crashes", "rdx> ") and "memtest.txt" in log[log.rindex("ls /crashes"):]:
+                break
+            time.sleep(0.2)
+        time.sleep(0.3)
+        name = (re.findall(r"(\d{4}-\S+_memtest\.txt)", log[log.rindex("ls /crashes"):]) or ["none"])[-1]
+        check("a program broken from outside says who had changed it",
+              run("grep Changed /crashes/" + name, "memtest.exe (process ") and wait_for("rdx> ", 5))
+        run("rm -r /crashes", "rdx> ")
+        check("poke lists a program's memory", run("poke sh", "KB in all") and wait_for("rdx> ", 5)
+              and "KB  code" in log[log.rindex("poke sh"):])
+
         # Play guess.exe to the end with a binary search (keyboard input syscall).
         won = run("guess", "Guess 1: ")
         lo, hi = 1, 100
@@ -1042,6 +1096,8 @@ try:
         if ALONE:
             browser_after = used_memory()
             check(f"the browser's memory is freed on exit ({browser_before} MiB before, {browser_after} MiB after)", browser_before == browser_after)
+            check("a kernel panic says so and stops the machine",
+                  run("panic", "KERNEL PANIC", 10) and wait_for("panic requested by process", 5) and wait_for("System halted", 5))
             stop_qemu()
 
     if "core" in PARTS:
@@ -1221,6 +1277,12 @@ try:
               and wait_for("rdx> ", 5) and run("echo rescued", "rescued\r\n") and wait_for("rdx> ", 5))
         check("the rescue shell can repair it",
               run("rm sh.exe", "rdx> ") and run("ls sh.exe", "sh.exe") and wait_for("rdx> ", 5))
+        check("the kernel running out of stack is noticed at once, not later",
+              run("panic stack", "a kernel thread ran out of stack", 10) and wait_for("System halted", 5))
+        stop_qemu()
+        mark = len(log)
+        start_qemu()
+        check("boots again after a panic", wait_for("rdx> ", 60))
         # Power off the proper way: through ACPI. QEMU itself then exits.
         send(b"shutdown\r")
         powered_off = wait_for("ACPI: powering off (S5", 10)

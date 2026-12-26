@@ -49,19 +49,21 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 
 *Goal: a crash is contained, explained and recovered from.*
 
-- [ ] 1.1 Crash window: which program, what happened in plain words, "Open again", details to copy (S)
-- [ ] 1.2 Crash reports kept in `/crashes`: registers, a list of calls with function names, the last log lines (M)
-- [ ] 1.3 The build writes a symbol file per program, so addresses become names (S)
+- [x] 1.1 Crash window: which program, what happened in plain words, "Open again", details to copy (S)
+- [x] 1.2 Crash reports kept in `/crashes`: registers, a list of calls with function names, the last log lines (M)
+- [x] 1.3 The build writes a symbol file per program, so addresses become names (S)
 - [ ] 1.4 The desktop itself comes back after a crash, with the programs still open (M)
 - [ ] 1.5 Browser: a tab that crashes shows "this page crashed", other tabs live on (one process per tab) (L)
 - [ ] 1.6 "Not responding": a stuck window is greyed and can be ended (S)
 - [ ] 1.7 Memory running low: a warning, then the biggest program is asked and only then ended; never a frozen machine (M)
-- [ ] 1.8 Data cannot run as code (NX), code cannot be written (M)
+- [x] 1.8 Data cannot run as code (NX), code cannot be written (M)
 - [ ] 1.9 The kernel cannot run or touch program memory by accident (SMEP, SMAP): all system calls copy through checked helpers (L)
 - [ ] 1.10 Programs, their stacks and heaps at random addresses (ASLR) (M)
-- [ ] 1.11 Guard pages under every kernel and thread stack; stack protector in programs (S)
+- [x] 1.11 Guard pages under every kernel and thread stack; stack protector in programs (S)
 - [ ] 1.12 Random-input tests for each parser: PNG, JPEG, fonts, SVG, HTML, CSS, JS, MP4, certificates, each system call (L)
 - [ ] 1.13 A soak test: open, use and close every program for an hour; memory must return to where it was (M)
+
+- [x] 1.15 Programs may work on each other's memory: read, change, share, allocate, start threads there; what breaks from it crashes alone, and its report names who did it (M)
 
 **Check:** `crash`, `evil` and a program filling all memory leave the desktop usable; the random-input tests run clean.
 
@@ -281,13 +283,33 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 13.5 Debugger: breakpoints, stepping, variables (L)
 - [ ] 13.6 Profiler with a flame graph; `strace` (M)
 - [ ] 13.7 A scripting language with windows and files: grow `rx`, or carry over Lua (M)
-- [ ] 13.8 Known programs carried over, each asked for first: SQLite, Lua, zlib, Doom (M each)
+- [ ] 13.8 Known programs carried over, each asked for first: SQLite, Lua, zlib (M each); Doom has wave 14
 - [ ] 13.9 Linux programs run directly: static ones, then with libraries (XL)
 - [ ] 13.10 RDX builds RDX's programs, then its kernel (XL)
 - [ ] 13.11 Help for programmers: every call, with examples that run (M)
 - [ ] 13.12 Tests on each push (GitHub Actions) (M)
 
 **Check:** a program is written, built, debugged and packaged without leaving RDX.
+
+## Wave 14: it runs Doom
+
+If it has a screen and does not run Doom, it does not count as a computer.
+"Runs" means a person can play all of it, not that a title picture appears.
+
+- [ ] 14.1 Keys as they go down and up, several at once, for programs in windows and with the whole screen (now they only get typed characters): walk, turn and shoot together (M)
+- [ ] 14.2 The mouse kept by a window: movement without end, pointer hidden, Esc gives it back (S)
+- [ ] 14.3 The C library parts it needs: files read at a place in them, `sscanf`, `qsort`, `atexit` and the like, a header with the usual names (13.1 begins here) (M)
+- [ ] 14.4 A timer good for 35 steps a second without drift (with 3.9), and pictures that never tear (S)
+- [ ] 14.5 Doom itself: the published source (GPL), kept in its own folder with its licence, with only the screen, keys, sound and clock written for RDX. **Asked for first**: the download, and which version (M)
+- [ ] 14.6 The game data: the free Freedoom levels, or the user's own `DOOM.WAD` dropped into Files. **Asked for first** (S)
+- [ ] 14.7 A window that can be any size, sharp and in the right shape; F11 for the whole screen (S)
+- [ ] 14.8 Sound effects: 8 at once, louder when near, from the correct side (S)
+- [ ] 14.9 Music: the game's scores played by a synthesizer of our own (M)
+- [ ] 14.10 Saved games and settings that are there after a restart (S)
+- [ ] 14.11 Two players over the network, on two machines running RDX (M)
+- [ ] 14.12 An icon, a place in the start menu, a file type for `.wad`, a page in Help (S)
+
+**Check:** the game's own recorded demos play to the end with the same result as on other systems (that proves all of the game's rules, step by step); 35 pictures a second at 1280x800 with a core to spare; a level finished by keys sent from a test; saved, restarted, loaded, still there; an hour of demos leaves memory where it was.
 
 ---
 
@@ -298,16 +320,18 @@ the waves are mixed, so that each stretch has something to see as well:
 
 1. **Solid:** 1.1-1.4, 1.6-1.8, 1.11
 2. **Disk:** 2.1-2.6, 2.12, then 3.13
-3. **Handy:** 5.1-5.3, 5.6-5.9, 9.4, 9.20, 11.5
-4. **Quick:** 3.1, 3.5, 3.7-3.9, 11.1, 11.3, 11.4
-5. **Safe:** 1.9, 1.10, 1.12, 2.7, 4.1-4.4
-6. **World:** 6.1, 6.2, 6.4, 6.6, 7.1, 7.2
-7. **Software:** 8.1, 8.2, 8.4, 3.10
-8. **Pleasant:** 9.1, 9.5-9.8, 9.15, 9.16, 10.1, 10.2, 10.7, 10.13
-9. The rest, by what is most missed in daily use.
+3. **Doom:** 14.1-14.10, 14.12 (with 3.9)
+4. **Handy:** 5.1-5.3, 5.6-5.9, 9.4, 9.20, 11.5
+5. **Quick:** 3.1, 3.5, 3.7-3.9, 11.1, 11.3, 11.4
+6. **Safe:** 1.9, 1.10, 1.12, 2.7, 4.1-4.4
+7. **World:** 6.1, 6.2, 6.4, 6.6, 7.1, 7.2
+8. **Software:** 8.1, 8.2, 8.4, 3.10
+9. **Pleasant:** 9.1, 9.5-9.8, 9.15, 9.16, 10.1, 10.2, 10.7, 10.13
+10. The rest, by what is most missed in daily use.
 
 ## Log
 
 One line per finished stretch: date, what, numbers, what was not tested.
 
 - 2026-12-26: plan written.
+- 2026-12-26: 1.1, 1.2, 1.3, 1.8, 1.11, 1.15 (part of Solid): full smoke passes with 1 and 4 processors, the network part also with 8; `primes` and `pingpong` as fast as before. Not tried on a real PC.

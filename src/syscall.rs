@@ -55,6 +55,8 @@
 //!  68 local_accept(fd)              69 shm_close(address)
 //!  70 pty_foreground(fd, pids, count)   who Ctrl+C and hang-up at that pty go to
 //!  71 getrandom(buf, len)           unpredictable bytes (up to 4096), for keys
+//!  72 sound(what, ...)              73 rename(from, to)
+//!  74 proc_memory(pid)              75 memory of programs (see procmem.rs)
 //!
 //! Calls that have to wait (for a key, a pipe, another process) do not block
 //! inside the kernel. They back the instruction pointer up over the 2-byte
@@ -80,7 +82,7 @@ use crate::memory::{self, PAGE};
 use crate::pipe::{Fd, Pipe, Transfer};
 use crate::sched::{self, Process, Wait};
 use crate::pty::Pty;
-use crate::{clock, disk, fs, input, net, shm, smp, sound};
+use crate::{clock, disk, fs, input, net, procmem, shm, smp, sound};
 
 const ERROR: u64 = u64::MAX;
 const MAX_IO: u64 = 1024 * 1024;
@@ -97,16 +99,14 @@ fn user_bytes_up_to(addr: u64, len: u64, limit: u64) -> Option<Vec<u8>> {
     if len > limit || !memory::user_range_ok(memory::current_address_space(), addr, len, false) {
         return None;
     }
-    memory::try_copy(unsafe { core::slice::from_raw_parts(addr as *const u8, len as usize) })
+    let mut out = memory::try_room(len as usize)?;
+    out.resize(len as usize, 0);
+    memory::copy_from(memory::current_address_space(), addr, &mut out).then_some(out)
 }
 
 /// Copy bytes into the calling process, if the whole range is writable.
 fn copy_to_user(addr: u64, data: &[u8]) -> bool {
-    if !memory::user_range_ok(memory::current_address_space(), addr, data.len() as u64, true) {
-        return false;
-    }
-    unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), addr as *mut u8, data.len()) };
-    true
+    memory::copy_to(memory::current_address_space(), addr, data)
 }
 
 /// Read a NUL-terminated string of at most `max` bytes from the caller.
@@ -114,10 +114,11 @@ fn user_string(addr: u64, max: u64) -> Option<String> {
     let space = memory::current_address_space();
     let mut text = String::new();
     for i in 0..max {
-        if !memory::user_range_ok(space, addr + i, 1, false) {
+        let mut b = [0u8];
+        if !memory::copy_from(space, addr.checked_add(i)?, &mut b) {
             return None;
         }
-        let b = unsafe { *((addr + i) as *const u8) };
+        let b = b[0];
         if b == 0 {
             return if text.is_empty() { None } else { Some(text) };
         }
@@ -343,6 +344,13 @@ fn spawn(cmdline: &str, stdin_fd: i64, stdout_fd: i64, stderr_fd: i64) -> u64 {
             NOT_RUNNABLE
         }
     }
+}
+
+/// For testing (kernel_debug(3)): what is below a kernel stack must stop this.
+#[inline(never)]
+pub fn use_all_stack(depth: u64) -> u64 {
+    let room = core::hint::black_box([depth; 64]);
+    if depth > 1 << 30 { 0 } else { use_all_stack(depth + 1) + core::hint::black_box(room)[(depth % 64) as usize] }
 }
 
 /// Put something into the calling process's descriptor table; returns its
@@ -990,6 +998,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             0 => crate::shell::start_worker() as u64,
             1 => crate::shell::start_crasher() as u64,
             2 => panic!("panic requested by process {}", sched::current_pid()),
+            3 => use_all_stack(0),
             _ => ERROR,
         },
         // ping_send(ip, sequence): send one ICMP echo request. 0 sent,
@@ -1237,6 +1246,21 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             Some(process) => memory::address_space_size(process.space),
             None => fail("no such program"),
         },
+        // memory of programs (see procmem.rs); pid 0 is the caller
+        75 => {
+            let answer = match a {
+                0 => procmem::copy(b, c, d, e.min(MAX_IO), false), // read(pid, address, buffer, length)
+                1 => procmem::copy(b, c, d, e.min(MAX_IO), true),  // write(pid, address, buffer, length)
+                2 => procmem::give(b, c, d),                       // more(pid, length, rights)
+                3 => procmem::protect(b, c, d, e),                 // rights(pid, address, length, rights)
+                4 => procmem::view(b, c, d),                       // view(pid, address, length)
+                5 => procmem::unview(b),                           // unview(address)
+                6 => procmem::thread(b, c, d),                     // thread(pid, function, argument)
+                7 => procmem::region(b, c).and_then(|r| if copy_to_user(d, &r) { Ok(0) } else { Err("bad buffer") }),
+                _ => Err("no such call"),
+            };
+            answer.unwrap_or_else(fail)
+        }
         // rename(from, to): files and directories; nothing may be at `to`
         73 => match (resolve_user(a), resolve_user(b)) {
             (Some(from), Some(to)) => match fs::rename(&from, &to) {

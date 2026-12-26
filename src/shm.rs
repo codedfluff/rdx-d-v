@@ -15,7 +15,7 @@ use crate::sync::IrqLock;
 
 /// Where in a process shared mappings start.
 pub const MAP_BASE: u64 = USER_BASE + 0x9000_0000;
-const MAP_END: u64 = USER_BASE + 0xF000_0000;
+pub const MAP_END: u64 = USER_BASE + 0xF000_0000;
 const MAX_SIZE: u64 = 16 * 1024 * 1024;
 
 pub struct Shm {

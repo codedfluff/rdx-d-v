@@ -598,6 +598,7 @@ static void run_pipeline(char *text, int background) {
     if (status != 0) {
         screen_color(DIM);
         if (status == -1) printf("[%s was terminated]\n", stages[count - 1].label);
+        else if (status == CRASHED) printf("[%s crashed: there is a report in /crashes]\n", stages[count - 1].label);
         else printf("[%s exited with code %d]\n", stages[count - 1].label, status);
         screen_color(COLOR_DEFAULT);
     }

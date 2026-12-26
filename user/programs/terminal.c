@@ -586,6 +586,8 @@ int main(int argc, char **argv) {
             say(" finished]");
         } else if (status == -1) {
             say(" was stopped]");
+        } else if (status == CRASHED) {
+            say(" crashed: there is a report in /crashes]");
         } else {
             char code[16];
             int k = 0, v = status < 0 ? -status : status;

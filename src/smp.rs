@@ -158,10 +158,11 @@ pub fn start_secondaries() -> usize {
     for &apic_id in others.iter().take(MAX_CPUS - 1) {
         // Each core needs a boot stack (which becomes its idle task's stack)
         // and a stack for double faults. Both live for ever.
-        let stack = vec![0u8; 64 * 1024].leak();
+        let Some(stack) = memory::KernelStack::new() else { break };
         let fault_stack = vec![0u8; 16 * 1024].leak();
         arch::set_fault_stack(started, (fault_stack.as_ptr() as u64 + fault_stack.len() as u64) & !0xF);
-        patch64(0x98, (stack.as_ptr() as u64 + stack.len() as u64) & !0xF);
+        patch64(0x98, stack.top());
+        core::mem::forget(stack); // (it is this processor's for good)
         STARTING.store(started, Ordering::SeqCst);
         CHECKED_IN.store(false, Ordering::SeqCst);
 

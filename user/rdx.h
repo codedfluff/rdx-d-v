@@ -40,6 +40,7 @@ int close(int fd);
    descriptors of yours (-1 = same as your own). Returns its process ID. */
 int spawn(const char *cmdline, int stdin_fd, int stdout_fd);
 int wait(int pid);                              /* its exit code, or -1 if it was killed */
+#define CRASHED 139                             /* the exit code of a program that crashed (its report is in /crashes) */
 int console_key(void);                          /* a key from the keyboard even if stdin is a pipe */
 /* spawn returns SPAWN_NO_PROGRAM if nothing of that name was found, or
    SPAWN_FAILED if it could not be started (last_error() says why). */
@@ -286,6 +287,32 @@ int thread_create(void (*entry)(void *), void *arg);  /* returns a thread ID, or
 void thread_join(int tid);                      /* wait for that thread to finish */
 __attribute__((noreturn)) void thread_exit(void);     /* end the calling thread only */
 int gettid(void);
+
+/* Other programs' memory. RDX lets every program at it: a debugger, a
+   trainer for a game, a tool that repairs something while it runs. If what
+   you do breaks the other program, it crashes - it alone - and its report
+   in /crashes says who had changed it. pid 0 is this program itself.
+   Addresses are the other program's. They return -1 if that memory is not in
+   use there (see last_error). Memory can always be read; rights are: */
+#define MEM_WRITE 1 /* it can be changed */
+#define MEM_RUN 2   /* it can be run as code (off for all but a program's own code) */
+i64 proc_read(int pid, u64 address, void *buf, size_t len);         /* how many bytes */
+i64 proc_write(int pid, u64 address, const void *buf, size_t len);  /* also over read-only memory and code */
+u64 proc_alloc(int pid, size_t len, int rights);                    /* new memory in that program: its address there, 0 if none */
+int proc_protect(int pid, u64 address, size_t len, int rights);     /* for the whole pages it is in */
+/* The other program's memory itself in this one: a pointer to it, to use
+   like any other. What either side writes, the other sees at once. NULL if
+   that cannot be. proc_unmap puts it away. */
+void *proc_map(int pid, u64 address, size_t len);
+int proc_unmap(void *pointer);
+/* Start a thread in the program: function(arg), an address there. Its
+   thread ID, or -1. */
+int proc_thread(int pid, u64 function, u64 arg);
+/* The first piece of memory in use at or after `from`: 0, or -1 past the last. */
+typedef struct {
+    u64 start, len, rights;
+} mem_region;
+int proc_region(int pid, u64 from, mem_region *out);
 int cpu_count(void);                            /* CPU cores the kernel is using */
 
 /* A lock for data that several threads touch. Start it as {0}. */

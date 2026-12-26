@@ -255,12 +255,153 @@ pub fn keep_big_pieces() {
 const PTE_PRESENT: u64 = 1;
 const PTE_WRITE: u64 = 1 << 1;
 const PTE_HUGE: u64 = 1 << 7;
+/// Not to be run as code. (Zero on a processor without it.)
+static PTE_NX: AtomicU64 = AtomicU64::new(0);
+
+fn no_run() -> u64 {
+    PTE_NX.load(Ordering::Relaxed)
+}
+
+/// Switch on the "not code" bit in page tables, and have the kernel itself
+/// obey read-only pages. (The other processors get the same registers.)
+unsafe fn protect_pages() {
+    #[allow(unused_unsafe)]
+    let cpuid = |leaf: u32| unsafe { core::arch::x86_64::__cpuid(leaf) };
+    if cpuid(0x8000_0000).eax >= 0x8000_0001 && cpuid(0x8000_0001).edx & (1 << 20) != 0 {
+        asm!("rdmsr", "or eax, 0x800", "wrmsr", in("ecx") 0xC000_0080u32, out("eax") _, out("edx") _, options(nostack));
+        PTE_NX.store(1 << 63, Ordering::Relaxed);
+    }
+    asm!("mov {t}, cr0", "or {t}, 0x10000", "mov cr0, {t}", t = out(reg) _, options(nostack));
+}
+
+/// The kernel's own code can be run but not changed, its constants can only
+/// be read. That needs small pages where the kernel is; `pds` finds the
+/// table entry for an address.
+unsafe fn protect_kernel(entry_of: impl Fn(u64) -> *mut u64) {
+    extern "C" {
+        static __ImageBase: u8;
+    }
+    let base = core::ptr::addr_of!(__ImageBase) as u64;
+    let u16_at = |a: u64| (a as *const u16).read_unaligned() as u64;
+    let u32_at = |a: u64| (a as *const u32).read_unaligned() as u64;
+    let pe = base + u32_at(base + 60);
+    if u16_at(base) != 0x5A4D || u32_at(pe) != 0x4550 || base % PAGE != 0 {
+        return; // (the firmware kept no header: leave it all as it was)
+    }
+    let (sections, first, size) = (u16_at(pe + 6), pe + 24 + u16_at(pe + 20), u32_at(pe + 24 + 56));
+    let mut big = base & !(BIG_SIZE - 1);
+    while big < base + size {
+        let table = alloc_zeroed_frame() as *mut u64;
+        for i in 0..512 {
+            table.add(i).write((big + i as u64 * PAGE) | PTE_PRESENT | PTE_WRITE | no_run());
+        }
+        for s in 0..sections {
+            let at = first + s * 40;
+            let (from, flags) = (base + u32_at(at + 12), u32_at(at + 36));
+            let to = from + u32_at(at + 8);
+            let mut page = from.max(big);
+            while page < to.min(big + BIG_SIZE) {
+                let bits = if flags & 0x2000_0000 != 0 { 0 } else if flags & 0x8000_0000 != 0 { PTE_WRITE | no_run() } else { no_run() };
+                table.add(((page - big) / PAGE) as usize).write(page | PTE_PRESENT | bits);
+                page += PAGE;
+            }
+        }
+        *entry_of(big) = table as u64 | PTE_PRESENT | PTE_WRITE;
+        big += BIG_SIZE;
+    }
+}
+
+// ---------------------------------------------------------------- kernel stacks
+//
+// Each has its own place in an area of its own, with nothing mapped below
+// it: running out of stack is a fault at once, not a change to whatever
+// memory comes before. Places are used again, never unmapped.
+
+const STACK_AREA: u64 = 376 * GIB; // (up to the MMIO window)
+const STACK_SPACING: u64 = 128 * 1024;
+pub const KERNEL_STACK: u64 = 64 * 1024;
+pub const KERNEL_STACKS: usize = 4096;
+
+struct StackPlaces {
+    free: [u16; KERNEL_STACKS],
+    free_count: usize,
+    next: usize,
+}
+
+static STACKS: IrqLock<StackPlaces> = IrqLock::new(StackPlaces { free: [0; KERNEL_STACKS], free_count: 0, next: 0 });
+
+/// A kernel stack; dropping it gives its place back.
+pub struct KernelStack(u16);
+
+impl KernelStack {
+    pub fn new() -> Option<KernelStack> {
+        let mut stacks = STACKS.lock();
+        if stacks.free_count > 0 {
+            stacks.free_count -= 1;
+            return Some(KernelStack(stacks.free[stacks.free_count]));
+        }
+        if stacks.next == KERNEL_STACKS {
+            return None;
+        }
+        let stack = KernelStack(stacks.next as u16);
+        let mut page = stack.top() - KERNEL_STACK;
+        while page < stack.top() {
+            if unsafe { !map_kernel_page(page) } {
+                core::mem::forget(stack); // (what is mapped of it is used by the next try)
+                return None;
+            }
+            page += PAGE;
+        }
+        stacks.next += 1;
+        Some(stack)
+    }
+
+    pub fn top(&self) -> u64 {
+        STACK_AREA + (self.0 as u64 + 1) * STACK_SPACING
+    }
+}
+
+impl Drop for KernelStack {
+    fn drop(&mut self) {
+        let mut stacks = STACKS.lock();
+        let n = stacks.free_count;
+        stacks.free[n] = self.0;
+        stacks.free_count += 1;
+    }
+}
+
+/// Is this address where a kernel stack ends (the empty room below one)?
+pub fn below_kernel_stack(address: u64) -> bool {
+    (STACK_AREA..STACK_AREA + KERNEL_STACKS as u64 * STACK_SPACING).contains(&address) && address % STACK_SPACING < STACK_SPACING - KERNEL_STACK
+}
+
+/// Give a page of the kernel's own area memory. (Every process shares the
+/// tables below the kernel's first entry, so it is there for all.)
+unsafe fn map_kernel_page(virt: u64) -> bool {
+    let idx = indices(virt);
+    let mut table = kernel_address_space() as *mut u64;
+    for &i in &idx[..3] {
+        let entry = table.add(i);
+        if *entry & PTE_PRESENT == 0 {
+            let Some(frame) = try_alloc_zeroed_frame() else { return false };
+            *entry = frame | PTE_PRESENT | PTE_WRITE;
+        }
+        table = (*entry & PTE_ADDR) as *mut u64;
+    }
+    let entry = table.add(idx[3]);
+    if *entry & PTE_PRESENT == 0 {
+        let Some(frame) = try_alloc_zeroed_frame() else { return false };
+        *entry = frame | PTE_PRESENT | PTE_WRITE | no_run();
+    }
+    true
+}
 
 /// Replace the firmware's page tables with our own: an identity map of
 /// everything below `limit` using 2 MiB pages, except the first 2 MiB, which
 /// stays unmapped so null-pointer dereferences fault instead of scribbling.
 unsafe fn init_paging(limit: u64) -> u64 {
-    let gibs = ((limit + GIB - 1) / GIB).clamp(4, 512);
+    protect_pages();
+    let gibs = ((limit + GIB - 1) / GIB).clamp(4, STACK_AREA / GIB);
     let pml4 = alloc_zeroed_frame() as *mut u64;
     let pdpt = alloc_zeroed_frame() as *mut u64;
     pml4.write(pdpt as u64 | PTE_PRESENT | PTE_WRITE);
@@ -269,11 +410,12 @@ unsafe fn init_paging(limit: u64) -> u64 {
         for i in 0..512u64 {
             let addr = g * GIB + i * 2 * MIB;
             if addr != 0 {
-                pd.add(i as usize).write(addr | PTE_PRESENT | PTE_WRITE | PTE_HUGE);
+                pd.add(i as usize).write(addr | PTE_PRESENT | PTE_WRITE | PTE_HUGE | no_run());
             }
         }
         pdpt.add(g as usize).write(pd as u64 | PTE_PRESENT | PTE_WRITE);
     }
+    protect_kernel(|address| ((*pdpt.add((address / GIB) as usize) & PTE_ADDR) as *mut u64).add((address % GIB / BIG_SIZE) as usize));
     asm!("mov cr3, {}", in(reg) pml4 as u64, options(nostack, preserves_flags));
     KERNEL_PML4.store(pml4 as u64, Ordering::Relaxed);
     IDENTITY_LIMIT.store(gibs * GIB, Ordering::Relaxed);
@@ -345,7 +487,7 @@ pub fn map_mmio(phys: u64, len: u64) -> Option<u64> {
                 *pdpt_entry = try_alloc_zeroed_frame()? | PTE_PRESENT | PTE_WRITE;
             }
             let pd = (*pdpt_entry & PTE_ADDR) as *mut u64;
-            *pd.add(((v / (2 * MIB)) % 512) as usize) = (first + offset) | PTE_PRESENT | PTE_WRITE | PTE_HUGE;
+            *pd.add(((v / (2 * MIB)) % 512) as usize) = (first + offset) | PTE_PRESENT | PTE_WRITE | PTE_HUGE | no_run();
             offset += 2 * MIB;
         }
     }
@@ -414,6 +556,15 @@ fn indices(virt: u64) -> [usize; 4] {
 /// its physical address. If the page is already mapped, returns the existing
 /// frame. None means out of memory or an address outside the user range.
 pub fn map_user_page(pml4: u64, virt: u64, writable: bool) -> Option<u64> {
+    map_user(pml4, virt, if writable { PTE_WRITE | no_run() } else { no_run() })
+}
+
+/// The same for a page of code, which can be run and not be changed.
+pub fn map_user_code(pml4: u64, virt: u64) -> Option<u64> {
+    map_user(pml4, virt, 0)
+}
+
+fn map_user(pml4: u64, virt: u64, rights: u64) -> Option<u64> {
     if !(USER_BASE..USER_END).contains(&virt) {
         return None;
     }
@@ -438,7 +589,7 @@ pub fn map_user_page(pml4: u64, virt: u64, writable: bool) -> Option<u64> {
             return Some(*entry & PTE_ADDR);
         }
         let frame = try_alloc_zeroed_frame()?;
-        *entry = frame | PTE_PRESENT | PTE_USER | if writable { PTE_WRITE } else { 0 };
+        *entry = frame | PTE_PRESENT | PTE_USER | rights;
         Some(frame)
     }
 }
@@ -467,7 +618,7 @@ pub fn map_user_big(pml4: u64, virt: u64) -> bool {
         if *entry & PTE_PRESENT != 0 {
             return false;
         }
-        *entry = piece | PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_HUGE;
+        *entry = piece | PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_HUGE | no_run();
         true
     })();
     if !mapped {
@@ -480,9 +631,189 @@ pub fn map_user_big(pml4: u64, virt: u64) -> bool {
 /// process: tearing down the address space must not free it. (Bit 9 of a
 /// page table entry is ignored by the CPU and free for the OS to use.)
 const PTE_SHARED: u64 = 1 << 9;
+/// And this one: it is another program's page (see procmem.rs).
+const PTE_VIEW: u64 = 1 << 10;
+
+/// The table entry for a page in use, and whether it is for 2 MiB.
+unsafe fn entry_of(pml4: u64, virt: u64) -> Option<(*mut u64, bool)> {
+    if !(USER_BASE..USER_END).contains(&virt) {
+        return None;
+    }
+    let idx = indices(virt);
+    let mut table = pml4 as *mut u64;
+    for (level, &i) in idx.iter().enumerate() {
+        let entry = table.add(i);
+        if *entry & PTE_PRESENT == 0 {
+            return None;
+        }
+        if level == 3 || *entry & PTE_HUGE != 0 {
+            return Some((entry, level == 2));
+        }
+        table = (*entry & PTE_ADDR) as *mut u64;
+    }
+    None
+}
+
+/// Where in physical memory a program's address is, whatever its rights: only pages
+/// that are another program's are out of reach.
+pub fn reach(pml4: u64, virt: u64) -> Option<u64> {
+    let _guard = VM_LOCK.lock();
+    reach_locked(pml4, virt)
+}
+
+/// Copy up to `len` bytes between a program's memory at `theirs`, whatever
+/// its rights, and another's at `ours`: as far as the first page's end on
+/// either side. How many, or None if either is not in use (or `ours` is
+/// read-only and to be written).
+pub fn copy_across(their_space: u64, theirs: u64, our_space: u64, ours: u64, len: u64, write: bool) -> Option<u64> {
+    let n = (PAGE - theirs % PAGE).min(PAGE - ours % PAGE).min(len);
+    // Held for the copy: neither side can give the page back meanwhile.
+    let _guard = VM_LOCK.lock();
+    let there = reach_locked(their_space, theirs)?;
+    let here = translate_user(our_space, ours, !write)?;
+    let (from, to) = if write { (here, there) } else { (there, here) };
+    unsafe { core::ptr::copy(from as *const u8, to as *mut u8, n as usize) };
+    Some(n)
+}
+
+fn reach_locked(pml4: u64, virt: u64) -> Option<u64> {
+    if unsafe { *entry_of(pml4, virt)?.0 } & PTE_VIEW != 0 {
+        return None;
+    }
+    translate_user(pml4, virt, false)
+}
+
+pub fn is_shared(pml4: u64, virt: u64) -> bool {
+    let _guard = VM_LOCK.lock();
+    unsafe { entry_of(pml4, virt).map_or(false, |(entry, _)| *entry & PTE_SHARED != 0) }
+}
+
+/// Copy out of a program's memory, page by page through the kernel's own
+/// view of it. (Its rights may change at any moment, on another processor:
+/// going through the program's own addresses could fault in the kernel.)
+pub fn copy_from(pml4: u64, addr: u64, out: &mut [u8]) -> bool {
+    let mut done = 0;
+    while done < out.len() {
+        let Some(at) = addr.checked_add(done as u64) else { return false };
+        let n = ((PAGE - at % PAGE) as usize).min(out.len() - done);
+        let _guard = VM_LOCK.lock(); // (or another thread could unmap it halfway)
+        let Some(from) = translate_user(pml4, at, false) else { return false };
+        unsafe { core::ptr::copy_nonoverlapping(from as *const u8, out.as_mut_ptr().add(done), n) };
+        done += n;
+    }
+    true
+}
+
+/// Copy into it. Nothing is written unless all of it may be.
+pub fn copy_to(pml4: u64, addr: u64, data: &[u8]) -> bool {
+    if !user_range_ok(pml4, addr, data.len() as u64, true) {
+        return false;
+    }
+    let mut done = 0;
+    while done < data.len() {
+        let at = addr + done as u64;
+        let n = ((PAGE - at % PAGE) as usize).min(data.len() - done);
+        let _guard = VM_LOCK.lock();
+        let Some(to) = translate_user(pml4, at, true) else { return false };
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr().add(done), to as *mut u8, n) };
+        done += n;
+    }
+    true
+}
+
+/// Change what a program's pages may be used for. They can always be read.
+/// False (and nothing changed) if some of it is not in use.
+pub fn protect_user(pml4: u64, addr: u64, len: u64, writable: bool, code: bool) -> bool {
+    let Some(end) = addr.checked_add(len) else { return false };
+    let _guard = VM_LOCK.lock();
+    let first = addr & !(PAGE - 1);
+    unsafe {
+        let mut page = first;
+        while page < end {
+            let Some((_, big)) = entry_of(pml4, page) else { return false };
+            page = if big { (page & !(BIG_SIZE - 1)) + BIG_SIZE } else { page + PAGE };
+        }
+        page = first;
+        while page < end {
+            let Some((mut entry, big)) = entry_of(pml4, page) else { return false };
+            if big {
+                // Its pages get different rights now: an entry for each.
+                let Some(table) = try_alloc_zeroed_frame() else { return false };
+                let (piece, bits) = (*entry & PTE_ADDR, *entry & !PTE_ADDR & !PTE_HUGE);
+                for i in 0..512 {
+                    (table as *mut u64).add(i).write((piece + i as u64 * PAGE) | bits);
+                }
+                *entry = table | PTE_PRESENT | PTE_WRITE | PTE_USER;
+                entry = (table as *mut u64).add(indices(page)[3]);
+            }
+            let rights = if writable { PTE_WRITE } else { 0 } | if code { 0 } else { no_run() };
+            *entry = (*entry & !(PTE_WRITE | 1 << 63)) | rights;
+            page += PAGE;
+        }
+    }
+    true
+}
+
+/// Did a program fault on something its tables allow by now? (Its rights
+/// were changed from another processor, and this one had the old ones.)
+pub fn allows(pml4: u64, virt: u64, error: u64) -> bool {
+    let _guard = VM_LOCK.lock();
+    let Some((entry, _)) = (unsafe { entry_of(pml4, virt) }) else { return false };
+    let entry = unsafe { *entry };
+    entry & PTE_USER != 0 && (error & 2 == 0 || entry & PTE_WRITE != 0) && (error & 16 == 0 || entry >> 63 == 0)
+}
+
+/// The first piece of memory in use at or after `from`, all with the same
+/// rights: start, length, writable, code.
+pub fn next_region(pml4: u64, from: u64) -> Option<(u64, u64, bool, bool)> {
+    let _guard = VM_LOCK.lock();
+    let mut at = from.max(USER_BASE) & !(PAGE - 1);
+    let mut found: Option<(u64, u64)> = None;
+    unsafe {
+        while at < USER_END {
+            // (Skipping empty tables whole.)
+            let idx = indices(at);
+            let mut table = pml4 as *const u64;
+            let (mut entry, mut size) = (0, 0);
+            for (level, &i) in idx.iter().enumerate() {
+                entry = *table.add(i);
+                size = PAGE << (9 * (3 - level));
+                if entry & PTE_PRESENT == 0 || entry & PTE_HUGE != 0 || level == 3 {
+                    break;
+                }
+                table = (entry & PTE_ADDR) as *const u64;
+            }
+            let used = entry & PTE_PRESENT != 0;
+            let rights = entry & (PTE_WRITE | 1 << 63);
+            match found {
+                Some((start, was)) if !used || rights != was => return Some((start, at - start, was & PTE_WRITE != 0, was >> 63 == 0)),
+                None if used => found = Some((at, rights)),
+                _ => {}
+            }
+            at = (at & !(size - 1)) + size;
+        }
+    }
+    found.map(|(start, was)| (start, at - start, was & PTE_WRITE != 0, was >> 63 == 0))
+}
+
+/// Have every processor forget what it remembers of the page tables: this
+/// one now, the others as soon as they are told.
+pub fn flush_everywhere() {
+    flush_tlb();
+    crate::sched::interrupt_others();
+}
+
+/// Map a page of another program.
+pub fn map_view_page(pml4: u64, virt: u64, frame: u64) -> bool {
+    map_foreign_page(pml4, virt, frame, PTE_SHARED | PTE_VIEW)
+}
 
 /// Map an existing frame (owned by a shared memory object) at `virt`.
 pub fn map_shared_page(pml4: u64, virt: u64, frame: u64) -> bool {
+    map_foreign_page(pml4, virt, frame, PTE_SHARED)
+}
+
+fn map_foreign_page(pml4: u64, virt: u64, frame: u64, kind: u64) -> bool {
     if !(USER_BASE..USER_END).contains(&virt) {
         return false;
     }
@@ -505,7 +836,7 @@ pub fn map_shared_page(pml4: u64, virt: u64, frame: u64) -> bool {
         if *entry & PTE_PRESENT != 0 {
             return false; // something is already mapped there
         }
-        *entry = frame | PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_SHARED;
+        *entry = frame | PTE_PRESENT | PTE_WRITE | PTE_USER | kind | no_run();
     }
     true
 }
@@ -555,7 +886,7 @@ fn translate_user(pml4: u64, virt: u64, write: bool) -> Option<u64> {
                 return None;
             }
             if level == 2 && entry & PTE_HUGE != 0 {
-                return Some((entry & PTE_ADDR) + (virt & (BIG_SIZE - 1))); // (always writable)
+                return Some((entry & PTE_ADDR) + (virt & (BIG_SIZE - 1))); // (always writable: see protect_user)
             }
             if level == 3 {
                 if write && entry & PTE_WRITE == 0 {
@@ -758,14 +1089,10 @@ pub fn heap_has_room(len: usize) -> bool {
     h.used.saturating_add(len) < size - size / 16
 }
 
-/// A copy of `data`, or None if there is no memory for it.
-pub fn try_copy(data: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+/// An empty Vec with room for `len` bytes, or None.
+pub fn try_room(len: usize) -> Option<alloc::vec::Vec<u8>> {
     let mut out = alloc::vec::Vec::new();
-    if !heap_has_room(data.len()) || out.try_reserve_exact(data.len()).is_err() {
-        return None;
-    }
-    out.extend_from_slice(data);
-    Some(out)
+    (heap_has_room(len) && out.try_reserve_exact(len).is_ok()).then_some(out)
 }
 
 pub struct KernelAllocator;
@@ -833,7 +1160,7 @@ pub fn init(boot: &BootInfo) {
         let mut f = FRAMES.lock();
         for d in boot.memory_map() {
             let start = d.start;
-            let end = d.start + d.pages * PAGE;
+            let end = (d.start + d.pages * PAGE).min(STACK_AREA); // (more than that is not used)
             // Types 1..=10 are real RAM of one kind or another (loader, boot
             // services, runtime, conventional, ACPI); the rest is MMIO/reserved.
             if (1..=10).contains(&d.kind) && end > ram_top {
@@ -888,7 +1215,7 @@ pub fn stats() -> Stats {
     let stock = {
         let big = BIG.lock();
         (big.clean_count + big.dirty_count + big.clearing as usize) as u64 * BIG_FRAMES
-    };
+    } + STACKS.lock().free_count as u64 * (KERNEL_STACK / PAGE);
     let (total, used) = {
         let f = FRAMES.lock();
         (f.total * PAGE, f.used.saturating_sub(stock) * PAGE)

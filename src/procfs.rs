@@ -70,7 +70,10 @@ pub fn read(name: &str) -> Option<String> {
             if status.is_empty() { String::from("The USB driver is still starting up.\n") } else { lines(status) }
         }
         "version" => format!("RDX {}\n", env!("CARGO_PKG_VERSION")),
-        _ => return None,
+        _ => match name.strip_prefix("crash-").and_then(|n| n.parse().ok()) {
+            Some(number) => return crate::crash::describe(number), /* (not listed: for crashlog) */
+            None => return None,
+        },
     })
 }
 

@@ -87,10 +87,13 @@ pub fn spawn(
     cwd: String,
     env: Env,
 ) -> Result<u32, &'static str> {
+    if sched::full() {
+        return Err("too many programs are running");
+    }
     let space = memory::new_address_space().ok_or("out of memory")?;
     match load(space, image, cmdline) {
         Ok((entry, stack)) => {
-            Ok(sched::spawn_process(name, space, entry, stack, HEAP_BASE, STACK_TOP - ARG_AREA, fds, cwd, env))
+            Ok(sched::spawn_process(name, cmdline, space, entry, stack, HEAP_BASE, STACK_TOP - ARG_AREA, fds, cwd, env))
         }
         Err(e) => {
             memory::free_address_space(space);
@@ -139,7 +142,11 @@ fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64), &'static 
         let rva = u32_at(image, s + 12)? as u64;
         let raw_size = u32_at(image, s + 16)? as u64;
         let raw_off = u32_at(image, s + 20)? as u64;
-        let writable = u32_at(image, s + 36)? & 0x8000_0000 != 0;
+        let flags = u32_at(image, s + 36)?;
+        let (code, writable) = (flags & 0x2000_0000 != 0, flags & 0x8000_0000 != 0);
+        if code && writable {
+            return Err("executable has code that can be changed (rebuild it)");
+        }
 
         let mem_size = virt_size.max(raw_size);
         if rva % PAGE != 0 || rva + mem_size > image_size {
@@ -152,7 +159,9 @@ fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64), &'static 
 
         let mut off = 0;
         while off < mem_size {
-            let frame = memory::map_user_page(space, base + rva + off, writable).ok_or("out of memory")?;
+            let page = base + rva + off;
+            let frame = if code { memory::map_user_code(space, page) } else { memory::map_user_page(space, page, writable) };
+            let frame = frame.ok_or("out of memory")?;
             if off < file_size {
                 let n = (file_size - off).min(PAGE) as usize;
                 unsafe { core::ptr::copy_nonoverlapping(file.as_ptr().add(off as usize), frame as *mut u8, n) };
@@ -163,9 +172,13 @@ fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64), &'static 
 
     // One read-only page of kernel-supplied code: where signal handlers
     // return to. It makes the `sigreturn` system call (number 44).
-    let page = memory::map_user_page(space, sched::SIGNAL_RETURN, false).ok_or("out of memory")?;
+    let page = memory::map_user_code(space, sched::SIGNAL_RETURN).ok_or("out of memory")?;
     const SIGRETURN: [u8; 9] = [0xB8, 44, 0, 0, 0, 0xCD, 0x80, 0x0F, 0x0B]; // mov eax, 44; int 0x80; ud2
-    unsafe { core::ptr::copy_nonoverlapping(SIGRETURN.as_ptr(), page as *mut u8, SIGRETURN.len()) };
+    const THREAD_EXIT: [u8; 9] = [0xB8, 13, 0, 0, 0, 0xCD, 0x80, 0x0F, 0x0B]; // the same with thread_exit
+    unsafe {
+        core::ptr::copy_nonoverlapping(SIGRETURN.as_ptr(), page as *mut u8, SIGRETURN.len());
+        core::ptr::copy_nonoverlapping(THREAD_EXIT.as_ptr(), (page + sched::THREAD_RETURN - sched::SIGNAL_RETURN) as *mut u8, THREAD_EXIT.len());
+    }
 
     // Stack, with the command line parked in its top 256 bytes.
     let mut top_frame = 0;

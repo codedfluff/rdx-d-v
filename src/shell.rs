@@ -594,6 +594,9 @@ fn execute(line: &str) {
             println!("spawned task {} which will dereference a null pointer", id);
             sched::sleep_ms(50);
         }
+        "panic" if args.first().map_or(false, |a| *a == "stack") => {
+            crate::syscall::use_all_stack(0);
+        }
         "panic" => panic!("panic requested from the shell"),
         "reboot" => arch::reboot(),
         "shutdown" | "poweroff" => arch::shutdown(),

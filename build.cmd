@@ -40,9 +40,12 @@ if not exist "build\esp\bin" mkdir "build\esp\bin"
 rem Freestanding C: no Windows headers, no C library, no stack probes.
 rem Each function in its own section, so that the linker leaves out the
 rem library code a program does not use.
-set CFLAGS=--target=x86_64-pc-windows-msvc -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe -O2 -Wall -Wextra -ffunction-sections -fdata-sections -Iuser
-rem A plain PE image at the address the RDX loader expects, importing nothing.
-set LDFLAGS=/subsystem:native /entry:_start /nodefaultlib /fixed /base:0x10000400000 /nologo /opt:ref
+set CFLAGS=--target=x86_64-pc-windows-msvc -ffreestanding -fno-builtin -fstack-protector-strong -mno-stack-arg-probe -O2 -Wall -Wextra -ffunction-sections -fdata-sections -fasynchronous-unwind-tables -Iuser
+rem The stack protector's part in RDX is in user\rdx.c.
+rem Unwind tables: so that crash reports can tell which function called which.
+rem A plain PE image at the address the RDX loader expects, importing nothing,
+rem with the names of its functions (also for crash reports).
+set LDFLAGS=/subsystem:native /entry:_start /nodefaultlib /fixed /base:0x10000400000 /nologo /opt:ref /debug:symtab
 
 rem The libraries every program can use: each user\*.c file (the C
 rem runtime rdx.c, the desktop's gui.c, https in tls.c, and so on), and the

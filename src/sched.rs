@@ -30,7 +30,6 @@ use crate::pipe::FdTable;
 use crate::shm::Shm;
 use crate::sync::IrqLock;
 
-const STACK_SIZE: usize = 64 * 1024;
 
 /// Thread stacks sit below this address, 1 MiB apart, 256 KiB each.
 const THREAD_STACK_TOP: u64 = USER_BASE + 0x3000_0000;
@@ -123,6 +122,13 @@ pub struct Process {
     /// Why the process's last failed system call failed, for error messages.
     pub last_error: IrqLock<&'static str>,
     threads: IrqLock<ThreadStacks>,
+    /// Other programs' memory it has in its address space, and the program
+    /// that last changed this one's (see procmem.rs).
+    pub views: IrqLock<Vec<crate::procmem::View>>,
+    pub changed_by: IrqLock<String>,
+    /// The program's file, and the command line it was started with.
+    pub file: String,
+    pub command: String,
 }
 
 /// The places for threads' stacks: a finished thread's is used again.
@@ -171,7 +177,7 @@ struct Task {
     /// Per-CPU idle tasks run only when nothing else can.
     idle: bool,
     kstack_top: u64,
-    _kstack: Vec<u8>,
+    _kstack: Option<memory::KernelStack>,
 }
 
 struct Scheduler {
@@ -309,7 +315,7 @@ fn idle_task(id: u32, cpu: usize) -> Task {
         on_cpu: Some(cpu),
         idle: true,
         kstack_top: 0, // runs on its boot stack and never enters ring 3
-        _kstack: Vec::new(),
+        _kstack: None,
     }
 }
 
@@ -344,8 +350,8 @@ extern "sysv64" fn task_entry(entry: usize) -> ! {
 /// first "return" into this task starts it running at `template.rip`.
 /// `pid` 0 means "a new process whose ID is this task's ID".
 fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Option<usize>, template: Frame) -> u32 {
-    let mut stack = vec![0u8; STACK_SIZE];
-    let top = (stack.as_mut_ptr() as usize + STACK_SIZE) & !0xF;
+    let stack = memory::KernelStack::new().expect("no room for another kernel stack");
+    let top = stack.top() as usize;
     let frame = (top - core::mem::size_of::<Frame>()) as *mut Frame;
     unsafe {
         // The stub restores FPU/SSE state from just below the frame, so give
@@ -383,9 +389,15 @@ fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Opti
         on_cpu: None,
         idle: false,
         kstack_top: top as u64,
-        _kstack: stack,
+        _kstack: Some(stack),
     });
     id
+}
+
+/// Are there about as many tasks as there can be? (Asked before a program
+/// starts another: some places are kept for the kernel.)
+pub fn full() -> bool {
+    SCHED.lock().as_ref().map_or(0, |s| s.tasks.len()) + 64 > memory::KERNEL_STACKS
 }
 
 /// Start a kernel thread.
@@ -419,6 +431,7 @@ fn user_frame(entry: u64, stack: u64, arg1: u64, arg2: u64) -> Frame {
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_process(
     name: &str,
+    command: &str,
     space: u64,
     entry: u64,
     stack: u64,
@@ -439,6 +452,10 @@ pub fn spawn_process(
         signal_handler: AtomicU64::new(0),
         last_error: IrqLock::new(""),
         threads: IrqLock::new(ThreadStacks { used: [false; MAX_THREADS], top_page: Vec::new() }),
+        views: IrqLock::new(Vec::new()),
+        changed_by: IrqLock::new(String::new()),
+        file: String::from(name),
+        command: String::from(command),
     });
     create(name, 0, Some(process), None, user_frame(entry, stack, arg, 0))
 }
@@ -446,11 +463,22 @@ pub fn spawn_process(
 /// Start another thread in the calling process, running `entry(arg1, arg2)`
 /// on a fresh stack. Returns the new thread's ID.
 pub fn spawn_thread(entry: u64, arg1: u64, arg2: u64) -> Option<u32> {
-    let (process, pid, name) = {
+    if full() {
+        return None;
+    }
+    let (process, pid) = {
         let mut guard = SCHED.lock();
         let t = guard.as_mut()?.current();
-        (t.process.clone()?, t.pid, t.name.clone())
+        (t.process.clone()?, t.pid)
     };
+    spawn_thread_in(process, pid, entry, arg1, arg2)
+}
+
+/// The same in another process, whose ID is `pid`.
+pub fn spawn_thread_in(process: Arc<Process>, pid: u32, entry: u64, arg1: u64, arg2: u64) -> Option<u32> {
+    if full() {
+        return None;
+    }
     if process.threads.lock().used.iter().all(|used| *used) {
         reap(); // (finished threads keep theirs until this)
     }
@@ -480,10 +508,20 @@ pub fn spawn_thread(entry: u64, arg1: u64, arg2: u64) -> Option<u32> {
     // which passes everything there.
     let stack = top - 64 - 8;
     unsafe {
+        ((top_page + PAGE - 72) as *mut u64).write(THREAD_RETURN);
         ((top_page + PAGE - 64) as *mut u64).write(arg1);
         ((top_page + PAGE - 56) as *mut u64).write(arg2);
     }
-    Some(create(&name, pid, Some(process), Some(place), user_frame(entry, stack, arg1, arg2)))
+    let name = process.file.clone();
+    let id = create(&name, pid, Some(process), Some(place), user_frame(entry, stack, arg1, arg2));
+    // (Another program's may have ended meanwhile: then so does this.)
+    let mut guard = SCHED.lock();
+    let s = guard.as_mut()?;
+    if !s.tasks.iter().any(|t| t.pid == pid && t.id != id && t.state != State::Dead) {
+        s.kill_process(pid);
+        return None;
+    }
+    Some(id)
 }
 
 /// Called from the interrupt dispatcher. Saves the interrupted task's frame
@@ -759,6 +797,7 @@ pub fn process(pid: u32) -> Option<Arc<Process>> {
 /// heap was locked, so nothing is allocated here.)
 pub fn kill_current(frame: *mut Frame) -> Option<(u32, [u8; 32], *mut Frame)> {
     let mut name = [0u8; 32];
+    let in_user_mode;
     let pid = {
         let mut guard = SCHED.lock();
         let s = guard.as_mut()?;
@@ -767,6 +806,7 @@ pub fn kill_current(frame: *mut Frame) -> Option<(u32, [u8; 32], *mut Frame)> {
             return None;
         }
         let pid = t.pid;
+        in_user_mode = t.process.is_some() && unsafe { (*frame).cs } & 3 == 3;
         for (to, from) in name.iter_mut().zip(t.name.bytes().filter(|b| b.is_ascii_graphic())) {
             *to = from;
         }
@@ -778,6 +818,9 @@ pub fn kill_current(frame: *mut Frame) -> Option<(u32, [u8; 32], *mut Frame)> {
         }
         pid
     };
+    if in_user_mode {
+        record_exit(pid, crate::crash::EXIT_CODE); // (a fault in the kernel may have been in the heap: no code then)
+    }
     Some((pid, name, schedule(frame, false)))
 }
 
@@ -874,6 +917,8 @@ pub fn set_signal_handler(handler: u64) {
 /// Where a signal handler returns to: a page the loader maps into every
 /// process, holding the `sigreturn` system call.
 pub const SIGNAL_RETURN: u64 = USER_BASE + 0x1000;
+/// Where a thread's first function returns to, if it does: the end of it.
+pub const THREAD_RETURN: u64 = SIGNAL_RETURN + 16;
 
 /// Called on the way back to user mode. If the task has a signal waiting
 /// and is not already handling one, rearrange its saved registers so that
@@ -918,9 +963,9 @@ pub fn deliver_signals(frame: *mut Frame) {
     }
     unsafe {
         core::ptr::copy_nonoverlapping(fx_area, saved.fx.as_mut_ptr(), FX_AREA);
-        (stack as *mut u64).write(SIGNAL_RETURN);
-        ((stack + 8) as *mut u64).write(signal as u64);
     }
+    memory::copy_to(process.space, stack, &SIGNAL_RETURN.to_le_bytes());
+    memory::copy_to(process.space, stack + 8, &(signal as u64).to_le_bytes());
     s.current().in_handler = Some(saved);
     f.rip = handler;
     f.rsp = stack;
@@ -979,7 +1024,38 @@ pub fn reap() {
             process.threads.lock().used[place] = false;
         }
     }
+    // Programs may have each other's memory (procmem.rs): one that has ended
+    // lets go of the others', or two of them would keep each other forever.
+    let gone: Vec<Arc<Process>> = dead.iter().filter_map(|t| if exists(t.pid) { None } else { t.process.clone() }).collect();
     drop(dead);
+    for process in gone {
+        // (Its files and pipes too: another may keep its memory for long.)
+        let views = core::mem::take(&mut *process.views.lock());
+        let fds = core::mem::take(&mut *process.fds.lock());
+        let shared = core::mem::take(&mut *process.shared.lock());
+        drop((views, fds, shared));
+    }
+    let now = arch::ticks();
+    let old: Vec<(u64, Arc<Process>)> = LET_GO.lock().extract_if(.., |(when, _)| *when < now).collect();
+    drop(old);
+}
+
+/// Processes to be let go of once no processor can remember their pages.
+static LET_GO: IrqLock<Vec<(u64, Arc<Process>)>> = IrqLock::new(Vec::new());
+
+pub fn let_go_later(process: Arc<Process>) {
+    LET_GO.lock().push((arch::ticks() + 5, process));
+}
+
+/// Interrupt the other processors: they forget the page tables' entries
+/// (see arch::interrupt_dispatch) and choose anew what to run.
+pub fn interrupt_others() {
+    let me = arch::cpu_id();
+    for cpu in 0..CPUS.load(Ordering::Relaxed) as usize {
+        if cpu != me {
+            crate::timer::send_ipi(APIC_IDS[cpu].load(Ordering::Relaxed), crate::timer::VEC_RESCHEDULE as u32);
+        }
+    }
 }
 
 pub struct TaskInfo {

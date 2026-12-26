@@ -25,6 +25,7 @@ mod ahci;
 mod arch;
 mod clock;
 mod console;
+mod crash;
 mod display;
 mod disk;
 mod e1000;
@@ -41,6 +42,7 @@ mod net;
 mod pci;
 mod pipe;
 mod procfs;
+mod procmem;
 mod pty;
 mod random;
 mod sched;
@@ -154,6 +156,7 @@ fn kmain(boot: &uefi::BootInfo) -> ! {
     klog::started();
     sched::spawn("init", shell::init);
     sched::spawn("memory", memory::keep_big_pieces);
+    sched::spawn("crashes", crash::reporter);
 
     // From here on this context is the idle task: it only runs when nothing
     // else can, and tidies up after dead tasks.
