@@ -2930,7 +2930,7 @@ static void tabs_save(int now) {
     saved = sum;
     place_write(tabs_file, out, at);
     char what[80];
-    snprintf(what, sizeof(what), "--tabs=" PLACES_FOLDER "/%s", tabs_file);
+    snprintf(what, sizeof(what), "--tabs=%s/%s", PLACES_FOLDER, tabs_file);
     gui_session(tab_count > 1 ? what : current_url);
 }
 
@@ -2974,13 +2974,13 @@ static void tabs_of_last_time(void) {
     for (int i = 0; names && i < count; i++) {
         char from[120];
         if (!strncmp(names[i], "tabs-", 5) && proc_memory(atoi(names[i] + 5)) < 0) {
-            snprintf(from, sizeof(from), PLACES_FOLDER "/%s", names[i]);
-            file_replace(from, PLACES_FOLDER "/tabs");
+            snprintf(from, sizeof(from), "%s/%s", PLACES_FOLDER, names[i]);
+            file_replace(from, home_path(".browser/tabs"));
         }
         free(names[i]);
     }
     free(names);
-    char *text = read_all(PLACES_FOLDER "/tabs", NULL), *part[2];
+    char *text = read_all(home_path(".browser/tabs"), NULL), *part[2];
     for (char *line = text; line && *line && closed_count < 10;) {
         char *end = strchr(line, '\n');
         if (end) *end = 0;
@@ -3453,8 +3453,8 @@ int main(int argc, char **argv) {
     visits_save(1);
     tabs_save(1);
     char mine[80];
-    snprintf(mine, sizeof(mine), PLACES_FOLDER "/%s", tabs_file);
-    file_replace(mine, PLACES_FOLDER "/tabs");
+    snprintf(mine, sizeof(mine), "%s/%s", PLACES_FOLDER, tabs_file);
+    file_replace(mine, home_path(".browser/tabs"));
     gui_window_close(win);
     cache_close();
     return 0;

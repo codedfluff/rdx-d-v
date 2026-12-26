@@ -51,10 +51,14 @@ struct Closed {
     file: u64,
     /// It was written from scratch: now it takes this name.
     key: Option<String>,
+    /// For whom (folders on the way are theirs).
+    who: (u32, u32),
 }
 
 struct State {
     v: Volume,
+    /// Who asks: their rights count (user 0, the system, may do everything).
+    asks: (u32, u32),
     disk: Option<Disk>,
     boot: BTreeMap<String, Bytes>,
     boot_time: u64,
@@ -141,7 +145,7 @@ fn run<T>(f: impl FnMut(&mut State) -> Result<T, Error>) -> Result<T, &'static s
 /// wait right here for the disk instead of having the call run again (for
 /// what cannot be done twice).
 fn run_as<T>(here: bool, mut f: impl FnMut(&mut State) -> Result<T, Error>) -> Result<T, &'static str> {
-    let who = sched::who();
+    let who = if here { SYSTEM } else { sched::who() };
     loop {
         let seen = sched::events();
         let mut kick = false;
@@ -150,6 +154,7 @@ fn run_as<T>(here: bool, mut f: impl FnMut(&mut State) -> Result<T, Error>) -> R
             let Some(s) = guard.as_mut() else { return Err("there are no files yet") };
             s.why = None;
             s.v.who = who;
+            s.asks = who;
             let result = if s.frozen { Err(Error::Busy) } else { s.finish().and_then(|_| f(s)) };
             match result {
                 Ok(value) => {
@@ -259,6 +264,16 @@ fn follow_as(here: bool, key: &str, last: bool) -> Result<Cow<'_, str>, &'static
 
 // ---------------------------------------------------------------- the state
 
+/// User 0 and its group: the system itself, and everybody while there are no accounts.
+const SYSTEM: (u32, u32) = (0, 0);
+const DENIED: &str = "you are not allowed to do that (see its rights: ls -l)";
+const READ: u16 = 4;
+const WRITE: u16 = 2;
+/// (For a directory: go through it.)
+const PASS: u16 = 1;
+/// In a directory with this bit (/tmp) everybody can take away only what is theirs.
+const STICKY: u16 = 0o1000;
+
 /// What a key names.
 enum Found {
     Nothing,
@@ -273,6 +288,7 @@ impl State {
     fn new(boot: BTreeMap<String, Bytes>) -> State {
         State {
             v: State::nowhere(),
+            asks: SYSTEM,
             disk: None,
             boot,
             boot_time: clock::now(),
@@ -305,6 +321,72 @@ impl State {
         Err(Error::Missing)
     }
 
+    /// Has whoever asks these rights to a file or directory?
+    fn may(&mut self, file: u64, want: u16) -> Result<(), Error> {
+        if self.asks.0 == 0 {
+            return Ok(());
+        }
+        let i = self.v.inode(file)?;
+        let shift = if i.owner == self.asks.0 { 6 } else if i.group == self.asks.1 { 3 } else { 0 };
+        if i.mode >> shift & want == want { Ok(()) } else { self.fail(DENIED) }
+    }
+
+    /// May they make something at this key (and the folders on the way that
+    /// are missing)?
+    fn may_make(&mut self, key: &str) -> Result<(), Error> {
+        if self.asks.0 == 0 {
+            return Ok(());
+        }
+        let mut dir = ROOT;
+        for part in split_parent(key).0.split('/').filter(|p| !p.is_empty()) {
+            match self.v.find(dir, part)? {
+                Some((next, DIR)) => dir = next,
+                _ => break,
+            }
+        }
+        self.may(dir, WRITE)
+    }
+
+    /// May they take this away from there?
+    fn may_take(&mut self, dir: u64, name: &str) -> Result<(), Error> {
+        if self.asks.0 == 0 {
+            return Ok(());
+        }
+        self.may(dir, WRITE)?;
+        let folder = self.v.inode(dir)?;
+        if folder.mode & STICKY == 0 || folder.owner == self.asks.0 {
+            return Ok(());
+        }
+        match self.v.find(dir, name)? {
+            Some((file, _)) if self.v.inode(file)?.owner != self.asks.0 => self.fail(DENIED),
+            _ => Ok(()),
+        }
+    }
+
+    /// May they take away everything in this directory, however deep?
+    fn may_clear(&mut self, dir: u64) -> Result<(), Error> {
+        if self.asks.0 == 0 {
+            return Ok(());
+        }
+        let mut folders = alloc::vec![dir];
+        while let Some(dir) = folders.pop() {
+            let inside = self.v.list(dir)?;
+            for n in &inside {
+                self.may_take(dir, &n.name)?;
+                if n.kind == DIR {
+                    self.may(n.file, READ | PASS)?;
+                    folders.push(n.file);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Is it theirs?
+    fn may_govern(&mut self, file: u64) -> Result<(), Error> {
+        if self.asks.0 == 0 || self.v.inode(file)?.owner == self.asks.0 { Ok(()) } else { self.fail(DENIED) }
+    }
+
     fn find(&mut self, key: &str) -> Result<Found, Error> {
         if let Some((file, kind)) = self.v.walk(key)? {
             return Ok(match kind {
@@ -324,6 +406,7 @@ impl State {
             let (mut dir, mut at) = (ROOT, 0);
             while at < path.len() {
                 let end = path[at..].find('/').map_or(path.len(), |n| at + n);
+                self.may(dir, PASS)?;
                 match self.v.find(dir, &path[at..end])? {
                     Some((next, DIR)) => dir = next,
                     Some((link, LINK)) if last || end < path.len() => {
@@ -385,6 +468,19 @@ impl State {
     fn finish(&mut self) -> Result<(), Error> {
         while let Some(c) = self.closed.front() {
             let (generation, file, key) = (c.generation, c.file, c.key.clone());
+            // (Whether they may was looked at when they opened it.)
+            let before = (self.asks, core::mem::replace(&mut self.v.who, c.who));
+            self.asks = SYSTEM;
+            let named = self.finish_one(generation, file, key);
+            (self.asks, self.v.who) = before;
+            named?;
+            self.closed.pop_front();
+        }
+        Ok(())
+    }
+
+    fn finish_one(&mut self, generation: u64, file: u64, key: Option<String>) -> Result<(), Error> {
+        {
             if let Ok(file) = self.number(generation, file) {
                 if let Some(key) = key {
                     match self.name_it(&key, file) {
@@ -398,7 +494,6 @@ impl State {
                 }
                 self.v.close(file);
             }
-            self.closed.pop_front();
         }
         Ok(())
     }
@@ -510,6 +605,7 @@ pub fn read_start(key: &str, most: u64) -> Result<(u64, Bytes), &'static str> {
             Found::File(file) => file,
             _ => return s.fail("no such file"),
         };
+        s.may(file, READ)?;
         let size = s.v.inode(file)?.size;
         let n = size.min(most);
         if s.disk.is_some() && n > s.limit() / 2 {
@@ -535,10 +631,29 @@ pub fn exists(key: &str) -> bool {
     run(|s| Ok(matches!(s.find(key)?, Found::File(_) | Found::Boot(_)))).unwrap_or(false)
 }
 
+/// Is this one of the files that came with the boot disk (and was not
+/// changed since)?
+pub fn is_boot(key: &str) -> bool {
+    run(|s| Ok(matches!(s.find(key)?, Found::Boot(_)))).unwrap_or(false)
+}
+
 pub fn is_dir(key: &str) -> bool {
     let Ok(key) = follow(key, true) else { return false };
     let key = &*key;
     key == procfs::DIR || run(|s| Ok(matches!(s.find(key)?, Found::Dir(_)))).unwrap_or(false)
+}
+
+/// May the program work in this directory? (It has to be allowed to look at
+/// what is there, too: there is no place where an empty list would be a lie.)
+pub fn may_enter(key: &str) -> Result<(), &'static str> {
+    let key = &*follow(key, true)?;
+    if key == procfs::DIR {
+        return Ok(());
+    }
+    run(|s| match s.find(key)? {
+        Found::Dir(number) => s.may(number, READ | 1),
+        _ => s.fail("no such directory"),
+    })
 }
 
 /// Write a file, creating any parent directories. Fails if the path names
@@ -548,7 +663,7 @@ pub fn write(key: &str, data: &[u8]) -> Result<(), &'static str> {
 }
 
 /// The same for the kernel itself in the middle of a system call that cannot
-/// be run twice.
+/// be run twice. (As the system, whoever made the call.)
 pub fn write_here(key: &str, data: &[u8]) -> Result<(), &'static str> {
     write_as(true, key, data)
 }
@@ -566,8 +681,10 @@ fn write_as(here: bool, key: &str, data: &[u8]) -> Result<(), &'static str> {
         };
     }
     run_as(here, |s| {
-        if let Found::Dir(_) = s.find(key)? {
-            return s.fail("a directory with that name already exists");
+        match s.find(key)? {
+            Found::Dir(_) => return s.fail("a directory with that name already exists"),
+            Found::File(file) => s.may(file, WRITE)?,
+            _ => s.may_make(key)?,
         }
         s.room(data.len() as u64)?;
         let (parent, name) = split_parent(key);
@@ -579,23 +696,26 @@ fn write_as(here: bool, key: &str, data: &[u8]) -> Result<(), &'static str> {
 }
 
 /// (A link goes itself, not what it leads to.)
-pub fn remove(key: &str) -> bool {
-    let Ok(key) = follow(key, false) else { return false };
-    let key = &*key;
-    !in_proc(key)
-        && run(|s| match s.find(key)? {
-            Found::File(_) | Found::Link(_) => {
-                let (parent, name) = split_parent(key);
-                let dir = s.existing_folder(parent, "no such directory")?;
-                s.v.remove(dir, name, false, clock::now())
-            }
-            Found::Boot(_) => {
-                s.forget_boot(key);
-                Ok(())
-            }
-            _ => s.fail("no such file"),
-        })
-        .is_ok()
+pub fn remove(key: &str) -> Result<(), &'static str> {
+    let key = &*follow(key, false)?;
+    if in_proc(key) {
+        return Err(PROC_READ_ONLY);
+    }
+    run(|s| match s.find(key)? {
+        Found::File(_) | Found::Link(_) => {
+            let (parent, name) = split_parent(key);
+            let dir = s.existing_folder(parent, "no such directory")?;
+            s.may_take(dir, name)?;
+            s.v.remove(dir, name, false, clock::now())
+        }
+        Found::Boot(_) => {
+            s.may(ROOT, WRITE)?;
+            s.forget_boot(key);
+            Ok(())
+        }
+        Found::Dir(_) => s.fail("that is a directory"),
+        Found::Nothing => s.fail("no such file"),
+    })
 }
 
 /// Give a file or directory (with everything in it) another name or place.
@@ -623,9 +743,11 @@ pub fn rename(from: &str, to: &str, replace: bool) -> Result<(), &'static str> {
         }
         let (to_parent, to_name) = split_parent(to);
         let to_dir = s.existing_folder(to_parent, "the new place is not a directory")?;
+        s.may_take(to_dir, to_name)?;
         match s.find(from)? {
             Found::Nothing => s.fail("no such file or directory"),
             Found::Boot(data) => {
+                s.may(ROOT, WRITE)?;
                 s.room(data.len() as u64)?;
                 s.v.write_whole(to_dir, to_name, &data, clock::now())?;
                 s.forget_boot(from);
@@ -636,6 +758,7 @@ pub fn rename(from: &str, to: &str, replace: bool) -> Result<(), &'static str> {
             _ => {
                 let (parent, name) = split_parent(from);
                 let dir = s.existing_folder(parent, "no such directory")?;
+                s.may_take(dir, name)?;
                 s.v.rename((dir, name), (to_dir, to_name), replace, clock::now())?;
                 s.forget_boot(to);
                 Ok(())
@@ -653,7 +776,12 @@ pub fn set_time(key: &str, when: u64) -> Result<(), &'static str> {
     run(|s| match s.find(key)? {
         Found::Nothing => s.fail("no such file or directory"),
         Found::Boot(_) => Ok(()), // (it has the time of the boot disk)
-        Found::File(file) | Found::Dir(file) | Found::Link(file) => s.v.set_time(file, when),
+        Found::File(file) | Found::Dir(file) | Found::Link(file) => {
+            if s.may_govern(file).is_err() {
+                s.may(file, WRITE)?;
+            }
+            s.v.set_time(file, when)
+        }
     })
 }
 
@@ -677,6 +805,7 @@ pub fn make_dir(key: &str) -> Result<(), &'static str> {
         }
         let (parent, name) = split_parent(key);
         let dir = s.existing_folder(parent, "the parent directory does not exist")?;
+        s.may(dir, WRITE)?;
         s.v.create(dir, name, DIR, clock::now()).map(|_| ())
     })
 }
@@ -691,13 +820,17 @@ pub fn remove_dir(key: &str, recursive: bool) -> Result<(), &'static str> {
         return Err(PROC_READ_ONLY);
     }
     run(|s| {
-        match s.find(key)? {
-            Found::Dir(_) => {}
+        let which = match s.find(key)? {
+            Found::Dir(file) => file,
             Found::Link(_) => return s.fail("that is a link, not a directory"),
             _ => return s.fail("no such directory"),
-        }
+        };
         let (parent, name) = split_parent(key);
         let dir = s.existing_folder(parent, "no such directory")?;
+        s.may_take(dir, name)?;
+        if recursive {
+            s.may_clear(which)?;
+        }
         s.v.remove(dir, name, !recursive, clock::now())
     })
 }
@@ -779,7 +912,14 @@ pub fn set_rights(key: &str, mode: Option<u16>, owner: Option<u32>, group: Optio
     run(|s| match s.find(key)? {
         Found::Nothing => s.fail("no such file or directory"),
         Found::Boot(_) => s.fail("it is on the boot disk, where files have no owners"),
-        Found::File(file) | Found::Dir(file) | Found::Link(file) => s.v.set_rights(file, mode, owner, group),
+        Found::File(file) | Found::Dir(file) | Found::Link(file) => {
+            s.may_govern(file)?;
+            // (To give something away takes the system: it would count as another's then.)
+            if s.asks.0 != 0 && (owner.is_some_and(|o| o != s.asks.0) || group.is_some_and(|g| g != s.asks.1)) {
+                return s.fail("only the system can give a file to somebody else (sudo chown ...)");
+            }
+            s.v.set_rights(file, mode, owner, group)
+        }
     })
 }
 
@@ -803,6 +943,7 @@ pub fn make_link(target: &str, key: &str) -> Result<(), &'static str> {
         }
         let (parent, name) = split_parent(key);
         let dir = s.existing_folder(parent, "the parent directory does not exist")?;
+        s.may(dir, WRITE)?;
         s.v.link(dir, name, target, clock::now()).map(|_| ())
     })
 }
@@ -844,7 +985,15 @@ pub fn list(dir: &str) -> Arc<Vec<Entry>> {
                 .collect(),
         );
     }
-    run(|s| s.list(dir)).unwrap_or_default()
+    run(|s| {
+        if s.asks.0 != 0 {
+            if let Found::Dir(number) = s.find(dir)? {
+                s.may(number, READ)?;
+            }
+        }
+        s.list(dir)
+    })
+    .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- open files
@@ -868,6 +1017,7 @@ pub struct Open {
     file: u64,
     mode: Mode,
     key: IrqLock<Option<String>>,
+    who: (u32, u32),
     position: IrqLock<u64>,
 }
 
@@ -893,6 +1043,13 @@ pub fn open(key: &str, mode: Mode) -> Result<Opened, &'static str> {
         let found = s.find(key)?;
         let now = clock::now();
         let (parent, name) = split_parent(key);
+        match (&found, mode) {
+            (Found::File(file), Mode::Read) => s.may(*file, READ)?,
+            (Found::File(file), Mode::Change) => s.may(*file, READ | WRITE)?,
+            (Found::File(file), _) => s.may(*file, WRITE)?,
+            (_, Mode::Read) | (Found::Dir(_), _) => {}
+            _ => s.may_make(key)?,
+        }
         let (file, replaces) = match (found, mode) {
             (Found::Dir(_), _) => return s.fail("that is a directory"),
             (Found::Nothing, Mode::Read) => return s.fail("no such file"),
@@ -917,6 +1074,7 @@ pub fn open(key: &str, mode: Mode) -> Result<Opened, &'static str> {
             file,
             mode,
             key: IrqLock::new(replaces.then(|| String::from(key))),
+            who: s.asks,
             position: IrqLock::new(0),
         }))
     })
@@ -992,7 +1150,7 @@ impl Drop for Open {
     fn drop(&mut self) {
         let mut guard = STATE.lock();
         let Some(s) = guard.as_mut() else { return };
-        s.closed.push_back(Closed { generation: self.generation, file: self.file, key: self.key.lock().take() });
+        s.closed.push_back(Closed { generation: self.generation, file: self.file, key: self.key.lock().take(), who: self.who });
         // Usually it can be finished at once; if not, the disk's thread will.
         if !s.frozen && s.finish().is_ok() {
             s.settle();

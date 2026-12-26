@@ -18,7 +18,7 @@
 #define KINDS " .wav .mp4 .m4a .m4v .mov"
 
 static gui_window *win;
-static char folder[256] = "/Music", (*items)[128];
+static char folder[256], (*items)[128];
 static int item_count, item_now = -1, first, list_shown = 1;
 static int volume = 80, repeat; /* repeat: 0 no, 1 all, 2 this one */
 static int hot = -1, held;      /* held: 1 the place, 2 the volume */
@@ -542,6 +542,7 @@ int main(int argc, char **argv) {
     char text[8];
     if (gui_setting("media_volume", text, sizeof(text)) == 0) set_volume(atoi(text));
     int was_volume = volume;
+    snprintf(folder, sizeof(folder), "%s", home_path("Music"));
     if (argc > 1) go_to(argv[1]);
     else {
         mkdir(folder);

@@ -268,7 +268,7 @@ impl Fd {
             Fd::Socket(socket) => net::readiness(socket.id()),
             Fd::PtyMaster(pty) => pty.master_ready(),
             Fd::PtySlave(pty) => pty.slave_ready(),
-            Fd::Display(_) => (crate::display::has_events(), false, false),
+            Fd::Display(screen) => (screen.has_events(), false, false),
             Fd::Stream { rx, tx } => {
                 let (readable, _, closed) = rx.read_ready();
                 let (_, writable, gone) = tx.write_ready();
@@ -330,11 +330,11 @@ impl Fd {
             Fd::PtyMaster(pty) => pty.master_read(out),
             Fd::PtySlave(pty) => pty.slave_read_raw(out),
             Fd::Stream { rx, .. } => rx.read(out),
-            Fd::Display(_) => {
+            Fd::Display(screen) => {
                 if out.len() < 16 {
                     return Transfer::Done(0);
                 }
-                match crate::display::read(out) {
+                match screen.read(out) {
                     0 => Transfer::WouldBlock,
                     n => Transfer::Done(n),
                 }

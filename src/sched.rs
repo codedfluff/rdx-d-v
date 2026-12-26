@@ -137,6 +137,9 @@ pub struct Process {
     pub command: String,
     /// Whom it works for: user and group (0: the system itself).
     pub user: AtomicU32,
+    /// Whom the program that started it works for. (Not the same for those
+    /// few that always run as the system, see exec::TRUSTED.)
+    pub origin: AtomicU32,
     pub group: AtomicU32,
 }
 
@@ -598,8 +601,10 @@ pub fn spawn_process(
     fds: FdTable,
     cwd: String,
     env: Vec<(String, String)>,
+    trusted: bool,
 ) -> u32 {
-    let who = who(); // (as whoever starts it)
+    let starter = who();
+    let who = if trusted { (0, 0) } else { starter }; // (else as whoever starts it)
     let process = Arc::new(Process {
         space,
         layout,
@@ -617,6 +622,7 @@ pub fn spawn_process(
         file: String::from(name),
         command: String::from(command),
         user: AtomicU32::new(who.0),
+        origin: AtomicU32::new(starter.0),
         group: AtomicU32::new(who.1),
     });
     create(name, 0, Some(process), None, user_frame(entry, stack, arg, 0))
@@ -1105,6 +1111,35 @@ pub fn who() -> (u32, u32) {
     current_process().map_or((0, 0), |p| (p.user.load(Ordering::Relaxed), p.group.load(Ordering::Relaxed)))
 }
 
+/// May the running program end another one, or look into it? (Its own user's,
+/// and the system may do everything.)
+pub fn may_touch(other: &Process) -> bool {
+    let me = who().0;
+    me == 0 || me == other.user.load(Ordering::Relaxed)
+}
+
+/// Those of these programs that Ctrl+C at the caller's terminal may end: its
+/// user's, and what its user started that runs as the system (sudo).
+pub fn own_only(pids: &mut Vec<u32>) {
+    let me = who().0;
+    if me != 0 {
+        pids.retain(|&pid| process(pid).is_some_and(|p| may_touch(&p) || p.origin.load(Ordering::Relaxed) == me));
+    }
+}
+
+/// The programs of a user, also those of the system that it started (but not
+/// the caller).
+pub fn programs_of(user: u32) -> Vec<u32> {
+    let me = current_pid();
+    let guard = SCHED.lock();
+    let mut pids: Vec<u32> = guard.as_ref().map_or(Vec::new(), |s| {
+        s.tasks.iter().filter(|t| t.pid != me && t.state != State::Dead && t.process.as_ref().is_some_and(|p| p.user.load(Ordering::Relaxed) == user || p.origin.load(Ordering::Relaxed) == user)).map(|t| t.pid).collect()
+    });
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
 fn is_kernel_part(pid: u32) -> bool {
     let guard = SCHED.lock();
     guard.as_ref().map_or(false, |s| s.tasks.iter().any(|t| t.pid == pid && t.process.is_none() && t.name != "worker"))
@@ -1163,6 +1198,9 @@ pub fn signal_pids(pids: &[u32], signal: u32) -> bool {
 pub fn send_signal(pid: u32, signal: u32) -> Result<(), &'static str> {
     if !(1..32).contains(&signal) {
         return Err("no such signal");
+    }
+    if process(pid).is_some_and(|p| !may_touch(&p)) {
+        return Err("that is somebody else's program");
     }
     let delivered = {
         let mut guard = SCHED.lock();

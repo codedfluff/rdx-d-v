@@ -123,6 +123,10 @@ static void one_call(int talk) {
         c = a == 4 ? TEXT(FILES) : a == 2 ? (i64)below(010000) : a == 3 ? number() : buffer();
         d = a == 3 ? number() : size();
         break;
+    case 85: /* who it works for; now and then it becomes somebody else, for good */
+        a = below(12) ? (i64)below(6) : number();
+        if (a == 3 && below(10)) return;
+        break;
     }
     if ((n == 2 || n == 22 || n == 27 || n == 28 || n == 30 || n == 32 || n == 35 || n == 68 || n == 14 || n == 18) && below(12)) return; /* (these wait) */
     if (talk) {

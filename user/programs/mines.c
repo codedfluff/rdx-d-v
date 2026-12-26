@@ -22,7 +22,7 @@
 
 #define C_FLAG 0xD93A3F
 #define C_MINE ui_theme(0x1A1D26)
-#define BEST_FILE "/mines.cfg"
+#define BEST_FILE home_path("mines.cfg")
 
 static const struct {
     const char *name;

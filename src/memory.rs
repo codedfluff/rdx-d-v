@@ -984,6 +984,27 @@ fn map_foreign_page(pml4: u64, virt: u64, frame: u64, kind: u64) -> bool {
     true
 }
 
+/// Let a mapping made by `map_shared_page` lead to another frame. (The caller
+/// has all processors forget the old one: flush_everywhere.)
+pub fn turn_shared_page(pml4: u64, virt: u64, frame: u64) {
+    let _guard = VM_LOCK.lock();
+    let idx = indices(virt);
+    unsafe {
+        let mut table = pml4 as *mut u64;
+        for &i in &idx[..3] {
+            let entry = *table.add(i);
+            if entry & PTE_PRESENT == 0 || entry & PTE_HUGE != 0 {
+                return;
+            }
+            table = (entry & PTE_ADDR) as *mut u64;
+        }
+        let entry = table.add(idx[3]);
+        if *entry & PTE_PRESENT != 0 && *entry & PTE_SHARED != 0 {
+            *entry = *entry & !PTE_ADDR | frame;
+        }
+    }
+}
+
 /// Remove a mapping made by `map_shared_page` (the frame is left alone: it
 /// belongs to whoever shared it). Returns false if there was none.
 ///

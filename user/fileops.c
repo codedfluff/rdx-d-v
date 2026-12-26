@@ -167,7 +167,7 @@ static void change_notes(const char *name, char *origin, const char *add) {
 int trash_put(const char *path, char *where) {
     char to[PATH_ROOM];
     mkdir(TRASH);
-    snprintf(to, sizeof(to), TRASH "/%s", path_name(path));
+    snprintf(to, sizeof(to), "%s/%s", TRASH, path_name(path));
     path_make_free(to);
     if (file_rename(path, to) != 0) return -1;
     change_notes(path_name(to), NULL, path);

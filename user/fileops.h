@@ -22,8 +22,8 @@ const char *path_name(const char *path);
 
 /* The Trash is a folder; where its things came from is noted in a file
    inside it, so that they can be put back. */
-#define TRASH "/Trash"
-#define TRASH_NOTES "/Trash/.origins"
+#define TRASH home_path("Trash")
+#define TRASH_NOTES home_path("Trash/.origins")
 /* Put something in the Trash; `where` (PATH_ROOM bytes, may be NULL) gets
    where it is now. 0, or -1. */
 int trash_put(const char *path, char *where);

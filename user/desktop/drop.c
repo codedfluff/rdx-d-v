@@ -85,7 +85,8 @@ static int give_open(const char *path, const char *program) {
 
 static int give_trash(const char *path, const char *with) {
     (void)with;
-    return strncmp(path, "/Trash", 6) || (path[6] && path[6] != '/') ? trash_put(path, NULL) : -1;
+    size_t n = strlen(TRASH);
+    return strncmp(path, TRASH, n) || (path[n] && path[n] != '/') ? trash_put(path, NULL) : -1;
 }
 
 static int give_folder(const char *path, const char *folder) {
@@ -138,7 +139,7 @@ static void files_over(int x, int y, int now) {
         if (file_stat(path, NULL, NULL) != 1) return;
         snprintf(files_say, sizeof(files_say), "%s to %s", mods & MOD_CTRL ? "Copy" : "Move", path_name(path));
         if (now) good = each_file(give_folder, path, files_count), did = mods & MOD_CTRL ? "copied" : "moved";
-    } else if (icon >= 0 && !strcmp(APPS[icon].command, "files /Trash")) {
+    } else if (icon >= 0 && !strcmp(APPS[icon].command, "files ~/Trash")) {
         strcpy(files_say, "Move to the Trash");
         if (now) good = each_file(give_trash, NULL, files_count), did = "put in the Trash";
     } else if (icon >= 0) {

@@ -13,7 +13,7 @@ char *strpbrk(const char *s, const char *set);
 #define H 286
 #define ROWS 5
 #define ROW_H 24
-#define HISTORY "/run-history.cfg"
+#define HISTORY home_path("run-history.cfg")
 #define KEPT 30
 
 static gui_window *win;

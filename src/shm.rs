@@ -20,6 +20,8 @@ const MAX_SIZE: u64 = 16 * 1024 * 1024;
 
 pub struct Shm {
     frames: Vec<u64>,
+    /// Whose it is: others cannot open it.
+    user: u32,
 }
 
 impl Shm {
@@ -44,7 +46,8 @@ pub fn open(name: &str, size: u64) -> Option<Arc<Shm>> {
     let mut objects = OBJECTS.lock();
     if let Some(existing) = objects.get(name) {
         // (One that is smaller than asked for would be used past its end.)
-        return (size <= existing.size()).then(|| existing.clone());
+        let me = crate::sched::who().0;
+        return (size <= existing.size() && (me == 0 || existing.user == 0 || existing.user == me)).then(|| existing.clone());
     }
     if size == 0 || size > MAX_SIZE {
         return None;
@@ -62,14 +65,16 @@ pub fn open(name: &str, size: u64) -> Option<Arc<Shm>> {
             }
         }
     }
-    let object = Arc::new(Shm { frames });
+    let object = Arc::new(Shm { frames, user: crate::sched::who().0 });
     objects.insert(String::from(name), object.clone());
     Some(object)
 }
 
 /// Forget the name. Processes that already have the object keep it.
 pub fn unlink(name: &str) -> bool {
-    OBJECTS.lock().remove(name).is_some()
+    let me = crate::sched::who().0;
+    let mut objects = OBJECTS.lock();
+    objects.get(name).is_some_and(|o| me == 0 || o.user == me) && objects.remove(name).is_some()
 }
 
 /// Undo `map`.

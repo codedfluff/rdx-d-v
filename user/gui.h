@@ -48,7 +48,7 @@ typedef struct {
      lock=SALT:HASH  the lock screen's password (see gui_lock_set)
      lock_after=N    lock the screen after N minutes with no input (0: never)
      accent, dark, glass, clear: the theme (theme.c) */
-#define DESKTOP_SETTINGS "/desktop.cfg"
+#define DESKTOP_SETTINGS home_path("desktop.cfg")
 #define DESKTOP_BACKGROUNDS 7
 #define DESKTOP_BACKGROUND_FIRST 6 /* the one used until another is chosen */
 #define MSG_HOVER 8    /* send this window MSG_MOUSE while no button is held, too */
@@ -169,7 +169,7 @@ void gui_settings_changed(void);
 void gui_progress(gui_window *w, int percent);
 /* Note that this program opened or saved a file, for the lists of recent
    files: lines of "program /full/path", the last one first. */
-#define RECENT_FILES "/recent.cfg"
+#define RECENT_FILES home_path("recent.cfg")
 void gui_recent_add(const char *path);
 
 /* Ask the desktop to lock the screen, log out, restart or shut down (as
@@ -212,7 +212,7 @@ int gui_opens_with(const char *path, char *program, int max);
 /* The desktop's icons: where each is, as "name column row" lines. The name
    is a program's command, or (starting with /) a file the person put on
    the desktop. */
-#define DESKTOP_ICONS "/desktop-icons.cfg"
+#define DESKTOP_ICONS home_path("desktop-icons.cfg")
 /* Put an icon for a file or folder (a full path) on the desktop. Returns
    0, 1 if it is there already, or -1 if it could not be added. */
 int gui_desktop_add(const char *path);

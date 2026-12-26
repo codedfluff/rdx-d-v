@@ -50,6 +50,7 @@ impl Text {
 struct Crash {
     number: u32, // 0: none
     pid: u32,
+    user: u32,
     time: u64,
     address: u64,
     /// Where the program was put.
@@ -65,6 +66,7 @@ struct Crash {
 const EMPTY: Crash = Crash {
     number: 0,
     pid: 0,
+    user: 0,
     time: 0,
     address: 0,
     base: 0,
@@ -97,6 +99,7 @@ pub fn record(frame: &Frame, address: u64) -> bool {
     let c = &mut crashes[number as usize % KEEP];
     c.number = number;
     c.pid = sched::current_pid();
+    c.user = process.user.load(Ordering::Relaxed);
     c.time = clock::now();
     c.address = address;
     c.base = process.layout.image;
@@ -124,10 +127,14 @@ pub fn record(frame: &Frame, address: u64) -> bool {
 pub fn describe(number: u32) -> Option<String> {
     let crashes = CRASHES.lock();
     let c = crashes.iter().find(|c| number != 0 && c.number == number)?;
+    let me = sched::who().0;
+    if me != 0 && c.user != me {
+        return None; // (what was in its memory is nobody else's business)
+    }
     let f = &c.frame;
     let mut text = format!(
-        "pid {}\ntime {}\nfile {}\ncommand {}\nchanged {}\nvector {}\nerror {:x}\naddress {:x}\nbase {:x}\nrip {:x}\nrsp {:x}\nrflags {:x}\n",
-        c.pid, c.time, c.file.get(), c.command.get(), c.changed_by.get(), f.vector, f.error, c.address, c.base, f.rip, f.rsp, f.rflags
+        "pid {}\nuser {}\ntime {}\nfile {}\ncommand {}\nchanged {}\nvector {}\nerror {:x}\naddress {:x}\nbase {:x}\nrip {:x}\nrsp {:x}\nrflags {:x}\n",
+        c.pid, c.user, c.time, c.file.get(), c.command.get(), c.changed_by.get(), f.vector, f.error, c.address, c.base, f.rip, f.rsp, f.rflags
     );
     let registers = [
         ("rax", f.rax), ("rcx", f.rcx), ("rdx", f.rdx), ("rbx", f.rbx), ("rbp", f.rbp), ("rsi", f.rsi), ("rdi", f.rdi),

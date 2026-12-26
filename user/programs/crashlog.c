@@ -10,6 +10,7 @@
    neither; for them, what looks like a return address is listed.
 
    Usage: crashlog <number>    (or: crashlog --show <report>, the window) */
+#include "accounts.h"
 #include "gui.h"
 #include "ui.h"
 
@@ -46,6 +47,13 @@ static int read_crash(const char *number, Crash *c) {
     for (char *line = text; line && *line;) {
         char *end = strchr(line, '\n'), *value = strchr(line, ' ');
         if (end) *end = 0;
+        if (!strncmp(line, "user ", 5) && atoi(line + 5) != user_id()) { /* from here on, work for whom the program worked */
+            account a;
+            if (account_of(atoi(line + 5), &a) != 0 || user_become(a.user, a.group) != 0) return free(text), -1;
+            char home[64];
+            account_home(&a, home);
+            setenv("HOME", home);
+        }
         if (value) {
             *value++ = 0;
             if (!strcmp(line, "file")) snprintf(c->file, sizeof(c->file), "%s", value);
@@ -383,12 +391,13 @@ static int write_report(const Crash *c, char *path, size_t max) {
         free(log);
     }
 
-    mkdir(FOLDER);
+    mkdir(FOLDER), file_set_mode(FOLDER, 01777);
     for (char *p = when; *p; p++)
         if (*p == ':' || *p == ' ') *p = *p == ' ' ? '_' : '-';
     snprintf(path, max, FOLDER "/%s_%s.txt", when, program);
     for (int i = 2; i < 100 && file_stat(path, NULL, NULL) >= 0; i++) snprintf(path, max, FOLDER "/%s_%s-%d.txt", when, program, i);
     i64 wrote = o.text ? file_write(path, o.text, o.len) : -1;
+    file_set_mode(path, 0600); /* (what was in its memory is nobody else's business) */
     free(o.text);
     tidy_folder();
     return wrote < 0 ? -1 : 0;

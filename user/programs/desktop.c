@@ -29,6 +29,7 @@
    --boot is how the shell starts it after startup.rc: it does nothing if
    the machine was started for the text console (/proc/boot says "text"),
    if there is no screen, or if a desktop is running already. */
+#include "accounts.h"
 #include "gui.h"
 #include "png.h"
 #include "ui.h"
@@ -146,7 +147,7 @@ static App APPS[] = {
     {"Mines", "mines", 'g', ICON_MINES, "Find the mines without setting one off"},
     {"System monitor", "monitor", 'm', ICON_MONITOR, "What is running, and how much memory and processor it uses"},
     {"Control panel", "control", 's', ICON_CONTROL, "Settings for the screen, network, sound, time and more"},
-    {"Trash", "files /Trash", 0, ICON_TRASH, "What was deleted; it can be put back"},
+    {"Trash", "files ~/Trash", 0, ICON_TRASH, "What was deleted; it can be put back"},
     {"Media player", "media", 'v', ICON_VIDEO, "Play music and videos"},
     {"Clock", "clock", 'k', ICON_CLOCK, "Time in other cities, alarms, a timer and a stopwatch"},
     {"Solitaire", "solitaire", 'j', ICON_CARDS, "The card game: build the four suits from ace to king"},
@@ -188,7 +189,7 @@ static void hide_tip(void);
 
 /* How often each of APPS was started from the desktop (kept in a file):
    the start menu has the most used first. */
-#define USES_FILE "/desktop-uses.cfg"
+#define USES_FILE home_path("desktop-uses.cfg")
 static int app_uses[APP_COUNT];
 
 static void count_use(const char *program) {
@@ -214,7 +215,8 @@ static void load_uses(void) {
     free(text);
 }
 
-static char user_name[32]; /* on the start menu: the "name" setting */
+static char user_name[48]; /* on the start menu: the "name" setting, or the account's */
+static int user_picture = -1; /* the account's (accounts.h) */
 
 static void launch(const char *program) {
     if (gui_launch(program) < 0) {
@@ -1085,6 +1087,8 @@ static void load_settings(void) {
     if (gui_setting("name", text, sizeof(text)) != 0 || !text[0]) strcpy(text, "RDX user");
     text[sizeof(user_name) - 1] = 0;
     strcpy(user_name, text);
+    account me;
+    if (user_id() && account_of(user_id(), &me) == 0) strcpy(user_name, me.full), user_picture = me.picture;
     clock24 = gui_setting("clock24", text, sizeof(text)) == 0 ? atoi(text) != 0 : 1;
     double_click_ms = gui_setting("double_click_ms", text, sizeof(text)) == 0 ? atoi(text) : 450;
     if (double_click_ms < 150 || double_click_ms > 1500) double_click_ms = 450;
@@ -1701,6 +1705,12 @@ static u64 lock_wait_until, last_input_ms, lock_minute;
 
 static void lock_screen(void) {
     if (locked) return;
+    if (user_id()) { /* with accounts the system does it, above everything here */
+        char *args[] = {"/login.exe", "--lock", NULL};
+        last_input_ms = uptime_ms();
+        if (spawn_args(args, -1, -1, -1) < 0) add_toast("The screen could not be locked");
+        return;
+    }
     set_menu(0);
     close_popup();
     close_panel();
@@ -2345,7 +2355,7 @@ int main(int argc, char **argv) {
     places_begin(again);
     for (int i = boot || again ? 2 : 1; i < argc; i++) launch(argv[i]);
     /* Started at boot with a password set: it has to be typed first. */
-    if (boot && gui_lock_has_password()) lock_screen();
+    if (boot && !user_id() && gui_lock_has_password()) lock_screen();
     last_input_ms = uptime_ms();
     if (boot) session_restore();
     if (boot) sound_play(SOUND_START);
@@ -2442,6 +2452,11 @@ int main(int argc, char **argv) {
                     else if (batch[k].kind == EVENT_RAW) raw_event(&batch[k]);
                     else if (batch[k].kind == EVENT_WHEEL) wheel_event(&batch[k]);
                     else if (batch[k].kind == EVENT_MODIFIERS) mods = (int)batch[k].code;
+                    else if (batch[k].kind == EVENT_SHOWN) { /* the system had the screen for a question */
+                        last_input_ms = uptime_ms();
+                        load_settings();
+                        touched(0, 0, screen.width, screen.height);
+                    }
                 }
             } else if (who[i] == -2) {
                 int fd = local_accept(listener);

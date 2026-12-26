@@ -1,7 +1,7 @@
 /* desktop/shot.c - pictures of the screen, and the list of shortcuts
    (part of desktop.c). */
 
-#define SHOTS_FOLDER "/Pictures"
+#define SHOTS_FOLDER home_path("Pictures")
 
 static void save_shot(int x, int y, int w, int h) {
     char now[20], path[80], text[120];
@@ -10,7 +10,7 @@ static void save_shot(int x, int y, int w, int h) {
         if (now[i] == ':') now[i] = '.';
     now[10] = '-';
     mkdir(SHOTS_FOLDER);
-    snprintf(path, sizeof(path), SHOTS_FOLDER "/Screenshot-%s.png", now);
+    snprintf(path, sizeof(path), "%s/Screenshot-%s.png", SHOTS_FOLDER, now);
     if (png_save(path, &frame, x, y, w, h) == 0) {
         add_notice("Screenshot saved", path, ICON_PICTURE, path);
         return;

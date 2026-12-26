@@ -188,6 +188,12 @@ fn parse(text: &str) -> Result<Vec<(String, String)>, &'static str> {
 pub fn write(data: &[u8]) -> Result<(), &'static str> {
     let text = core::str::from_utf8(data).map_err(|_| "settings are text")?;
     let changes = parse(text)?;
+    // What belongs to the seat (keys, pointer, sound, screen) anybody at it
+    // can change; the network, the clock and the disk only the system.
+    const ANYBODY: &[&str] = &["input.", "sound.", "display.", "clock.zone"];
+    if crate::sched::who().0 != 0 && changes.iter().any(|(name, _)| !ANYBODY.iter().any(|a| name.starts_with(a))) {
+        return Err("you are not allowed to change that setting (sudo setting ...)");
+    }
     let mut values = current();
     let mut net_changed = false;
     let mut others_changed = false;

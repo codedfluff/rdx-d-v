@@ -2,6 +2,7 @@
    Usage: chown [-R] [-v] OWNER[:GROUP] <file>...    or :GROUP, for the group only
      -R what is in folders too   -v say what is changed */
 #include "tools.h"
+#include "accounts.h"
 
 static int deep, tell, status;
 
@@ -38,7 +39,7 @@ int main(int argc, char **argv) {
     char *who = argv[i++], *colon = strchr(who, ':');
     if (colon) *colon++ = 0;
     if (*who && (owner = account_number(who)) < 0) return eprintf("chown: there is no account %s\n", who), 1;
-    if (colon && *colon && (group = account_number(colon)) < 0) return eprintf("chown: there is no group %s\n", colon), 1;
+    if (colon && *colon && (group = group_number(colon)) < 0) return eprintf("chown: there is no group %s\n", colon), 1;
     for (; i < argc; i++) change(argv[i], owner, group, 1);
     return status;
 }

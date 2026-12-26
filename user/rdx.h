@@ -111,8 +111,17 @@ int file_set_owner(const char *path, int owner, int group); /* -1: as it is */
 #define LINK_ROOM 404
 int file_link(const char *target, const char *path);        /* make a link at `path` */
 int file_link_target(const char *path, char *buf, size_t max); /* where it leads; its length, or -1 */
-int account_number(const char *name);           /* of an account, by name or number; -1: there is none */
-const char *account_name(int number, char room[32]);
+/* Whom this program works for (0: the system), and whom the one does that
+   started it: sudo, login and passwd always run as the system. */
+int user_id(void);
+int user_group(void);
+int user_origin(void);
+int user_of(int pid);
+int user_become(int user, int group);           /* for good; only the system can */
+int user_end_programs(int user);                /* all but this one */
+/* A path in the home folder: home_path("Pictures"). (It stays; nothing is to be freed.) */
+const char *home_path(const char *name);
+const char *home_at(const char *path);          /* the same for "~/Pictures"; anything else stays as it is */
 /* The whole of a file - or of standard input when name is NULL - in a
    malloc'd, NUL-terminated buffer. NULL if the file does not exist. */
 char *read_all(const char *name, size_t *len);
@@ -188,6 +197,7 @@ typedef struct {
     int format;                                 /* 0: 0xRRGGBB as is; 1: red and blue swapped */
     int mouse_x, mouse_y;                       /* where the pointer is now */
 } display_info;
+int display_open_above(display_info *info);     /* for the system: even while another program has it, which waits */
 int display_open(display_info *info);           /* -1 if it cannot (see last_error) */
 
 typedef struct {
@@ -204,6 +214,7 @@ typedef struct {
    are named by what they type on a US keyboard ('w', '1', '\\n', KEY_UP...)
    or by a name below; dx is the character it types here, 0 if none. */
 #define EVENT_RAW 5
+#define EVENT_SHOWN 6                           /* another program was above this one: draw everything anew */
 #define RAW_ISO 1    /* the key between left Shift and Z on European keyboards */
 #define RAW_SHIFT 0xB0 /* + 1: the right one; so for these four */
 #define RAW_CTRL 0xB2

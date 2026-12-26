@@ -24,8 +24,8 @@ typedef struct {
 } Item;
 
 static const struct { const char *label, *path; int icon; } PLACES[] = {
-    {"Documents", "/Documents", ICON_DOCUMENTS}, {"Pictures", "/Pictures", ICON_PICTURES}, {"Music", "/Music", ICON_MUSIC},
-    {"Downloads", "/Downloads", ICON_DOWNLOADS}, {"Computer", "/", ICON_COMPUTER}};
+    {"Documents", "~/Documents", ICON_DOCUMENTS}, {"Pictures", "~/Pictures", ICON_PICTURES}, {"Music", "~/Music", ICON_MUSIC},
+    {"Downloads", "~/Downloads", ICON_DOWNLOADS}, {"Computer", "/", ICON_COMPUTER}};
 #define PLACE_COUNT ((int)(sizeof(PLACES) / sizeof(PLACES[0])))
 
 /* What a click can land on. */
@@ -116,7 +116,7 @@ static void list(const char *at) {
 /* Go to a folder; the usual places are made when first gone to. */
 static int go_to(const char *where) {
     for (int i = 0; i < PLACE_COUNT; i++)
-        if (!strcmp(where, PLACES[i].path) && file_stat(where, NULL, NULL) < 0) mkdir(where);
+        if (!strcmp(where, home_at(PLACES[i].path)) && file_stat(where, NULL, NULL) < 0) mkdir(where);
     return chdir(where);
 }
 
@@ -190,7 +190,7 @@ static void draw(void) {
     for (int i = 0; i < PLACE_COUNT; i++) {
         int y = top + 8 + i * 30;
         if (y + 28 > foot) break;
-        int here = !strcmp(folder, PLACES[i].path);
+        int here = !strcmp(folder, home_at(PLACES[i].path));
         if (here || hot == PLACE + i) ui_pick(c, 6, y, SIDE - 13, 28, here);
         ui_icon(c, 12, y + 4, 20, PLACES[i].icon);
         ui_text(c, 40, y + 6, PLACES[i].label, UI_SIZE, 0, UI_INK);
@@ -371,12 +371,13 @@ static int click(int x, int y, char *out, int max) {
         note[0] = 0;
         pick(on - ITEM);
         if (twice) return take(out, max, 0);
-    } else if (on >= PLACE) visit(PLACES[on - PLACE].path);
+    } else if (on >= PLACE) visit(home_at(PLACES[on - PLACE].path));
     return 0;
 }
 
 int gui_choose_file(gui_window *parent, void (*resized)(void), int to_save, const char *kinds, char *path, int max) {
-    static char last[ROOM] = "/Documents"; /* where the last one was found */
+    static char last[ROOM]; /* where the last one was found */
+    if (!last[0]) snprintf(last, sizeof(last), "%s", home_path("Documents"));
     char was[ROOM], start[ROOM];
     if (getcwd(was, sizeof(was)) < 0) strcpy(was, "/");
     items = malloc(ITEMS_MAX * sizeof(Item));

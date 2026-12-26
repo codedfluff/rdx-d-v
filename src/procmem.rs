@@ -20,9 +20,11 @@ const VIEW_MOST: u64 = 256 * 1024 * 1024;
 
 type Answer = Result<u64, &'static str>;
 
-/// The program with this ID; 0 is the caller itself.
+/// The program with this ID; 0 is the caller itself. Of the caller's own user
+/// (the system: anybody's).
 fn program(pid: u64) -> Result<Arc<Process>, &'static str> {
-    if pid == 0 { sched::current_process() } else { sched::process(pid as u32) }.ok_or("no such program")
+    let program = if pid == 0 { sched::current_process() } else { sched::process(pid as u32) }.ok_or("no such program")?;
+    if sched::may_touch(&program) { Ok(program) } else { Err("that is somebody else's program") }
 }
 
 /// Note in `target` that the caller changed it (for its crash report).

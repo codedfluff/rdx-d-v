@@ -8,7 +8,7 @@
    down is not started over and over. The "session" setting turns it off
    (Control panel, Desktop). */
 
-#define SESSION_FILE "/desktop-session.cfg"
+#define SESSION_FILE home_path("desktop-session.cfg")
 #define SESSION_MOST 16
 #define SESSION_WAIT 20000 /* ms: a window that comes later is a new one */
 

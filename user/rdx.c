@@ -144,14 +144,14 @@ const char *last_error(void) {
 
 /* ---------------------------------------------------------------- graphics */
 
-int display_open(display_info *info) {
+static int display(display_info *info, int above) {
     struct {
         u64 address;
         unsigned width, height, stride, format;
         int x, y;
     } raw;
     flush();
-    int fd = (int)syscall(65, (i64)&raw, 0, 0);
+    int fd = (int)syscall(65, (i64)&raw, above, 0);
     if (fd < 0) return -1;
     info->pixels = (unsigned *)raw.address;
     info->width = (int)raw.width;
@@ -162,6 +162,9 @@ int display_open(display_info *info) {
     info->mouse_y = raw.y;
     return fd;
 }
+
+int display_open(display_info *info) { return display(info, 0); }
+int display_open_above(display_info *info) { return display(info, 1); }
 
 int read_events(int fd, input_event *events, int max) {
     i64 n = read(fd, events, (size_t)max * sizeof(input_event));
@@ -1198,19 +1201,33 @@ int file_set_owner(const char *path, int owner, int group) { return (int)syscall
 int file_link(const char *target, const char *path) { return (int)syscall(84, 4, (i64)target, (i64)path); }
 int file_link_target(const char *path, char *buf, size_t max) { return (int)syscall5(84, 5, (i64)path, (i64)buf, (i64)max, 0); }
 
-int account_number(const char *name) {
-    if (!strcmp(name, "system")) return 0;
-    if (!*name) return -1;
-    for (const char *p = name; *p; p++)
-        if (*p < '0' || *p > '9') return -1;
-    return atoi(name);
+int user_id(void) { return (int)(unsigned)syscall(85, 0, 0, 0); }
+int user_group(void) { return (int)(syscall(85, 0, 0, 0) >> 32); }
+int user_origin(void) { return (int)syscall(85, 1, 0, 0); }
+int user_of(int pid) { return (int)syscall(85, 2, pid, 0); }
+int user_become(int user, int group) { return (int)syscall(85, 3, user, group); }
+int user_end_programs(int user) { return (int)syscall(85, 4, user, 0); }
+
+const char *home_path(const char *name) {
+    static char *known[128];
+    static int count;
+    static mutex_t lock;
+    static char room[600];
+    mutex_lock(&lock);
+    const char *home = getenv("HOME");
+    snprintf(room, sizeof(room), "%s/%s", home && strcmp(home, "/") ? home : "", name);
+    char *found = NULL;
+    for (int i = 0; i < count && !found; i++)
+        if (!strcmp(known[i], room)) found = known[i];
+    if (!found && (found = malloc(strlen(room) + 1)) != NULL) {
+        strcpy(found, room);
+        if (count < 128) known[count++] = found;
+    }
+    mutex_unlock(&lock);
+    return found ? found : "";
 }
 
-const char *account_name(int number, char room[32]) {
-    if (!number) return "system";
-    snprintf(room, 32, "%d", number);
-    return room;
-}
+const char *home_at(const char *path) { return path[0] == '~' && path[1] == '/' ? home_path(path + 2) : path; }
 
 i64 proc_memory(int pid) { return syscall(74, pid, 0, 0); }
 int proc_list(int index, proc_info *out) { return (int)syscall(51, index, (i64)out, 0); }

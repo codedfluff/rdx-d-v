@@ -2,7 +2,7 @@
    fetched by a thread of its own while the person goes on browsing, and put
    in /Downloads; a strip at the bottom of the window shows them. */
 
-#define DOWNLOADS "/Downloads"
+#define DOWNLOADS home_path("Downloads")
 #define DOWNLOADS_MAX 8
 #define SHELF 46
 
@@ -81,7 +81,7 @@ static void download_store(Download *d, const char *body, size_t len) {
     char name[sizeof(d->name)];
     download_name(d->url, d->f.disposition, d->name[0] ? d->name : NULL, name, sizeof(name));
     mkdir(DOWNLOADS);
-    snprintf(d->path, sizeof(d->path), DOWNLOADS "/%s", name);
+    snprintf(d->path, sizeof(d->path), "%s/%s", DOWNLOADS, name);
     path_make_free(d->path);
     snprintf(d->name, sizeof(d->name), "%s", path_name(d->path));
     d->got = (i64)len;
@@ -281,7 +281,7 @@ static int shelf_click(int x, int width) {
         shelf_h = 0;
         return 1;
     }
-    if (on == 100) gui_launch("files " DOWNLOADS);
+    if (on == 100) gui_launch("files ~/Downloads");
     else if (on >= 0 && downloads[on]->state == DOWNLOAD_DONE) gui_open(downloads[on]->path);
     return 0;
 }

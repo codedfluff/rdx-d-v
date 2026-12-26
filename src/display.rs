@@ -15,6 +15,10 @@
 //! or crashes - hands everything back to the console. So a broken
 //! graphical program can never leave the machine with a dead screen.
 //!
+//! One more program can be put above that one, if it runs as the system: the
+//! questions for a password, and the lock screen. Until it is done the other
+//! one draws on nothing and gets no keys.
+//!
 //! Each event is 16 bytes: kind (u32: 1 key, 2 mouse, 3 wheel, 4 modifiers,
 //! 5 a key going down or up), code (u32: the key's byte, or the mouse
 //! buttons held: bit 0 left, 1 right, 2 middle; bit 8: a tablet), then four i16: movement since the last event (dx, dy) and the
@@ -22,10 +26,11 @@
 //! the screen. A wheel event's dy is the steps turned (> 0: scroll down).
 
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::memory::{self, PAGE};
-use crate::sched::{self, Wait};
+use crate::sched::{self, Process, Wait};
 use crate::sync::IrqLock;
 use crate::uefi::BootInfo;
 use crate::console;
@@ -35,6 +40,9 @@ pub const EVENT_MOUSE: u32 = 2;
 pub const EVENT_WHEEL: u32 = 3;
 const EVENT_MODIFIERS: u32 = 4;
 const EVENT_RAW: u32 = 5;
+/// The screen is this program's again, after another was above it: all of it
+/// has to be drawn anew.
+const EVENT_SHOWN: u32 = 6;
 /// In a mouse event's code: the device says where it is, not how far it moved.
 const ABSOLUTE: u32 = 0x100;
 const MAX_EVENTS: usize = 512;
@@ -137,34 +145,73 @@ pub struct Info {
     pub y: i32,
 }
 
-/// Give the screen to process `pid`, mapping the framebuffer into its
-/// address space `space` at `at` (Layout::display).
-pub fn acquire(pid: u32, space: u64, at: u64) -> Result<Info, &'static str> {
+/// Who has the screen: a program, and the framebuffer in its memory.
+struct Holder {
+    pid: u32,
+    process: Arc<Process>,
+    pages: u64,
+}
+
+/// The program that has the screen, and one that was put above it.
+struct Holders {
+    usual: Option<Holder>,
+    above: Option<Holder>,
+    /// What the covered program draws on meanwhile: one page, over and over.
+    nowhere: u64,
+}
+
+static HOLDERS: IrqLock<Holders> = IrqLock::new(Holders { usual: None, above: None, nowhere: 0 });
+/// Is there one above? Then only that one gets keys and the pointer.
+static ABOVE: AtomicBool = AtomicBool::new(false);
+static HELD: AtomicU32 = AtomicU32::new(0);
+
+/// Give the screen to the program `process`, mapping the framebuffer into
+/// its memory at Layout::display. With `above` (for the system only) even
+/// while another program has it: that one neither sees keys nor can it draw
+/// until the one above is done - so it can ask for a password.
+pub fn acquire(pid: u32, process: Arc<Process>, above: bool) -> Result<Info, &'static str> {
     let mode = STATE.lock().mode.ok_or("this machine has no framebuffer (started with no display?)")?;
-    if OWNED.swap(true, Ordering::SeqCst) {
+    let mut holders = HOLDERS.lock();
+    if (above && holders.above.is_some()) || (!above && holders.usual.is_some()) {
         return Err("another program already has the display");
     }
-    let bytes = (mode.stride * mode.height * 4) as u64;
-    let pages = bytes.div_ceil(PAGE);
+    let first = mode.fb & !(PAGE - 1);
+    let covered = !above && holders.above.is_some(); // (its turn comes when that one is done)
+    let pages = ((mode.stride * mode.height * 4) as u64 + (mode.fb & (PAGE - 1))).div_ceil(PAGE);
+    if above && holders.nowhere == 0 {
+        holders.nowhere = memory::try_alloc_zeroed_frame().ok_or("out of memory")?;
+    }
+    let (space, at) = (process.space, process.layout.display);
     for i in 0..pages {
-        let frame = (mode.fb & !(PAGE - 1)) + i * PAGE;
-        if !memory::map_shared_page(space, at + i * PAGE, frame) {
-            // Already mapped from an earlier time this program had the
-            // display: that mapping is the same framebuffer, so it is fine.
-            if i == 0 && memory::user_range_ok(space, at, 1, true) {
-                break;
-            }
-            OWNED.store(false, Ordering::SeqCst);
+        if !memory::map_shared_page(space, at + i * PAGE, if covered { holders.nowhere } else { first + i * PAGE }) {
+            (0..i).for_each(|k| {
+                memory::unmap_shared_page(space, at + k * PAGE);
+            });
             return Err("could not map the framebuffer");
         }
     }
-    OWNER.store(pid, Ordering::SeqCst);
+    let nowhere = holders.nowhere;
+    if above {
+        if let Some(under) = &holders.usual {
+            for i in 0..under.pages {
+                memory::turn_shared_page(under.process.space, under.process.layout.display + i * PAGE, nowhere);
+            }
+            memory::flush_everywhere();
+        }
+    }
+    let holder = Some(Holder { pid, process, pages });
+    if above { holders.above = holder } else { holders.usual = holder }
+    if !covered {
+        ABOVE.store(above, Ordering::SeqCst);
+        OWNED.store(true, Ordering::SeqCst);
+        OWNER.store(pid, Ordering::SeqCst);
+        STATE.lock().events.clear();
+        console::suspend(true);
+    }
     let (x, y) = {
-        let mut s = STATE.lock();
-        s.events.clear();
+        let s = STATE.lock();
         (s.x, s.y)
     };
-    console::suspend(true);
     Ok(Info {
         address: at + (mode.fb & (PAGE - 1)),
         width: mode.width as u32,
@@ -176,13 +223,40 @@ pub fn acquire(pid: u32, space: u64, at: u64) -> Result<Info, &'static str> {
     })
 }
 
-/// Hand the screen back to the console.
-pub fn release() {
-    if OWNED.swap(false, Ordering::SeqCst) {
+/// Hand the screen back: to the program below, or to the console.
+fn release(above: bool) {
+    let mut holders = HOLDERS.lock();
+    let Some(gone) = (if above { holders.above.take() } else { holders.usual.take() }) else { return };
+    // (It must not draw on it any more, however long it goes on.)
+    for i in 0..gone.pages {
+        memory::unmap_shared_page(gone.process.space, gone.process.layout.display + i * PAGE);
+    }
+    if !above && holders.above.is_some() {
+        // (The one above goes on.)
+    } else if let Some(under) = &holders.usual {
+        if let Some(mode) = STATE.lock().mode {
+            let first = mode.fb & !(PAGE - 1);
+            for i in 0..under.pages {
+                memory::turn_shared_page(under.process.space, under.process.layout.display + i * PAGE, first + i * PAGE);
+            }
+        }
+        ABOVE.store(false, Ordering::SeqCst);
+        OWNER.store(under.pid, Ordering::SeqCst);
+        let mut s = STATE.lock();
+        s.events.clear();
+        push(&mut s, EVENT_SHOWN, 0, 0, 0);
+        push(&mut s, EVENT_MODIFIERS, HELD.load(Ordering::Relaxed), 0, 0);
+    } else {
+        ABOVE.store(false, Ordering::SeqCst);
+        OWNED.store(false, Ordering::SeqCst);
         OWNER.store(0, Ordering::SeqCst);
         STATE.lock().events.clear();
         console::suspend(false);
     }
+    drop(holders);
+    memory::flush_everywhere();
+    sched::wake(Wait::Input);
+    sched::let_go_later(gone.process);
 }
 
 fn push(s: &mut State, kind: u32, code: u32, dx: i32, dy: i32) {
@@ -222,6 +296,7 @@ pub fn raw_key(key: u8, down: bool, types: u8) {
 
 /// Shift, Ctrl, Alt or Super went down or up (code: the MOD_ bits held now).
 pub fn modifiers(held: u8) {
+    HELD.store(held as u32, Ordering::Relaxed);
     if owned() {
         push(&mut STATE.lock(), EVENT_MODIFIERS, held as u32, 0, 0);
         sched::wake(Wait::Input);
@@ -324,28 +399,36 @@ pub fn mouse_absolute(x: u32, y: u32, range: u32, buttons: u32) {
     moved(dx, dy, buttons, ABSOLUTE);
 }
 
-/// Take waiting events, as many whole ones as fit.
-pub fn read(out: &mut [u8]) -> usize {
-    let mut s = STATE.lock();
-    let mut n = 0;
-    while n + 16 <= out.len() {
-        let Some(event) = s.events.pop_front() else { break };
-        out[n..n + 16].copy_from_slice(&event);
-        n += 16;
-    }
-    n
-}
-
-pub fn has_events() -> bool {
-    !STATE.lock().events.is_empty()
-}
-
 /// Kept in a descriptor: dropping the last copy gives the display back.
-pub struct Handle;
+pub struct Handle {
+    pub above: bool,
+}
+
+impl Handle {
+    /// Take waiting events, as many whole ones as fit. (None while another
+    /// is above.)
+    pub fn read(&self, out: &mut [u8]) -> usize {
+        let mut s = STATE.lock();
+        if ABOVE.load(Ordering::SeqCst) != self.above {
+            return 0;
+        }
+        let mut n = 0;
+        while n + 16 <= out.len() {
+            let Some(event) = s.events.pop_front() else { break };
+            out[n..n + 16].copy_from_slice(&event);
+            n += 16;
+        }
+        n
+    }
+
+    pub fn has_events(&self) -> bool {
+        ABOVE.load(Ordering::SeqCst) == self.above && !STATE.lock().events.is_empty()
+    }
+}
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        release();
+        release(self.above);
     }
 }
 

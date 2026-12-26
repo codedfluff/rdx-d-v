@@ -87,7 +87,7 @@ static int do_cd(char **argv, int argc) {
     }
     getcwd(before, sizeof(before));
     if (chdir(to) != 0) {
-        complain("%s: no such directory", to);
+        complain("%s: %s", to, last_error());
         return 1;
     }
     getcwd(now, sizeof(now));

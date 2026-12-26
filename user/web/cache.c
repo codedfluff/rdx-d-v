@@ -24,8 +24,8 @@
    fetch_lock is not held here; the files are replaced in one step, so two
    browsers may keep the same thing at once. */
 
-#define CACHE_FOLDER "/.browser/cache"
-#define CACHE_SIZE "/.browser/cache-size" /* how much is in it, or "?" while a browser runs */
+#define CACHE_FOLDER home_path(".browser/cache")
+#define CACHE_SIZE home_path(".browser/cache-size") /* how much is in it, or "?" while a browser runs */
 #define CACHE_MOST ((u64)192 << 20)
 #define CACHE_ONE (8u << 20) /* nothing bigger is kept */
 
@@ -152,7 +152,7 @@ static u64 cache_sum(u64 h, const char *s) {
 }
 
 static void cache_path(const char *key, char *out) {
-    snprintf(out, 64, CACHE_FOLDER "/%016llx", cache_sum(14695981039346656037ull, key));
+    snprintf(out, 64, "%s/%016llx", CACHE_FOLDER, cache_sum(14695981039346656037ull, key));
 }
 
 /* "Sun, 06 Nov 1994 08:49:37 GMT" in seconds since 1970, or 0. */
@@ -409,7 +409,7 @@ static u64 cache_trim(u64 most) {
         char path[400];
         i64 size = 0;
         files[i].name = names[i];
-        snprintf(path, sizeof(path), CACHE_FOLDER "/%s", names[i]);
+        snprintf(path, sizeof(path), "%s/%s", CACHE_FOLDER, names[i]);
         if (file_stat(path, &size, &files[i].when) == 0 && size > 0) files[i].size = (u64)size;
         all += files[i].size;
     }
@@ -417,7 +417,7 @@ static u64 cache_trim(u64 most) {
         qsort(files, (size_t)count, sizeof(CacheFile), cache_older);
         for (int i = 0; i < count && all > most / 4 * 3; i++) {
             char path[400];
-            snprintf(path, sizeof(path), CACHE_FOLDER "/%s", files[i].name);
+            snprintf(path, sizeof(path), "%s/%s", CACHE_FOLDER, files[i].name);
             if (file_delete(path) == 0) all -= files[i].size;
         }
     }
@@ -435,7 +435,7 @@ static void cache_open(void) {
     cache_room = free_there / 4 < CACHE_MOST ? free_there / 4 : CACHE_MOST;
     if (cache_room < (1 << 20)) cache_room = 0;
     if (!cache_room) return;
-    mkdir("/.browser");
+    mkdir(home_path(".browser"));
     mkdir(CACHE_FOLDER);
     char *text = read_all(CACHE_SIZE, NULL);
     cache_before = !text ? 0 : text[0] == '?' ? cache_trim(cache_room) : strtoull(text, NULL, 10);

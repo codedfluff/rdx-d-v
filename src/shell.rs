@@ -122,21 +122,29 @@ pub fn banner() {
 /// The program `init` runs as the shell.
 const SHELL_PROGRAM: &str = "sh.exe";
 
-/// Start the user-space shell on the console. Returns its process ID.
+/// Asks who it is, where there are accounts (see user/programs/login.c).
+const LOGIN_PROGRAM: &str = "login.exe";
+
+/// Start the user-space shell on the console, or what asks for a name first. Returns its process ID.
 fn start_shell() -> Result<u32, &'static str> {
-    let (file, image) = exec::resolve(SHELL_PROGRAM, "", exec::DEFAULT_PATH).ok_or("it is not on the boot disk")?;
+    let program = if fs::exists("etc/accounts") { LOGIN_PROGRAM } else { SHELL_PROGRAM };
+    let (file, image) = exec::resolve(program, "", exec::DEFAULT_PATH).ok_or("it is not on the boot disk")?;
     let env = vec![
         (String::from("PATH"), String::from(exec::DEFAULT_PATH)),
         (String::from("HOME"), String::from("/")),
         (String::from("SHELL"), String::from(SHELL_PROGRAM)),
     ];
     let fds = vec![Some(Fd::Console), Some(Fd::Console), Some(Fd::Console)];
-    exec::spawn(&file, &image, SHELL_PROGRAM, fds, String::new(), env)
+    exec::spawn(&file, &image, program, fds, String::new(), env)
 }
 
 /// The kernel's first thread: keep a shell running on the console.
 pub fn init() {
     let mut quick_exits = 0;
+    // The accounts may be on a USB drive: nobody gets in before it was seen.
+    if !crate::disk::is_mounted() {
+        crate::xhci::wait_settled();
+    }
     loop {
         let started = arch::ticks();
         match start_shell() {
@@ -554,8 +562,11 @@ fn execute(line: &str) {
                             error(e);
                         }
                     }
-                    Some(key) if !fs::remove(&key) => error("no such file"),
-                    Some(_) => {}
+                    Some(key) => {
+                        if let Err(e) = fs::remove(&key) {
+                            error(e);
+                        }
+                    }
                     None => error("usage: rm [-r] <file>"),
                 }
             }
@@ -581,7 +592,7 @@ fn execute(line: &str) {
                             } else if let Err(e) = fs::write(&to, &data) {
                                 error(e);
                             } else if !keep_original {
-                                fs::remove(&from);
+                                let _ = fs::remove(&from);
                             }
                         }
                         None => error("no such file"),

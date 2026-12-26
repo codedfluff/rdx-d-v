@@ -2,6 +2,7 @@
    -c FORMAT: %n name, %s size, %y when, %Y the same in seconds since 1970, %F kind,
    %a rights (644), %A the same as rw-r--r--, %U owner, %u its number, %G and %g the group, %N name and where a link leads */
 #include "rdx.h"
+#include "accounts.h"
 
 int main(int argc, char **argv) {
     const char *format = NULL;
@@ -30,7 +31,7 @@ int main(int argc, char **argv) {
         const char *what = f0.kind == KIND_LINK ? "symbolic link" : kind ? "directory" : size ? "regular file" : "regular empty file";
         if (!format) {
             printf("  File: %s%s%s\n  Kind: %s\n  Size: %lld bytes\nRights: %03o %s\n Owner: %s, group %s\nChange: %s\n", argv[i], *leads ? " -> " : "", leads, what,
-                   kind ? 0 : size, f0.mode, rights + 1, account_name((int)f0.owner, owner), account_name((int)f0.group, group), when);
+                   kind ? 0 : size, f0.mode, rights + 1, account_name((int)f0.owner, owner), group_name((int)f0.group, group), when);
             continue;
         }
         for (const char *f = format; *f; f++) {
@@ -48,7 +49,7 @@ int main(int argc, char **argv) {
             case 'A': printf("%s", rights); break;
             case 'U': printf("%s", account_name((int)f0.owner, owner)); break;
             case 'u': printf("%u", f0.owner); break;
-            case 'G': printf("%s", account_name((int)f0.group, group)); break;
+            case 'G': printf("%s", group_name((int)f0.group, group)); break;
             case 'g': printf("%u", f0.group); break;
             case 'N': printf("%s%s%s", argv[i], *leads ? " -> " : "", leads); break;
             default: putchar(*f);

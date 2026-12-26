@@ -259,7 +259,8 @@ int main(int argc, char **argv) {
     GUI_PROGRAM();
     int info = argc > 2 && strcmp(argv[1], "--info") == 0;
     const char *path = info ? argv[2] : argc > 1 ? argv[1] : NULL;
-    static char asked[256] = "/Pictures/";
+    static char asked[256];
+    snprintf(asked, sizeof(asked), "%s", home_path("Pictures/"));
     if (!path && gui_connect() >= 0) {
         if (!gui_choose_file(NULL, NULL, 0, KINDS, asked, sizeof(asked))) return 0;
         path = asked;

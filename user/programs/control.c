@@ -26,6 +26,7 @@
    The network settings go to the kernel through /proc/settings, which
    keeps them in /system.cfg; the desktop's in /desktop.cfg. Tab moves
    between boxes, Enter applies, Esc (or Ctrl+Q) closes. */
+#include "accounts.h"
 #include "gui.h"
 #include "ntp.h"
 #include "ui.h"
@@ -48,17 +49,17 @@ static gui_window *win;
 static char note[120];       /* a message at the bottom, until the next click or key */
 static unsigned note_color;
 
-enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_USB, PAGE_STORAGE, PAGE_DISPLAY, PAGE_POWER, PAGE_INPUT, PAGE_SOUND, PAGE_TIME, PAGE_DESKTOP, PAGE_THEMES, PAGE_SEEING, PAGES };
-static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "USB", "Storage", "Display", "Power", "Mouse and keyboard", "Sound", "Date and time", "Desktop", "Themes", "Easier to see"};
-static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "usb", "storage", "display", "power", "input", "sound", "time", "desktop", "themes", "seeing"};
-static const int PAGE_ICONS[PAGES] = {ICON_COMPUTER, ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_POWER, ICON_MOUSE, ICON_SPEAKER, ICON_CLOCK, ICON_PICTURE, ICON_PAINT, ICON_SEARCH};
+enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_USB, PAGE_STORAGE, PAGE_DISPLAY, PAGE_POWER, PAGE_INPUT, PAGE_SOUND, PAGE_TIME, PAGE_DESKTOP, PAGE_THEMES, PAGE_SEEING, PAGE_ACCOUNTS, PAGES };
+static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "USB", "Storage", "Display", "Power", "Mouse and keyboard", "Sound", "Date and time", "Desktop", "Themes", "Easier to see", "Accounts"};
+static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "usb", "storage", "display", "power", "input", "sound", "time", "desktop", "themes", "seeing", "accounts"};
+static const int PAGE_ICONS[PAGES] = {ICON_COMPUTER, ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_POWER, ICON_MOUSE, ICON_SPEAKER, ICON_CLOCK, ICON_PICTURE, ICON_PAINT, ICON_SEARCH, ICON_USER};
 static const char *PAGE_ABOUT[PAGES] = {
     "The version, processors, memory and disk", "The adapter, its address, and whether the internet can be reached",
     "The hardware in this computer and its drivers", "What is plugged in, and safe removal", "Disks, and how full the RDX disk is",
     "How many pixels the screen shows", "Shut down, restart, and the screen going black", "Layout, key repeat, pointer and wheel",
     "How loud RDX is, and a test sound", "The time zone, the clock, and time from the internet", "Background, start-up, your name and the lock screen",
     "Colours, light or dark, and the glass of the windows",
-    "Larger text, icons and pointer, and a magnifier"};
+    "Larger text, icons and pointer, and a magnifier", "Who may use this computer, with a home, a password and a picture each"};
 static int page;
 
 /* What the search box finds: settings, by what people call them. */
@@ -80,7 +81,8 @@ static const struct { const char *name, *words; int page; } SETTINGS[] = {
     {"Text size", "larger bigger letters font read small eyes", PAGE_SEEING}, {"Icon size", "larger bigger desktop icons small", PAGE_SEEING},
     {"Pointer size", "larger bigger mouse cursor arrow", PAGE_SEEING}, {"Magnifier", "zoom larger bigger screen", PAGE_SEEING},
     {"Start the desktop at boot", "startup console autostart", PAGE_DESKTOP}, {"Windows open again after a restart", "session restore reopen startup", PAGE_DESKTOP}, {"Lock screen password", "security lock", PAGE_DESKTOP},
-    {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP},
+    {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP}, {"Accounts", "users login password people family guest administrator", PAGE_ACCOUNTS},
+    {"Change your password", "account login security", PAGE_ACCOUNTS},
 };
 #define SETTING_COUNT (int)(sizeof(SETTINGS) / sizeof(SETTINGS[0]))
 #define FOUND_ROWS 12
@@ -122,6 +124,8 @@ enum {
     ID_GLASS = 640,      /* + colour */
     ID_DARK = 660,       /* + 0 light, 1 dark */
     ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN, ID_MOTION, ID_SESSION,
+    ID_ACCOUNT = 700,    /* + row */
+    ID_ACCOUNT_PASSWORD = 720, ID_ACCOUNT_OPEN, ID_ACCOUNT_PICTURE, ID_ACCOUNT_KIND, ID_ACCOUNT_REMOVE, ID_ACCOUNT_ADD, ID_ACCOUNT_ADMIN, ID_ACCOUNT_GUEST, ID_ACCOUNT_TAKE, ID_ACCOUNT_RESTART, ID_ACCOUNT_LAST,
 };
 
 static void hit(int x, int y, int w, int h, int id) {
@@ -148,6 +152,40 @@ static char *slurp(const char *path) {
         if (text) text[0] = 0;
     }
     return text;
+}
+
+/* Run a program and wait. Its exit code; with accounts, `sudo` in front of
+   it asks an administrator first. */
+static int run_program(char **args) {
+    int pid = spawn_args(args, -1, -1, -1);
+    return pid < 0 ? -1 : wait(pid);
+}
+
+/* Lines of name=value for the kernel. 0, or -1. */
+static int settings_write(const char *text) {
+    if (file_write("/proc/settings", text, strlen(text)) >= 0) return 0;
+    if (!user_id() || !strstr(last_error(), "not allowed")) return -1;
+    char copy[400], *args[20] = {"/sudo.exe", "setting"};
+    int n = 2;
+    snprintf(copy, sizeof(copy), "%s", text);
+    for (char *line = copy; line && *line && n < 19;) {
+        char *end = strchr(line, '\n');
+        if (end) *end++ = 0;
+        args[n++] = line;
+        line = end;
+    }
+    if (run_program(args) == 0) return 0;
+    file_write("/proc/settings", text, strlen(text)); /* (for last_error) */
+    return -1;
+}
+
+static int startup_write(const char *text, size_t len) {
+    if (!user_id()) return file_write("/startup.rc", text, len) < 0 ? -1 : 0;
+    char *args[] = {"/sudo.exe", "cp", (char *)home_path(".startup.rc"), "/startup.rc", NULL};
+    if (file_write(args[2], text, len) < 0) return -1;
+    int bad = run_program(args);
+    file_delete(args[2]);
+    return bad ? -1 : 0;
 }
 
 /* The value of "name=value" in text, copied out (empty if missing). */
@@ -223,10 +261,13 @@ static int focus = -1; /* a field number (ID_FIELD + n), or -1 */
 #define FOCUS_TRY 7
 #define FOCUS_NAME 8
 #define FOCUS_PASSWORD 9
+#define FOCUS_ACCOUNT 6
+static Field account_box; /* the name of a new account */
 
 static Field *focused_field(void) {
     if (focus == FOCUS_PASSWORD) return &password;
     if (focus == FOCUS_NAME) return &name_box;
+    if (focus == FOCUS_ACCOUNT) return &account_box;
     if (focus == FOCUS_SEARCH) return &search_box;
     if (focus == FOCUS_DATE) return &date_box;
     if (focus == FOCUS_TIME) return &time_box;
@@ -451,7 +492,7 @@ static void apply_network(void) {
         snprintf(text, sizeof(text), "net.mode=fixed\nnet.address=%s\nnet.mask=%s\nnet.gateway=%s\nnet.dns=%s\n", net_field[0].text,
                  net_field[1].len ? net_field[1].text : "255.255.255.0", net_field[2].text, net_field[3].text);
     }
-    if (file_write("/proc/settings", text, strlen(text)) < 0) {
+    if (settings_write(text) < 0) {
         char m[120];
         snprintf(m, sizeof(m), "Not changed: %s", last_error());
         say(C_BAD, m);
@@ -465,7 +506,7 @@ static void apply_network(void) {
 
 static void renew(void) {
     const char *text = "net.renew=1\n";
-    if (file_write("/proc/settings", text, strlen(text)) < 0) say(C_BAD, "Could not renew the address");
+    if (settings_write(text) < 0) say(C_BAD, "Could not renew the address");
     else say(C_ACCENT, "Asking the DHCP server for an address...");
     read_netinfo();
 }
@@ -694,7 +735,7 @@ static int usb_disk_in_use(const char *disks) {
 
 static void eject(void) {
     const char *text = "disk.eject=1\n";
-    if (file_write("/proc/settings", text, strlen(text)) < 0) {
+    if (settings_write(text) < 0) {
         char m[120];
         snprintf(m, sizeof(m), "Not ejected: %s", last_error());
         say(C_BAD, m);
@@ -849,7 +890,7 @@ static void load_display(void) {
 static void choose_mode(const char *value) {
     char text[48];
     snprintf(text, sizeof(text), "display.mode=%s\n", value);
-    if (file_write("/proc/settings", text, strlen(text)) < 0) {
+    if (settings_write(text) < 0) {
         char m[120];
         snprintf(m, sizeof(m), "Not changed: %s", last_error());
         say(C_BAD, m);
@@ -938,7 +979,7 @@ static int kernel_setting(const char *name, int otherwise) {
 static int set_kernel(const char *name, long long value) {
     char text[64];
     snprintf(text, sizeof(text), "%s=%lld\n", name, value);
-    if (file_write("/proc/settings", text, strlen(text)) < 0) {
+    if (settings_write(text) < 0) {
         char m[120];
         snprintf(m, sizeof(m), "Not changed: %s", last_error());
         say(C_BAD, m);
@@ -1070,7 +1111,7 @@ static void input_click(int id) {
         } else if (id >= ID_LAYOUT && id < ID_LAYOUT + LAYOUTS) {
             char text[32];
             snprintf(text, sizeof(text), "input.layout=%s\n", LAYOUT_ARGS[id - ID_LAYOUT]);
-            if (file_write("/proc/settings", text, strlen(text)) < 0) say(C_BAD, "Could not change the layout");
+            if (settings_write(text) < 0) say(C_BAD, "Could not change the layout");
             else layout = id - ID_LAYOUT;
         } else if (id >= ID_WHEEL && id < ID_WHEEL + 3) {
             wheel_speed = id - ID_WHEEL + 1;
@@ -1242,7 +1283,7 @@ static void save_sync_at_start(void) {
         }
         line += len;
     }
-    if (file_write("/startup.rc", out, at) < 0) say(C_BAD, "Could not change startup.rc");
+    if (startup_write(out, at) < 0) say(C_BAD, "Could not change startup.rc");
     else say(C_ACCENT, sync_at_start ? "RDX will set its clock from the internet at each start-up" : "No more setting the clock at start-up");
     free(rc);
     free(out);
@@ -1419,7 +1460,7 @@ static void save_autostart(void) {
         memcpy(out + at, "set DESKTOP=off\n", 16);
         at += 16;
     }
-    if (file_write("/startup.rc", out, at) < 0) say(C_BAD, "Could not change startup.rc");
+    if (startup_write(out, at) < 0) say(C_BAD, "Could not change startup.rc");
     else say(C_ACCENT, autostart ? "The desktop will start when RDX boots" : "RDX will boot to the text console");
     free(rc);
     free(out);
@@ -1468,6 +1509,16 @@ static void draw_desktop(canvas *c) {
     tick(c, LEFT, 206, "Open the windows again that were open before a restart", session_on, 0, ID_SESSION);
 
     heading(c, 240, "You and the lock screen");
+    if (user_id()) {
+        put(c, LEFT, 275, "Your name, picture and password belong to your account.", C_TEXT);
+        button(c, LEFT, 304, 150, "Open Accounts", ID_PAGE + PAGE_ACCOUNTS, 1);
+        put(c, LEFT, 369, "Lock after", C_TEXT);
+        int now = 0;
+        for (int i = 0; i < AFTER_COUNT; i++)
+            if (lock_after == AFTER[i]) now = i;
+        choices(c, LEFT + 100, 364, AFTER_NAMES, AFTER_COUNT, now, ID_AFTER);
+        return;
+    }
     put(c, LEFT, 275, "Your name", C_TEXT);
     draw_field(c, LEFT + 100, 270, 220, &name_box, FOCUS_NAME, 1);
     button(c, LEFT + 330, 270, 80, "Set", ID_NAME_SET, 1);
@@ -1482,6 +1533,132 @@ static void draw_desktop(canvas *c) {
         if (lock_after == AFTER[i]) chosen = i;
     choices(c, LEFT + 100, 364, AFTER_NAMES, AFTER_COUNT, chosen, ID_AFTER);
     ui_paragraph(c, LEFT, 414, ROOM, "Only a salted hash of the password is kept. The lock guards the desktop, not the disk: the files on it are not encrypted.", UI_SIZE, C_DIM);
+}
+
+/* ---------------------------------------------------------------- Accounts */
+
+static account *people;
+static int people_count, person, new_admin, take_files = 1, just_made;
+#define PEOPLE_SHOWN 5
+
+static void load_accounts(void) {
+    free(people);
+    people_count = accounts_read(&people);
+    if (person >= people_count) person = 0;
+}
+
+/* account ..., by way of sudo where there are accounts. */
+static int account_command(const char *a, const char *b, const char *c, const char *d, const char *e, const char *f) {
+    const char *all[] = {"/sudo.exe", "account", a, b, c, d, e, f, NULL};
+    if (!user_id()) all[1] = "/account.exe";
+    int code = run_program((char **)all + (user_id() ? 0 : 1));
+    load_accounts();
+    if (code) say(C_BAD, "Nothing was changed");
+    return code;
+}
+
+static void draw_accounts(canvas *c) {
+    int me = user_id();
+    if (!people_count) {
+        heading(c, 22, "One for each person");
+        ui_paragraph(c, LEFT, 56, ROOM, "Now everybody who sits here can do everything. With accounts, RDX asks at the start who is there. Each person gets a home folder that only they can open, their own desktop and settings, and a password. Changes to the system are confirmed by an administrator, on a screen that no program can draw on or type into.", UI_SIZE, C_TEXT);
+        heading(c, 170, "The first account");
+        put(c, LEFT, 207, "Name", C_TEXT);
+        draw_field(c, LEFT + 100, 202, 220, &account_box, FOCUS_ACCOUNT, 1);
+        button(c, LEFT + 330, 202, 130, "Make it", ID_ACCOUNT_ADD, account_box.len > 0);
+        tick(c, LEFT + 100, 240, "It gets the files, settings and icons that are here now", take_files, 0, ID_ACCOUNT_TAKE);
+        put(c, LEFT + 100, 270, "It is an administrator's. Then you choose its password.", C_DIM);
+        return;
+    }
+    heading(c, 22, "Who uses this computer");
+    for (int i = 0; i < people_count && i < PEOPLE_SHOWN; i++) {
+        const account *a = &people[i];
+        int y = 52 + i * 54;
+        char about[80];
+        if (i == person || lit(ID_ACCOUNT + i)) ui_pick(c, LEFT, y, ROOM, 50, i == person);
+        account_picture(c, LEFT + 6, y + 5, 40, a->picture);
+        ui_text_fit(c, LEFT + 58, y + 8, ROOM - 70, a->full, 14, 1, C_TEXT);
+        snprintf(about, sizeof(about), "%s%s%s", a->name, a->kind == ADMINISTRATOR ? ", administrator" : a->kind == GUEST ? ": no password, and the files go when they leave" : "", a->user == me ? " (this is you)" : "");
+        put(c, LEFT + 58, y + 27, about, C_DIM);
+        hit(LEFT, y, ROOM, 50, ID_ACCOUNT + i);
+    }
+    const account *a = &people[person];
+    int administrators = 0;
+    for (int i = 0; i < people_count; i++) administrators += people[i].kind == ADMINISTRATOR;
+    int y = 62 + (people_count < PEOPLE_SHOWN ? people_count : PEOPLE_SHOWN) * 54, guest = a->kind == GUEST;
+    button(c, LEFT, y, 130, "Change password", ID_ACCOUNT_PASSWORD, !guest);
+    button(c, LEFT + 138, y, 110, "Next picture", ID_ACCOUNT_PICTURE, 1);
+    button(c, LEFT + 256, y, 160, a->kind == ADMINISTRATOR ? "No administrator" : "Make administrator", ID_ACCOUNT_KIND, !guest && !(a->kind == ADMINISTRATOR && administrators == 1));
+    button(c, LEFT + 424, y, 90, "Remove", ID_ACCOUNT_REMOVE, a->user != me);
+    if (people_count > PEOPLE_SHOWN) put(c, LEFT, y + 32, "There are more: type account in a terminal.", C_DIM);
+    y += 56;
+    heading(c, y, "Somebody else");
+    put(c, LEFT, y + 37, "Name", C_TEXT);
+    draw_field(c, LEFT + 60, y + 32, 200, &account_box, FOCUS_ACCOUNT, 1);
+    tick(c, LEFT + 276, y + 36, "Administrator", new_admin, 0, ID_ACCOUNT_ADMIN);
+    button(c, LEFT + 410, y + 32, 104, "Make it", ID_ACCOUNT_ADD, account_box.len > 0);
+    int has_guest = 0;
+    for (int i = 0; i < people_count; i++) has_guest |= people[i].kind == GUEST;
+    tick(c, LEFT, y + 74, "Guests may use this computer", has_guest, 0, ID_ACCOUNT_GUEST);
+    if (just_made) button(c, LEFT + 330, y + 70, 184, "Restart and log in", ID_ACCOUNT_RESTART, 1);
+}
+
+static void account_add(void) {
+    char name[NAME_MOST + 1], full[48];
+    int n = 0, first = !people_count;
+    for (const char *p = account_box.text; *p && n < NAME_MOST; p++) { /* "Anna Berg" is anna-berg */
+        char k = (char)tolower((unsigned char)*p);
+        if ((k >= 'a' && k <= 'z') || (n && k >= '0' && k <= '9')) name[n++] = k;
+        else if (n && k == ' ' && p[1]) name[n++] = '-';
+    }
+    name[n] = 0;
+    snprintf(full, sizeof(full), "%s", account_box.text);
+    if (!n) {
+        say(C_BAD, "A name needs letters");
+        return;
+    }
+    for (int i = 0; i < people_count; i++)
+        if (!strcmp(people[i].name, name)) {
+            say(C_BAD, "There is an account with that name already");
+            return;
+        }
+    const char *more = first ? (take_files ? "--take" : NULL) : new_admin ? "--admin" : NULL;
+    if (account_command("add", name, "--full", full, "--password", more)) return;
+    set_field(&account_box, "");
+    focus = -1;
+    new_admin = 0;
+    just_made |= first;
+    if (first && take_files) say(C_GOOD, "Your files are in your home folder now. Restart to log in.");
+    else say(C_GOOD, first ? "From the next start on, RDX asks who is there" : "There is a new account");
+}
+
+static void account_click(int id) {
+    if (id >= ID_ACCOUNT && id < ID_ACCOUNT + people_count) {
+        person = id - ID_ACCOUNT;
+        return;
+    }
+    const account *a = people_count ? &people[person] : NULL;
+    char number[8];
+    if (id == ID_ACCOUNT_TAKE) take_files = !take_files;
+    else if (id == ID_ACCOUNT_ADMIN) new_admin = !new_admin;
+    else if (id == ID_ACCOUNT_ADD) account_add();
+    else if (id == ID_ACCOUNT_RESTART) gui_power(GUI_RESTART);
+    else if (!a) return;
+    else if (id == ID_ACCOUNT_PASSWORD) {
+        char *own[] = {"/passwd.exe", (char *)a->name, NULL}, *others[] = {"/sudo.exe", "passwd", (char *)a->name, NULL};
+        if (run_program(!user_id() || a->user == user_id() ? own : others) == 0) say(C_GOOD, "The password is changed");
+        else say(C_DIM, "The password stays as it was");
+    } else if (id == ID_ACCOUNT_PICTURE) {
+        snprintf(number, sizeof(number), "%d", (a->picture + 1) % ACCOUNT_PICTURES);
+        if (!account_command("picture", a->name, number, NULL, NULL, NULL)) gui_settings_changed();
+    } else if (id == ID_ACCOUNT_KIND) account_command("admin", a->name, a->kind == ADMINISTRATOR ? "no" : "yes", NULL, NULL, NULL);
+    else if (id == ID_ACCOUNT_REMOVE) {
+        if (!account_command("remove", a->name, NULL, NULL, NULL, NULL)) say(C_GOOD, "The account is gone; its files are still in /home");
+    } else if (id == ID_ACCOUNT_GUEST) {
+        int has = 0;
+        for (int i = 0; i < people_count; i++) has |= people[i].kind == GUEST;
+        account_command("guest", has ? "off" : "on", NULL, NULL, NULL, NULL);
+    }
 }
 
 /* ---------------------------------------------------------------- Easier to see */
@@ -1588,12 +1765,14 @@ static void theme_click(int id) {
     } else if (id == ID_GLASS_SAME) {
         look_set("glass", glass_own ? -1 : ui_theme_accent());
     } else if (id == ID_THEME_SAVE) {
-        char path[256] = "/Documents/My look.theme";
+        char path[256];
+        strcpy(path, home_path("Documents/My look.theme"));
         if (!gui_choose_file(win, draw, 1, " .theme", path, sizeof(path))) return;
         if (ui_theme_save(path) < 0) say(C_BAD, "Could not save the theme");
         else say(C_GOOD, "Saved. Opening that file brings this look back");
     } else if (id == ID_THEME_OPEN) {
-        char path[256] = "/Documents/";
+        char path[256];
+        strcpy(path, home_path("Documents/"));
         if (gui_choose_file(win, draw, 0, " .theme", path, sizeof(path))) open_theme(path);
     }
 }
@@ -1726,7 +1905,7 @@ static void draw(void) {
     page_top = HEAD;
     canvas below = {all->pixels + (size_t)HEAD * (size_t)all->stride, all->width, all->height - HEAD, all->stride}, *c = &below;
     static void (*const DRAW[PAGES])(canvas *) = {draw_system, draw_network, draw_devices, draw_usb, draw_storage, draw_display,
-                                                  draw_power, draw_input, draw_sound, draw_time, draw_desktop, draw_themes, draw_seeing};
+                                                  draw_power, draw_input, draw_sound, draw_time, draw_desktop, draw_themes, draw_seeing, draw_accounts};
     DRAW[page](c);
     if (note[0]) {
         ui_surface(c, SIDE, H - 34, W - SIDE, 34, 0, 0xF8FBFE, 0xE4EDF6);
@@ -1762,6 +1941,8 @@ static void show_page(int p) {
         load_input();
     } else if (p == PAGE_SOUND) {
         load_sound();
+    } else if (p == PAGE_ACCOUNTS) {
+        load_accounts();
     } else if (p == PAGE_TIME) {
         load_time();
     }
@@ -1792,6 +1973,9 @@ static void click(int x, int y) {
     } else if (id == ID_CLEAR) {
         clear_dragging = 1;
         clear_to(x);
+    } else if (id >= ID_ACCOUNT) {
+        focus = -1;
+        account_click(id);
     } else if (id >= ID_THEME) {
         focus = -1;
         theme_click(id);
@@ -1827,7 +2011,8 @@ static void click(int x, int y) {
             gui_settings_changed();
         }
     } else if (id == ID_OWN_PICTURE) {
-        char path[256] = "/Pictures/";
+        char path[256];
+        strcpy(path, home_path("Pictures/"));
         if (!gui_choose_file(win, draw, 0, " .png .jpg .jpeg .gif .bmp .ppm .webp", path, sizeof(path))) return;
         if (strlen(path) >= sizeof(own_picture) || gui_setting_set("wallpaper", path) < 0) {
             say(C_BAD, "Could not use that picture");
@@ -1895,6 +2080,7 @@ static int key(int k) {
         else if (page == PAGE_DESKTOP) focus = focus == FOCUS_PASSWORD ? FOCUS_NAME : FOCUS_PASSWORD;
         else if (page == PAGE_TIME) focus = focus == FOCUS_DATE ? FOCUS_TIME : FOCUS_DATE;
         else if (page == PAGE_INPUT) focus = FOCUS_TRY;
+        else if (page == PAGE_ACCOUNTS) focus = FOCUS_ACCOUNT;
         return 1;
     }
     if (k == CTRL('F')) {
@@ -1923,6 +2109,7 @@ static int key(int k) {
     if (k == '\n' || k == '\r') {
         if (focus == FOCUS_NAME) set_name();
         else if (focus == FOCUS_PASSWORD) set_password();
+        else if (focus == FOCUS_ACCOUNT) account_add();
         else if (page == PAGE_NETWORK) apply_network();
         else if (page == PAGE_TIME) set_time_from_boxes();
         return 1;

@@ -46,6 +46,10 @@ What's in it:
     threads of each program, and a button to end one;
   - shortcuts to your own files and folders on the desktop ("Put on the
     desktop" in Files; right-click an icon to remove it);
+  - accounts, if you want them (Control panel > Accounts): a login
+    screen, a home folder for each person that nobody else can open, a
+    guest, and an administrator's password for changes to the system
+    (`sudo`), asked for on a screen no other program can use;
   - a lock screen (start menu > the arrow by Shut down > Lock), with an optional password and
     locking after a few idle minutes, both set in Settings. With a
     password set, the desktop also starts locked. Only a salted hash of

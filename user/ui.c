@@ -553,7 +553,7 @@ int ui_icon_for_command(const char *command) {
 
 int ui_icon_for_file(const char *path, int folder) {
     static const struct { const char *path; int icon; } PLACES[] = {
-        {"/Documents", ICON_DOCUMENTS}, {"/Pictures", ICON_PICTURES}, {"/Music", ICON_MUSIC}, {"/Downloads", ICON_DOWNLOADS}, {"/Trash", ICON_TRASH}, {"/", ICON_COMPUTER},
+        {"~/Documents", ICON_DOCUMENTS}, {"~/Pictures", ICON_PICTURES}, {"~/Music", ICON_MUSIC}, {"~/Downloads", ICON_DOWNLOADS}, {"~/Trash", ICON_TRASH}, {"/", ICON_COMPUTER},
     };
     static const struct { const char *tail; int icon; } KINDS[] = {
         {".txt", ICON_TEXT}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
@@ -563,7 +563,7 @@ int ui_icon_for_file(const char *path, int folder) {
     };
     if (folder) {
         for (int i = 0; i < (int)(sizeof(PLACES) / sizeof(PLACES[0])); i++)
-            if (!strcmp(PLACES[i].path, path)) return PLACES[i].icon;
+            if (!strcmp(home_at(PLACES[i].path), path)) return PLACES[i].icon;
         return ICON_FOLDER;
     }
     if (ending_is(path, ".exe")) return ui_icon_for_command(path);

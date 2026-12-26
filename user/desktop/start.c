@@ -230,10 +230,10 @@ static void menu_search(void) {
 #define MENU_H (2 * MENU_PAD + 8 + MENU_ROWS * MENU_ITEM_H + MENU_ALL_H + MENU_SEARCH_H)
 
 static const struct { const char *label, *command, *about; int icon; } MENU_PLACES[] = {
-    {"Documents", "files /Documents", "Your documents", ICON_DOCUMENTS},
-    {"Pictures", "files /Pictures", "Pictures and screenshots", ICON_PICTURES},
-    {"Music", "files /Music", "Sound files", ICON_MUSIC},
-    {"Downloads", "files /Downloads", "What the browser saved", ICON_DOWNLOADS},
+    {"Documents", "files ~/Documents", "Your documents", ICON_DOCUMENTS},
+    {"Pictures", "files ~/Pictures", "Pictures and screenshots", ICON_PICTURES},
+    {"Music", "files ~/Music", "Sound files", ICON_MUSIC},
+    {"Downloads", "files ~/Downloads", "What the browser saved", ICON_DOWNLOADS},
     {"Recent files", "", "Files opened lately", ICON_CLOCK},
     {NULL, NULL, NULL, 0},
     {"Computer", "files /", "Every file and folder", ICON_COMPUTER},
@@ -360,7 +360,8 @@ static void draw_menu(canvas *v, int ox, int oy) {
     /* The right column. */
     int rx = x + 2 * MENU_PAD + MENU_LEFT_W;
     ui_shadow(v, rx + (MENU_RIGHT_W - MENU_PICTURE) / 2 + ox, y - 26 + oy, MENU_PICTURE, MENU_PICTURE, 5, 90);
-    ui_icon(v, rx + (MENU_RIGHT_W - MENU_PICTURE) / 2 + ox, y - 26 + oy, MENU_PICTURE, menu_lit >= MENU_ON_PLACE ? MENU_PLACES[menu_lit - MENU_ON_PLACE].icon : ICON_USER);
+    if (user_picture >= 0 && menu_lit < MENU_ON_PLACE) account_picture(v, rx + (MENU_RIGHT_W - MENU_PICTURE) / 2 + ox, y - 26 + oy, MENU_PICTURE, user_picture);
+    else ui_icon(v, rx + (MENU_RIGHT_W - MENU_PICTURE) / 2 + ox, y - 26 + oy, MENU_PICTURE, menu_lit >= MENU_ON_PLACE ? MENU_PLACES[menu_lit - MENU_ON_PLACE].icon : ICON_USER);
     int nw = ui_text_width(user_name, 14, 1);
     if (nw > MENU_RIGHT_W) nw = MENU_RIGHT_W;
     ui_text_fit(v, rx + (MENU_RIGHT_W - nw) / 2 + 1 + ox, y + 35 + oy, MENU_RIGHT_W, user_name, 14, 1, 0x60000000);
@@ -463,7 +464,7 @@ static void menu_go(int to) {
         if (!command[0]) {
             set_help(1);
         } else {
-            if (!strncmp(command, "files /", 7) && command[7]) mkdir(command + 6); /* (made the first time) */
+            if (!strncmp(command, "files ~/", 8)) mkdir(home_at(command + 6)); /* (made the first time) */
             launch(command);
         }
     }

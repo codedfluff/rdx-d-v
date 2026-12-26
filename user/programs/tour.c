@@ -62,9 +62,13 @@ static void draw(void) {
     ui_text(c, LEFT + 66, 50, UNDER[page], 14, 0, 0xDCEBFA);
     if (page == 0) {
         int y = ui_paragraph(c, LEFT, 108, ROOM, "RDX is an operating system of its own: its kernel, this desktop, the browser and nearly all programs were written for it. It works much like the systems you know, with a start menu, a taskbar, folders and a Trash you can take things back out of.", 14, UI_INK);
+        if (user_id()) { /* (the account has a name) */
+            ui_paragraph(c, LEFT, y + 22, ROOM, "This is your own desktop: its files, settings and background are yours, and nobody else who uses this computer can open them. Your picture and your password are in the Control panel, under Accounts.", 14, UI_INK);
+        } else {
         ui_text(c, LEFT, y + 22, "What should it call you?", 14, 1, UI_INK);
         ui_field(c, LEFT, y + 48, 280, 30, name.text, name.caret, "Your name");
         ui_paragraph(c, LEFT, y + 90, ROOM, "It is shown on the start menu and the lock screen, and stays on this disk.", UI_SIZE, UI_FAINT);
+        }
     } else if (page == 1) {
         int step = ROOM / 4, bw = step - 16, accent = ui_theme_accent(), dark = ui_theme_dark();
         for (int i = 0; i < UI_THEME_COUNT; i++) {
@@ -115,6 +119,7 @@ static void draw(void) {
 }
 
 static void save_name(void) {
+    if (user_id()) return;
     char was[64] = "";
     gui_setting("name", was, sizeof(was));
     name.text[31] = 0;

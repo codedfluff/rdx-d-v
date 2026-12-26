@@ -12,7 +12,7 @@
    says that this one had changed it. */
 #include "rdx.h"
 
-#define PLACES "/.poke-places"
+#define PLACES home_path(".poke-places")
 #define MOST 100000
 #define PIECE 65536
 

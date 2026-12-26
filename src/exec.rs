@@ -127,6 +127,10 @@ pub fn resolve(name: &str, cwd: &str, path: &str) -> Option<(String, Arc<Vec<u8>
     None
 }
 
+/// Programs that always run as the system, whoever starts them: they ask who
+/// it is, and do only what they are for. Only as they are on the boot disk.
+const TRUSTED: &[&str] = &["sudo.exe", "login.exe", "passwd.exe"];
+
 /// Load `image` into a fresh address space and start it as a process with
 /// the given open files, working directory and environment. `cmdline` is
 /// handed to the program's entry point.
@@ -141,10 +145,13 @@ pub fn spawn(
     if sched::full() {
         return Err("too many programs are running");
     }
+    let trusted = sched::who().0 != 0 && TRUSTED.contains(&name) && fs::is_boot(name);
+    // (Nothing the caller could mislead it with.)
+    let env = if trusted { alloc::vec![(String::from("PATH"), String::from(DEFAULT_PATH)), (String::from("HOME"), String::from("/"))] } else { env };
     let space = memory::new_address_space().ok_or("out of memory")?;
     match load(space, image, cmdline) {
         Ok((entry, stack, args, layout)) => {
-            Ok(sched::spawn_process(name, &cmdline.replace(SEPARATOR, " "), space, entry, stack, layout, args, fds, cwd, env))
+            Ok(sched::spawn_process(name, &cmdline.replace(SEPARATOR, " "), space, entry, stack, layout, args, fds, cwd, env, trusted))
         }
         Err(e) => {
             memory::free_address_space(space);

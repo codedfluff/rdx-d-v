@@ -6,7 +6,7 @@ int main(int argc, char **argv) {
     int folder = argc > 1 && !strcmp(argv[1], "-d");
     char path[300];
     snprintf(path, sizeof(path), "%s", argc > 1 + folder ? argv[1 + folder] : "/tmp/tmp.XXXXXX");
-    if (argc <= 1 + folder && file_stat("/tmp", NULL, NULL) != 1) mkdir("/tmp");
+    if (argc <= 1 + folder && file_stat("/tmp", NULL, NULL) != 1) mkdir("/tmp"), file_set_mode("/tmp", 01777);
     size_t n = strlen(path), from = n;
     while (from && path[from - 1] == 'X') from--;
     if (n - from < 3) {
@@ -21,6 +21,7 @@ int main(int argc, char **argv) {
         }
         if (file_stat(path, NULL, NULL) >= 0) continue;
         if ((folder ? mkdir(path) : (int)file_write(path, "", 0)) != 0) break;
+        file_set_mode(path, folder ? 0700 : 0600); /* (nobody else's business) */
         puts(path);
         return 0;
     }

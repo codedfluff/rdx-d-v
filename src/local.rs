@@ -25,6 +25,8 @@ const BACKLOG: usize = 32;
 pub struct Listener {
     name: String,
     pending: IrqLock<VecDeque<Fd>>,
+    /// Whom the server works for.
+    user: u32,
 }
 
 impl Listener {
@@ -65,7 +67,7 @@ pub fn listen(name: &str) -> Result<Arc<Listener>, &'static str> {
     if names.get(name).map_or(false, |weak| weak.strong_count() > 0) {
         return Err("another program is already listening on that name");
     }
-    let listener = Arc::new(Listener { name: String::from(name), pending: IrqLock::new(VecDeque::new()) });
+    let listener = Arc::new(Listener { name: String::from(name), pending: IrqLock::new(VecDeque::new()), user: sched::who().0 });
     names.insert(String::from(name), Arc::downgrade(&listener));
     Ok(listener)
 }
@@ -73,6 +75,10 @@ pub fn listen(name: &str) -> Result<Arc<Listener>, &'static str> {
 /// Connect to the server listening on `name`. Returns the client's end.
 pub fn connect(name: &str) -> Result<Fd, &'static str> {
     let listener = NAMES.lock().get(name).and_then(|weak| weak.upgrade()).ok_or("nothing is listening on that name")?;
+    let me = sched::who().0;
+    if me != 0 && listener.user != 0 && listener.user != me {
+        return Err("that is somebody else's program");
+    }
     // One pipe each way: the server reads what the client writes, and the
     // other way round.
     let upstream = Pipe::bare();

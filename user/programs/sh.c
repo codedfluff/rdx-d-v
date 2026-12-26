@@ -72,6 +72,8 @@ static int do_help(char **argv, int argc) {
         {"cp, mv, rm, mkdir, rmdir", "copy, rename, delete, make and remove folders"},
         {"ln -s, readlink", "links: files that stand for another path"},
         {"chmod, chown, stat", "who may do what with a file, whose it is"},
+        {"account, passwd", "who may use this computer, and with what password"},
+        {"sudo, whoami, id", "do something as the system, and who this is"},
         {"grep, sort, uniq, wc, rev", "work on text, usually in a pipeline"},
         {"ps, top, kill", "see and stop what is running"},
         {"mem, free, df, disk", "memory and disk space"},
@@ -198,7 +200,7 @@ int main(int argc, char **argv) {
         leave_shell(interrupted ? 130 : last_status);
     }
 
-    run_if_there("/startup.rc");
+    if (!user_id()) run_if_there("/startup.rc"); /* (for an account, login has run it already) */
     /* Then the desktop, unless startup.rc says `set DESKTOP=off`. (desktop
        --boot does nothing when the machine was started for the text console,
        when there is no screen, or when a desktop is already running: inside

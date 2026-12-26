@@ -13,7 +13,7 @@
 
 #pragma clang section bss="" data=""
 
-#define PLACES_FOLDER "/.browser"
+#define PLACES_FOLDER home_path(".browser")
 #define PLACES_PAGE "rdx:places"
 #define VISITED_MAX 2000
 
@@ -92,7 +92,7 @@ static u64 number_of(const char *s) {
 
 static void marks_read(void) {
     places_free(&marks, &mark_count);
-    char *text = read_all(PLACES_FOLDER "/bookmarks", NULL), *part[2];
+    char *text = read_all(home_path(".browser/bookmarks"), NULL), *part[2];
     for (char *line = text; line && *line;) {
         char *end = strchr(line, '\n');
         if (end) *end = 0;
@@ -104,7 +104,7 @@ static void marks_read(void) {
 
 static void visited_read(void) {
     places_free(&visited, &visited_count);
-    char *text = read_all(PLACES_FOLDER "/history", NULL), *part[4];
+    char *text = read_all(home_path(".browser/history"), NULL), *part[4];
     for (char *line = text; line && *line;) {
         char *end = strchr(line, '\n');
         if (end) *end = 0;
@@ -120,7 +120,7 @@ static void visited_read(void) {
 /* A file in its folder, written new and then put in place of the old one. */
 static void place_write(const char *name, const char *text, size_t len) {
     char path[80], part[90];
-    snprintf(path, sizeof(path), PLACES_FOLDER "/%s", name);
+    snprintf(path, sizeof(path), "%s/%s", PLACES_FOLDER, name);
     snprintf(part, sizeof(part), "%s.new", path);
     mkdir(PLACES_FOLDER);
     if (file_write(part, text, len) == 0) file_replace(part, path);

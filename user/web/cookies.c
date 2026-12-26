@@ -5,7 +5,7 @@
 
 #define MAX_COOKIES 600
 #define MAX_COOKIE_BYTES 4096           /* name and value together */
-#define COOKIE_FILE "browser.cookies"
+#define COOKIE_FILE home_path("browser.cookies")
 
 enum { SAME_LAX, SAME_STRICT, SAME_NONE };
 

@@ -16,7 +16,7 @@ extern unsigned *DG_ScreenBuffer; /* 320 x 200 pixels */
 void doomgeneric_Create(int argc, char **argv);
 void doomgeneric_Tick(void);
 
-#define HOME "/Games/Doom" /* settings and saved games */
+#define HOME home_path("Games/Doom") /* settings and saved games */
 
 char port_save_dir[128];
 static gui_window *window;
@@ -131,7 +131,7 @@ static void look_in(const char *dir) {
 }
 
 static void find_games(void) {
-    static const char *PLACES[] = {"/Games", HOME, "/Documents", "/Downloads", "/Desktop", "/", "/bin"};
+    const char *PLACES[] = {"/Games", home_path("Games"), "/Games/Doom", HOME, home_path("Documents"), home_path("Downloads"), "/", "/bin"};
     for (int i = 0; i < (int)(sizeof(PLACES) / sizeof(PLACES[0])); i++) look_in(PLACES[i]);
 }
 
@@ -502,7 +502,7 @@ int main(int argc, char **argv) {
         int at = 0;
         if (game_count > 1 && !quiet) {
             char last[200] = "";
-            i64 got = file_read(HOME "/last", last, sizeof(last) - 1);
+            i64 got = file_read(home_path("Games/Doom/last"), last, sizeof(last) - 1);
             last[got > 0 ? got : 0] = 0;
             for (int i = 0; i < game_count; i++)
                 if (!strcmp(games[i].path, last)) at = i;
@@ -511,10 +511,10 @@ int main(int argc, char **argv) {
         }
         game = games[at].path;
     }
-    mkdir("/Games");
+    mkdir(home_path("Games"));
     mkdir(HOME);
     if (game) {
-        if (!levels[0] && !quiet) file_write(HOME "/last", game, strlen(game));
+        if (!levels[0] && !quiet) file_write(home_path("Games/Doom/last"), game, strlen(game));
         args[n++] = "-iwad";
         args[n++] = (char *)game;
     }
@@ -523,7 +523,7 @@ int main(int argc, char **argv) {
     snprintf(name, sizeof(name), "%s", last_part(levels[0] ? levels : game ? game : "other"));
     char *dot = strchr(name, '.');
     if (dot) *dot = 0;
-    snprintf(port_save_dir, sizeof(port_save_dir), HOME "/%s", name);
+    snprintf(port_save_dir, sizeof(port_save_dir), "%s/%s", HOME, name);
     mkdir(port_save_dir);
     strcat(port_save_dir, "/");
 

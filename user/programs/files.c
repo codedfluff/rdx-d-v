@@ -17,6 +17,7 @@
    search, Ctrl+H hidden files; letters go to the next name starting so.
 
    Usage: files [folder] */
+#include "accounts.h"
 #include "fileops.h"
 #include "gui.h"
 #include "image.h"
@@ -61,7 +62,7 @@ static char (*undo_from)[PATH_ROOM], (*undo_to)[PATH_ROOM];
 static int undo_count;
 
 static const struct { const char *label, *path; } PLACES[] = {
-    {"Documents", "/Documents"}, {"Pictures", "/Pictures"}, {"Music", "/Music"}, {"Downloads", "/Downloads"}, {"Computer", "/"}, {"Trash", TRASH},
+    {"Documents", "~/Documents"}, {"Pictures", "~/Pictures"}, {"Music", "~/Music"}, {"Downloads", "~/Downloads"}, {"Computer", "/"}, {"Trash", "~/Trash"},
 };
 #define PLACE_COUNT (int)(sizeof(PLACES) / sizeof(PLACES[0]))
 
@@ -270,7 +271,7 @@ static void visit(const char *where) {
     char path[PATH_ROOM];
     snprintf(path, sizeof(path), "%s", where);
     if (chdir(path) != 0) {
-        snprintf(status, sizeof(status), "Cannot open %s", path);
+        snprintf(status, sizeof(status), "Cannot open %s: %s", path, last_error());
         return;
     }
     getcwd(here, sizeof(here));
@@ -321,8 +322,8 @@ static void go_up(void) {
 }
 
 static void go_place(int i) {
-    if (file_stat(PLACES[i].path, NULL, NULL) < 0) mkdir(PLACES[i].path);
-    go(PLACES[i].path);
+    if (file_stat(home_at(PLACES[i].path), NULL, NULL) < 0) mkdir(home_at(PLACES[i].path));
+    go(home_at(PLACES[i].path));
 }
 
 /* ---------------------------------------------------------------- doing things */
@@ -342,7 +343,7 @@ static void undo(void) {
     while (undo_count) {
         undo_count--;
         const char *from = undo_from[undo_count], *to = undo_to[undo_count];
-        if (!strncmp(to, TRASH "/", strlen(TRASH) + 1)) done += trash_restore(to, NULL) == 0;
+        if (!strncmp(to, home_path("Trash/"), strlen(TRASH) + 1)) done += trash_restore(to, NULL) == 0;
         else done += file_rename(to, from) == 0;
     }
     load();
@@ -525,11 +526,15 @@ static void open_chosen(void) {
 
 enum { NO_BOX, BOX_RENAME, BOX_NEW_FOLDER, BOX_NEW_FILE, BOX_DELETE, BOX_EMPTY, BOX_ABOUT };
 static int box;
-static char box_text[100], box_lines[6][72];
+static char box_text[100], box_lines[9][72];
+static char rights_of[PATH_ROOM]; /* in the box "About": whose rights are shown ("": none) */
+static file_info rights;
 static int box_cursor, box_line_count;
 
 #define BOX_W 420
-#define BOX_H (box == BOX_ABOUT ? 70 + box_line_count * 20 + 40 : 140)
+#define RIGHTS_Y (52 + box_line_count * 20) /* (from the top of the box) */
+#define RIGHTS_X 150
+#define BOX_H (box == BOX_ABOUT ? 70 + box_line_count * 20 + 40 + (rights_of[0] ? 100 : 0) : 140)
 
 static void open_box(int which) {
     box = which;
@@ -593,7 +598,36 @@ static void about(void) {
         }
     }
     snprintf(box_lines[box_line_count++], 72, "Size:     %s (%d bytes)", size, (int)bytes);
+    rights_of[0] = 0;
+    if (n <= 1 && file_look(path, &rights, 0) == 0 && rights.kind != KIND_LINK) {
+        char owner[32], group[32];
+        strcpy(rights_of, path);
+        snprintf(box_lines[box_line_count++], 72, "Owner:    %s, group %s", account_name((int)rights.owner, owner), group_name((int)rights.group, group));
+    }
     box = BOX_ABOUT;
+}
+
+/* One of the nine boxes of rights was clicked (0 to 8, from the top left). */
+static void change_right(int which) {
+    unsigned mode = (rights.mode ^ (0400u >> which)) & 07777;
+    if (file_set_mode(rights_of, (int)mode) != 0) {
+        char number[8], *args[] = {"/sudo.exe", "chmod", number, rights_of, NULL};
+        snprintf(status, sizeof(status), "%s", last_error());
+        snprintf(number, sizeof(number), "%o", mode);
+        int pid = user_id() && (int)rights.owner != user_id() ? spawn_args(args, -1, -1, -1) : -1; /* (it asks an administrator) */
+        if (pid >= 0 && wait(pid) == 0) status[0] = 0;
+    }
+    file_look(rights_of, &rights, 0);
+}
+
+static void text_in(int x, int y, const char *text, int room, unsigned color);
+
+static void draw_rights(int x, int y) {
+    static const char *const WHO[] = {"The owner", "The group", "Everybody else"}, *const FILE_MAY[] = {"Read", "Change", "Run"}, *const FOLDER_MAY[] = {"Look in", "Change", "Enter"};
+    for (int i = 0; i < 9; i++) {
+        if (i % 3 == 0) text_in(x + 18, y + i / 3 * 26, WHO[i / 3], RIGHTS_X - 20, UI_FAINT);
+        ui_tick(c, x + RIGHTS_X + i % 3 * 88, y + i / 3 * 26, (rights.kind == KIND_FOLDER ? FOLDER_MAY : FILE_MAY)[i % 3], (rights.mode & (0400u >> i)) != 0, 0, 0);
+    }
 }
 
 static void finish_box(void) {
@@ -915,7 +949,7 @@ static int drop_target(char *out) {
     int i = item_at(pointer_x, pointer_y), p = place_at(pointer_x, pointer_y);
     if (pointer_x < 0) return 0; /* (outside the window) */
     if (p >= 0) {
-        strcpy(out, PLACES[p].path);
+        strcpy(out, home_at(PLACES[p].path));
         return 1;
     }
     if (i >= 0 && entries[i].folder && !entries[i].chosen) {
@@ -1008,6 +1042,7 @@ static void draw_box(void) {
     const char *yes = box == BOX_RENAME ? "Rename" : box == BOX_DELETE || box == BOX_EMPTY ? "Delete" : box == BOX_ABOUT ? "OK" : "Make";
     if (box == BOX_ABOUT) {
         for (int i = 0; i < box_line_count; i++) text_in(x + 18, y + 44 + i * 20, box_lines[i], BOX_W - 36, UI_INK);
+        if (rights_of[0]) draw_rights(x, y + RIGHTS_Y);
     } else if (box == BOX_DELETE || box == BOX_EMPTY) {
         char line[80];
         int n = box == BOX_EMPTY ? count : chosen_count();
@@ -1044,7 +1079,7 @@ static void draw_tip(void) {
         if (e->modified) time_text(e->modified, when);
         snprintf(text, sizeof(text), "%s\n%s%s%s%s%s", e->name, kind_of(e), e->folder ? "" : ", ", e->folder ? "" : size, e->modified ? "\nChanged: " : "", e->modified ? when : "");
     } else if (p >= 0) {
-        snprintf(text, sizeof(text), "%s", !strcmp(PLACES[p].path, "/") ? "Every file and folder" : !strcmp(PLACES[p].path, TRASH) ? "What was deleted; it can be put back" : PLACES[p].path);
+        snprintf(text, sizeof(text), "%s", !strcmp(home_at(PLACES[p].path), "/") ? "Every file and folder" : !strcmp(home_at(PLACES[p].path), TRASH) ? "What was deleted; it can be put back" : home_at(PLACES[p].path));
     } else if (pointer_x >= 0 && pointer_y < TOP && pointer_x < 136) {
         snprintf(text, sizeof(text), "%s", pointer_x < 40 ? "Back (Alt+Left)" : pointer_x < 74 ? "Forward (Alt+Right)" : "The folder this one is in (Backspace)");
     } else if (pointer_x >= 0 && pointer_y < TOP && pointer_x >= view_x() && pointer_x < search_x()) {
@@ -1170,10 +1205,10 @@ static void draw(void) {
     ui_text(c, 14, TOP + 11, "Places", UI_SIZE, 1, UI_BLUE);
     int over_place = menu_open || box ? -1 : place_at(pointer_x, pointer_y);
     for (int i = 0; i < PLACE_COUNT; i++) {
-        int y = TOP + 34 + i * 30, target = onto[0] && !strcmp(onto, PLACES[i].path), on = !strcmp(here, PLACES[i].path);
+        int y = TOP + 34 + i * 30, target = onto[0] && !strcmp(onto, home_at(PLACES[i].path)), on = !strcmp(here, home_at(PLACES[i].path));
         if (target) ui_box(c, 5, y, SIDE - 11, 28, 3, TARGET, TARGET);
         else if (on || i == over_place) ui_pick(c, 5, y, SIDE - 11, 28, on);
-        ui_icon(c, 12, y + 4, 20, ui_icon_for_file(PLACES[i].path, 1));
+        ui_icon(c, 12, y + 4, 20, ui_icon_for_file(home_at(PLACES[i].path), 1));
         text_in(40, y + 6, PLACES[i].label, SIDE - 50, UI_INK);
     }
 
@@ -1320,8 +1355,15 @@ static u64 last_click;
 static void left_press(int x, int y) {
     if (box) {
         int bx = (W - BOX_W) / 2, by = (H - BOX_H) / 2 + BOX_H - 40;
+        if (box == BOX_ABOUT && rights_of[0]) {
+            int row = y - ((H - BOX_H) / 2 + RIGHTS_Y) + 4, col = x - bx - RIGHTS_X;
+            if (row >= 0 && row < 78 && col >= 0 && col < 264) {
+                change_right(row / 26 * 3 + col / 88);
+                return;
+            }
+        }
         if (y >= by && y < by + 28 && x >= bx + BOX_W - 108 && x < bx + BOX_W - 18) finish_box();
-        else if (box == BOX_ABOUT || (y >= by && y < by + 28 && x >= bx + BOX_W - 208 && x < bx + BOX_W - 118)) box = NO_BOX;
+        else if ((box == BOX_ABOUT && (x < bx || x >= bx + BOX_W || y < (H - BOX_H) / 2 || y >= (H + BOX_H) / 2)) || (y >= by && box != BOX_ABOUT && y >= by && y < by + 28 && x >= bx + BOX_W - 208 && x < bx + BOX_W - 118)) box = NO_BOX;
         return;
     }
     if (menu_open) {
@@ -1456,7 +1498,7 @@ static void dropped(int x, int y) {
     int i = item_at(x, y), p = place_at(x, y);
     if (box) return;
     menu_open = 0;
-    if (p >= 0) strcpy(onto, PLACES[p].path);
+    if (p >= 0) strcpy(onto, home_at(PLACES[p].path));
     else if (i >= 0 && entries[i].folder) path_of(&entries[i], onto);
     else strcpy(onto, here);
     char *list = gui_dropped_files();
@@ -1491,7 +1533,7 @@ int main(int argc, char **argv) {
     H = win->height;
     char set[8];
     icons = gui_setting("files_icons", set, sizeof(set)) == 0 && atoi(set);
-    if (argc > 1) visit(argv[1]);
+    if (argc > 1) visit(home_at(argv[1]));
     else {
         char start[PATH_ROOM];
         getcwd(start, sizeof(start));

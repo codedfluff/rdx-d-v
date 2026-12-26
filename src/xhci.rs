@@ -1375,6 +1375,15 @@ impl Controller {
     }
 }
 
+/// Everything that was plugged in at the start has been looked at.
+static SETTLED: AtomicBool = AtomicBool::new(false);
+
+/// Wait until the drives that were there at the start are in use (a drive
+/// takes a moment to say that it is there, and a slow one seconds).
+pub fn wait_settled() {
+    wait_until(20_000, || SETTLED.load(Ordering::SeqCst));
+}
+
 fn task() {
     let mut controllers = Vec::new();
     for device in pci::find(0x0C_03_30) {
@@ -1392,12 +1401,18 @@ fn task() {
     }
     if controllers.is_empty() {
         log(String::from("no usable xHCI controller (USB keyboards will not work)"));
+        SETTLED.store(true, Ordering::SeqCst);
         return;
     }
+    let started = arch::ticks();
     loop {
         let seen = sched::events();
+        let long_enough = arch::ticks() > started + sched::ms_to_ticks(600);
         for c in controllers.iter_mut() {
             c.service();
+        }
+        if long_enough {
+            SETTLED.store(true, Ordering::SeqCst);
         }
         fs::rest(seen, 1);
     }

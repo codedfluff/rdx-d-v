@@ -106,9 +106,9 @@ static int redirect(Redirect *r, Undo **undo) {
             }
         } else if (r->kind == HERE || r->kind == HERE_WHOLE) {
             /* Through a file: a pipe holds only so much. */
-            char name[64];
+            char name[64], *home = getenv("HOME");
             static int number;
-            snprintf(name, sizeof(name), "/.sh-%d-%d", getpid(), number++);
+            snprintf(name, sizeof(name), "%.40s/.sh-%d-%d", home && strcmp(home, "/") ? home : "", getpid(), number++);
             int out = open(name, OPEN_WRITE);
             if (out >= 0) {
                 fd_write(out, word, strlen(word));

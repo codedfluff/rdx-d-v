@@ -29,7 +29,7 @@ ESP = os.path.join(ROOT, "build", "esp")
 # with its own disks, ports and copy of the boot disk. Without arguments
 # they all run at the same time (about as long as the longest one);
 # `--part NAME` runs one, `--serial` one after the other in this process.
-ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk", "doom", "inputs"]
+ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk", "doom", "inputs", "accounts"]
 if "--part" in sys.argv:
     PARTS = [sys.argv[sys.argv.index("--part") + 1]]
     if PARTS[0] not in ALL_PARTS:
@@ -478,6 +478,8 @@ def check(name, passed):
     print(f"{'PASS' if passed else 'FAIL'}  {name}")
     if not passed:
         failures.append(name)
+        with open(os.path.join(ROOT, "build", f"serial{TAG}.log"), "w", encoding="utf-8", newline="") as so_far:
+            so_far.write(log)  # (should this never end)
 
 
 def mouse(*commands):
@@ -2018,6 +2020,21 @@ try:
         start_qemu(extra=stick, sata_disk=False)
         check("boots with only a USB drive", wait_for("rdx> ", 60))
         time.sleep(2.0)
+        time.sleep(1.0)
+        run("account add anna", "rdx> ")
+        stop_qemu()
+        start_qemu(extra=stick, sata_disk=False)
+        check("accounts on a USB drive count from the first moment", wait_for("who is there?", 60) and "rdx> " not in log[log.rindex("BdsDxe"):])
+        send(b"anna\r")
+        wait_for("rdx/home/anna> ", 10)
+        send(b"sudo account remove anna --files\r")
+        wait_for("(y/n)? ", 10)
+        run("y", "no account any more")
+        wait_for("> ", 5)
+        run("sync", "> ")
+        stop_qemu()
+        start_qemu(extra=stick, sata_disk=False)
+        wait_for("rdx> ", 60)
         check("USB drive is mounted as the RDX disk", run("disk", "USB disk") and wait_for("rdx> ", 5))
         check("files can be written while it is attached",
               run("echo kept on a usb stick > stick.txt", "rdx> ") and run("seq 500 > numbers.txt", "rdx> "))
@@ -2329,6 +2346,118 @@ try:
         tap("y")
         wait_for("of the time at work", 10)
         leave_desktop()
+        stop_qemu()
+
+    if "accounts" in PARTS:
+        # ================================================================ who may do what
+        def make_disk():
+            with open(DISK, "wb") as f:
+                f.write(b"RDXDISK1")
+                f.truncate(16 * 1024 * 1024)
+
+        def enter(name, password=None):
+            """Log in over the text console."""
+            send(name.encode() + b"\r")
+            if password is not None:
+                if not wait_for("Password: ", 5):
+                    return False
+                send(password.encode() + b"\r")
+            return wait_for("rdx", 15) and wait_for("> ", 5)
+
+        def leave():
+            send(b"exit\r")
+            return wait_for("Name: ", 20)
+
+        def typed(command, *answers, expect="> ", timeout=20):
+            """A command that asks for passwords."""
+            send(command.encode() + b"\r")
+            for answer in answers:
+                if not wait_for(": ", 10):
+                    return False
+                send(answer.encode() + b"\r")
+            return wait_for(expect, timeout)
+
+        make_disk()
+        start_qemu()
+        check("starts without accounts: nobody is asked", wait_for("rdx> ", 60) and run("whoami", "system\r\n") and wait_for("rdx> ", 5))
+        check("Argon2id gives the known answer", run("argon2 password somesalt 19456 3 1 24", "d0ec04424efee441faeee113dc280c89f67b028f4c8fe05a", 20) and wait_for("rdx> ", 5))
+        run("write notes.txt old-notes", "rdx> ")
+        check("a first account is made, with a password", typed('account add anna --full "Anna Berg" --password --take', "first-word", "first-word", expect="as an administrator")
+              and wait_for("rdx> ", 5))
+        check("the files that were in / are in its home now", run("cat /home/anna/notes.txt", "old-notes") and wait_for("rdx> ", 5)
+              and run("ls -l /home/anna/notes.txt", "anna") and wait_for("rdx> ", 5))
+        check("a second one, and a guest", typed("account add ben --password", "ben-word", "ben-word", expect="ben has an account now")
+              and wait_for("rdx> ", 5) and run("account guest on", "Guest has an account now") and wait_for("rdx> ", 5))
+        run("sync", "rdx> ")
+        stop_qemu()
+
+        start_qemu()
+        check("with accounts, RDX asks who is there", wait_for("Name: ", 60))
+        send(b"anna\r")
+        wait_for("Password: ", 5)
+        send(b"wrong\r")
+        check("a wrong password lets nobody in", wait_for("That is not right.", 10) and wait_for("Name: ", 5))
+        check("the right one does", enter("anna", "first-word"))
+        check("the session is the account's, at home", run("id", "uid=1000(anna) gid=100(users)") and wait_for("> ", 5) and run("pwd", "/home/anna\r\n") and wait_for("> ", 5))
+        check("the password is not to be seen on the console", "first-word" not in log[log.rindex("who is there?"):])
+        check("the system's files cannot be changed", run("write /etc/accounts x", "not allowed") and wait_for("> ", 5) and run("rm /startup.rc", "not allowed") and wait_for("> ", 5)
+              and run("cat /etc/passwords", "not allowed") and wait_for("> ", 5) and run("write /new.txt x", "not allowed") and wait_for("> ", 5)
+              and run("setting net.mode=dhcp", "not allowed") and wait_for("> ", 5) and run("account guest off", "only the system") and wait_for("> ", 5))
+        check("sudo asks for the password, and refuses a wrong one", typed("sudo whoami", "nonsense", "\x03", expect="was terminated"))
+        wait_for("> ", 5)
+        check("with the right one, the program runs as the system", typed("sudo whoami", "first-word", expect="system\r\n") and wait_for("> ", 5))
+        check("a copy of sudo is no sudo", run("cp /sudo.exe mine.exe", "> ") and run("./mine.exe whoami", "not the sudo that came with RDX") and wait_for("> ", 5))
+
+        # Everything a guest could try against Anna's files and programs.
+        run("write secret.txt the-owl-flies", "> ")
+        run("cp /hello.exe tool.exe", "> ")
+        run("mkdir inner", "> ")
+        run("write inner/deep.txt the-owl-flies", "> ")
+        run("write /tmp/annas.txt the-owl-flies", "> ")
+        run("chmod 600 /tmp/annas.txt", "> ")
+        run("set OWL=the-owl-flies", "> ")
+        run("sleep 900 &", "> ")
+        run("ps", "sleep.exe")
+        wait_for("> ", 5)
+        victim = re.findall(r"^ *(\d+) +\d+ .*sleep\.exe", log, re.M)[-1]
+        run("ls -lR /home/anna /tmp", "> ")
+        run("sleep 300ms", "> ")
+
+        def as_it_is():
+            mark = len(log)
+            run("sha256sum secret.txt tool.exe inner/deep.txt /tmp/annas.txt; ls -l secret.txt tool.exe inner /tmp/annas.txt; stat /home/anna /tmp", "Change:", 10)
+            wait_for("Change:", 5)
+            wait_for("> ", 5)
+            return log[mark:].replace("\r", "")
+
+        before = as_it_is()
+        check("no system call lets a guest at another's files or programs",
+              typed(f"sudo trespass guest the-owl-flies {victim} /home/anna/secret.txt /home/anna/tool.exe /home/anna/inner /home/anna /tmp/annas.txt", "first-word", expect="let somebody in", timeout=200)
+              and ": 0 let somebody in" in log[-400:] and wait_for("> ", 5))
+        after = as_it_is()
+        # (/tmp itself changes: the guest's own files came and went)
+        check("... or change them", before.split("File: /tmp")[0] == after.split("File: /tmp")[0] and "the-owl" not in after)
+        check("... or stop them", run("ps | grep sleep", f"{victim} ") and wait_for("> ", 5))
+        check("the same test finds what is open", run("chmod 644 /tmp/annas.txt", "> ")
+              and typed(f"sudo trespass guest the-owl-flies {victim} /tmp/annas.txt", "first-word", expect="let somebody in", timeout=200) and ": 0 let somebody in" not in log[-400:] and wait_for("> ", 5))
+        check("a password can be changed", typed("passwd", "first-word", "second-word", "second-word", expect="is changed") and wait_for("> ", 5))
+        check("logging out asks who is there again", leave())
+
+        check("another account cannot look into the first one's home", enter("ben", "ben-word") and run("ls /home/anna", "not allowed") and wait_for("> ", 5)
+              and run("cat /home/anna/secret.txt", "not allowed") and wait_for("> ", 5) and run("cd /home/anna", "not allowed") and wait_for("> ", 5)
+              and run("rm /tmp/annas.txt", "not allowed") and wait_for("> ", 5))
+        check("and has none of its programs left over", not run("ps", "sleep.exe", 2))
+        check("without being an administrator, sudo asks for one's password", typed("sudo whoami", "second-word", expect="system\r\n") and "Password of Anna Berg" in log[-300:] and wait_for("> ", 5))
+        leave()
+        check("a guest needs no password, and sudo refuses them", enter("guest") and run("sudo whoami", "a guest cannot") and wait_for("> ", 5) and run("write left.txt here", "> ") and run("cat left.txt", "here") and wait_for("> ", 5))
+        check("the guest's files are gone after the visit", leave() and enter("guest") and run("ls", "Documents/") and wait_for("> ", 5) and run("cat left.txt", "no such file") and wait_for("> ", 5))
+        leave()
+        stop_qemu()
+
+        start_qemu()
+        check("the changed password holds after a restart", wait_for("Name: ", 60) and enter("anna", "second-word") and run("cat secret.txt", "the-owl-flies") and wait_for("> ", 5))
+        check("accounts can be removed again", typed("sudo account remove ben --files", "second-word", expect="has no account any more") and wait_for("> ", 5)
+              and typed("sudo account remove anna", "second-word", expect="only administrator") and wait_for("> ", 5))
         stop_qemu()
 except Exception as e:  # noqa: BLE001
     check(f"harness error: {e!r}", False)

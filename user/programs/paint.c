@@ -266,7 +266,7 @@ static void save(int other_name) {
             char *dot = strrchr(to, '.');
             if (dot && !strchr(dot, '/')) strcpy(dot, ".png");
             for (int i = 1; !file[0] && i < 1000; i++) {
-                snprintf(to, sizeof(to), i == 1 ? "/Pictures/drawing.png" : "/Pictures/drawing %d.png", i);
+                snprintf(to, sizeof(to), i == 1 ? "%s.png" : "%s %d.png", home_path("Pictures/drawing"), i);
                 if (file_stat(to, NULL, NULL) != 0) break;
             }
             if (!gui_choose_file(win, show_all, 1, " .png", to, sizeof(to))) return;
@@ -381,7 +381,7 @@ static void act(int what) {
     if (what == SAVE || what == SAVE_AS) save(what == SAVE_AS);
     if (what == OPEN && win) {
         char from[sizeof(file)];
-        strcpy(from, file[0] ? file : "/Pictures/");
+        strcpy(from, file[0] ? file : home_path("Pictures/"));
         if (gui_choose_file(win, show_all, 0, " .png .jpg .jpeg .gif .bmp .ppm .webp", from, sizeof(from))) open_picture(from);
     }
     if (what == CLEAR) {

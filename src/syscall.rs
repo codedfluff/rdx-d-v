@@ -824,8 +824,8 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         },
         // file_delete (files only; directories use rmdir)
         26 => match resolve_user(a) {
-            Some(key) if fs::remove(&key) => 0,
-            _ => ERROR,
+            Some(key) => fs::remove(&key).map_or_else(fail, |_| 0),
+            None => ERROR,
         },
         // console_key: wait for a key from the keyboard itself, even when
         // standard input is a pipe or a file (what a pager needs)
@@ -931,10 +931,13 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         }
         // chdir: change the working directory (must be an existing directory)
         40 => match (resolve_user(a), sched::current_process()) {
-            (Some(key), Some(process)) if fs::is_dir(&key) => {
-                *process.cwd.lock() = key;
-                0
-            }
+            (Some(key), Some(process)) => match fs::may_enter(&key) {
+                Ok(()) => {
+                    *process.cwd.lock() = key;
+                    0
+                }
+                Err(reason) => fail(reason),
+            },
             _ => fail("no such directory"),
         },
         // mkdir
@@ -1061,6 +1064,8 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                     None => return { f.rax = ERROR; frame },
                 }
             };
+            let mut pids = pids;
+            sched::own_only(&mut pids);
             match terminal() {
                 Term::Console => sched::set_foreground(&pids),
                 Term::Pty(pty) => pty.set_foreground(&pids),
@@ -1094,6 +1099,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // 3 uses up its stack; 4 reads and 5 runs the program's memory at b
         // without asking, as a mistake in the kernel would: that must fault.
         58 => match a {
+            _ if sched::who().0 != 0 => fail("only the system can do that"),
             0 => crate::shell::start_worker() as u64,
             1 => crate::shell::start_crasher() as u64,
             2 => panic!("panic requested by process {}", sched::current_pid()),
@@ -1230,12 +1236,14 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             }
             None => ERROR,
         },
-        // display_open(info): take over the screen. The framebuffer is
+        // display_open(info, above): take over the screen (above = 1, for the
+        // system: even from the program that has it, until this one is done). The framebuffer is
         // mapped into the caller, `info` gets its address and layout (see
         // display::Info), and the returned descriptor delivers key and
         // mouse events. Closing it (or exiting) gives the screen back.
         65 => match sched::current_process() {
-            Some(process) => match crate::display::acquire(sched::current_pid(), process.space, process.layout.display) {
+            Some(_) if b == 1 && sched::who().0 != 0 => fail("only the system can do that"),
+            Some(process) => match crate::display::acquire(sched::current_pid(), process, b == 1) {
                 Ok(info) => {
                     let mut bytes = alloc::vec::Vec::with_capacity(32);
                     bytes.extend_from_slice(&info.address.to_le_bytes());
@@ -1244,15 +1252,8 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                     }
                     bytes.extend_from_slice(&info.x.to_le_bytes());
                     bytes.extend_from_slice(&info.y.to_le_bytes());
-                    let fd = if copy_to_user(a, &bytes) {
-                        install(Fd::Display(Arc::new(crate::display::Handle)))
-                    } else {
-                        ERROR
-                    };
-                    if fd == ERROR {
-                        crate::display::release();
-                    }
-                    fd
+                    let handle = Arc::new(crate::display::Handle { above: b == 1 }); // (dropped, it gives the screen back)
+                    if copy_to_user(a, &bytes) { install(Fd::Display(handle)) } else { ERROR }
                 }
                 Err(reason) => fail(reason),
             },
@@ -1318,8 +1319,9 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             });
             match (pty, user_bytes(b, c.min(32) * 4)) {
                 (Some(pty), Some(bytes)) => {
-                    let pids: Vec<u32> =
+                    let mut pids: Vec<u32> =
                         bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+                    sched::own_only(&mut pids);
                     pty.set_foreground(&pids);
                     0
                 }
@@ -1473,16 +1475,51 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // `c`, 2 the user looks at it now. Its niceness + 20.
         81 => {
             let pid = if a == 0 { sched::current_pid() } else { a as u32 };
-            if b == 2 {
+            let allowed = b == 0 || sched::process(pid).map_or(true, |p| sched::may_touch(&p));
+            if b == 2 && allowed {
                 sched::set_front(a as u32);
             }
             let set = (b == 1).then_some((c as i64).clamp(-20, 19) as i8);
-            match sched::nice(pid, set) {
+            match sched::nice(pid, set.filter(|_| allowed)) {
+                Some(_) if !allowed && b == 1 => fail("that is somebody else's program"),
                 Some(nice) => (nice + 20) as u64,
                 None => fail("no such program"),
             }
         }
         84 => about_file(a, b, c, d),
+        // identity(what, a, b): 0 whom the caller works for (user, and its
+        // group times 2^32), 1 whom the program that started it does, 2 the
+        // user of program a, 3 work for user a and group b from now on, for
+        // good (only the system can), 4 end all programs of user a
+        85 => match a {
+            0 => {
+                let (user, group) = sched::who();
+                user as u64 | (group as u64) << 32
+            }
+            1 => sched::current_process().map_or(ERROR, |p| p.origin.load(core::sync::atomic::Ordering::Relaxed) as u64),
+            // (whole numbers: 1 << 32 is not user 0)
+            2..=4 if b > u32::MAX as u64 || c > u32::MAX as u64 => ERROR,
+            2 => sched::process(b as u32).map_or(ERROR, |p| p.user.load(core::sync::atomic::Ordering::Relaxed) as u64),
+            3 => match sched::current_process() {
+                Some(p) if sched::who().0 == 0 => {
+                    use core::sync::atomic::Ordering::Relaxed;
+                    p.group.store(c as u32, Relaxed);
+                    p.origin.store(b as u32, Relaxed);
+                    p.user.store(b as u32, Relaxed);
+                    0
+                }
+                _ => fail("only the system can do that"),
+            },
+            4 if b != 0 && (sched::who().0 == 0 || sched::who().0 as u64 == b) => {
+                for pid in sched::programs_of(b as u32) {
+                    if sched::process(pid).is_some_and(|p| sched::may_touch(&p)) {
+                        let _ = sched::kill(pid);
+                    }
+                }
+                0
+            }
+            _ => ERROR,
+        },
         _ => ERROR,
     };
     // Something had to come from the disk first: run the call again when it

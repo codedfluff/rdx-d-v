@@ -12,7 +12,7 @@ static const struct { const char *name, *add, *remove; int w, h, icon; } GADGETS
     {"note", "Put a note here", "Take the note away", 200, 180, ICON_TEXT},
 };
 #define GADGET_EDGE 8 /* their shadow */
-#define NOTE_FILE "/Documents/Desktop note.txt"
+#define NOTE_FILE home_path("Documents/Desktop note.txt")
 
 static struct { int on, x, y; } gadget[GADGET_KINDS];
 static int gadget_held = -1, gadget_moved, gadget_dx, gadget_dy; /* the one being dragged */
@@ -40,7 +40,7 @@ static void note_read(void) {
 
 static void note_save(void) {
     if (!note_changed) return;
-    mkdir("/Documents");
+    mkdir(home_path("Documents"));
     if (file_write(NOTE_FILE, note, strlen(note)) >= 0) note_changed = 0;
 }
 

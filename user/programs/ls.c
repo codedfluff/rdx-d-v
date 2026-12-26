@@ -8,6 +8,7 @@
      -F  a / behind folders in a pipeline too
    A word that is no file here shows what has it in its name: ls doc */
 #include "tools.h"
+#include "accounts.h"
 
 #define FOLDER 0x57C7FF
 #define PROGRAM 0x5AF78E
@@ -123,7 +124,7 @@ static void folder(const char *path, const char *part, int with_title) {
     int count, n = 0;
     char **names = folder_names(path, &count);
     if (!names) {
-        eprintf("ls: %s: cannot be read\n", path);
+        eprintf("ls: %s: %s\n", path, last_error());
         status = 1;
         return;
     }
