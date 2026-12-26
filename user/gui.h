@@ -174,7 +174,7 @@ void gui_recent_add(const char *path);
 
 /* Ask the desktop to lock the screen, log out, restart or shut down (as
    its start menu does: windows are closed first). */
-enum { GUI_LOCK, GUI_LOG_OUT, GUI_RESTART, GUI_SHUT_DOWN };
+enum { GUI_LOCK, GUI_LOG_OUT, GUI_RESTART, GUI_SHUT_DOWN, GUI_START_MENU /* (only open that) */ };
 void gui_power(int what);
 /* One setting's value (NUL-terminated, at most max - 1 bytes): 0, or -1
    if it is not set. */

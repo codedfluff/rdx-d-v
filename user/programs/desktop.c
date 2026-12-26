@@ -478,7 +478,10 @@ static void create_window(int client, const gui_message *m) {
     /* Cascade new windows down and to the right, within the screen: the
        first place in the cascade where no other window's corner already is,
        so a new window never hides exactly behind or on top of another. */
-    for (int step = 0; step < 16; step++) {
+    int low = !strcmp(clients[client].program, "run"); /* (the Run box: at the bottom left, where the start menu is) */
+    w->x = BORDER + 8;
+    w->y = work_height() - w->h - BORDER - 8;
+    for (int step = 0; step < 16 && !low; step++) {
         int x = 120 + (step % 8) * 32 + (step / 8) * 200, y = 40 + (step % 8) * 28 + TITLE_H;
         if (x + w->w + BORDER > screen.width) x = screen.width - w->w - BORDER;
         if (y + w->h + BORDER > work_height()) y = work_height() - w->h - BORDER;
@@ -779,6 +782,7 @@ static void handle_message(int client, const gui_message *m) {
         break;
     case MSG_POWER:
         if (m->a == GUI_LOCK) lock_screen();
+        else if (m->a == GUI_START_MENU) set_menu(1);
         else if (m->a >= GUI_LOG_OUT && m->a <= GUI_SHUT_DOWN) quit = m->a; /* (1 log out, 2 restart, 3 shut down) */
         break;
     }
@@ -1231,7 +1235,8 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
 enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_OPEN_ICON, ACT_REMOVE_ICON, ACT_LOCK, ACT_HELP, ACT_SNAP_LEFT, ACT_SNAP_RIGHT,
        ACT_LOG_OUT, ACT_RESTART, ACT_SHUT_DOWN, ACT_DISPLAY, ACT_NEW_WINDOW, ACT_PIN, ACT_CLOSE_ALL,
        ACT_GADGET = 40, /* + which */ ACT_LAYOUTS = 48,
-       ACT_DESK = 50, ACT_APP = 100, ACT_RECENT = 200, ACT_START = 300 /* the program of a start menu entry */, ACT_START_PIN };
+       ACT_DESK = 50, ACT_APP = 100, ACT_RECENT = 200, ACT_START = 300 /* the program of a start menu entry */, ACT_START_PIN,
+       ACT_TOOL = 400 /* + which of TOOLS */, ACT_SEARCH = 500 };
 
 #define POPUP_MAX 24
 #define POPUP_W 214
@@ -1322,6 +1327,45 @@ static void popup_for_desktop(int x, int y) {
     for (int i = 0; i < GADGET_KINDS; i++)
         if (gadget_at(x, y) < 0 || gadget_at(x, y) == i) popup_add(gadget[i].on ? GADGETS[i].remove : GADGETS[i].add, ACT_GADGET + i);
     show_popup(x, y);
+}
+
+/* Super+X, or a right click on the start button: what somebody who looks
+   after the computer wants. */
+static const struct { const char *label, *command; } TOOLS[] = {
+    {"System", "control system"}, {"Devices", "control devices"}, {"Network", "control network"}, {"Storage", "control storage"}, {"Display", "control display"},
+    {"Crash reports", "crashlog"}, {"Kernel log", "logview"}, {NULL, NULL},
+    {"Terminal", "terminal"}, {"Task manager", "monitor"}, {"Files", "files"}, {"Control panel", "control"}, {NULL, NULL},
+    {"Run...", "run"}, {"Help", "help"},
+};
+#define TOOL_COUNT (int)(sizeof(TOOLS) / sizeof(TOOLS[0]))
+
+static void run_box(void);
+static void popup_for_tools(void) {
+    popup_count = 0;
+    popup_window = popup_icon = -1;
+    for (int i = 0; i < TOOL_COUNT; i++) popup_add(TOOLS[i].label, TOOLS[i].label ? ACT_TOOL + i : ACT_NONE);
+    popup_add("Search", ACT_SEARCH);
+    popup_add(NULL, ACT_NONE);
+    popup_add("Lock", ACT_LOCK);
+    popup_add("Restart", ACT_RESTART);
+    popup_add("Shut down", ACT_SHUT_DOWN);
+    show_popup(6, work_height() - 2);
+}
+
+/* Ctrl+Alt+Delete */
+static void popup_for_trouble(void) {
+    popup_count = 0;
+    popup_window = popup_icon = -1;
+    popup_add("Lock", ACT_LOCK);
+    for (int i = 0; i < TOOL_COUNT; i++)
+        if (TOOLS[i].command && !strcmp(TOOLS[i].command, "monitor")) popup_add(TOOLS[i].label, ACT_TOOL + i);
+    popup_add("Log out", ACT_LOG_OUT);
+    popup_add(NULL, ACT_NONE);
+    popup_add("Restart", ACT_RESTART);
+    popup_add("Shut down", ACT_SHUT_DOWN);
+    int x, y, w, h;
+    popup_rect(&x, &y, &w, &h);
+    show_popup((screen.width - w) / 2, (work_height() - h) / 2);
 }
 
 /* Next to the Shut down button; its bottom right corner is given. */
@@ -1431,7 +1475,12 @@ static void popup_choose(int item) {
     int action = item >= 0 ? popup_action[item] : ACT_NONE, slot = popup_window, icon = popup_icon;
     close_popup();
     if (action != ACT_NONE && action != ACT_START_PIN) set_menu(0);
-    if (action == ACT_START) {
+    if (action == ACT_SEARCH) {
+        set_menu(1);
+    } else if (action >= ACT_TOOL) {
+        if (!strcmp(TOOLS[action - ACT_TOOL].command, "run")) run_box();
+        else launch(TOOLS[action - ACT_TOOL].command);
+    } else if (action == ACT_START) {
         launch(popup_program);
     } else if (action == ACT_START_PIN) {
         pin_toggle(popup_program);
@@ -1489,7 +1538,45 @@ static void popup_choose(int item) {
     }
 }
 
+/* The arrows, Enter, or the first letter of what is wanted. */
+static void popup_key(int key) {
+    int next = popup_hover;
+    if (key == KEY_ESCAPE || key == KEY_LEFT) {
+        close_popup();
+        return;
+    }
+    if (key == '\n' || key == '\r' || key == ' ') {
+        if (popup_hover >= 0) popup_choose(popup_hover);
+        return;
+    }
+    if (key == KEY_DOWN || key == KEY_UP || key == '\t') {
+        do next = next < 0 && key == KEY_UP ? popup_count - 1 : (next + (key == KEY_UP ? popup_count - 1 : 1)) % popup_count;
+        while (!popup_label[next]);
+    } else {
+        int found_items = 0;
+        for (int k = 1; k <= popup_count; k++) {
+            int i = ((popup_hover < 0 ? -1 : popup_hover) + k) % popup_count;
+            if (!popup_label[i] || tolower((unsigned char)popup_label[i][0]) != tolower(key & 255)) continue;
+            if (!found_items++) next = i;
+        }
+        if (found_items == 1) {
+            popup_choose(next);
+            return;
+        }
+    }
+    if (next != popup_hover) {
+        popup_hover = next;
+        touch_popup();
+    }
+}
+
 static int popup_picture(int i) {
+    if (popup_action[i] == ACT_SEARCH) return ICON_SEARCH;
+    if (popup_action[i] >= ACT_TOOL) {
+        static const int PAGE_PICTURES[] = {ICON_COMPUTER, ICON_CHIP, ICON_NETWORK, ICON_DISK, ICON_SCREEN};
+        int tool = popup_action[i] - ACT_TOOL;
+        return tool < 5 ? PAGE_PICTURES[tool] : ui_icon_for_command(TOOLS[tool].command);
+    }
     if (popup_action[i] == ACT_START) return ui_icon_for_command(popup_program);
     if (popup_action[i] == ACT_START_PIN) return ICON_NONE;
     if (popup_action[i] >= ACT_RECENT) return ui_icon_for_file(popup_recent[popup_action[i] - ACT_RECENT], 0);
@@ -2022,6 +2109,12 @@ static void mouse_event(const input_event *e) {
         menu_rect(&mrx, &mry, &mrw, &mrh);
         if ((pressed & MOUSE_RIGHT) && !(menu_open && inside(x, y, mrx, mry, mrw, mrh))) { /* menus: the background, a taskbar button, a title bar */
             int start, slot = y >= work_height() ? -1 : window_at(x, y), task = y >= work_height() ? taskbar_hit(x, &start) : -1;
+            if (y >= work_height() && start) {
+                set_menu(0);
+                popup_for_tools();
+                buttons = now;
+                return;
+            }
             if (task >= 0) {
                 set_menu(0);
                 hide_peek();
@@ -2167,8 +2260,8 @@ static void key_event(int key) {
         clips_key(key);
         return;
     }
-    if (popup_open && key == 27) {
-        close_popup();
+    if (popup_open) {
+        popup_key(key);
         return;
     }
     if (panel && key == KEY_ESCAPE) {
@@ -2254,6 +2347,10 @@ int main(int argc, char **argv) {
     last_input_ms = uptime_ms();
     if (boot) session_restore();
     if (boot) sound_play(SOUND_START);
+    if (boot && !locked) { /* nobody has been here yet: show them around */
+        char seen[8];
+        if (gui_setting("toured", seen, sizeof(seen)) != 0 && file_stat(USES_FILE, NULL, NULL) < 0) launch("tour");
+    }
 
     u64 last_second = time_now();
     input_event batch[64];

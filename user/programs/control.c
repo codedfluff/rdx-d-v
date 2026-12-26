@@ -1522,17 +1522,8 @@ static void draw_seeing(canvas *c) {
 
 /* ---------------------------------------------------------------- Themes */
 
-/* The ones that come with RDX, in the order of their backgrounds. */
-static const struct { const char *name, *set; int background, accent, dark; } THEMES[] = {
-    {"RDX", "accent=0\n", 6, 0, 0},
-    {"Midnight", "accent=0\ndark=1\nbackground=0\n", 0, 0, 1},
-    {"Ocean", "accent=1\nbackground=1\n", 1, 1, 0},
-    {"Forest", "accent=2\ndark=1\nbackground=2\n", 2, 2, 1},
-    {"Sunset", "accent=4\nbackground=3\n", 3, 4, 0},
-    {"Graphite", "accent=8\ndark=1\nbackground=4\n", 4, 8, 1},
-    {"Dawn", "accent=6\nbackground=5\n", 5, 6, 0},
-};
-#define THEME_COUNT (int)(sizeof(THEMES) / sizeof(THEMES[0]))
+#define THEMES UI_THEMES
+#define THEME_COUNT UI_THEME_COUNT
 static int window_motion = 1;
 static int glass_own, glass_color, glass_clear = 50, clear_dragging; /* (glass_own: not the accent's colour) */
 
@@ -1626,15 +1617,7 @@ static void draw_themes(canvas *c) {
         int x = LEFT + i * step, y = 54, b = THEMES[i].background, a = THEMES[i].accent;
         int on = a == accent && THEMES[i].dark == dark && b == background && !own_picture[0] && !glass_own && glass_clear == 50;
         if (on || lit(ID_THEME + i)) ui_pick(c, x - 4, y - 4, bw + 8, 78, on);
-        /* A small screen: the background, a window and the taskbar. */
-        ui_box(c, x, y, bw, 48, 2, BACKGROUNDS[b][0], BACKGROUNDS[b][1]);
-        ui_box(c, x + 12, y + 7, bw - 26, 28, 2, ui_tint(0x9CC4EE, a), ui_tint(0x7CA8D8, a));
-        unsigned paper = THEMES[i].dark ? ui_shade(0xFFFFFF) : 0xFFFFFF, ink = THEMES[i].dark ? ui_shade(0x9AA8BA) : 0x9AA8BA;
-        ui_box(c, x + 14, y + 13, bw - 30, 20, 0, paper, paper);
-        for (int l = 0; l < 3; l++) ui_box(c, x + 17, y + 16 + l * 4, bw - 44 - l * 5, 1, 0, ink, ink);
-        ui_box(c, x + bw - 28, y + 27, 10, 4, 1, ui_tint(0x3C8AD8, a), ui_tint(0x1D5FA8, a));
-        ui_box(c, x, y + 41, bw, 7, 0, ui_tint(0x355F92, a), ui_tint(0x0A1A2E, a));
-        ui_edge(c, x, y, bw, 48, 2, 0x5D6B80);
+        ui_theme_picture(c, x, y, bw, 48, &THEMES[i]);
         ui_text(c, x + (bw - ui_text_width(THEMES[i].name, 12, 0)) / 2, y + 54, THEMES[i].name, 12, 0, on ? UI_BLUE : C_DIM);
         hit(x - 4, y - 4, bw + 8, 78, ID_THEME + i);
     }

@@ -192,7 +192,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 9.1 Every window drawn at once by several processors, only what changed; 60 pictures a second at 4K (L)
 - [ ] 9.2 Several screens, each with its size, scale and place (L)
 - [ ] 9.3 Sharp scaling from 100 to 300 %, per program (M)
-- [ ] 9.4 The first-start tour and a help app (S)
+- [x] 9.4 The first-start tour and a help app (S)
 - [ ] 9.5 Notifications grouped by program, with buttons and answers; a calendar in the clock's panel (M)
 - [ ] 9.6 Search inside files: an index kept up to date by 2.13 (L)
 - [ ] 9.7 Clipboard: pictures and formatted text, history kept, pinned entries (M)
@@ -208,7 +208,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 9.17 Picture in picture, always on top, window rules (S)
 - [ ] 9.18 Touch and touchpad gestures (M)
 - [ ] 9.19 Focus time, and how long each program was used (S)
-- [ ] 9.20 Run box (Super+R), Super+X menu, Super+I settings, Super+L lock: every well-known key does what people expect (S)
+- [x] 9.20 Run box (Super+R), Super+X menu, Super+I settings, Super+L lock: every well-known key does what people expect (S)
 
 **Check:** a person who knows Windows finds each of 40 everyday tasks without help.
 
@@ -241,7 +241,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 11.2 A bytecode engine for JavaScript, then a compiler for hot functions (XL)
 - [ ] 11.3 New style sheets add to the rules instead of reading all again (M)
 - [ ] 11.4 A cache on disk for pages, pictures and scripts (M)
-- [ ] 11.5 Bookmarks, history, address suggestions, tabs back after a restart (M)
+- [x] 11.5 Bookmarks, history, address suggestions, tabs back after a restart (M)
 - [ ] 11.6 Find in page, zoom, reader view, print, save page (M)
 - [ ] 11.7 Private windows, settings per site, clearing of data (M)
 - [ ] 11.8 Developer tools: elements, console, network, script stepping (L)
@@ -321,7 +321,7 @@ the waves are mixed, so that each stretch has something to see as well:
 1. **Solid:** 1.1-1.4, 1.6-1.8, 1.11 (done)
 2. **Disk:** 2.1-2.6, 2.12, then 3.13 (done)
 3. **Doom:** 14.1-14.10, 14.12 (with 3.9) (done)
-4. **Handy:** 5.1-5.3, 5.6-5.9, 9.4, 9.20, 11.5
+4. **Handy:** 5.1-5.3, 5.6-5.9, 9.4, 9.20, 11.5 (done but for `ln`, `chmod`, `nice`, `lsof` of 5.8)
 5. **Quick:** 3.1, 3.5, 3.7-3.9, 11.1, 11.3, 11.4
 6. **Safe:** 1.9, 1.10, 1.12, 2.7, 4.1-4.4
 7. **World:** 6.1, 6.2, 6.4, 6.6, 7.1, 7.2
@@ -339,3 +339,4 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-26: **Disk finished** (2.1-2.6, 2.12, 3.13): 3 GB written, copied and read back with 512 MB of memory (98 MB/s written, 260 MB/s read, in QEMU); 1,504 + 1,200 power cuts on a pretended disk that loses and reorders writes (`tools/fstest`), 318 more while moving over from the old format, no damage; 500 of 500 sudden stops of the whole machine in QEMU while it wrote, every file whole; a copy of a real old disk moved over with all files, as it was and made 8 GB. Smoke has a sixth part, `disk` (`RDX_CUTS=500`, `RDX_BIG=1` for the long runs). Repairing brings back what can still be read, not everything. Not tested: a real PC, disks over 8 GB, a program that ignores being asked to end.
 - 2026-12-26: **Doom finished** (14.1-14.10, 14.12, 3.9): the four recorded demos of Freedoom play to their ends (95-157 pictures a second when not held back), a level is finished by keys sent from a test, 35 pictures a second over the whole screen with the processor busy 9 % of the time; an hour of demos: memory 300.8 MiB at its start and at its end, no gaps in the sound, still answers. A demo that ends as recorded shows that the rules are followed, but the same demos were not played by another Doom for comparison: nothing from the downloads was run on the PC. Not there: two players, `-merge`, most of DEHACKED (only texts and frames). Not tested: a real PC, real loudspeakers, the original `DOOM.WAD`.
 - 2026-12-26: 5.1, 5.2, 5.3, 5.6, 5.7, 5.9 and nearly all of 5.8 (part of Handy): 137 shell scripts print in RDX exactly what they print under dash with the GNU tools (`tools/shtests`). `sleep` counts seconds now, `mv` replaces a file in one step (1,504 more pretended power cuts, no damage), `setjmp` is in the C library. `bc`, `zip`, `watch`, `cal` and `file` were only checked by a few examples each.
+- 2026-12-26: **Handy finished** but for `ln`, `chmod`, `nice` and `lsof` of 5.8, with 9.4, 9.20 and 11.5: a tour at the first start, Help, the Run box, menus by keyboard (Super+X, Ctrl+Alt+Delete), bookmarks, the pages visited, suggestions under the address bar, and tabs that come back after a restart. Smoke passes in 165 s (it was 143 s). The tour, clicks on suggestions and the page of bookmarks were looked at in pictures and have no check in smoke. Not tested: several browser windows changing bookmarks at the same time, a history of thousands of pages, a real PC.

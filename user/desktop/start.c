@@ -36,6 +36,12 @@ static const struct { const char *label, *words, *command; } PAGES[] = {
     {"Mouse and keyboard", "layout pointer speed repeat language", "control input"},
     {"Sound settings", "volume speaker mute loud", "control sound"},
     {"Date and time", "clock zone sync", "control time"},
+    {"Help", "how to use manual guide keys shortcuts", "help"},
+    {"Welcome tour", "first start introduction new", "tour"},
+    {"Run", "command execute start box", "run"},
+    {"Themes", "colour color dark light glass", "control themes"},
+    {"Easier to see", "text size larger magnifier zoom pointer", "control seeing"},
+    {"Crash reports", "error broken stopped", "crashlog"},
     {"Background and lock screen", "wallpaper password desktop theme", "control desktop"},
 };
 #define PAGE_COUNT (int)(sizeof(PAGES) / sizeof(PAGES[0]))
@@ -234,7 +240,7 @@ static const struct { const char *label, *command, *about; int icon; } MENU_PLAC
     {"Task manager", "monitor", "What is running, and what it uses", ICON_MONITOR},
     {"Control panel", "control", "Settings for the screen, network, sound, time and more", ICON_CONTROL},
     {"Devices", "control devices", "The hardware in this computer and its drivers", ICON_PROGRAM},
-    {"Keyboard shortcuts", "", "Keys that work everywhere (Super and /)", ICON_HELP},
+    {"Help", "help", "How to use RDX (Super and F1)", ICON_HELP},
 };
 #define MENU_PLACE_COUNT (int)(sizeof(MENU_PLACES) / sizeof(MENU_PLACES[0]))
 

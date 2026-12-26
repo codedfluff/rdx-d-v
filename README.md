@@ -33,6 +33,8 @@ What's in it:
     or Super+arrows), four virtual desktops, Alt+Tab with pictures of the
     windows; a taskbar with pinned programs (right-click to pin), one button
     for all windows of a program, and pictures of them to click. Super+/ lists every shortcut;
+  - a short tour at the first start, a Help program (Super+F1), a Run box
+    (Super+R) and a menu of tools (Super+X);
   - network, volume and calendar panels by the clock, with past
     notifications (programs call `gui_notify`; scripts run `notify <text>`);
   - screenshots with Print Screen (Alt: the window, Super+Shift+S: a region),
@@ -107,7 +109,9 @@ What's in it:
   - layout: block, inline, flex, grid and tables;
   - TrueType and web fonts (WOFF, WOFF2);
   - backgrounds, gradients, rounded corners and shadows;
-  - a JavaScript engine with a DOM, `fetch`, iframes and workers.
+  - a JavaScript engine with a DOM, `fetch`, iframes and workers;
+  - tabs that come back after a restart, bookmarks (Ctrl+D), the pages
+    visited (Ctrl+Shift+O), and suggestions while typing an address.
 
 ## Building and running
 

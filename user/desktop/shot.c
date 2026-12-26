@@ -75,6 +75,8 @@ static int help_open;
 
 static const char *HELP[][2] = {
     {"Super", "Start menu (then type to search)"},
+    {"Super + R", "Run something by its name"},
+    {"Super + X", "Tools for looking after the computer"},
     {"Super + arrows", "Snap the window: halves, quarters, all"},
     {"Super + Z", "Share the screen between windows"},
     {"Alt + Tab", "Switch windows"},
@@ -93,6 +95,7 @@ static const char *HELP[][2] = {
     {"Super + I", "Control panel"},
     {"Ctrl + Shift + Esc", "Task manager"},
     {"Super + L", "Lock"},
+    {"Super + F1", "Help"},
     {"Print Screen", "Save a picture of the screen"},
     {"Alt + Print Screen", "Save a picture of the window"},
     {"Super + Shift + S", "Save a part of the screen"},
@@ -101,7 +104,7 @@ static const char *HELP[][2] = {
 };
 #define HELP_COUNT (int)(sizeof(HELP) / sizeof(HELP[0]))
 #define HELP_W 600
-#define HELP_ROW 23
+#define HELP_ROW 21
 #define HELP_H (HELP_COUNT * HELP_ROW + 64)
 
 static void set_help(int open) {
@@ -122,6 +125,23 @@ static void draw_help(canvas *v, int ox, int oy) {
 }
 
 /* ---- keys that are the desktop's own, whatever window is in front ---- */
+
+/* The Run box, or the one that is open already. */
+static void run_box(void) {
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].used && !strcmp(window_program(&windows[i]), "run")) {
+            raise_window(i);
+            return;
+        }
+    set_menu(0);
+    launch("run");
+}
+
+/* All windows but the one in front go away. */
+static void only_this(int slot) {
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].used && i != slot && shown(&windows[i])) minimize(i);
+}
 
 /* 1 if the key was one of them. */
 static int desktop_key(int key) {
@@ -158,6 +178,19 @@ static int desktop_key(int key) {
         launch("monitor");
         return 1;
     }
+    if (key == KEY_ESCAPE && mods == MOD_CTRL) { /* (for keyboards without Super) */
+        set_menu(!menu_open);
+        return 1;
+    }
+    if (key == KEY_DELETE && (mods & (MOD_CTRL | MOD_ALT)) == (MOD_CTRL | MOD_ALT)) {
+        set_menu(0);
+        popup_for_trouble();
+        return 1;
+    }
+    if (key == ' ' && mods == MOD_ALT && window) {
+        popup_for_window(focused, windows[focused].x, windows[focused].y);
+        return 1;
+    }
     if (!super) return 0;
     if ((mods & MOD_CTRL) && (key == KEY_LEFT || key == KEY_RIGHT)) {
         show_desk(desk + (key == KEY_LEFT ? -1 : 1));
@@ -181,6 +214,14 @@ static int desktop_key(int key) {
         set_overview(1);
         return 1;
     }
+    if (key == KEY_F1) {
+        launch("help");
+        return 1;
+    }
+    if (key == KEY_HOME) {
+        if (window) only_this(focused);
+        return 1;
+    }
     if (key < 32 && key > 0) key += 'a' - 1; /* (Ctrl held too) */
     switch (tolower(key)) {
     case 'd': case 'm': show_desktop(); break;
@@ -192,7 +233,11 @@ static int desktop_key(int key) {
     case 'b': launch("browser"); break;
     case 'i': launch("control"); break;
     case 'l': lock_screen(); break;
-    case 'r': set_menu(1); break;
+    case 'r': run_box(); break;
+    case 'x': set_menu(0); popup_for_tools(); break;
+    case 'n': open_panel(TRAY_CLOCK); break;
+    case 'p': launch("control display"); break;
+    case 'u': launch("control seeing"); break;
     case 's':
         if (mods & MOD_SHIFT) snip_start();
         else set_menu(1);

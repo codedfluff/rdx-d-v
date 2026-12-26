@@ -533,6 +533,7 @@ int ui_icon_for_command(const char *command) {
         {"calc", ICON_CALCULATOR}, {"mines", ICON_MINES}, {"monitor", ICON_MONITOR}, {"control", ICON_CONTROL}, {"settings", ICON_CONTROL},
         {"imgview", ICON_PICTURE}, {"logview", ICON_LOG}, {"desktop", ICON_RDX}, {"about", ICON_RDX}, {"play", ICON_SOUND}, {"volume", ICON_SOUND},
         {"media", ICON_VIDEO}, {"clock", ICON_CLOCK}, {"solitaire", ICON_CARDS}, {"blocks", ICON_BLOCKS}, {"doom", ICON_DOOM},
+        {"help", ICON_HELP}, {"tour", ICON_RDX}, {"run", ICON_TERMINAL}, {"crashlog", ICON_WARNING},
     };
     char name[60];
     int n = 0;

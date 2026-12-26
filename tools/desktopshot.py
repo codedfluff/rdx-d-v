@@ -40,9 +40,11 @@ ESP = os.path.join(ROOT, "build", "esp")
 ID = int(os.environ.get("SHOT_ID", "0"))
 DISK = os.path.join(ROOT, "build", f"shot-disk{ID or ''}.img")
 SERIAL_PORT, QMP_PORT = 45570 + 100 * ID, 45571 + 100 * ID
-if ID:
-    shutil.rmtree(os.path.join(ROOT, "build", f"shot-esp{ID}"), ignore_errors=True)
-    ESP = shutil.copytree(ESP, os.path.join(ROOT, "build", f"shot-esp{ID}"))
+shutil.rmtree(os.path.join(ROOT, "build", f"shot-esp{ID}"), ignore_errors=True)
+ESP = shutil.copytree(ESP, os.path.join(ROOT, "build", f"shot-esp{ID}"))
+if not os.environ.get("SHOT_TOUR"):  # (SHOT_TOUR=1: the welcome window of a first start, too)
+    with open(os.path.join(ESP, "bin", "desktop.cfg"), "w", newline="\n") as f:
+        f.write("toured=1\n")
 
 qemu = shutil.which("qemu-system-x86_64") or r"C:\Program Files\qemu\qemu-system-x86_64.exe"
 ovmf = os.path.join(os.path.dirname(qemu), "share", "edk2-x86_64-code.fd")

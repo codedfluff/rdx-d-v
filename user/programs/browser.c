@@ -11,7 +11,9 @@
    to search for, Enter. The buttons beside it go back (Backspace), forward,
    load the page again (Ctrl+R) and go home. Tabs: Ctrl+T or + makes one,
    Ctrl+W, a middle click or its x closes one, Ctrl+Shift+T brings it back,
-   Ctrl+Tab and Ctrl+1 to 9 go to another; Ctrl or the middle button with a
+   Ctrl+Tab and Ctrl+1 to 9 go to another. The star (Ctrl+D) keeps a page
+   as a bookmark, shown in a bar under the address (Ctrl+Shift+B: not); the
+   button with three lines (Ctrl+Shift+O) lists them and the pages visited; Ctrl or the middle button with a
    link opens it in a tab behind this one. The bar at the bottom says where
    the link under the pointer leads; the padlock is there when the site
    proved who it is over an encrypted connection. Scroll with the arrows, Page Up/Down, Space,
@@ -28,6 +30,7 @@
 #include "fileops.h"
 #include "tls.h"
 #include "ui.h"
+char **folder_names(const char *path, int *count); /* (tools.c) */
 #include "media/player.h"
 
 /* The page code keeps its statics in the realm sections (web/realm.c):
@@ -71,6 +74,7 @@ static int my_realm_id(void); /* (realm.c) */
 #pragma clang section bss="" data=""
 #include "web/video.c"
 #include "web/download.c"
+#include "web/places.c"
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 
 #pragma clang section bss="" data=""
@@ -79,7 +83,11 @@ static int win_w = 820, win_h = 628; /* the window's size (it can be resized) */
 #define W win_w
 #define H win_h
 #define TABS_H 34
-#define BAR (TABS_H + 44)
+#define MARKS_H 28
+#pragma clang section bss="" data=""
+static int marks_h; /* the bar of bookmarks: MARKS_H, or 0 (for all tabs) */
+#pragma clang section bss=".rlmb$m" data=".rlmd$m"
+#define BAR (TABS_H + 44 + marks_h)
 #define STATUS_H 24
 #define STATUS (STATUS_H + shelf_h) /* (with the strip of downloads above it) */
 #define SCROLLBAR 12
@@ -618,7 +626,10 @@ static void relayout(void) {
     frames_update();
 }
 
+static int page_failed; /* what is shown is an error, not the page */
+
 static void error_page(const char *message, const char *url) {
+    page_failed = 1;
     static char page[4096];
     strcpy(page, "<html><head><title>Can't open this page</title></head><body style='margin:24px'>"
                  "<h1>Can't open this page</h1><p>");
@@ -682,7 +693,16 @@ static void load(const char *address, const char *post) {
     fetch_navigating = 1;
     struct NetJob *here = load_from; /* (a frame's page, fetched already) */
     load_from = NULL;
-    int failed = (here ? net_page_take(here, url, &f, error) : fetch_url(url, post, &f, error)) != 0; /* (url loses the fragment, may follow redirects) */
+    int own_page = !here && !strcmp(url, PLACES_PAGE) && realm_list[realm_now].kind == REALM_PAGE;
+    page_failed = 0;
+    if (own_page) {
+        memset(&f, 0, sizeof(f));
+        f.body = places_page();
+        f.len = f.body ? strlen(f.body) : 0;
+        strcpy(f.type, "text/html");
+        strcpy(f.security, "kept on this computer");
+    }
+    int failed = own_page ? !f.body : (here ? net_page_take(here, url, &f, error) : fetch_url(url, post, &f, error)) != 0; /* (url loses the fragment, may follow redirects) */
     fetch_navigating = 0;
     u64 t1 = uptime_ms();
     strcpy(base_url, url);
@@ -1416,6 +1436,7 @@ static char *history[HISTORY_MAX], *ahead[HISTORY_MAX]; /* pages to go back to, 
 static int history_count, ahead_count;
 static int page_verified;       /* the site proved who it is */
 static int unfinished;          /* loading its pictures was broken off, or has yet to begin */
+static int asleep;              /* a tab of last time: its page is got when it is shown */
 #pragma clang section bss="" data=""
 static char hover_link[2048];   /* where the link under the pointer leads */
 static int hot;                 /* what the pointer is over: a button, 1 to 4, HOT_NEW, or a tab */
@@ -1450,6 +1471,11 @@ static void start_editing(void) {
     editing = 1;
     selected_all = 1;
     snprintf(address, sizeof(address) - 20, "%s", current_url);
+    offer_count = 0;
+    offer_pick = -1;
+    visits_save(1);
+    marks_read();
+    visited_read();
     caret = (int)strlen(address);
 }
 
@@ -1513,10 +1539,73 @@ static void draw_tabs(void) {
     ui_text(c, x + 8, 8, "+", 17, 0, tab_count < TABS_MAX ? UI_BLUE : ui_theme(0x8FA3BB));
 }
 
-#define ADDRESS_X 148
+#define ADDRESS_X 182
+#define STAR_W 28
+
+/* The button with three lines, and the star in the address bar. */
+enum { HOT_PLACES = 5, HOT_STAR = 6, HOT_MARK = 300 };
+
+static int web_page(void) { return !strncasecmp(current_url, "http://", 7) || !strncasecmp(current_url, "https://", 8); }
+
+static int mark_left(int i) { /* where a bookmark in the bar begins; -1: it does not fit */
+    int x = 8;
+    for (int k = 0; k <= i; k++) {
+        int w = ui_text_width(marks[k].title, 12, 0);
+        w = (w > 130 ? 130 : w) + 34;
+        if (x + w > W - 8) return -1;
+        if (k < i) x += w;
+    }
+    return x;
+}
+
+static int mark_at(int x, int y) {
+    if (!marks_h || y < TABS_H + 44 || y >= BAR) return -1;
+    for (int i = 0; i < mark_count; i++) {
+        int left = mark_left(i), w = ui_text_width(marks[i].title, 12, 0);
+        if (left < 0) break;
+        if (x >= left && x < left + (w > 130 ? 130 : w) + 30) return i;
+    }
+    return -1;
+}
+
+static void draw_marks(canvas *c) {
+    for (int i = 0; marks_h && i < mark_count; i++) {
+        int x = mark_left(i), w = ui_text_width(marks[i].title, 12, 0);
+        if (x < 0) break;
+        if (w > 130) w = 130;
+        if (hot == HOT_MARK + i) ui_pick(c, x, BAR - MARKS_H + 1, w + 30, MARKS_H - 5, 0);
+        ui_icon(c, x + 5, BAR - MARKS_H + 4, 16, ICON_WEB);
+        ui_text_fit(c, x + 25, BAR - MARKS_H + 5, w + 1, marks[i].title, 12, 0, UI_INK);
+    }
+}
+
+/* What is offered hangs under the address bar, over the page. */
+#define OFFER_ROW 26
+static int offer_at(int x, int y) {
+    int top = TABS_H + 38;
+    if (!editing || !offer_count || x < ADDRESS_X || x >= W - 8 || y < top + 3 || y >= top + 3 + offer_count * OFFER_ROW) return -1;
+    return (y - top - 3) / OFFER_ROW;
+}
+
+static void draw_offers(void) {
+    if (!editing || !offer_count) return;
+    canvas *c = &win->pixels;
+    int x = ADDRESS_X, y = TABS_H + 38, w = W - ADDRESS_X - 8;
+    ui_card(c, x, y, w, offer_count * OFFER_ROW + 6);
+    for (int i = 0; i < offer_count; i++) {
+        int row = y + 3 + i * OFFER_ROW, half = w * 9 / 20;
+        if (i == offer_pick) ui_pick(c, x + 3, row, w - 6, OFFER_ROW - 1, 1);
+        if (offer[i].marked) ui_text(c, x + 10, row + 4, "\xE2\x98\x85", 14, 0, 0xE0A020);
+        else ui_icon(c, x + 9, row + 5, 16, ICON_WEB);
+        ui_text_fit(c, x + 34, row + 5, w - half - 44, bare(offer[i].url), UI_SIZE, 0, UI_BLUE);
+        ui_text_fit(c, x + w - half, row + 5, half - 10, offer[i].title, UI_SIZE, 0, UI_FAINT);
+    }
+}
+
+/* The keys changed the address: what fits now. */
+static void show_offers(void);
 
 static void draw_bar(void) {
-    if (!dumping) gui_session(current_url);
     static const char *const SIGNS[4] = {"\xE2\x97\x84", "\xE2\x96\xBA", "\xE2\x86\xBB", "\xE2\x8C\x82"}; /* back, forward, again, home */
     canvas *c = &win->pixels;
     ui_toolbar(c, 0, TABS_H, W, BAR - TABS_H);
@@ -1526,6 +1615,9 @@ static void draw_bar(void) {
         ui_button(c, x, TABS_H + 8, 30, 28, "", off ? UI_OFF : hot == i + 1 ? UI_LIT : 0);
         ui_text(c, x + (30 - ui_text_width(SIGNS[i], size, 0)) / 2, TABS_H + 8 + (28 - size * 5 / 4) / 2, SIGNS[i], size, 0, off ? ui_theme(0xA3AEBD) : UI_BLUE);
     }
+    ui_button(c, 8 + 4 * 34, TABS_H + 8, 30, 28, "", hot == HOT_PLACES ? UI_LIT : 0);
+    for (int i = 0; i < 3; i++) ui_box(c, 8 + 4 * 34 + 8, TABS_H + 16 + i * 5, 14, 2, 0, UI_BLUE, UI_BLUE);
+    draw_marks(c);
     int x = ADDRESS_X, w = W - ADDRESS_X - 8, lock = page_verified && !editing ? 22 : 0;
     ui_field(c, x, TABS_H + 8, w, 28, editing ? address : "", editing && !selected_all ? caret : -1, "Type an address, or what to search for");
     if (editing && selected_all) {
@@ -1536,7 +1628,11 @@ static void draw_bar(void) {
     } else if (!editing && current_url[0]) {
         ui_surface(c, x + 1, TABS_H + 9, w - 2, 26, 2, 0xFFFFFF, 0xFFFFFF);
         if (lock) ui_icon(c, x + 6, TABS_H + 14, 16, ICON_LOCK);
-        ui_text_fit(c, x + 8 + lock, TABS_H + 14, w - 14 - lock, current_url, UI_SIZE, 0, UI_INK);
+        ui_text_fit(c, x + 8 + lock, TABS_H + 14, w - 14 - lock - STAR_W, strcmp(current_url, PLACES_PAGE) ? current_url : "Bookmarks and history", UI_SIZE, 0, UI_INK);
+        if (web_page()) {
+            int kept = place_find(marks, mark_count, current_url) >= 0;
+            ui_text(c, x + w - 23, TABS_H + 12, kept ? "\xE2\x98\x85" : "\xE2\x98\x86", 16, 0, kept ? 0xE0A020 : hot == HOT_STAR ? UI_BLUE : UI_FAINT);
+        }
     }
 }
 
@@ -1564,14 +1660,29 @@ static void draw(void) {
     fill_rect(c, PAGE_W, BAR, SCROLLBAR, track, ui_theme(0xEFF3F8));
     ui_scrollbar(c, PAGE_W, BAR, SCROLLBAR, track, scroll, track, page_height);
     draw_status();
+    draw_offers();
     gui_update(win, 0, 0, W, H);
+}
+
+static void show_offers(void) {
+    static int had;
+    if (!editing) had = 0;
+    else if (had > offer_count) { /* (the page is seen again where some were) */
+        had = offer_count;
+        draw();
+        return;
+    }
+    had = offer_count;
+    draw_bar();
+    draw_offers();
+    gui_update(win, 0, 0, W, offer_count ? BAR + offer_count * OFFER_ROW + 20 : BAR);
 }
 
 /* A video has a new picture: draw that part of the page again. */
 static void draw_videos(void) {
     int several;
     Node *n = media_picture_due(&several);
-    if (!n) return;
+    if (!n || (editing && offer_count)) return;
     int x = n->x, y = n->y - scroll + seen_moved(n, scroll), r = x + n->w, b = y + n->h;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
@@ -1681,6 +1792,8 @@ static void finish_page(int fresh);
 
 static void note_verified(void) { page_verified = !strncmp(current_url, "https://", 8) && strstr(status_text, "identity verified") != NULL; }
 
+static int typing_next; /* a new tab: what is typed from now on is its address */
+
 static void go(const char *url, int remember, const char *post) {
     if (realm_now != shown_realm) {
         frame_go(url, post);
@@ -1719,6 +1832,12 @@ static void go(const char *url, int remember, const char *post) {
     note_verified();
     scroll_to_fragment(current_url);
     set_window_title();
+    if (typing_next) {
+        typing_next = 0;
+        start_editing();
+        address[0] = 0;
+        caret = selected_all = 0;
+    }
     draw();
     finish_page(1);
 }
@@ -1969,6 +2088,15 @@ static void key(int k) {
             n = caret = 0;
             if (k == 8 || k == KEY_DELETE || k == CTRL('X')) k = 0;
         }
+        if ((k == KEY_DOWN || k == KEY_UP) && !offer_count) offers_find(selected_all ? "" : address);
+        if ((k == KEY_DOWN || k == KEY_UP) && offer_count) {
+            offer_pick = k == KEY_DOWN ? (offer_pick + 1) % offer_count : offer_pick <= 0 ? offer_count - 1 : offer_pick - 1;
+            snprintf(address, sizeof(address) - 20, "%s", offer[offer_pick].url);
+            caret = (int)strlen(address);
+            selected_all = 0;
+            show_offers();
+            return;
+        }
         if (k == '\n') {
             static char url[1100];
             if (!strstr(address, "://") && address[0] != '/' && address[0] != '.' && strchr(address, '.') && !strstr(address, ".htm") &&
@@ -1990,8 +2118,7 @@ static void key(int k) {
         } else if (k == CTRL('A')) {
             selected_all = 1;
             caret = n;
-            draw_bar();
-            gui_update(win, 0, 0, W, BAR);
+            show_offers();
             return;
         } else if (k == KEY_LEFT) {
             if (caret > 0 && !selected_all) caret--;
@@ -2023,8 +2150,13 @@ static void key(int k) {
             address[caret++] = (char)k;
         }
         selected_all = 0;
-        draw_bar(); /* (not the page, which may be slow to draw) */
-        gui_update(win, 0, 0, W, BAR);
+        if (!editing) return; /* (it went there) */
+        int typed = k == 0 || k == 8 || k == KEY_DELETE || (k >= 32 && k < 127) || k == CTRL('V') || k == CTRL('X') || k == CTRL('U');
+        if (typed) {
+            if (address[0]) offers_find(address);
+            else offer_count = 0;
+        }
+        show_offers(); /* (not the page, which may be slow to draw) */
         return;
     }
     if (key_event(k) || js_navigate) {
@@ -2108,8 +2240,13 @@ static Node *control_for_label(Node *label) {
     return NULL;
 }
 
-/* The toolbar button at a place: 1 to 4, or 0. */
-static int button_at(int x, int y) { return y >= TABS_H + 8 && y < TABS_H + 36 && x >= 8 && x < 8 + 4 * 34 && (x - 8) % 34 < 30 ? 1 + (x - 8) / 34 : 0; }
+/* The toolbar button at a place: 1 to 6, or 0. */
+static int button_at(int x, int y) {
+    if (y >= TABS_H + 8 && y < TABS_H + 36 && x >= 8 + 4 * 34 && x < 8 + 4 * 34 + 30) return HOT_PLACES;
+    if (y >= TABS_H + 8 && y < TABS_H + 36 && x >= W - 8 - STAR_W && x < W - 8 && !editing && web_page()) return HOT_STAR;
+    if (mark_at(x, y) >= 0) return HOT_MARK + mark_at(x, y);
+    return y >= TABS_H + 8 && y < TABS_H + 36 && x >= 8 && x < 8 + 4 * 34 && (x - 8) % 34 < 30 ? 1 + (x - 8) / 34 : 0;
+}
 
 /* What is in the strip of tabs at a place. */
 static int tab_at(int x, int y) {
@@ -2145,6 +2282,11 @@ static void drag_bar(int vy) {
 /* The pointer moved with no button held: light the buttons, and say where a
    link leads. */
 static void hover(int x, int y) {
+    if (editing && offer_count) {
+        int row = offer_at(x, y);
+        if (row >= 0 && row != offer_pick) offer_pick = row, show_offers();
+        if (row >= 0) return;
+    }
     int over_shelf = shelf_h && y >= H - STATUS && y < H - STATUS_H ? shelf_at(x, W) : -1;
     if (over_shelf != shelf_hot) {
         shelf_hot = over_shelf;
@@ -2160,7 +2302,10 @@ static void hover(int x, int y) {
     static char leads[2048];
     leads[0] = 0;
     if (x >= 0 && x < PAGE_W && y >= BAR && y < H - STATUS) link_at(x, y - BAR, leads, sizeof(leads));
-    if (on >= HOT_TAB) snprintf(leads, sizeof(leads), "%s", tab_title(on % 100));
+    if (on == HOT_PLACES) strcpy(leads, "Bookmarks and history (Ctrl+Shift+O)");
+    if (on == HOT_STAR) strcpy(leads, place_find(marks, mark_count, current_url) >= 0 ? "Forget this bookmark (Ctrl+D)" : "Keep this page as a bookmark (Ctrl+D)");
+    if (on >= HOT_MARK) snprintf(leads, sizeof(leads), "%s", marks[on - HOT_MARK].url);
+    else if (on >= HOT_TAB) snprintf(leads, sizeof(leads), "%s", tab_title(on % 100));
     if (on == HOT_NEW) strcpy(leads, "A new tab (Ctrl+T)");
     if (page_verified && x >= ADDRESS_X && x < ADDRESS_X + 26 && y >= TABS_H + 8 && y < TABS_H + 36) strcpy(leads, "The connection is encrypted, and the site proved who it is");
     if (strcmp(leads, hover_link)) {
@@ -2171,7 +2316,14 @@ static void hover(int x, int y) {
 }
 
 static void fit_page(void);
+static void mark_this(void);
 static void click(int x, int y) {
+    if (offer_at(x, y) >= 0) {
+        static char url[1024];
+        strcpy(url, offer[offer_at(x, y)].url);
+        go(url, 1, NULL);
+        return;
+    }
     if (y < TABS_H) {
         int on = tab_at(x, y);
         if (on == HOT_NEW) tab_ask(TAB_OPEN, 0, NULL);
@@ -2185,6 +2337,13 @@ static void click(int x, int y) {
         else if (on == 2) forward();
         else if (on == 3) go(current_url, 0, NULL);
         else if (on == 4) go(HOME, 1, NULL);
+        else if (on == HOT_PLACES) go(PLACES_PAGE, 1, NULL);
+        else if (on == HOT_STAR) mark_this();
+        else if (on >= HOT_MARK) {
+            static char url[1024];
+            snprintf(url, sizeof(url), "%s", marks[on - HOT_MARK].url);
+            go(url, 1, NULL);
+        }
         else if (x >= ADDRESS_X && !editing) {
             start_editing();
             draw_bar();
@@ -2232,6 +2391,7 @@ static void click(int x, int y) {
 }
 
 /* A click at (x, vy) in the page's view (in the running realm). */
+static void marks_changed(void);
 static int click_page(int x, int vy) {
     for (Node *f = node_at(x, vy + scroll, scroll); f; f = f->parent) { /* in a frame: its page's */
         if (f->type == NODE_ELEMENT && is(f->tag, "iframe") && frame_click(f, x, vy + scroll - seen_moved(f, scroll))) return 1;
@@ -2353,6 +2513,16 @@ static int click_page(int x, int vy) {
             go(url + 12, 0, NULL);
             return 1;
         }
+        if (!strncasecmp(url, "rdx-forget:", 11)) { /* (only on the page that has them) */
+            if (!strcmp(current_url, PLACES_PAGE)) {
+                int was = scroll;
+                places_forget(url + 11);
+                marks_changed();
+                go(PLACES_PAGE, 0, NULL);
+                scroll_by(was);
+            }
+            return 1;
+        }
         char named[120] = "";
         for (Node *a = target; a && a != document; a = a->parent)
             if (a->type == NODE_ELEMENT && is(a->tag, "a") && has_attr(a, "download")) {
@@ -2425,7 +2595,111 @@ static void fit_page(void) {
     if (scroll > max_scroll()) scroll = max_scroll();
 }
 
+/* The bar of bookmarks is there when there are some (and it is wanted). */
+static void marks_changed(void) {
+    char text[8];
+    int want = mark_count && !(gui_setting("browser_marks", text, sizeof(text)) == 0 && text[0] == '0') ? MARKS_H : 0;
+    if (want == marks_h) return;
+    marks_h = want;
+    if (win) fit_page();
+}
+
+static void mark_this(void) {
+    if (!web_page()) return;
+    mark_toggle(current_url, page_title);
+    marks_changed();
+    draw();
+}
+
 /* ---------------------------------------------------------------- tabs */
+
+/* What is open is kept in a file, so that it can come back: after a restart
+   (the desktop starts the browser with it again), or with Ctrl+Shift+T. */
+static char tabs_file[48];
+static int tabs_due; /* something may have changed since they were saved */
+
+static void tabs_save(int now) {
+    static unsigned saved;
+    static u64 last;
+    static char out[TABS_MAX * 1200];
+    if (!now && uptime_ms() - last < 400) {
+        tabs_due = 1;
+        return;
+    }
+    last = uptime_ms();
+    tabs_due = 0;
+    size_t at = 0;
+    unsigned sum = 2166136261u;
+    for (int i = 0; i < tab_count; i++) {
+        const char *url = in_realm(tabs[i], current_url), *title = in_realm(tabs[i], page_title);
+        if (!url[0] || strchr(url, '\t') || strchr(url, '\n')) continue;
+        at += (size_t)snprintf(out + at, sizeof(out) - at, "%s%.1000s\t%.120s\n", tabs[i] == shown_realm ? "*" : "", url, title);
+    }
+    for (size_t i = 0; i < at; i++) sum = (sum ^ (unsigned char)out[i]) * 16777619u;
+    if (sum == saved || !at) return;
+    saved = sum;
+    place_write(tabs_file, out, at);
+    char what[80];
+    snprintf(what, sizeof(what), "--tabs=" PLACES_FOLDER "/%s", tabs_file);
+    gui_session(tab_count > 1 ? what : current_url);
+}
+
+/* The lines of such a file; the last browser's are what Ctrl+Shift+T opens. */
+static void tabs_reopen(const char *path) {
+    char *text = read_all(path, NULL), *part[2], *shown_url = NULL;
+    int first = realm_now, before = 1;
+    file_delete(path);
+    for (char *line = text; line && *line;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        int star = *line == '*';
+        if (parts_of(line + star, part, 2) == 2 && strlen(part[0]) < sizeof(current_url)) {
+            if (star && !shown_url) shown_url = part[0], before = 0;
+            else if (tab_count < TABS_MAX) {
+                int realm = realm_new(REALM_PAGE);
+                if (realm < 0) break;
+                realm_list[realm].parent = -1;
+                int at = before ? tab_count - 1 : tab_count;
+                memmove(tabs + at + 1, tabs + at, (size_t)(tab_count - at) * sizeof(tabs[0]));
+                tabs[at] = realm;
+                tab_count++;
+                realm_switch(realm);
+                realm_settings();
+                strcpy(current_url, part[0]);
+                snprintf(page_title, sizeof(page_title), "%s", part[1]);
+                asleep = 1;
+                realm_switch(first);
+            }
+        }
+        line = end ? end + 1 : NULL;
+    }
+    go(shown_url ? shown_url : HOME, 0, NULL);
+    free(text);
+}
+
+/* What the last browser had open; also one that crashed. */
+static void tabs_of_last_time(void) {
+    int count;
+    char **names = folder_names(PLACES_FOLDER, &count);
+    for (int i = 0; names && i < count; i++) {
+        char from[120];
+        if (!strncmp(names[i], "tabs-", 5) && proc_memory(atoi(names[i] + 5)) < 0) {
+            snprintf(from, sizeof(from), PLACES_FOLDER "/%s", names[i]);
+            file_replace(from, PLACES_FOLDER "/tabs");
+        }
+        free(names[i]);
+    }
+    free(names);
+    char *text = read_all(PLACES_FOLDER "/tabs", NULL), *part[2];
+    for (char *line = text; line && *line && closed_count < 10;) {
+        char *end = strchr(line, '\n');
+        if (end) *end = 0;
+        line += *line == '*';
+        if (parts_of(line, part, 2) == 2 && (closed_tabs[closed_count] = copy_of(part[0], (int)strlen(part[0])))) closed_count++;
+        line = end ? end + 1 : NULL;
+    }
+    free(text);
+}
 
 static void tab_show(int realm) {
     if (realm == shown_realm) return;
@@ -2436,6 +2710,14 @@ static void tab_show(int realm) {
     hover_link[0] = 0;
     if (window_view_w != PAGE_W || window_view_h != view_height() || page_dark != css_dark) fit_page(); /* (the window changed meanwhile) */
     set_window_title();
+    if (asleep) {
+        static char url[1024];
+        asleep = 0;
+        strcpy(url, current_url);
+        window_size();
+        go(url, 0, NULL);
+        return;
+    }
     draw();
 }
 
@@ -2462,11 +2744,8 @@ static void tab_open(const char *url, int behind) {
     window_size();
     if (!behind) {
         shown_realm = realm;
+        typing_next = !url;
         go(url ? url : HOME, 0, NULL);
-        if (!url && !tab_work_count) {
-            start_editing();
-            draw();
-        }
         return;
     }
     load(url, NULL);
@@ -2558,6 +2837,13 @@ static int tab_key(int k, int mods) {
     if (!(mods & MOD_CTRL) || (mods & MOD_ALT)) return 0;
     if (k == CTRL('T')) tab_ask(mods & MOD_SHIFT ? TAB_REOPEN : TAB_OPEN, 0, NULL);
     else if (k == CTRL('W')) tab_ask(TAB_CLOSE, shown_realm, NULL);
+    else if (k == CTRL('D')) mark_this();
+    else if (k == CTRL('O') && (mods & MOD_SHIFT)) go(PLACES_PAGE, 1, NULL);
+    else if (k == CTRL('B') && (mods & MOD_SHIFT)) {
+        gui_setting_set("browser_marks", marks_h ? "0" : NULL);
+        marks_changed();
+        draw();
+    }
     else if (k == KEY_PAGE_DOWN || (k == '\t' && !(mods & MOD_SHIFT))) to = (at + 1) % tab_count;
     else if (k == KEY_PAGE_UP || k == '\t') to = (at + tab_count - 1) % tab_count;
     else if (k >= '1' && k <= '8') to = k - '1';
@@ -2640,12 +2926,21 @@ static void handle(gui_message *m) {
         char url[2048] = "";
         if (((pressed & MOUSE_MIDDLE) || ((pressed & MOUSE_LEFT) && (m->d & MOD_CTRL))) && m->b >= BAR && m->b < H - STATUS && m->a < PAGE_W)
             link_at(m->a, m->b - BAR, url, sizeof(url));
+        if (((pressed & MOUSE_MIDDLE) || ((pressed & MOUSE_LEFT) && (m->d & MOD_CTRL))) && mark_at(m->a, m->b) >= 0) snprintf(url, sizeof(url), "%s", marks[mark_at(m->a, m->b)].url);
         if (!strncasecmp(url, "http", 4) || url[0] == '/') tab_ask(TAB_OPEN_BEHIND, 0, url);
         else if ((pressed & MOUSE_MIDDLE) && on >= HOT_TAB) tab_ask(TAB_CLOSE, tabs[on % 100], NULL);
         else if (pressed & MOUSE_LEFT) click(m->a, m->b);
         else if ((pressed & MOUSE_RIGHT) && m->b >= BAR && m->b < H - STATUS && m->a < PAGE_W) {
             page_menu(m->a, m->b);
             last_buttons = 0;
+        } else if ((pressed & MOUSE_RIGHT) && mark_at(m->a, m->b) >= 0) {
+            int which = mark_at(m->a, m->b);
+            gui_menu_item items[] = {{"Open in a new tab", "Ctrl+click", ICON_BROWSER, 0}, {"Forget this bookmark", NULL, ICON_TRASH, 0}};
+            int chosen = gui_menu(win, m->a, m->b, items, 2);
+            last_buttons = 0;
+            if (chosen == 0) tab_ask(TAB_OPEN_BEHIND, 0, marks[which].url);
+            if (chosen == 1) mark_toggle(marks[which].url, ""), marks_changed();
+            draw();
         } else if (bar_grab >= 0) drag_bar(m->b - BAR);
         else if (!m->c) hover(m->a, m->b);
     }
@@ -2669,9 +2964,17 @@ int main(int argc, char **argv) {
     if (!win) return 1;
     gui_want_hover(win);
     gui_want_files(win, "Open in a new tab");
+    snprintf(tabs_file, sizeof(tabs_file), "tabs-%d", getpid());
+    marks_read();
+    marks_changed();
     window_size();
     tabs[tab_count++] = realm_now;
-    go(argc > 1 ? argv[1] : HOME, 0, NULL);
+    if (argc > 1 && !strncmp(argv[1], "--tabs=", 7)) {
+        tabs_reopen(argv[1] + 7);
+    } else {
+        tabs_of_last_time();
+        go(argc > 1 ? argv[1] : HOME, 0, NULL);
+    }
     gui_message m;
     int timing = getenv("BROWSER_TIMING") != NULL;
     u64 turn = 0, ran_at = 0, paged_at = 0, framed_at = 0;
@@ -2684,8 +2987,13 @@ int main(int argc, char **argv) {
         if (closing) break;
         int left = tabs_unfinished(), wait = left ? 0 : realms_next_timer();
         if (downloads_running() && (wait < 0 || wait > 200)) wait = 200;
+        if ((tabs_due || fresh_count) && (wait < 0 || wait > 500)) wait = 500; /* (there is something to be saved soon) */
         int got = gui_next(&m, wait);
-        if (got < 0) return 0;
+        if (got < 0) { /* the desktop is gone */
+            visits_save(1);
+            tabs_save(1);
+            return 0;
+        }
         turn = uptime_ms();
         if (got > 0) {
             if (m.type == MSG_CLOSE) break;
@@ -2711,6 +3019,9 @@ int main(int argc, char **argv) {
             draw_status();
             gui_update(win, 0, H - STATUS, W, STATUS);
         }
+        if (!asleep) visit_note(current_url, page_title, page_failed);
+        visits_save(0);
+        tabs_save(0);
         if (tabs_changed) {
             tabs_changed = 0;
             draw_bar();
@@ -2718,6 +3029,11 @@ int main(int argc, char **argv) {
         }
     }
     cookies_save();
+    visits_save(1);
+    tabs_save(1);
+    char mine[80];
+    snprintf(mine, sizeof(mine), PLACES_FOLDER "/%s", tabs_file);
+    file_replace(mine, PLACES_FOLDER "/tabs");
     gui_window_close(win);
     return 0;
 }

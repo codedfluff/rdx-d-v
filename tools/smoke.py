@@ -72,6 +72,8 @@ TEST_ESP = os.path.join(ROOT, "build", "test-esp" + TAG)
 shutil.rmtree(TEST_ESP, ignore_errors=True)
 shutil.copytree(ESP, TEST_ESP)
 shtests.write_scripts(os.path.join(TEST_ESP, "bin"))
+with open(os.path.join(TEST_ESP, "bin", "desktop.cfg"), "w", newline="\n") as f:
+    f.write("toured=1\n")  # (no welcome window over what is tested)
 for name in ["hello", "primes", "wc", "uniq"]:
     shutil.copyfile(os.path.join(ROOT, "user", "programs", name + ".c"),
                     os.path.join(TEST_ESP, "bin", "t_" + name + ".c"))
@@ -1030,6 +1032,46 @@ try:
         check("the desktop's own programs are there (editor, calculator, settings)",
               all(run(f"ls | grep {name}", f"{name}.exe\r\n") and wait_for("rdx> ", 5)
                   for name in ["notepad", "calc", "settings", "paint"]))
+        # The keys that open things, and menus used from the keyboard.
+        run("desktop terminal", "desktop: running on a", 15)
+        time.sleep(2.0)
+        tap("meta_l-r")                     # the Run box: a line for the shell
+        time.sleep(1.2)
+        type_keys("echo typed in the box > /ran.txt\r")
+        time.sleep(1.2)
+        type_keys("x")                      # (its terminal waits for a key)
+        tap("meta_l-r")                     # and what was run before is offered
+        time.sleep(1.2)
+        send(b"\x81")
+        type_keys("; echo twice >> /ran.txt\r")
+        time.sleep(1.2)
+        type_keys("x")
+        tap("meta_l-x")                     # the menu of tools: F is Files
+        time.sleep(0.5)
+        type_keys("f")
+        tap("ctrl-alt-delete")              # and this one: T is the Task manager
+        time.sleep(0.5)
+        type_keys("t")
+        tap("meta_l-f1")                    # Help
+        time.sleep(1.5)
+        click_at(135, 300)
+        tap("ctrl-alt-t")
+        time.sleep(1.5)
+        type_keys("ps > opened.txt; exit\r")
+        time.sleep(0.5)
+        tap("ctrl-esc")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        check("Ctrl+Esc opens the start menu", wait_for("desktop: logged out", 10))
+        wait_for("rdx> ", 5)
+        check("the Run box runs a line for the shell, and offers it again",
+              run("cat /ran.txt; rm /ran.txt", "typed in the box\r\ntwice\r\n") and wait_for("rdx> ", 5)
+              and run("wc -l < /run-history.cfg", "2\r\n") and wait_for("rdx> ", 5))
+        run("cat opened.txt; rm opened.txt", "NAME")
+        wait_for("rdx> ", 5)
+        listing = log[log.rindex("cat opened.txt"):]
+        check("Super+X, Ctrl+Alt+Delete and Super+F1 open what they should",
+              "files.exe" in listing and "monitor.exe" in listing and "help.exe" in listing)
         # A third: the desktop crashes, and a program stops answering.
         run("desktop terminal", "desktop: running on a", 15)
         time.sleep(2.0)
@@ -1513,6 +1555,38 @@ try:
               run(f"udpsend 10.0.2.2 {UDP_PORT} hello there", "replied (17 bytes): echo: hello there", 20)
               and wait_for("rdx> ", 10))
         browse_mark = len(log)
+        # The browser's window: a bookmark, the pages visited, the tabs of last time.
+        big, small = f"http://10.0.2.2:{WEB_PORT}/dir/page.html", f"http://10.0.2.2:{WEB_PORT}/small.txt"
+        run(f'desktop "browser {big}"', "desktop: running on a", 15)
+        time.sleep(4.0)
+        tap("ctrl-d")
+        tap("ctrl-t")
+        time.sleep(1.0)                     # (this key and the text come in by different ways)
+        type_keys(small + "\r")
+        time.sleep(4.5)
+        tap("meta_l")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("the browser keeps bookmarks, and the pages visited",
+              run("cat /.browser/bookmarks", f"{big}\tHost page\r\n") and wait_for("rdx> ", 5)
+              and run("cut -f2,3 /.browser/history", f"1\t{big}\r\n1\t{small}\r\n") and wait_for("rdx> ", 5))
+        check("and which tabs were open", run("cat /.browser/tabs*", f"{big}\tHost page\r\n*{small}\t") and wait_for("rdx> ", 5))
+        run("mv /.browser/tabs* /t.txt; sed -i 's/^\\*//; 1s/^/*/' /t.txt; cat /t.txt", f"*{big}")
+        wait_for("rdx> ", 5)
+        run('desktop "browser --tabs=/t.txt"', "desktop: running on a", 15)
+        time.sleep(4.0)
+        tap("ctrl-tab")
+        time.sleep(5.0)
+        tap("meta_l")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("tabs come back, each page when it is looked at",
+              run("cut -f2,3 /.browser/history", f"2\t{big}\r\n2\t{small}\r\n") and wait_for("rdx> ", 5)
+              and run("rm -r /.browser", "rdx> "))
         check("the browser fetches a page over HTTP, following a redirect",
               run(f"browser --dump http://10.0.2.2:{WEB_PORT}/old", "Links:", 30) and wait_for("rdx> ", 10)
               and "Title: Host page" in log[browse_mark:] and "Served by the host" in log[browse_mark:])

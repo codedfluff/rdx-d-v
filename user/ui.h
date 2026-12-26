@@ -93,6 +93,16 @@ void ui_theme_read(void); /* the settings again (gui_next does it at MSG_THEME) 
 /* Use a theme: lines of name=value. Settings that are not about looks are
    left out; what it does not name goes back to how RDX comes. 0, or -1. */
 int ui_theme_apply(const char *text);
+/* The themes that come with RDX. */
+typedef struct {
+    const char *name, *set; /* set: for ui_theme_apply */
+    int background, accent, dark;
+    unsigned top, bottom;   /* the background, roughly */
+} ui_theme_set;
+#define UI_THEME_COUNT 7
+extern const ui_theme_set UI_THEMES[UI_THEME_COUNT];
+/* A small screen that looks like one. */
+void ui_theme_picture(canvas *c, int x, int y, int w, int h, const ui_theme_set *theme);
 /* Write the one in use to a file. 0, or -1. */
 int ui_theme_save(const char *path);
 

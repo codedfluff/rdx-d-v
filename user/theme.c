@@ -174,3 +174,27 @@ int ui_theme_save(const char *path) {
     if (strchr(text, '=') == NULL) at += (size_t)snprintf(text + at, sizeof(text) - at, "accent=0\n"); /* (as RDX comes) */
     return file_write(path, text, at) < 0 ? -1 : 0;
 }
+
+/* ---- the themes that come with RDX, in the order of their backgrounds ---- */
+
+const ui_theme_set UI_THEMES[UI_THEME_COUNT] = {
+    {"RDX", "accent=0\n", 6, 0, 0, 0x0A3C78, 0x3F9BD0},
+    {"Midnight", "accent=0\ndark=1\nbackground=0\n", 0, 0, 1, 0x121830, 0x3A2262},
+    {"Ocean", "accent=1\nbackground=1\n", 1, 1, 0, 0x0F3B5F, 0x1C7C8C},
+    {"Forest", "accent=2\ndark=1\nbackground=2\n", 2, 2, 1, 0x13301F, 0x3E6B3A},
+    {"Sunset", "accent=4\nbackground=3\n", 3, 4, 0, 0x3B1E40, 0xC2664A},
+    {"Graphite", "accent=8\ndark=1\nbackground=4\n", 4, 8, 1, 0x1E2024, 0x4A4F59},
+    {"Dawn", "accent=6\nbackground=5\n", 5, 6, 0, 0x4C6EA8, 0xD9A9B8},
+};
+
+void ui_theme_picture(canvas *c, int x, int y, int w, int h, const ui_theme_set *t) {
+    int a = t->accent, bar = h * 7 / 48;
+    ui_box(c, x, y, w, h, 2, t->top, t->bottom);
+    ui_box(c, x + 12, y + h / 7, w - 26, h * 28 / 48, 2, ui_tint(0x9CC4EE, a), ui_tint(0x7CA8D8, a));
+    unsigned paper = t->dark ? ui_shade(0xFFFFFF) : 0xFFFFFF, ink = t->dark ? ui_shade(0x9AA8BA) : 0x9AA8BA;
+    ui_box(c, x + 14, y + h / 7 + 6, w - 30, h * 28 / 48 - 8, 0, paper, paper);
+    for (int l = 0; l < h * 28 / 48 / 4 - 4; l++) ui_box(c, x + 17, y + h / 7 + 9 + l * 4, w - 44 - l % 3 * 5, 1, 0, ink, ink);
+    ui_box(c, x + w - 28, y + h / 7 + h * 28 / 48 - 8, 10, 4, 1, ui_tint(0x3C8AD8, a), ui_tint(0x1D5FA8, a));
+    ui_box(c, x, y + h - bar, w, bar, 0, ui_tint(0x355F92, a), ui_tint(0x0A1A2E, a));
+    ui_edge(c, x, y, w, h, 2, 0x5D6B80);
+}

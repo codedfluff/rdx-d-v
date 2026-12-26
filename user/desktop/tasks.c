@@ -22,10 +22,10 @@ static int window_icon(const Window *w) { return ui_icon_for_command(window_prog
 
 /* What a program is called. */
 static const char *program_label(const char *program) {
-    static const struct { const char *command, *label; } OTHERS[] = {{"imgview", "Pictures"}, {"logview", "Kernel log"}};
+    static const struct { const char *command, *label; } OTHERS[] = {{"imgview", "Pictures"}, {"logview", "Kernel log"}, {"help", "Help"}, {"run", "Run"}, {"tour", "Welcome"}, {"crashlog", "Crash reports"}};
     for (int i = 0; i < APP_COUNT; i++)
         if (!strcmp(APPS[i].command, program)) return APPS[i].label;
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < (int)(sizeof(OTHERS) / sizeof(OTHERS[0])); i++)
         if (!strcmp(OTHERS[i].command, program)) return OTHERS[i].label;
     return program;
 }

@@ -1,0 +1,251 @@
+# First steps | desktop
+RDX has a desktop with windows, a taskbar along the bottom and a start menu behind the round button at the left. A double click on an icon starts a program.
+
+> Take the tour | tour
+
+## The start menu
+Press the Super key (the one with the Windows sign) or click the round button, then type. It finds programs, files, folders and settings, and answers sums and conversions: 12*7, 5 km in miles, 30 c in f.
+
+* Enter opens what is picked, the arrow keys pick something else.
+* If nothing fits, Enter searches the web.
+* All programs lists everything there is.
+
+## Leaving
+Shut down is at the bottom right of the start menu; the small arrow beside it has Lock, Log out and Restart. Work that is not saved is asked about first.
+# Windows | files
+Drag a window by its title, change its size at any edge. The buttons at its top right put it away, make it fill the screen, and close it.
+
+## Side by side
+* Drag a window to the left or right side of the screen: it fills that half. To a corner: a quarter. To the top: everything.
+* Rest the pointer on the middle button of a window (or press Super and Z) to choose how several share the screen.
+
+## Four desktops
+The four small numbers beside the clock are four desktops, each with windows of its own. Super and Tab shows them all.
+
+## A window that does not answer
+It turns grey after a few seconds, and the desktop offers to end the program. You can also do that in the Task manager.
+
+> Open the Task manager | monitor
+# Keys | help
+These work everywhere. Super is the key with the Windows sign.
+
+## Opening things
+= Super | Start menu, then type to search
+= Super + R | Run: a program, file, folder or address by its name
+= Super + X | Menu with the tools for looking after the computer
+= Super + E | Files
+= Super + T | Terminal
+= Super + B | Web browser
+= Super + I | Control panel
+= Super + 1 to 9 | The program at that place on the taskbar
+= Ctrl + Shift + Esc | Task manager
+= Super + F1 | This help
+= Super + / | A short list of these keys
+
+## Windows
+= Alt + Tab | From window to window
+= Alt + F4 | Close the window
+= Alt + Space | The window's menu
+= Super + arrows | Halves and quarters of the screen, all of it, put away
+= Super + Z | Ways to share the screen
+= Super + D | Put all windows away, and bring them back
+= Super + Home | Put all other windows away
+= Super + Tab | All windows and desktops
+= Ctrl + Super + left, right | The desktop before, the one after
+
+## The computer
+= Super + L | Lock the screen
+= Super + A | Quick settings
+= Super + N | Calendar and notifications
+= Super + V | What was copied lately
+= Super + P | Display settings
+= Super + U | Larger text, pointer and magnifier
+= Super + plus, minus, 0 | Magnify the screen
+= Print Screen | Save a picture of the screen
+= Alt + Print Screen | Save a picture of the window
+= Super + Shift + S | Save a part of the screen
+= Ctrl + Alt + Delete | Lock, log out, Task manager, restart, shut down
+# Files | files
+Files shows your folders. Documents, Pictures, Music and Downloads are at the left.
+
+> Open Files | files
+
+* Ctrl and a click chooses one more file, Shift and a click all up to there.
+* Drag files onto a folder to move them, with Ctrl held to copy them.
+* The right button has a menu with everything you can do.
+* What you delete goes to the Trash. Open the Trash and choose Restore to have it back.
+
+= Ctrl + C, X, V | Copy, cut, paste
+= Ctrl + Z | Undo the last move, rename or deletion
+= Ctrl + F | Search
+= Ctrl + N | New folder
+= Ctrl + H | Show hidden files
+= F2 | Rename
+= Delete | Into the Trash
+= Shift + Delete | Gone for good
+
+## Where files are kept
+On RDX's own disk, in a filesystem that keeps a journal: after a power cut everything saved is still whole. In the Control panel, Storage shows how full it is. USB drives can be used too; eject them before pulling them out.
+
+> Storage | control storage
+# The web browser | browser
+Type an address or what you look for in the bar at the top and press Enter.
+
+> Open the browser | browser
+
+= Ctrl + L | To the address bar
+= Ctrl + T, Ctrl + W | A new tab, close this one
+= Ctrl + Shift + T | The closed tab again
+= Ctrl + Tab | To the next tab
+= Ctrl + D | Keep this page as a bookmark, or forget it
+= Ctrl + Shift + O | Bookmarks and history
+= Ctrl + R | Load the page again
+= Backspace | Back
+
+The padlock says that the site has proved who it is and that nobody can read along. The engine was written for RDX: many pages work, some large sites do not.
+
+## Nothing loads
+Look at the network page: it says whether there is a connection and an address.
+
+> Network settings | control network
+# Writing | notepad
+The Text editor opens and saves plain text, and colours programs in C, JavaScript, Rust, rx, Python and shell.
+
+> Open the Text editor | notepad
+
+= Ctrl + S, O, N | Save, open, new
+= Ctrl + Z, Y | Undo, redo
+= Ctrl + F, G | Find, find the next
+= Ctrl + R | Replace
+= Ctrl + L | Go to a line
+= Ctrl + K | Line numbers
+= Ctrl + plus, minus | Larger, smaller
+# Pictures and drawing | paint
+A double click on a picture (PNG, JPEG, GIF, BMP) shows it. Page Up and Page Down go through the folder, the wheel zooms.
+
+Paint draws with a pencil, lines, boxes, ellipses and a fill; the right button rubs out. Ctrl and Z undoes.
+
+> Open Paint | paint
+# Music and video | media
+The Media player plays WAV, MP4 and M4A files (H.264 pictures, AAC sound). MP3 is not known yet.
+
+> Open the Media player | media
+
+= Space | Pause and go on
+= Left, Right | Five seconds back, on
+= Up, Down | Louder, quieter
+= N, P | Next, the one before
+# Games | doom
+Under All programs in the start menu: Mines, Solitaire, Blocks and Doom.
+
+## Doom
+It plays the free Freedoom levels if their files are on the disk, or your own DOOM.WAD: open that file, or put it in the main folder.
+
+= Arrows | Walk and turn
+= Ctrl | Shoot
+= Space | Open doors, use switches
+= Shift | Run
+= F11 | Over the whole screen, and back
+= Esc | The menu, and the mouse back
+
+> Play Doom | doom
+> Solitaire | solitaire
+> Mines | mines
+# Making it yours | control themes
+Themes change the colour of windows and glass, light or dark, and the background. Any picture can be the background.
+
+> Themes | control themes
+> Background, name and password | control desktop
+> Larger text and pointer | control seeing
+
+* Drag icons where you like them; drag a file from Files onto the desktop to put it there.
+* A right click on a program in the start menu pins it to the taskbar.
+* A right click on the background adds a clock, a calendar, a note and a meter.
+# The terminal | terminal
+The terminal runs a shell that understands what other Unix shells do: pipes, wildcards, variables, if, for, while, case, functions. Type help for a short list.
+
+> Open a terminal | terminal
+
+= Tab | Finish a name
+= Up, Down | Lines typed before
+= Ctrl + C | Stop the program
+= Ctrl + D | Leave the shell
+= right click | Paste (dragging copies)
+
+## Your own settings
+What is in the file /.shrc is run by every new shell. Short names for commands go there: alias ll='ls -l'
+
+## Scripts
+Write the lines into a file and run it with sh: sh backup.sh. A line that begins with # is a note.
+# Commands | sh
+Most commands say how they are used when they are started without anything to work on.
+
+## Files and folders
+= ls, tree, find | What is there; find by name, size, age
+= cp, mv, rm | Copy, move or rename, delete (for good)
+= mkdir, rmdir, touch | Make a folder, remove one, make a file
+= cat, more, head, tail | Show files, a page at a time, the beginning, the end
+= file, stat, du, df | What kind, how large, how full
+= diff, cmp, patch | What is different, and carrying it over
+= tar, gzip, zip, unzip | Pack and unpack
+= sha256sum, base64 | Checksums; bytes as text
+
+## Text
+= grep | Lines that have something in them
+= sed, awk | Change lines; reckon with columns
+= sort, uniq, wc | In order, without doubles, count
+= cut, tr, rev, split | Parts of lines, other letters, backwards, in pieces
+= edit | An editor in the terminal
+
+## Programs
+= ps, top, pgrep | What is running
+= kill, pkill | Stop something
+= time, timeout, watch | How long, not longer than, again and again
+= xargs | Make arguments of lines
+= sleep | Wait some seconds
+
+## Reckoning and time
+= bc, expr, seq | Sums with any number of digits
+= date, cal, uptime | Now, a calendar, since when
+
+## The computer
+= mem, free, cpu, usb, lspci | Memory and devices
+= dmesg | What the kernel said
+= fsck, sync | Look after the disk
+
+## Network
+= ping, nslookup, wget, nc | Reach, find, fetch, talk to computers
+= httpd | A small web server for a folder
+# Writing programs | c-comp
+There are two ways to write programs on RDX itself.
+
+## C
+c-comp compiles one C file into a program: c-comp hello.c, then hello. The file sample.c shows what it can do.
+
+## rx
+rx is a small language for scripts: rx demo.rx runs one, rx alone lets you try things line by line.
+
+> Look at demo.rx | notepad /demo.rx
+# When something goes wrong | logview
+## A program stopped
+Crash reports has what happened, in which program and where. The desktop and the other programs go on.
+
+> Crash reports | crashlog
+> The kernel's log | logview
+
+## Something is slow
+The Task manager shows what is busy. End task stops it.
+
+> Task manager | monitor
+
+## The disk
+In a terminal, fsck looks at every file and says whether all is well. fsck repair puts it in order.
+
+## The screen stays in text
+Type desktop and press Enter.
+# About RDX | about
+RDX is an operating system of its own: a kernel written in Rust, everything else in C, with its own filesystem, network, sound, desktop, browser and compiler.
+
+> This computer | control system
+
+Doom is the published source of id Software (GPL). Freedoom, the fonts Liberation and DejaVu and the list of certificates come from others; their licences are with them.
