@@ -192,7 +192,7 @@ fn fd_write(fd: u64, data: &[u8]) -> Outcome {
     match fds.get_mut(fd as usize).and_then(|slot| slot.as_mut()) {
         None => Outcome::Value(ERROR),
         Some(Fd::Console) => {
-            crate::print!("{}", String::from_utf8_lossy(data));
+            crate::console::print_bytes(data);
             Outcome::Value(data.len() as u64)
         }
         Some(target) => match target.write(data) {
@@ -235,7 +235,7 @@ fn fd_read(fd: u64, max: usize, raw: bool) -> Result<Vec<u8>, Outcome> {
                         return Ok(data);
                     }
                     Some(b) => {
-                        crate::print!("{}", b as char);
+                        crate::console::print_bytes(&[b]);
                         data.push(b);
                         if b == b'\n' {
                             break;

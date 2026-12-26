@@ -328,6 +328,19 @@ def seeds_font():
             out = io.BytesIO()
             font.save(out)
             yield out.getvalue()
+    # PostScript outlines, in a collection and alone; colours.
+    path = os.path.join(ROOT, "tools", "webtests", "rdxtest.ttc")
+    yield open(path, "rb").read()
+    out = io.BytesIO()
+    ttLib.TTFont(path, fontNumber=0).save(out)
+    yield out.getvalue()
+    font = ttLib.TTFont(os.path.join(ROOT, "user", "files", "RDXEmoji.ttf"))
+    s = subset.Subsetter(subset.Options(glyph_names=False, hinting=False, layout_features=[], name_IDs=[]))
+    s.populate(text="\u2764\u2705\u25b6")
+    s.subset(font)
+    out = io.BytesIO()
+    font.save(out)
+    yield out.getvalue()
 
 
 def words_for(name):

@@ -16,7 +16,7 @@ use crate::sync::IrqLock;
 /// How much of a process's address space shared mappings may use (from
 /// Layout::shared on).
 pub const MAP_ROOM: u64 = 4 << 30;
-const MAX_SIZE: u64 = 16 * 1024 * 1024;
+const MAX_SIZE: u64 = 64 * 1024 * 1024;
 
 pub struct Shm {
     frames: Vec<u64>,

@@ -39,13 +39,20 @@ static int in_class(const char *name, size_t n, int c) {
     int upper = c >= 'A' && c <= 'Z', lower = c >= 'a' && c <= 'z', number = digit(c), seen = c > 32 && c < 127;
     int is[] = {upper || lower, number, upper || lower || number, upper, lower, c == ' ' || (c >= 9 && c <= 13), c == ' ' || c == '\t', seen && !(upper || lower || number),
                 number || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'), c >= 32 && c < 127, seen, c < 32 || c == 127};
+    if (c >= 128) { /* (letters of other alphabets) */
+        unsigned code = (unsigned)c;
+        is[0] = is[2] = utf8_letter(code);
+        is[3] = utf8_lower(code) != code;
+        is[4] = utf8_upper(code) != code;
+        is[9] = is[10] = c > 0xA0;
+    }
     for (int i = 0; i < 12; i++)
         if (strlen(NAMES[i]) == n && !strncmp(NAMES[i], name, n)) return is[i];
     return 0;
 }
 
 /* The [set] at p: its end, and whether c is in it. NULL: it has no end. */
-static const char *match_set(const char *p, int c, int *in) {
+static const char *match_set(const char *p, unsigned c, int *in) {
     int not = p[1] == '!' || p[1] == '^', found = 0;
     const char *q = p + 1 + not;
     for (int first = 1; first || *q != ']'; first = 0) {
@@ -53,17 +60,19 @@ static const char *match_set(const char *p, int c, int *in) {
         if (q[0] == '[' && q[1] == ':') {
             const char *end = strstr(q + 2, ":]");
             if (end) {
-                found |= in_class(q + 2, (size_t)(end - q - 2), c);
+                found |= in_class(q + 2, (size_t)(end - q - 2), (int)c);
                 q = end + 2;
                 continue;
             }
         }
         if (*q == '\\' && q[1]) q++;
-        unsigned char low = (unsigned char)*q++, high = low;
+        unsigned low, high;
+        q += utf8_get(q, -1, &low);
+        high = low;
         if (q[0] == '-' && q[1] && q[1] != ']') {
             q++;
             if (*q == '\\' && q[1]) q++;
-            high = (unsigned char)*q++;
+            q += utf8_get(q, -1, &high);
         }
         found |= c >= low && c <= high;
     }
@@ -83,25 +92,29 @@ static int matches(const char *p, const char *s) {
         }
         int ok = 0;
         const char *next = p + 1;
+        unsigned c = 0;
+        int size = *s ? utf8_get(s, -1, &c) : 1; /* (one step is one character) */
         if (*s) {
             if (*p == '?') ok = 1;
             else if (*p == '[') {
-                const char *end = match_set(p, (unsigned char)*s, &ok);
+                const char *end = match_set(p, c, &ok);
                 if (end) next = end;
                 else ok = *s == '[';
             } else {
                 if (*p == '\\' && p[1]) p++, next++;
                 ok = *p && *p == *s;
+                size = 1;
             }
             if (ok) {
                 p = next;
-                s++;
+                s += size;
                 continue;
             }
         } else if (!*p) return 1;
         if (!star || !*from) return 0;
         p = star;
-        s = ++from;
+        from += utf8_get(from, -1, &c);
+        s = from;
     }
 }
 
@@ -210,6 +223,7 @@ static char *cut(const char *value, const char *pattern, int back, int longest) 
     char *copy = take_text(&temp, value, n);
     for (size_t k = 0; k <= n; k++) {
         size_t piece = longest ? n - k : k;
+        if ((value[back ? n - piece : piece] & 0xC0) == 0x80) continue; /* (inside a letter) */
         if (back) {
             if (matches(pattern, value + n - piece)) {
                 copy[n - piece] = 0;
@@ -238,6 +252,7 @@ static char *exchanged(const char *value, const char *pattern, const char *with,
         if (!done && (where != '#' || at == 0))
             for (size_t k = n - at; k > 0 && !fits; k--) {
                 if (where == '%' && at + k != n) break;
+                if ((copy[at + k] & 0xC0) == 0x80) continue;
                 char kept = copy[at + k];
                 copy[at + k] = 0;
                 fits = matches(pattern, copy + at);
@@ -249,7 +264,8 @@ static char *exchanged(const char *value, const char *pattern, const char *with,
             at += length;
             done = !all;
         } else if (at < n) {
-            text_char(&t, value[at++]);
+            do text_char(&t, value[at++]);
+            while ((value[at] & 0xC0) == 0x80);
         } else break;
     }
     char *result = take_text(&temp, t.s ? t.s : "", t.n);
@@ -356,7 +372,7 @@ static void expand_brace(Letters *l, const char *in, char literal, int in_double
         result = exchanged(value, inner(left, 1), *slash ? inner(slash + 1, 0) : "", all, where);
     } else if (*op == ':') {
         const char *second = find_plain(op + 1, ':');
-        i64 size = (i64)strlen(value), from = sum(inner(take_text(&temp, op + 1, (size_t)(second - op - 1)), 0));
+        i64 size = text_length(value, -1), from = sum(inner(take_text(&temp, op + 1, (size_t)(second - op - 1)), 0));
         i64 count = *second ? sum(inner(second + 1, 0)) : size;
         if (from < 0) from += size;
         if (from < 0) from = size;
@@ -364,13 +380,20 @@ static void expand_brace(Letters *l, const char *in, char literal, int in_double
         if (count < 0) count += size - from;
         if (count < 0) count = 0;
         if (count > size - from) count = size - from;
-        result = take_text(&temp, value + from, (size_t)count);
+        unsigned code; /* (counted in characters) */
+        while (from-- > 0) value += utf8_get(value, -1, &code);
+        const char *stop = value;
+        while (count-- > 0) stop += utf8_get(stop, -1, &code);
+        result = take_text(&temp, value, (size_t)(stop - value));
     } else if ((*op == '^' || *op == ',')) {
-        result = take_text(&temp, value, strlen(value));
-        for (char *s = result; *s; s++) {
-            *s = (char)(*op == '^' ? toupper(*s) : tolower(*s));
-            if (op[1] != op[0]) break;
-        }
+        unsigned code;
+        i64 n, first = op[1] == op[0] || !*value ? (i64)strlen(value) : utf8_get(value, -1, &code);
+        char *changed = text_to_case(value, first, *op == '^', &n);
+        if (!changed) return;
+        result = take(&temp, (size_t)n + strlen(value + first) + 1);
+        strcpy(result, changed);
+        strcat(result, value + first);
+        free(changed);
     } else {
         complain("${%s}: this makes no sense", in);
         expand_failed = 1;

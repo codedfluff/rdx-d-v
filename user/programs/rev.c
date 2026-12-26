@@ -10,7 +10,10 @@ int main(int argc, char **argv) {
     }
     char **lines = split_lines(data, &count);
     for (int i = 0; i < count; i++) {
-        for (int n = (int)strlen(lines[i]); n > 0; n--) putchar(lines[i][n - 1]);
+        for (i64 n = (i64)strlen(lines[i]), from; n > 0; n = from) { /* (a letter with its accents as it is) */
+            from = utf8_prev(lines[i], n);
+            for (i64 k = from; k < n; k++) putchar(lines[i][k]);
+        }
         putchar('\n');
     }
     return 0;

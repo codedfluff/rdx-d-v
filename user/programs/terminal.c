@@ -31,9 +31,13 @@
 #define FG 0xD0D4DC
 
 typedef struct {
-    char ch;
+    unsigned ch; /* a character, or HALF */
     unsigned fg;
+    unsigned short mark[2]; /* accents that go on it */
 } Cell;
+
+#define HALF 1 /* the right half of the wide character before it */
+static const Cell BLANK = {' ', FG, {0, 0}};
 
 static Cell cells[MAX_ROWS][MAX_COLS];
 static int cols = 80, rows = 25; /* the grid's size now (it follows the window's) */
@@ -53,6 +57,7 @@ static void set_title(const char *program) {
         size_t n = strlen(title);
         for (size_t i = 0; program[i] && n < sizeof(title) - 1; i++) title[n++] = program[i];
         title[n] = 0;
+        utf8_trim(title);
     } else {
         strcpy(title, base_title);
     }
@@ -107,10 +112,7 @@ static void scroll_view(int to) {
 
 static void clear_screen(void) {
     for (int r = 0; r < rows; r++) {
-        for (int c = 0; c < cols; c++) {
-            cells[r][c].ch = ' ';
-            cells[r][c].fg = FG;
-        }
+        for (int c = 0; c < cols; c++) cells[r][c] = BLANK;
     }
     cx = cy = 0;
     sel_a = sel_b = -1;
@@ -127,10 +129,7 @@ static void newline(void) {
     int was_back = back;
     keep_line(cells[0]);
     memmove(cells[0], cells[1], sizeof(cells[0]) * (rows - 1));
-    for (int c = 0; c < cols; c++) {
-        cells[rows - 1][c].ch = ' ';
-        cells[rows - 1][c].fg = FG;
-    }
+    for (int c = 0; c < cols; c++) cells[rows - 1][c] = BLANK;
     /* A selection moves up with its text (and is gone once that is) -
        unless the view is scrolled back and so did not move. */
     if (!was_back || back == was_back) {
@@ -190,10 +189,7 @@ static void control_sequence(char last) {
         }
         break;
     case 'K':
-        for (int c = cx; c < cols; c++) {
-            cells[cy][c].ch = ' ';
-            cells[cy][c].fg = FG;
-        }
+        for (int c = cx; c < cols; c++) cells[cy][c] = BLANK;
         break;
     case 'm':
         if (nparams == 0) fg = FG;
@@ -211,6 +207,63 @@ static void control_sequence(char last) {
         break;
     }
     mark(cy);
+}
+
+/* Change a cell of the cursor's row; of a wide character that loses one
+   half, the other goes too. */
+static void set_cell(int c, Cell to) {
+    Cell *row = cells[cy];
+    if (row[c].ch == HALF && to.ch != HALF && c) row[c - 1] = BLANK;
+    if (c + 1 < cols && row[c + 1].ch == HALF) row[c + 1] = BLANK;
+    row[c] = to;
+}
+
+static void put_character(unsigned code) {
+    int width = utf8_cells(code);
+    if (!width) { /* an accent: onto the letter before */
+        int c = cx - 1;
+        if (c > 0 && cells[cy][c].ch == HALF) c--;
+        if (c < 0 || code > 0xFFFF || (code >= 0x200B && code <= 0x200F) || (code >= 0xFE00 && code <= 0xFE0F)) return;
+        unsigned short *mark = cells[cy][c].mark;
+        if (!mark[0]) mark[0] = (unsigned short)code;
+        else if (!mark[1]) mark[1] = (unsigned short)code;
+        return;
+    }
+    if (cx + width > cols) newline();
+    set_cell(cx, (Cell){code, fg, {0, 0}});
+    if (width == 2) {
+        set_cell(cx + 1, BLANK); /* (what was there goes, with its other half) */
+        cells[cy][cx + 1] = (Cell){HALF, fg, {0, 0}};
+    }
+    cx += width;
+}
+
+static void put(unsigned char b);
+
+/* Bytes from 0x80 up, until they are a character. */
+static char part[4];
+static int part_len;
+
+static void put_utf8(unsigned char b) {
+    part[part_len++] = (char)b;
+    while (part_len) {
+        unsigned code;
+        unsigned char lead = (unsigned char)part[0];
+        int want = lead < 0xC2 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : lead < 0xF5 ? 4 : 1, k = 1;
+        while (k < part_len && ((unsigned char)part[k] & 0xC0) == 0x80) k++;
+        if (part_len < want && k == part_len) return; /* (not all of it yet) */
+        int n = utf8_get(part, part_len, &code);
+        part_len -= n;
+        memmove(part, part + n, (size_t)part_len);
+        if (code >= 0x80) {
+            put_character(code);
+        } else {
+            int left = part_len; /* (an ordinary character cut the one before short: it is the last) */
+            part_len = 0;
+            put((unsigned char)code);
+            if (left) return;
+        }
+    }
 }
 
 static void put(unsigned char b) {
@@ -246,6 +299,11 @@ static void put(unsigned char b) {
         return;
     }
     mark(cy);
+    if (b >= 0x80 || part_len) {
+        put_utf8(b);
+        mark(cy);
+        return;
+    }
     switch (b) {
     case 0x1B: esc = 1; return;
     case '\n': newline(); break;
@@ -253,7 +311,7 @@ static void put(unsigned char b) {
     case 8:
         if (cx > 0) {
             cx--;
-            cells[cy][cx].ch = ' ';
+            set_cell(cx, BLANK);
         }
         break;
     case '\t':
@@ -262,10 +320,7 @@ static void put(unsigned char b) {
         break;
     default:
         if (b < 32) break;
-        if (cx >= cols) newline();
-        cells[cy][cx].ch = (char)b;
-        cells[cy][cx].fg = fg;
-        cx++;
+        put_character(b);
     }
     mark(cy);
 }
@@ -298,11 +353,18 @@ static void drop_selection(void) {
     sel_a = sel_b = -1;
 }
 
+/* What is in a cell, as UTF-8. */
+static int cell_text(const Cell *cell, char *out) {
+    int n = utf8_put(out, cell->ch ? cell->ch : ' ');
+    for (int i = 0; i < 2 && cell->mark[i]; i++) n += utf8_put(out + n, cell->mark[i]);
+    return n;
+}
+
 /* The selected text to the clipboard: lines without their trailing blanks. */
 static void copy_selection(void) {
     if (sel_a < 0 || sel_a == sel_b) return;
     int lo = sel_a < sel_b ? sel_a : sel_b, hi = sel_a < sel_b ? sel_b : sel_a;
-    static char out[MAX_ROWS * (MAX_COLS + 1)];
+    static char out[MAX_ROWS * (MAX_COLS * 6 + 1)];
     int n = 0;
     for (int r = lo / MAX_COLS; r <= hi / MAX_COLS && r < rows; r++) {
         int from = r == lo / MAX_COLS ? lo % MAX_COLS : 0, to = r == hi / MAX_COLS ? hi % MAX_COLS : cols;
@@ -310,7 +372,9 @@ static void copy_selection(void) {
         int end = to;
         const Cell *row = shown_row(r);
         while (end > from && (row[end - 1].ch == ' ' || !row[end - 1].ch)) end--;
-        for (int c = from; c < end; c++) out[n++] = row[c].ch ? row[c].ch : ' ';
+        if (from && row[from].ch == HALF) from--;
+        for (int c = from; c < end && n < (int)sizeof(out) - 16; c++)
+            if (row[c].ch != HALF) n += cell_text(&row[c], out + n);
         if (r < hi / MAX_COLS) out[n++] = '\n';
     }
     gui_clipboard_set(out, n);
@@ -341,7 +405,13 @@ static void render(void) {
         for (int c = 0; c < cols; c++) {
             int sel = selected(r, c);
             if (sel) fill_rect(&win->pixels, PAD + c * cell_w, y, cell_w, cell_h, 0x3A5A9A);
-            if (row[c].ch && row[c].ch != ' ') ui_mono(&win->pixels, PAD + c * cell_w, y, &row[c].ch, 1, cell_w, 0, sel ? 0xFFFFFF : row[c].fg);
+        }
+        /* (the letters after all of the ground: some reach beyond their cell) */
+        for (int c = 0; c < cols; c++) {
+            if (row[c].ch <= ' ') continue;
+            char text[16];
+            int n = cell_text(&row[c], text);
+            ui_mono(&win->pixels, PAD + c * cell_w, y, text, n, cell_w, 0, selected(r, c) ? 0xFFFFFF : row[c].fg);
         }
     }
     /* The cursor: a bar under the character, solid when focused (where
@@ -376,19 +446,13 @@ static void resize_grid(int master) {
     if (nc > MAX_COLS) nc = MAX_COLS;
     if (nr > MAX_ROWS) nr = MAX_ROWS;
     for (int r = 0; r < MAX_ROWS; r++)
-        for (int c = r < rows ? cols : 0; c < MAX_COLS; c++) {
-            cells[r][c].ch = ' ';
-            cells[r][c].fg = FG;
-        }
+        for (int c = r < rows ? cols : 0; c < MAX_COLS; c++) cells[r][c] = BLANK;
     if (cy >= nr) {
         int shift = cy - nr + 1;
         for (int r = 0; r < shift; r++) keep_line(cells[r]);
         memmove(cells[0], cells[shift], sizeof(cells[0]) * (size_t)(rows - shift));
         for (int r = rows - shift; r < rows; r++)
-            for (int c = 0; c < MAX_COLS; c++) {
-                cells[r][c].ch = ' ';
-                cells[r][c].fg = FG;
-            }
+            for (int c = 0; c < MAX_COLS; c++) cells[r][c] = BLANK;
         cy -= shift;
     }
     cols = nc;
@@ -521,7 +585,9 @@ int main(int argc, char **argv) {
                         text_size(master, m.a == '0' ? CHAR_WIDTH : m.a == '-' ? cell_w - 1 : cell_w + 1);
                         continue;
                     }
-                    char key = (char)m.a;
+                    char key[5] = {(char)m.a}; /* (a character as UTF-8, an arrow as its byte) */
+                    int key_len = key_text(m.a, key);
+                    if (!key_len) key[0] = (char)m.a;
                     if (back) { /* typing returns to the live screen */
                         scroll_view(0);
                         render();
@@ -530,7 +596,7 @@ int main(int argc, char **argv) {
                         drop_selection();
                         render();
                     }
-                    fd_write(master, &key, 1);
+                    fd_write(master, key, key_len ? (size_t)key_len : 1);
                 } else if (m.type == MSG_WHEEL) {
                     scroll_view(back - m.c * 3);
                     render();

@@ -198,7 +198,7 @@ struct JsStr {
 
 /* The next character of some UTF-8: gives its length in bytes. Bytes that
    are not UTF-8 read as U+FFFD, one at a time. */
-static int utf8_next(const char *s, int n, unsigned *code) {
+static int js_utf8_next(const char *s, int n, unsigned *code) {
     const unsigned char *p = (const unsigned char *)s;
     unsigned c = p[0];
     if (c < 0x80) {
@@ -273,7 +273,7 @@ static int str_count(JsStr *s) {
     n = i;
     while (i < len) {
         unsigned c;
-        i += utf8_next(s->s + i, len - i, &c);
+        i += js_utf8_next(s->s + i, len - i, &c);
         n += c > 0xFFFF ? 2 : 1;
     }
     s->units = -(n + 1);
@@ -298,7 +298,7 @@ static const unsigned short *str_wide(JsStr *s) {
     }
     for (int i = 0; i < s->len;) {
         unsigned c;
-        i += utf8_next(s->s + i, s->len - i, &c);
+        i += js_utf8_next(s->s + i, s->len - i, &c);
         if (c > 0xFFFF) {
             w[k++] = (unsigned short)(0xD800 + ((c - 0x10000) >> 10));
             c = 0xDC00 + ((c - 0x10000) & 0x3FF);
@@ -312,7 +312,7 @@ static const unsigned short *str_wide(JsStr *s) {
 
 static unsigned str_unit(JsStr *s, int i) { return str_is_ascii(s) ? (unsigned char)s->s[i] : str_wide(s)[i]; }
 
-static int utf8_put(char *t, unsigned code) {
+static int js_utf8_put(char *t, unsigned code) {
     if (code < 0x80) {
         t[0] = (char)code;
         return 1;
@@ -350,7 +350,7 @@ static JsStr *str_from_units(const unsigned short *w, int n) {
     for (int i = 0; i < n; i++) {
         unsigned c = w[i];
         if (c >= 0xD800 && c < 0xDC00 && i + 1 < n && w[i + 1] >= 0xDC00 && w[i + 1] < 0xE000) c = 0x10000 + ((c - 0xD800) << 10) + (w[++i] - 0xDC00u);
-        t += utf8_put(t, c);
+        t += js_utf8_put(t, c);
     }
     r->s[bytes] = 0;
     r->units = bytes == n ? n + 1 : -(n + 1);
@@ -386,7 +386,7 @@ static int half_ends(const char *s, int n) { return n >= 3 && (unsigned char)s[n
 static int half_begins(const char *s, int n) { return n >= 3 && (unsigned char)s[0] == 0xED && ((unsigned char)s[1] & 0xF0) == 0xB0; }
 static int halves_joined(char *t, const char *a, const char *b) {
     unsigned hi = 0xD000u | ((unsigned)a[1] & 63) << 6 | ((unsigned)a[2] & 63), lo = 0xD000u | ((unsigned)b[1] & 63) << 6 | ((unsigned)b[2] & 63);
-    return utf8_put(t, 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00));
+    return js_utf8_put(t, 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00));
 }
 
 /* Interned strings: one copy of each, never collected; property names are
@@ -566,7 +566,7 @@ static char *buf_done_kept(Buf *b) {
 
 static void put_utf8(Buf *b, unsigned code) {
     char t[4];
-    buf_add(b, t, utf8_put(t, code));
+    buf_add(b, t, js_utf8_put(t, code));
 }
 
 /* ---------------------------------------------------------------- objects */

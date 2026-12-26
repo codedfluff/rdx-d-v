@@ -29,6 +29,7 @@
 #include "accounts.h"
 #include "gui.h"
 #include "ntp.h"
+#include "tools.h"
 #include "ui.h"
 
 #define W 820
@@ -71,7 +72,7 @@ static const struct { const char *name, *words; int page; } SETTINGS[] = {
     {"USB devices", "flash drive stick plugged", PAGE_USB}, {"Eject the USB drive", "remove unplug safely flash stick", PAGE_USB},
     {"Disk space", "storage full free drive", PAGE_STORAGE}, {"Screen resolution", "display mode pixels size monitor", PAGE_DISPLAY},
     {"Shut down or restart", "power off reboot turn", PAGE_POWER}, {"Screen goes black when idle", "blank sleep timeout power saving", PAGE_POWER},
-    {"Keyboard layout", "language german french uk us dvorak keys", PAGE_INPUT}, {"Key repeat", "keyboard hold delay rate", PAGE_INPUT},
+    {"Keyboard layout", "language german french spanish russian accents dvorak keys switch", PAGE_INPUT}, {"Key repeat", "keyboard hold delay rate", PAGE_INPUT},
     {"Pointer speed", "mouse cursor fast slow", PAGE_INPUT}, {"Double-click speed", "mouse", PAGE_INPUT}, {"Wheel speed", "mouse scroll", PAGE_INPUT},
     {"Volume", "sound loud quiet mute speaker", PAGE_SOUND}, {"Test the sound", "speaker sound card beep", PAGE_SOUND},
     {"Time zone", "clock utc hours", PAGE_TIME}, {"24-hour clock", "12 am pm time", PAGE_TIME}, {"Set the date and time", "clock calendar change", PAGE_TIME},
@@ -112,7 +113,9 @@ enum {
     ID_AFTER = 60,       /* + choice */
     ID_DCLICK = 70,      /* + choice */
     ID_WHEEL = 80,       /* + choice */
-    ID_LAYOUT = 90,      /* + layout */
+    ID_LAYOUT = 800,     /* + layout, of those in use */
+    ID_LAYOUT_ALL = 820, /* + layout, of all */
+    ID_LAYOUT_LIST = 900,
     ID_BLANK = 95,       /* + choice */
     ID_PAGE = 100,       /* + page */
     ID_DEVICE = 200,     /* + row */
@@ -1022,19 +1025,16 @@ static int test_click_seen; /* ...and whether a double click was seen */
 static const int DCLICK_MS[] = {700, 450, 300};
 static const char *DCLICK_NAMES[] = {"Slow", "Medium", "Fast"};
 static const char *WHEEL_NAMES[] = {"Normal", "Faster", "Fastest"};
-#define LAYOUTS 5
-static const char *LAYOUT_ARGS[LAYOUTS] = {"us", "uk", "de", "fr", "dvorak"};
-static const char *LAYOUT_NAMES[LAYOUTS] = {"US", "UK", "German", "French", "Dvorak"};
-static int layout;
+static key_layout all_layouts[LAYOUTS_MAX], used_layouts[LAYOUTS_USED];
+static int all_count, used_count, layout_now;
+static int layout_list; /* showing all layouts, to choose from */
 
 static void load_input(void) {
     char *settings = slurp("/proc/settings");
     char v[16];
-    value_of(settings, "input.layout", v, sizeof(v));
     free(settings);
-    layout = 0;
-    for (int i = 0; i < LAYOUTS; i++)
-        if (strcmp(v, LAYOUT_ARGS[i]) == 0) layout = i;
+    if (!all_count) all_count = key_layouts(all_layouts, LAYOUTS_MAX);
+    used_count = key_layouts_used(used_layouts, &layout_now);
     repeat_delay = kernel_setting("input.repeat_delay", 400);
     repeat_rate = kernel_setting("input.repeat_rate", 25);
     pointer_speed = kernel_setting("input.pointer_speed", 100);
@@ -1042,11 +1042,55 @@ static void load_input(void) {
     wheel_speed = gui_setting("wheel_speed", v, sizeof(v)) == 0 ? atoi(v) : 1;
 }
 
+static int layout_used(const key_layout *l) {
+    for (int i = 0; i < used_count; i++)
+        if (!strcmp(used_layouts[i].name, l->name)) return i;
+    return -1;
+}
+
+static void draw_layouts(canvas *c) {
+    heading(c, 22, "Keyboard layouts");
+    ui_paragraph(c, LEFT, 52, ROOM - 110, "Tick those you type with. Super+Space goes from one to the next.", UI_SIZE, C_DIM);
+    button(c, LEFT + ROOM - 90, 48, 90, "Done", ID_LAYOUT_LIST, 1);
+    int rows = (all_count + 2) / 3;
+    for (int i = 0; i < all_count; i++) {
+        int x = LEFT + i / rows * (ROOM / 3), y = 92 + i % rows * 25;
+        char label[60];
+        snprintf(label, sizeof(label), "%.*s", ui_text_break(all_layouts[i].title, ROOM / 3 - 34, UI_SIZE, 0), all_layouts[i].title);
+        tick(c, x, y, label, layout_used(&all_layouts[i]) >= 0, 0, ID_LAYOUT_ALL + i);
+    }
+}
+
+/* Take a layout into the list, or out of it. */
+static void layout_toggle(const key_layout *l) {
+    char text[200] = "input.layouts=";
+    int out = layout_used(l), n = 0;
+    if (out >= 0 && used_count == 1) return say(C_DIM, "One layout has to stay.");
+    if (out < 0 && used_count == LAYOUTS_USED) return say(C_BAD, "Eight layouts are the most.");
+    for (int i = 0; i < used_count; i++)
+        if (i != out) snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s%s", n++ ? "," : "", used_layouts[i].name);
+    if (out < 0) snprintf(text + strlen(text), sizeof(text) - strlen(text), ",%s", l->name);
+    strcat(text, "\n");
+    if (settings_write(text) < 0) say(C_BAD, "Could not change the layouts");
+    used_count = key_layouts_used(used_layouts, &layout_now);
+}
+
 static void draw_input(canvas *c) {
     char v[48];
+    if (layout_list) return draw_layouts(c);
     heading(c, 22, "Keyboard");
     put(c, LEFT, 61, "Layout", C_TEXT);
-    choices(c, LEFT + 100, 56, LAYOUT_NAMES, LAYOUTS, layout, ID_LAYOUT);
+    int lx = LEFT + 100, room = ROOM - 100 - 130;
+    for (int i = 0; i < used_count; i++) { /* (by its short name where the long ones do not fit) */
+        const char *name = used_count > 3 ? used_layouts[i].brief : used_layouts[i].title;
+        int w = used_count > 3 ? room / used_count - 6 : ui_text_width(name, UI_SIZE, 0) + 24;
+        if (w > room / used_count - 6) w = room / used_count - 6;
+        snprintf(v, sizeof(v), "%.*s", ui_text_break(name, w - 8, UI_SIZE, 0), name);
+        ui_button(c, lx, 56, w, 26, v, (i == layout_now ? UI_ON : 0) | lit(ID_LAYOUT + i));
+        hit(lx, 56, w, 26, ID_LAYOUT + i);
+        lx += w + 6;
+    }
+    button(c, LEFT + ROOM - 120, 56, 120, "More layouts...", ID_LAYOUT_LIST, 1);
     put(c, LEFT, 97, "Repeat delay", C_TEXT);
     snprintf(v, sizeof(v), "%d ms", repeat_delay);
     stepper(c, LEFT + 150, 92, v, ID_DELAY_DOWN, ID_DELAY_UP);
@@ -1071,7 +1115,7 @@ static void draw_input(canvas *c) {
     hit(bx, by, 120, 38, ID_DCLICK_TEST);
     put(c, LEFT, 355, "Wheel", C_TEXT);
     choices(c, LEFT + 150, 350, WHEEL_NAMES, 3, wheel_speed - 1, ID_WHEEL);
-    ui_paragraph(c, LEFT, 400, ROOM, "Changes take effect at once and are kept for the next boot. Letters outside ASCII (like the German umlauts) do not type yet.", UI_SIZE, C_DIM);
+    ui_paragraph(c, LEFT, 400, ROOM, "Changes take effect at once and are kept for the next boot. With several keyboard layouts, Super+Space goes to the next.", UI_SIZE, C_DIM);
 }
 
 static void input_click(int id) {
@@ -1108,11 +1152,13 @@ static void input_click(int id) {
         if (id >= ID_DCLICK && id < ID_DCLICK + 3) {
             dclick_ms = DCLICK_MS[id - ID_DCLICK];
             set_desktop("double_click_ms", dclick_ms);
-        } else if (id >= ID_LAYOUT && id < ID_LAYOUT + LAYOUTS) {
-            char text[32];
-            snprintf(text, sizeof(text), "input.layout=%s\n", LAYOUT_ARGS[id - ID_LAYOUT]);
-            if (settings_write(text) < 0) say(C_BAD, "Could not change the layout");
-            else layout = id - ID_LAYOUT;
+        } else if (id >= ID_LAYOUT && id < ID_LAYOUT + used_count) {
+            if (key_layout_use(used_layouts[id - ID_LAYOUT].name) < 0) say(C_BAD, "Could not change the layout");
+            else layout_now = id - ID_LAYOUT;
+        } else if (id >= ID_LAYOUT_ALL && id < ID_LAYOUT_ALL + all_count) {
+            layout_toggle(&all_layouts[id - ID_LAYOUT_ALL]);
+        } else if (id == ID_LAYOUT_LIST) {
+            layout_list = !layout_list;
         } else if (id >= ID_WHEEL && id < ID_WHEEL + 3) {
             wheel_speed = id - ID_WHEEL + 1;
             set_desktop("wheel_speed", wheel_speed);
@@ -1973,6 +2019,8 @@ static void click(int x, int y) {
     } else if (id == ID_CLEAR) {
         clear_dragging = 1;
         clear_to(x);
+    } else if (id >= ID_LAYOUT) {
+        input_click(id);
     } else if (id >= ID_ACCOUNT) {
         focus = -1;
         account_click(id);
@@ -2063,12 +2111,7 @@ static void click(int x, int y) {
 }
 
 static void type_in(Field *f, int k) {
-    if (k == '\b' || k == 127) {
-        if (f->len) f->text[--f->len] = 0;
-    } else if (k >= 32 && k < 127 && f->len < (int)sizeof(f->text) - 1) {
-        f->text[f->len++] = (char)k;
-        f->text[f->len] = 0;
-    }
+    if (k == '\b' || k == 127 || key_types(k)) text_edit(f->text, sizeof(f->text), &f->len, k);
 }
 
 /* Returns 0 to close the window. */
@@ -2087,7 +2130,7 @@ static int key(int k) {
         focus = FOCUS_SEARCH;
         return 1;
     }
-    if (focus < 0 && k > 32 && k < 127) focus = FOCUS_SEARCH, f = &search_box; /* typing finds a setting */
+    if (focus < 0 && k != ' ' && key_types(k)) focus = FOCUS_SEARCH, f = &search_box; /* typing finds a setting */
     if (focus == FOCUS_SEARCH) {
         if (k == KEY_DOWN && found_count) found_pick = (found_pick + 1) % found_count;
         else if (k == KEY_UP && found_count) found_pick = (found_pick + found_count - 1) % found_count;

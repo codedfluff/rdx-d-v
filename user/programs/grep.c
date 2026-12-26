@@ -39,8 +39,10 @@ static void add_pattern(const char *text) {
 
 static int word_letter(const char *s, size_t len, i64 at) {
     if (at < 0 || at >= (i64)len) return 0;
-    char c = s[at];
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    unsigned code;
+    while (at > 0 && ((unsigned char)s[at] & 0xC0) == 0x80) at--;
+    utf8_get(s + at, (i64)len - at, &code);
+    return code == '_' || utf8_letter(code);
 }
 
 static int find(const char *s, size_t len, size_t from, pattern_span *best) {

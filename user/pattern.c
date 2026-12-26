@@ -2,7 +2,8 @@
 
    A pattern becomes a small program. It is run by following all the ways it
    could go at once, one character at a time, so that no pattern and no text
-   can make it take for ever. Only with \1 in the pattern that does not
+   can make it take for ever. The text is UTF-8: a character is one step,
+   however many bytes it has. Only with \1 in the pattern that does not
    work, and the ways are tried one after the other. */
 #include "pattern.h"
 
@@ -12,7 +13,15 @@ typedef struct {
     int op, x, y;             /* SPLIT: x is the way to prefer */
 } Step;
 
-typedef unsigned char Set[32];
+/* Which characters fit. Those below 128 are worked out beforehand. */
+typedef struct {
+    unsigned char bits[16];
+    int (*ranges)[2], count;  /* the others: from, to */
+    int not, letters, capitals, smalls, any_case;
+} Set;
+
+/* A byte that is not part of a UTF-8 character: this and the byte. */
+#define RAW_BYTE 0x110000
 
 struct pattern {
     Step *steps;
@@ -20,7 +29,7 @@ struct pattern {
     Set *sets;
     int set_count;
     int groups, marks, any_case, uses_same;
-    Set first;                /* characters a match can begin with */
+    unsigned char first[32];  /* bytes a match can begin with */
     int first_known;
     /* for running */
     int *seen, stamp;
@@ -42,9 +51,57 @@ typedef struct {
     Node **nodes;
 } Reader;
 
-static int alpha_or_digit(int c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
-static void set_add(unsigned char *set, int c) { set[(c & 255) >> 3] |= (unsigned char)(1 << (c & 7)); }
-static int set_has(const unsigned char *set, int c) { return set[(c & 255) >> 3] >> (c & 7) & 1; }
+static int alpha_or_digit(int c) { return c == '_' || (c < RAW_BYTE && utf8_letter((unsigned)c)); }
+static void set_bit(unsigned char *set, int c) { set[c >> 3] |= (unsigned char)(1 << (c & 7)); }
+static int has_bit(const unsigned char *set, int c) { return set[c >> 3] >> (c & 7) & 1; }
+
+static void set_add(Set *set, int from, int to) {
+    for (int c = from; c <= to && c < 128; c++) set_bit(set->bits, c);
+    if (to < 128) return;
+    set->ranges = realloc(set->ranges, (size_t)(set->count + 1) * sizeof(set->ranges[0]));
+    set->ranges[set->count][0] = from;
+    set->ranges[set->count++][1] = to;
+}
+
+static int in_ranges(const Set *set, int c) {
+    for (int i = 0; i < set->count; i++)
+        if (c >= set->ranges[i][0] && c <= set->ranges[i][1]) return 1;
+    return 0;
+}
+
+static int set_has(const Set *set, int c) {
+    if (c < 128) return has_bit(set->bits, c);
+    if (c >= RAW_BYTE) return set->not;
+    int low = (int)utf8_lower((unsigned)c), up = (int)utf8_upper((unsigned)c);
+    int in = in_ranges(set, c) || (set->any_case && (in_ranges(set, low) || in_ranges(set, up) || (low < 128 && has_bit(set->bits, low) != set->not))) ||
+             (set->letters && utf8_letter((unsigned)c)) || (set->capitals && (low != c || (set->any_case && up != c))) || (set->smalls && (up != c || (set->any_case && low != c)));
+    return in != set->not;
+}
+
+/* The character at a place of the text, and its bytes. */
+static inline int code_at(const char *s, size_t len, size_t at, int *size) {
+    unsigned code = (unsigned char)s[at];
+    *size = 1;
+    if (code < 0x80) return (int)code;
+    *size = utf8_get(s + at, (i64)(len - at), &code);
+    return *size == 1 ? RAW_BYTE | (unsigned char)s[at] : (int)code;
+}
+
+/* ... and before it. */
+static int code_before(const char *s, size_t len, size_t at) {
+    int size;
+    size_t from = at - 1;
+    while (from > 0 && at - from < 4 && ((unsigned char)s[from] & 0xC0) == 0x80) from--;
+    int c = code_at(s, len, from, &size);
+    return from + (size_t)size == at ? c : RAW_BYTE | (unsigned char)s[at - 1];
+}
+
+/* The next character of the pattern. */
+static int take(const char **s) {
+    int size, c = code_at(*s, strlen(*s) < 4 ? strlen(*s) : 4, 0, &size);
+    *s += size;
+    return c;
+}
 
 static Node *node(Reader *r, int kind, int value, Node *a, Node *b) {
     if (r->node_count == r->node_room) {
@@ -58,7 +115,8 @@ static Node *node(Reader *r, int kind, int value, Node *a, Node *b) {
 
 static int new_set(pattern *p) {
     p->sets = realloc(p->sets, (size_t)(p->set_count + 1) * sizeof(Set));
-    memset(p->sets[p->set_count], 0, sizeof(Set));
+    memset(&p->sets[p->set_count], 0, sizeof(Set));
+    p->sets[p->set_count].any_case = p->any_case;
     return p->set_count++;
 }
 
@@ -74,41 +132,46 @@ static int in_class(const char *name, size_t n, int c) {
 
 static int read_set(Reader *r) { /* (after the [) */
     int index = new_set(r->p), not = 0;
-    unsigned char *set = r->p->sets[index];
+    Set *set = &r->p->sets[index];
     if (*r->s == '^') not = 1, r->s++;
     for (int first = 1; *r->s && (first || *r->s != ']'); first = 0) {
         if (r->s[0] == '[' && r->s[1] == ':') {
             const char *name = r->s + 2, *end = strstr(name, ":]");
             if (end) {
-                for (int c = 0; c < 256; c++) {
+                for (int c = 0; c < 128; c++) {
                     int in = in_class(name, (size_t)(end - name), c);
                     if (in < 0) r->error = "no such [:class:]";
-                    if (in > 0) set_add(set, c);
+                    if (in > 0) set_add(set, c, c);
                 }
+                if (!strncmp(name, "alpha", 5) || !strncmp(name, "alnum", 5)) set->letters = 1;
+                if (!strncmp(name, "upper", 5)) set->capitals = 1;
+                if (!strncmp(name, "lower", 5)) set->smalls = 1;
+                if (!strncmp(name, "print", 5) || !strncmp(name, "graph", 5)) set_add(set, 0xA1, 0x10FFFF);
                 r->s = end + 2;
                 continue;
             }
         }
-        int from = (unsigned char)*r->s++;
+        int from = take(&r->s);
         if (from == '\\' && r->extended == 2 && *r->s) { /* (awk: \ also counts in here) */
-            from = (unsigned char)*r->s++;
+            from = take(&r->s);
             if (from == 'n') from = '\n';
             if (from == 't') from = '\t';
         } else if (from == '\\' && (*r->s == 'n' || *r->s == 't')) from = *r->s++ == 'n' ? '\n' : '\t';
         int to = from;
         if (r->s[0] == '-' && r->s[1] && r->s[1] != ']') {
-            to = (unsigned char)r->s[1];
-            r->s += 2;
+            r->s++;
+            to = take(&r->s);
         }
-        for (int c = from; c <= to; c++) set_add(set, c);
+        if (from <= to) set_add(set, from, to);
     }
     if (*r->s == ']') r->s++;
     else r->error = "a [ without its ]";
     if (r->p->any_case)
         for (int c = 'a'; c <= 'z'; c++)
-            if (set_has(set, c) || set_has(set, c - 32)) set_add(set, c), set_add(set, c - 32);
+            if (has_bit(set->bits, c) || has_bit(set->bits, c - 32)) set_add(set, c, c), set_add(set, c - 32, c - 32);
+    set->not = not;
     if (not)
-        for (int i = 0; i < 32; i++) set[i] = (unsigned char)~set[i];
+        for (int i = 0; i < 16; i++) set->bits[i] = (unsigned char)~set->bits[i];
     return index;
 }
 
@@ -132,18 +195,17 @@ static Node *read_one(Reader *r, int at_begin) {
         else if (!r->error) r->error = "a ( without its )";
         return node(r, N_GROUP, number, inside, NULL);
     }
-    char c = *r->s++;
+    int c = take(&r->s);
     if (c == '.') return node(r, N_ANY, 0, NULL, NULL);
     if (c == '[') return node(r, N_SET, read_set(r), NULL, NULL);
     if (c == '^' && (r->extended || at_begin)) return node(r, N_AT, BEGIN, NULL, NULL);
     if (c == '$' && (r->extended || !*r->s || at_operator(r, ')') || at_operator(r, '|'))) return node(r, N_AT, END, NULL, NULL);
     if (c == '\\') {
-        c = *r->s;
-        if (!c) {
+        if (!*r->s) {
             r->error = "a \\ at the end";
             return node(r, N_EMPTY, 0, NULL, NULL);
         }
-        r->s++;
+        c = take(&r->s);
         if (c == '<') return node(r, N_AT, WORD_BEGIN, NULL, NULL);
         if (c == '>') return node(r, N_AT, WORD_END, NULL, NULL);
         if (c == 'b' && r->extended != 2) return node(r, N_AT, WORD_EDGE, NULL, NULL);
@@ -153,12 +215,15 @@ static Node *read_one(Reader *r, int at_begin) {
             if (c - '0' > r->p->groups) r->error = "\\1 before its group";
             return node(r, N_SAME, c - '0', NULL, NULL);
         }
-        if (strchr("wWsS", c)) {
+        if (c == 'w' || c == 'W' || c == 's' || c == 'S') {
             int index = new_set(r->p);
-            for (int k = 0; k < 256; k++) {
+            Set *set = &r->p->sets[index];
+            for (int k = 0; k < 128; k++) {
                 int in = c == 'w' || c == 'W' ? alpha_or_digit(k) : k == ' ' || (k >= 9 && k <= 13);
-                if (in == (c == 'w' || c == 's')) set_add(r->p->sets[index], k);
+                if (in == (c == 'w' || c == 's')) set_add(set, k, k);
             }
+            set->letters = c == 'w' || c == 'W';
+            set->not = c == 'W' || c == 'S';
             return node(r, N_SET, index, NULL, NULL);
         }
         if (c == 'n') c = '\n';
@@ -166,14 +231,16 @@ static Node *read_one(Reader *r, int at_begin) {
         else if (c == 'r') c = '\r';
         else if (c == 'f') c = '\f';
     }
-    int letter = tolower((unsigned char)c);
-    if (r->p->any_case && letter >= 'a' && letter <= 'z') {
-        int index = new_set(r->p);
-        set_add(r->p->sets[index], letter);
-        set_add(r->p->sets[index], letter - 32);
-        return node(r, N_SET, index, NULL, NULL);
+    if (r->p->any_case && c < RAW_BYTE) {
+        int low = (int)utf8_lower((unsigned)c), up = (int)utf8_upper((unsigned)c);
+        if (low != up) {
+            int index = new_set(r->p);
+            set_add(&r->p->sets[index], low, low);
+            set_add(&r->p->sets[index], up, up);
+            return node(r, N_SET, index, NULL, NULL);
+        }
     }
-    return node(r, N_CHAR, (unsigned char)c, NULL, NULL);
+    return node(r, N_CHAR, c, NULL, NULL);
 }
 
 /* {2}, {2,} or {2,5}: is that what stands here? */
@@ -302,10 +369,15 @@ static int find_first(pattern *p, int at, unsigned char *seen) {
         seen[at] = 1;
         Step s = p->steps[at];
         switch (s.op) {
-        case CHAR: set_add(p->first, s.x); return 1;
-        case ANY: memset(p->first, 255, sizeof(Set)); return 1;
+        case CHAR: {
+            char bytes[4] = {(char)s.x};
+            if (s.x < RAW_BYTE) utf8_put(bytes, (unsigned)s.x);
+            set_bit(p->first, (unsigned char)bytes[0]);
+            return 1;
+        }
+        case ANY: memset(p->first, 255, sizeof(p->first)); return 1;
         case SET:
-            for (int i = 0; i < 32; i++) p->first[i] |= p->sets[s.x][i];
+            for (int i = 0; i < 16; i++) p->first[i] |= p->sets[s.x].bits[i], p->first[16 + i] = 255;
             return 1;
         case DONE: case SAME: return 0;
         case JUMP: at = s.x; break;
@@ -333,6 +405,7 @@ void pattern_free(pattern *p) {
             free(p->ways[i]);
         }
     free(p->steps);
+    for (int i = 0; i < p->set_count; i++) free(p->sets[i].ranges);
     free(p->sets);
     free(p->seen);
     free(p);
@@ -374,10 +447,11 @@ pattern *pattern_new(const char *text, int flags, const char **error) {
 
 /* Do ^, $, \<... fit here? */
 static int fits_at(int op, const char *s, size_t len, size_t at) {
-    int before = at > 0 && alpha_or_digit((unsigned char)s[at - 1]), after = at < len && alpha_or_digit((unsigned char)s[at]);
+    int size;
+    if (op == BEGIN) return at == 0;
+    if (op == END) return at == len;
+    int before = at > 0 && alpha_or_digit(code_before(s, len, at)), after = at < len && alpha_or_digit(code_at(s, len, at, &size));
     switch (op) {
-    case BEGIN: return at == 0;
-    case END: return at == len;
     case WORD_BEGIN: return !before && after;
     case WORD_END: return before && !after;
     case WORD_EDGE: return before != after;
@@ -423,7 +497,9 @@ static int run_all_ways(pattern *p, const char *s, size_t len, size_t from, i64 
     now->count = 0;
     p->stamp++;
     add_way(p, now, 0, saved, s, len, from);
-    for (size_t pos = from; now->count; pos++) {
+    int size = 1;
+    for (size_t pos = from; now->count; pos += (size_t)size) {
+        int c = pos < len ? code_at(s, len, pos, &size) : -1;
         next->count = 0;
         p->stamp++;
         for (int i = 0; i < now->count; i++) {
@@ -435,8 +511,7 @@ static int run_all_ways(pattern *p, const char *s, size_t len, size_t from, i64 
                 continue;
             }
             if (pos >= len) continue;
-            int c = (unsigned char)s[pos];
-            if (step.op == ANY || (step.op == CHAR ? c == step.x : set_has(p->sets[step.x], c))) add_way(p, next, now->at[i] + 1, its, s, len, pos + 1);
+            if (step.op == ANY || (step.op == CHAR ? c == step.x : set_has(&p->sets[step.x], c))) add_way(p, next, now->at[i] + 1, its, s, len, pos + (size_t)size);
         }
         Ways *t = now;
         now = next;
@@ -463,9 +538,12 @@ static int run_each_way(pattern *p, const char *s, size_t len, size_t from, i64 
         Step step = p->steps[at];
         int ok = 1;
         switch (step.op) {
-        case CHAR: ok = pos < len && (unsigned char)s[pos] == step.x; pos++, at++; break;
-        case ANY: ok = pos < len; pos++, at++; break;
-        case SET: ok = pos < len && set_has(p->sets[step.x], s[pos]); pos++, at++; break;
+        case CHAR: case ANY: case SET: {
+            int size = 1, c = pos < len ? code_at(s, len, pos, &size) : -1;
+            ok = c >= 0 && (step.op == ANY || (step.op == CHAR ? c == step.x : set_has(&p->sets[step.x], c)));
+            pos += (size_t)size, at++;
+            break;
+        }
         case JUMP: at = step.x; break;
         case SPLIT:
             stack[n++] = (Later){step.y, -1, (i64)pos};
@@ -507,9 +585,18 @@ static int run_each_way(pattern *p, const char *s, size_t len, size_t from, i64 
 
 int pattern_find(pattern *p, const char *s, size_t len, size_t from, pattern_span spans[PATTERN_GROUPS]) {
     i64 best[SAVED], left = 3000000 + 64 * (i64)(len - from); /* steps, for all places to begin at together */
-    for (; from <= len; from++) {
+    int size = 1;
+    if (from > 0 && from < len && ((unsigned char)s[from] & 0xC0) == 0x80) { /* (not from inside a character) */
+        size_t a = from - 1;
+        while (a > 0 && from - a < 3 && ((unsigned char)s[a] & 0xC0) == 0x80) a--;
+        code_at(s, len, a, &size);
+        if (a + (size_t)size > from) from = a + (size_t)size;
+    }
+    for (; from <= len; from += (size_t)size) {
+        size = 1;
         if (p->first_known) {
-            while (from < len && !set_has(p->first, s[from])) from++;
+            for (; from < len && !has_bit(p->first, (unsigned char)s[from]); from += (size_t)size) code_at(s, len, from, &size);
+            size = 1;
             if (from >= len) return 0;
         }
         if (p->uses_same ? run_each_way(p, s, len, from, best, &left) : run_all_ways(p, s, len, from, best)) {
@@ -519,6 +606,7 @@ int pattern_find(pattern *p, const char *s, size_t len, size_t from, pattern_spa
             }
             return 1;
         }
+        if (from < len) code_at(s, len, from, &size);
         if (left <= 0 || p->steps[1].op == BEGIN) return 0; /* (it can only fit at the start) */
     }
     return 0;

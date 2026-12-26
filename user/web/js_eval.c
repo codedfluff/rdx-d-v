@@ -259,7 +259,7 @@ static double str_to_number(const JsStr *s) {
     int from = 0, to = s->len;
     while (from < to) { /* (white space of any kind around it does not count) */
         unsigned c;
-        int n = utf8_next(s->s + from, to - from, &c);
+        int n = js_utf8_next(s->s + from, to - from, &c);
         if (!is_js_space(c)) break;
         from += n;
     }
@@ -267,7 +267,7 @@ static double str_to_number(const JsStr *s) {
         unsigned c;
         int at = to - 1;
         while (at > from && to - at < 4 && ((unsigned char)s->s[at] & 0xC0) == 0x80) at--;
-        utf8_next(s->s + at, to - at, &c);
+        js_utf8_next(s->s + at, to - at, &c);
         if (!is_js_space(c)) break;
         to = at;
     }

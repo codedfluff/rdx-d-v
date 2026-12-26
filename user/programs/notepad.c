@@ -51,7 +51,7 @@ static int asking;         /* 0 no, or one of these: */
 #define ASK_LINE 6         /* which line to go to */
 #define ASK_UNSAVED 7      /* save the changes first? */
 static char field[256];
-static int field_len;
+static int field_len; /* where its caret is */
 
 /* What was about to happen when there turned out to be unsaved changes. */
 enum { THEN_NOTHING, THEN_NEW, THEN_OPEN, THEN_CLOSE, THEN_DROPPED };
@@ -111,26 +111,27 @@ static void remember(char kind, int at, const char *bytes, int n) {
     Change *last = undo_count ? &undo_list[undo_count - 1] : NULL;
     int word_end = n == 1 && (bytes[0] == ' ' || bytes[0] == '\n');
     /* One more letter of the same run (within a few seconds): grow it. */
-    if (last && last->kind == kind && n == 1 && now - last->when < 3000 && !word_end && !group_now && !last->group) {
+    if (last && last->kind == kind && n <= 4 && utf8_next(bytes, n, 0) == n && now - last->when < 3000 && !word_end && !group_now && !last->group) {
         if (kind == 'i' && at == last->at + last->n) {
-            char *b = realloc(last->bytes, (size_t)last->n + 1);
+            char *b = realloc(last->bytes, (size_t)(last->n + n));
             if (b) {
-                b[last->n++] = bytes[0];
+                memcpy(b + last->n, bytes, (size_t)n);
+                last->n += n;
                 last->bytes = b;
                 last->when = now;
                 return;
             }
-        } else if (kind == 'e' && (at + 1 == last->at || at == last->at)) {
-            char *b = realloc(last->bytes, (size_t)last->n + 1);
+        } else if (kind == 'e' && (at + n == last->at || at == last->at)) {
+            char *b = realloc(last->bytes, (size_t)(last->n + n));
             if (b) {
-                if (at + 1 == last->at) { /* Backspace: in front */
-                    memmove(b + 1, b, (size_t)last->n);
-                    b[0] = bytes[0];
+                if (at + n == last->at) { /* Backspace: in front */
+                    memmove(b + n, b, (size_t)last->n);
+                    memcpy(b, bytes, (size_t)n);
                     last->at = at;
                 } else { /* Delete: behind */
-                    b[last->n] = bytes[0];
+                    memcpy(b + last->n, bytes, (size_t)n);
                 }
-                last->n++;
+                last->n += n;
                 last->bytes = b;
                 last->when = now;
                 return;
@@ -246,13 +247,14 @@ static int line_end(int at) {
     return at;
 }
 
-/* Line and column of an offset (counting from 0; a tab is one column here). */
+/* Line and column of an offset (counting from 0, in cells: a tab is one
+   here, a Chinese letter two). */
 static void where(int at, int *line, int *col) {
     int l = 0, start = 0;
     for (int i = 0; i < at; i++)
         if (text[i] == '\n') l++, start = i + 1;
     *line = l;
-    *col = at - start;
+    *col = text_cells(text + start, at - start);
 }
 
 /* The offset of a line and column (clamped to the line). */
@@ -261,7 +263,7 @@ static int offset_of(int line, int col) {
     for (int l = 0; l < line && at < len; at++)
         if (text[at] == '\n') l++;
     int end = line_end(at);
-    return at + col < end ? at + col : end;
+    return at < end ? at + (int)text_fit(text + at, end - at, col) : end;
 }
 
 static int line_count(void) {
@@ -357,14 +359,30 @@ static void new_text(void) {
 
 static char find_text[128];
 
+static int match_len; /* of what search() found (a capital may take more bytes) */
+
 /* Where `what` next appears at or after `from` (capitals or not), or -1. */
 static int search(int from, const char *what) {
-    int n = (int)strlen(what);
-    if (n == 0) return -1;
-    for (int at = from; at + n <= len; at++) {
-        int k = 0;
-        while (k < n && tolower((unsigned char)text[at + k]) == tolower((unsigned char)what[k])) k++;
-        if (k == n) return at;
+    unsigned first, x, y;
+    if (!*what) return -1;
+    utf8_get(what, -1, &first);
+    first = utf8_lower(first);
+    for (int at = from; at < len;) {
+        int t = at + utf8_get(text + at, len - at, &x), next = t;
+        if (utf8_lower(x) == first) {
+            const char *w = what + utf8_get(what, -1, &y);
+            while (*w && t < len) {
+                int n = utf8_get(text + t, len - t, &x), m = utf8_get(w, -1, &y);
+                if (utf8_lower(x) != utf8_lower(y)) break;
+                t += n;
+                w += m;
+            }
+            if (!*w) {
+                match_len = t - at;
+                return at;
+            }
+        }
+        at = next;
     }
     return -1;
 }
@@ -392,17 +410,17 @@ static void find_next(void) {
         return;
     }
     anchor = at;
-    cursor = at + (int)strlen(find_text);
+    cursor = at + match_len;
     say(wrapped ? "Went round to the top (Ctrl+G: next)" : "Found (Ctrl+G: next)", NULL);
 }
 
 /* Replace every match; one Ctrl+Z takes them all back. */
 static void replace_all(const char *with) {
-    int fn = (int)strlen(find_text), wn = (int)strlen(with), count = 0;
-    if (fn == 0) return;
+    int wn = (int)strlen(with), count = 0;
+    if (!find_text[0]) return;
     group_now = ++group_seq;
     for (int at = search(0, find_text); at >= 0; at = search(at + wn, find_text)) {
-        erase(at, fn);
+        erase(at, match_len);
         cursor = at;
         insert(with, wn);
         count++;
@@ -436,7 +454,7 @@ static int language(void) {
 }
 
 static int is_digit(char c) { return c >= '0' && c <= '9'; }
-static int is_word(char c) { return is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+static int is_word(char c) { return is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c & 0x80); }
 
 static int is_keyword(int lang, const char *s, int n) {
     static const char *WORDS[] = {
@@ -616,13 +634,19 @@ static void draw(void) {
             int n = (int)strlen(number);
             ui_mono(c, left - 12 - n * cell_w, y + 1, number, n, cell_w, 0, top_line + r == cur_line ? UI_BLUE : ui_theme(0x9AA8BA));
         }
-        for (int k = left_col; at + k <= end && k - left_col < cols; k++) {
-            int x = left + (k - left_col) * cell_w;
-            if (at + k >= sel_from && at + k < sel_to) fill_rect(c, x, y, cell_w, ROW, C_SELECT); /* (the line's end too) */
+        int k = (int)text_fit(text + at, end - at, left_col), col = text_cells(text + at, k);
+        if (col < left_col && k < end - at) { /* (the left edge goes through a wide letter) */
+            k = (int)utf8_next(text + at, end - at, k);
+            col = text_cells(text + at, k);
+        }
+        while (at + k <= end && col - left_col < cols) {
+            int x = left + (col - left_col) * cell_w, next = (int)utf8_next(text + at, end - at, k);
+            int cells = at + k == end ? 1 : text_cells(text + at + k, next - k);
+            if (at + k >= sel_from && at + k < sel_to) fill_rect(c, x, y, cells * cell_w, ROW, C_SELECT); /* (the line's end too) */
             if (at + k == end) break;
-            char ch = text[at + k];
-            if (ch == '\t') ch = ' ';
-            ui_mono(c, x, y + 1, &ch, 1, cell_w, 0, style && at + k < last ? ui_theme(STYLE_COLORS[style[at + k - first]]) : C_TEXT);
+            if (text[at + k] != '\t') ui_mono(c, x, y + 1, text + at + k, next - k, cell_w, 0, style && at + k < last ? ui_theme(STYLE_COLORS[style[at + k - first]]) : C_TEXT);
+            col += cells;
+            k = next;
         }
         if (top_line + r == cur_line && !asking) fill_rect(c, left + (cur_col - left_col) * cell_w, y, 2, ROW, UI_BLUE);
         if (end >= len) break;
@@ -729,7 +753,7 @@ static void field_key(int key) {
             replace_all(field);
             return;
         }
-        if (!field_len) return;
+        if (!field[0]) return;
         if (what == ASK_LINE) {
             cursor = offset_of(atoi(field) > 1 ? atoi(field) - 1 : 0, 0);
             anchor = -1;
@@ -745,11 +769,8 @@ static void field_key(int key) {
                 ask(ASK_WITH);
             }
         }
-    } else if (key == '\b' || key == 127) {
-        if (field_len) field[--field_len] = 0;
-    } else if (key >= 32 && key < 127 && field_len < (int)sizeof(field) - 1) {
-        field[field_len++] = (char)key;
-        field[field_len] = 0;
+    } else {
+        text_edit(field, sizeof(field), &field_len, key);
     }
 }
 
@@ -806,6 +827,7 @@ static void move_lines(int delta) {
 
 /* Returns 0 to close the window. */
 static int key(int k) {
+    char typed[5];
     message[0] = 0;
     if ((mods & MOD_CTRL) && !(mods & MOD_ALT) && (k == '+' || k == '=' || k == '-' || k == '0')) {
         int to = k == '0' ? 8 : k == '-' ? cell_w - 1 : cell_w + 1;
@@ -869,7 +891,7 @@ static int key(int k) {
         break;
     default:
         if (extend) break;
-        if (k >= 32 && k < 127) delete_selection();
+        if (key_types(k)) delete_selection();
         else if (k == '\r' || k == '\n' || k == '\t') delete_selection();
         else anchor = -1;
     }
@@ -910,11 +932,11 @@ static int key(int k) {
         break;
     case KEY_LEFT:
         if (mods & MOD_CTRL) cursor = word_from(cursor, -1);
-        else if (cursor > 0) cursor--;
+        else cursor = (int)utf8_prev(text, cursor);
         break;
     case KEY_RIGHT:
         if (mods & MOD_CTRL) cursor = word_from(cursor, 1);
-        else if (cursor < len) cursor++;
+        else cursor = (int)utf8_next(text, len, cursor);
         break;
     case KEY_UP:
         move_lines(-1);
@@ -935,11 +957,14 @@ static int key(int k) {
         cursor = mods & MOD_CTRL ? len : line_end(cursor);
         break;
     case KEY_DELETE:
-        if (cursor < len) erase(cursor, 1);
+        if (cursor < len) erase(cursor, (int)utf8_next(text, len, cursor) - cursor);
         break;
     case '\b':
     case 127:
-        if (cursor > 0) erase(cursor - 1, 1);
+        if (cursor > 0) {
+            int from = (int)utf8_prev(text, cursor);
+            erase(from, cursor - from);
+        }
         break;
     case '\r':
     case '\n': {
@@ -954,10 +979,7 @@ static int key(int k) {
         insert("    ", 4);
         break;
     default:
-        if (k >= 32 && k < 127) {
-            char ch = (char)k;
-            insert(&ch, 1);
-        }
+        insert(typed, key_text(k, typed));
     }
     return 1;
 }

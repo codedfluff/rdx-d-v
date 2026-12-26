@@ -202,7 +202,7 @@ int display_open(display_info *info);           /* -1 if it cannot (see last_err
 
 typedef struct {
     unsigned kind;                              /* EVENT_KEY, EVENT_MOUSE... */
-    unsigned code;                              /* the key (as getchar gives it), or MOUSE_ buttons held (and 0x100: from a tablet) */
+    unsigned code;                              /* the key (as getkey gives it), or MOUSE_ buttons held (and 0x100: from a tablet) */
     short dx, dy;                               /* how far the mouse moved (a wheel: dy = steps, > 0 down) */
     short x, y;                                 /* where the pointer is now */
 } input_event;
@@ -423,27 +423,39 @@ int sound_pause(int id, int on);
 int sound_clear(int id);                        /* forget what is waiting */
 int sound_close(int id);
 
-/* ---- keys: getchar() returns ASCII, or one of these ---- */
-#define KEY_UP 0x80
-#define KEY_DOWN 0x81
-#define KEY_LEFT 0x82
-#define KEY_RIGHT 0x83
-#define KEY_HOME 0x84
-#define KEY_END 0x85
-#define KEY_PAGE_UP 0x86
-#define KEY_PAGE_DOWN 0x87
-#define KEY_DELETE 0x88
-#define KEY_SWITCH 0x89      /* Alt+Tab (Tab again while Alt is held) */
-#define KEY_SWITCH_DONE 0x8A /* Alt let go after Alt+Tab */
-#define KEY_SWITCH_BACK 0x8B /* Shift+Alt+Tab: the same, going backwards */
+/* ---- keys ----
+
+   A key is a number: a character's (Unicode), or KEY_SPECIAL and a byte for
+   the arrows and the like. That is what getkey, MSG_KEY and EVENT_KEY give.
+   In a stream of bytes (getchar, read, a terminal) characters are UTF-8,
+   and such a key is its byte alone: in UTF-8 no character begins with it. */
+#define KEY_SPECIAL 0x110000
+int getkey(void);                               /* wait for one key: getchar() for whole characters */
+int key_from(int byte, int (*next)(void));      /* the key that begins with this byte; next() gives the others */
+/* The UTF-8 text a key types: how many bytes (0: it types nothing). */
+int key_text(int key, char out[5]);
+int key_types(int key);                         /* does it type a character? */
+#define KEY_UP 0x110080
+#define KEY_DOWN 0x110081
+#define KEY_LEFT 0x110082
+#define KEY_RIGHT 0x110083
+#define KEY_HOME 0x110084
+#define KEY_END 0x110085
+#define KEY_PAGE_UP 0x110086
+#define KEY_PAGE_DOWN 0x110087
+#define KEY_DELETE 0x110088
+#define KEY_SWITCH 0x110089      /* Alt+Tab (Tab again while Alt is held) */
+#define KEY_SWITCH_DONE 0x11008A /* Alt let go after Alt+Tab */
+#define KEY_SWITCH_BACK 0x11008B /* Shift+Alt+Tab: the same, going backwards */
 /* These come only to a program that has the display (see display_open). */
-#define KEY_SUPER 0x8C       /* the Super (Windows) key, pressed by itself */
-#define KEY_PRINT 0x8D       /* Print Screen */
-#define KEY_INSERT 0x8E
-#define KEY_VOLUME_UP 0x90
-#define KEY_VOLUME_DOWN 0x91
-#define KEY_VOLUME_MUTE 0x92
-#define KEY_F1 0xA0          /* F2 is KEY_F1 + 1, and so on to F12 */
+#define KEY_SUPER 0x11008C       /* the Super (Windows) key, pressed by itself */
+#define KEY_PRINT 0x11008D       /* Print Screen */
+#define KEY_INSERT 0x11008E
+#define KEY_VOLUME_UP 0x110090
+#define KEY_VOLUME_DOWN 0x110091
+#define KEY_VOLUME_MUTE 0x110092
+#define KEY_LAYOUT 0x110093      /* another keyboard layout is in use (Super+Space) */
+#define KEY_F1 0x1100A0          /* F2 is KEY_F1 + 1, and so on to F12 */
 #define MOD_SHIFT 1
 #define MOD_CTRL 2
 #define MOD_ALT 4
@@ -460,6 +472,37 @@ void screen_clear_eol(void);                    /* blank from cursor to end of l
 void screen_mirror(int on);                     /* copy output to the serial log? */
 void screen_left(int cells);                    /* step the cursor back without erasing */
 #define COLOR_DEFAULT 0xD0D4DC
+
+/* ---- text beyond ASCII (UTF-8; utf8.c) ----
+
+   Lengths are bytes, or -1 for all up to the 0. */
+int utf8_get(const char *s, i64 len, unsigned *code); /* the character at s; returns its bytes (a wrong byte: 1, and 0xFFFD) */
+int utf8_put(char *out, unsigned code);         /* writes 1 to 4 bytes, no 0; returns how many */
+/* Where the next character begins, and the one before: with its accents,
+   as a whole where several make one picture. For carets and Backspace. */
+i64 utf8_next(const char *s, i64 len, i64 at);
+i64 utf8_prev(const char *s, i64 at);
+int utf8_cells(unsigned code);                  /* how many cells of a terminal it takes: 0, 1 or 2 */
+int text_cells(const char *s, i64 len);         /* ... and a text */
+i64 text_fit(const char *s, i64 len, int cells); /* how many bytes fit into so many cells */
+i64 text_length(const char *s, i64 len);        /* characters */
+void utf8_trim(char *s);                        /* take off a character that is cut at the end */
+unsigned utf8_upper(unsigned code);
+unsigned utf8_lower(unsigned code);
+int text_casecmp(const char *a, const char *b, i64 n); /* like strncasecmp, for all letters */
+int utf8_letter(unsigned code);                 /* a letter or a digit of any script? */
+unsigned utf8_base(unsigned code);              /* the letter without its accent */
+char *text_to_case(const char *s, i64 len, int upper, i64 *out_len); /* to free(); out_len may be NULL */
+int text_order(const char *a, const char *b);   /* how names are sorted */
+/* What is being looked for: capitals and small letters are alike, and an
+   accent counts only if it was typed. */
+int text_begins(const char *text, const char *what);
+char *text_find(const char *text, const char *what);
+/* A line being typed: put text in at the caret (returns how many bytes went
+   in); do what a key does to it (letters, Backspace, Delete, left, right,
+   Home, End; 0 if it is none of these). */
+int text_insert(char *text, size_t max, int *caret, const char *s, int n);
+int text_edit(char *text, size_t max, int *caret, int key);
 
 /* ---- strings and memory ---- */
 size_t strlen(const char *s);
@@ -492,7 +535,8 @@ void free(void *ptr);
 int putchar(int c);
 int puts(const char *s);
 /* Supports %d %i %u %x %c %s %p %%, the l/ll length modifiers, and a
-   zero-padded or space-padded width such as %5d or %08x. */
+   zero-padded or space-padded width such as %5d or %08x. The width of a %s
+   counts cells of the terminal, so that columns of any letters line up. */
 int printf(const char *fmt, ...);
 int eprintf(const char *fmt, ...); /* the same for error messages: standard error (2>) */
 int vprintf(const char *fmt, va_list ap);

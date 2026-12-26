@@ -1560,6 +1560,13 @@ static void add_piece(int i, const char *s, size_t n, void *table) {
     str_drop(k);
 }
 
+/* The byte that is `count` characters after `from`. */
+static size_t byte_of(const Str *s, size_t from, i64 count) {
+    unsigned code;
+    while (count-- > 0 && from < s->n) from += (size_t)utf8_get(s->s + from, (i64)(s->n - from), &code);
+    return from;
+}
+
 static Value builtin(Node *n) {
     Node *args = n->a;
     int count = 0;
@@ -1578,7 +1585,7 @@ static Value builtin(Node *n) {
     double x = 0;
     Value r = {0};
     switch (n->op) {
-    case F_LENGTH: s = to_str(a); r = number((double)s->n); break;
+    case F_LENGTH: s = to_str(a); r = number((double)text_length(s->s, (i64)s->n)); break;
     case F_SUBSTR: {
         s = to_str(a);
         b = eval(args->next);
@@ -1593,7 +1600,10 @@ static Value builtin(Node *n) {
         double begin = (double)(i64)(from + (from < 0 ? -0.5 : 0.5)), end = len >= 1e17 ? 1e18 : begin + (double)(i64)(len + (len < 0 ? -0.5 : 0.5));
         if (begin < 1) begin = 1;
         if (end > (double)s->n + 1) end = (double)s->n + 1;
-        r = end > begin ? text(str_new(s->s + (size_t)begin - 1, (size_t)(end - begin))) : text(str_new("", 0));
+        if (end > begin) { /* (counted in characters) */
+            size_t first = byte_of(s, 0, (i64)begin - 1), last = byte_of(s, first, (i64)(end - begin));
+            r = text(str_new(s->s + first, last - first));
+        } else r = text(str_new("", 0));
         break;
     }
     case F_INDEX: {
@@ -1602,7 +1612,7 @@ static Value builtin(Node *n) {
         t = to_str(b);
         drop(b);
         for (size_t i = 0; i + t->n <= s->n && !x; i++)
-            if (!memcmp(s->s + i, t->s, t->n)) x = (double)i + 1;
+            if (!memcmp(s->s + i, t->s, t->n)) x = (double)text_length(s->s, (i64)i) + 1;
         r = number(x);
         break;
     }
@@ -1626,9 +1636,10 @@ static Value builtin(Node *n) {
         s = to_str(a);
         pattern_span m[PATTERN_GROUPS];
         int found = pattern_find(regex_of(args->next), s->s, s->n, 0, m);
-        set_global(V_RSTART, number(found ? (double)m[0].from + 1 : 0));
-        set_global(V_RLENGTH, number(found ? (double)(m[0].to - m[0].from) : -1));
-        r = number(found ? (double)m[0].from + 1 : 0);
+        double first = found ? (double)text_length(s->s, m[0].from) + 1 : 0;
+        set_global(V_RSTART, number(first));
+        set_global(V_RLENGTH, number(found ? (double)text_length(s->s + m[0].from, m[0].to - m[0].from) : -1));
+        r = number(first);
         break;
     }
     case F_SIN: r = number(sin(to_num(a))); break;
@@ -1653,8 +1664,12 @@ static Value builtin(Node *n) {
         break;
     case F_TOLOWER: case F_TOUPPER:
         s = to_str(a);
-        t = str_new(s->s, s->n);
-        for (size_t i = 0; i < t->n; i++) t->s[i] = (char)(n->op == F_TOLOWER ? tolower(t->s[i]) : toupper(t->s[i]));
+        {
+            i64 made;
+            char *other = must(text_to_case(s->s, (i64)s->n, n->op == F_TOUPPER, &made));
+            t = str_new(other, (size_t)made);
+            free(other);
+        }
         r = text(str_keep(t));
         break;
     case F_SYSTEM: {

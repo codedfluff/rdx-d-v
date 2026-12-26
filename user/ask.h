@@ -11,11 +11,15 @@ typedef struct {
     int events;
     int x, y, buttons;  /* the pointer */
     int lit;            /* scratch for the user */
+    int layout_x, layout_y; /* (stage_layout) */
 } stage;
 
 /* `above`: over the program that has the screen. 0, or -1. */
 int stage_open(stage *s, int above);
 void stage_show(stage *s);
+/* Draw which keyboard layout is in use there, if there are several; a click
+   on it changes it. Then stage_wait gives KEY_LAYOUT: draw again. */
+void stage_layout(stage *s, int x, int y);
 /* The next key (what KEY_... and letters are), or one of these. Waits up to
    ms (-1: for ever). */
 enum { STAGE_NOTHING = 0, STAGE_CLICK = -1, STAGE_MOVED = -2, STAGE_GONE = -3 };

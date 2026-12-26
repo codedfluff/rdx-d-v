@@ -57,8 +57,16 @@ static int compare_by(const char *a, const char *b, const Key *k) {
         c = (x > y) - (x < y);
     } else {
         while (!c && a < a_end && b < b_end) {
-            int x = (unsigned char)*a++, y = (unsigned char)*b++;
-            c = k->fold ? toupper(x) - toupper(y) : x - y;
+            unsigned x = (unsigned char)*a, y = (unsigned char)*b;
+            if (k->fold && (x | y) >= 0x80) { /* (whole characters) */
+                a += utf8_get(a, a_end - a, &x);
+                b += utf8_get(b, b_end - b, &y);
+                x = utf8_upper(x), y = utf8_upper(y);
+            } else {
+                a++, b++;
+                if (k->fold) x = (unsigned)toupper((int)x), y = (unsigned)toupper((int)y);
+            }
+            c = (x > y) - (x < y);
         }
         if (!c) c = (a < a_end) - (b < b_end);
     }

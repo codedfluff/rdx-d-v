@@ -25,11 +25,13 @@
 #define GUI_SERVICE "desktop"
 
 /* Every message, each way, is exactly this 64-byte record. */
+#define GUI_TEXT 96
+#define GUI_PIECE (GUI_TEXT - 1)
 typedef struct {
     unsigned type;   /* MSG_... */
     unsigned window; /* which window it is about */
     int a, b, c, d;  /* numbers; what they mean depends on the type */
-    char text[40];   /* a title or a name, NUL-terminated */
+    char text[GUI_TEXT]; /* a title or a name, NUL-terminated */
 } gui_message;
 
 /* Program -> desktop */
@@ -39,7 +41,7 @@ typedef struct {
 #define MSG_TITLE 3   /* text = new title */
 #define MSG_DESTROY 4 /* the window is no longer wanted */
 #define MSG_SETTINGS 5 /* the desktop's settings (DESKTOP_SETTINGS) changed: read them again */
-#define MSG_NOTIFY 6   /* a notification, in pieces of 39 bytes: a = piece number, c = 1 on the last, text */
+#define MSG_NOTIFY 6   /* a notification, in pieces of GUI_PIECE bytes: a = piece number, c = 1 on the last, text */
 #define MSG_POWER 7    /* a = GUI_LOCK, GUI_LOG_OUT, GUI_RESTART or GUI_SHUT_DOWN */
 
 /* The desktop's settings file, lines of name=value:
@@ -88,7 +90,7 @@ typedef struct gui_window {
     int width, height;
     char shm_name[40];
     /* (for having it again after the desktop crashed) */
-    char title[40], takes[40];
+    char title[GUI_TEXT], takes[40];
     int resizable, hover, unsaved, progress, keys, grab, full, frame_out;
     struct gui_window *next;
 } gui_window;

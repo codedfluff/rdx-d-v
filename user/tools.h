@@ -29,3 +29,14 @@ unsigned crc32_of(unsigned crc, const void *data, size_t len); /* (begin with 0)
 
 /* Memory, or an error message and the end of the program. */
 void *must(void *pointer);
+
+/* The keyboard layouts (layouts.c). */
+#define LAYOUTS_MAX 64
+#define LAYOUTS_USED 8
+typedef struct {
+    char name[12], brief[8], title[56]; /* cz, CS, Czech */
+} key_layout;
+int key_layouts(key_layout *out, int max); /* all there are; returns how many */
+/* Those Super+Space goes through, at most LAYOUTS_USED; *now: the one in use. */
+int key_layouts_used(key_layout *out, int *now);
+int key_layout_use(const char *name);

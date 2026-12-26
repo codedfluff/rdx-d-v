@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Fonts test</title>
+<style>span { font: 100px sans-serif; white-space: pre }</style></head>
+<body>
+<!-- With rdxtest.ttc in /Fonts (every letter in it is 0.75 em wide). -->
+<p><span id="a">日</span><span id="b">日本語</span><span id="c">🎉</span><span id="d">🇨🇿</span><span id="e">👍🏽</span><span id="f">e&#x301;</span><span id="g">e</span><span id="h">&#x5b57;</span></p>
+<p id="out"></p>
+<script>
+var w = {}, bad = [];
+for (var id of "abcdefgh") w[id] = document.getElementById(id).getBoundingClientRect().width;
+function is(name, ok) { if (!ok) bad.push(name); }
+is("a letter of the test font", Math.abs(w.a - 75) < 1.5);
+is("three of them", Math.abs(w.b - 225) < 2);
+is("an emoji", w.c > 80);
+is("a flag is one picture", Math.abs(w.d - w.c) < 2);
+is("a thumb with a skin colour is one picture", Math.abs(w.e - w.c) < 2);
+is("an accent on a letter takes no room", Math.abs(w.f - w.g) < 2);
+is("a letter no font has gets a box", w.h > 20);
+document.getElementById("out").textContent = bad.length ? "FONTS TEST: " + bad.join(", ") + " " + JSON.stringify(w) : "FONTS TEST OK";
+</script>
+</body></html>

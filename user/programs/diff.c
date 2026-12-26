@@ -26,6 +26,13 @@ static int same_line(const char *a, const char *b) {
             while (is_space(*b)) b++;
             if (!*a || !*b) return !*a && !*b;
         }
+        if (any_case && (*a & *b & 0x80)) {
+            unsigned x, y;
+            a += utf8_get(a, -1, &x);
+            b += utf8_get(b, -1, &y);
+            if (utf8_lower(x) != utf8_lower(y)) return 0;
+            continue;
+        }
         if (any_case ? tolower(*a) != tolower(*b) : *a != *b) return 0;
         if (!*a) return 1;
         a++, b++;

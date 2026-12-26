@@ -99,10 +99,7 @@ static const char *kind_of(const Entry *e) {
     return "File";
 }
 
-static int compare_names(const char *a, const char *b) {
-    for (; *a && tolower((unsigned char)*a) == tolower((unsigned char)*b); a++, b++) {}
-    return tolower((unsigned char)*a) - tolower((unsigned char)*b);
-}
+static int compare_names(const char *a, const char *b) { return text_order(a, b); }
 
 static int before(const Entry *a, const Entry *b) {
     if (a->folder != b->folder) return a->folder; /* (folders first, whichever way) */
@@ -131,14 +128,7 @@ static void sort_entries(void) {
 static char query[60];
 static int searching; /* the search box has the keyboard */
 
-static int contains(const char *text, const char *what) {
-    for (; *text; text++) {
-        int k = 0;
-        while (what[k] && tolower((unsigned char)text[k]) == tolower((unsigned char)what[k])) k++;
-        if (!what[k]) return 1;
-    }
-    return !*what;
-}
+static int contains(const char *text, const char *what) { return text_find(text, what) != NULL; }
 
 /* Take in a folder's contents; `within` is its path from `here` ("" for
    here itself). A search goes into the folders below too. */
@@ -1244,18 +1234,8 @@ static void draw(void) {
 /* ---------------------------------------------------------------- input */
 
 static void edit_text(char *text, int *at, int max, int key) {
-    int n = (int)strlen(text);
-    if (key == '\b' && *at > 0) memmove(text + *at - 1, text + *at, (size_t)(n - *at + 1)), --*at;
-    else if (key == KEY_DELETE && *at < n) memmove(text + *at, text + *at + 1, (size_t)(n - *at));
-    else if (key == KEY_LEFT && *at > 0) --*at;
-    else if (key == KEY_RIGHT && *at < n) ++*at;
-    else if (key == KEY_HOME) *at = 0;
-    else if (key == KEY_END) *at = n;
-    else if (key == 21) text[0] = 0, *at = 0; /* Ctrl+U */
-    else if (key >= 32 && key < 127 && n < max - 1) {
-        memmove(text + *at + 1, text + *at, (size_t)(n - *at + 1));
-        text[(*at)++] = (char)key;
-    }
+    if (key == CTRL('U')) text[0] = 0, *at = 0;
+    else text_edit(text, (size_t)max, at, key);
 }
 
 static void move_cursor(int to) {
@@ -1279,7 +1259,9 @@ static void move_cursor(int to) {
 static void type_ahead(int key) { /* the next name that starts with it */
     for (int k = 1; k <= count; k++) {
         int i = (cursor + k + count) % count;
-        if (tolower((unsigned char)path_name(entries[i].name)[0]) == tolower(key)) {
+        unsigned first;
+        utf8_get(path_name(entries[i].name), -1, &first);
+        if (utf8_lower(first) == utf8_lower((unsigned)key)) {
             choose_only(i);
             return;
         }
@@ -1345,7 +1327,7 @@ static int key_event(int k) {
     else if (k == ('z' & 31)) undo();
     else if (k == ('f' & 31)) searching = 1;
     else if (k == ('w' & 31)) return 1;
-    else if (k > 32 && k < 127 && count) type_ahead(k);
+    else if (k != ' ' && key_types(k) && count) type_ahead(k);
     return 0;
 }
 

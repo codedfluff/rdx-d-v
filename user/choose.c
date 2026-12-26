@@ -42,10 +42,7 @@ static int saving, every, hot, held;
 static enum { ASK_NOTHING, ASK_REPLACE, ASK_FOLDER } asking;
 static char note[160];
 
-static int order(const char *a, const char *b) {
-    for (; *a && tolower((unsigned char)*a) == tolower((unsigned char)*b); a++, b++) {}
-    return tolower((unsigned char)*a) - tolower((unsigned char)*b);
-}
+static int order(const char *a, const char *b) { return text_order(a, b); }
 
 /* Does the name end in one of the endings asked for? */
 static int right_kind(const char *n) {
@@ -289,21 +286,6 @@ static void make_folder(void) {
     visit(fresh);
 }
 
-static void type(char *text, int *at, int max, int k) {
-    int n = (int)strlen(text);
-    if (k == KEY_LEFT && *at > 0) (*at)--;
-    else if (k == KEY_RIGHT && *at < n) (*at)++;
-    else if (k == KEY_HOME) *at = 0;
-    else if (k == KEY_END) *at = n;
-    else if ((k == 8 && *at > 0) || (k == KEY_DELETE && *at < n)) {
-        if (k == 8) (*at)--;
-        memmove(text + *at, text + *at + 1, (size_t)(n - *at));
-    } else if (k >= 32 && k < 127 && n < max - 1) {
-        memmove(text + *at + 1, text + *at, (size_t)(n - *at + 1));
-        text[(*at)++] = (char)k;
-    }
-}
-
 /* Both of these return 1 when a file is taken, -1 to give up. */
 static int key(int k, char *out, int max) {
     int enter = k == '\n' || k == '\r';
@@ -311,7 +293,7 @@ static int key(int k, char *out, int max) {
         int what = asking;
         if (k == KEY_ESCAPE) asking = ASK_NOTHING;
         else if (what == ASK_FOLDER && enter) make_folder();
-        else if (what == ASK_FOLDER) type(fresh, &fresh_caret, 100, k);
+        else if (what == ASK_FOLDER) text_edit(fresh, 100, &fresh_caret, k);
         else if (enter) {
             asking = ASK_NOTHING;
             return take(out, max, 1);
@@ -326,8 +308,8 @@ static int key(int k, char *out, int max) {
     else if (k == KEY_PAGE_UP) pick(chosen > rows() ? chosen - rows() : 0);
     else if (k == 8 && !name[0]) go_up();
     else {
-        if ((k >= 32 && k < 127) || k == 8 || k == KEY_DELETE) chosen = -1; /* (the name counts now) */
-        type(name, &caret, (int)sizeof(name), k);
+        if (key_types(k) || k == 8 || k == KEY_DELETE) chosen = -1; /* (the name counts now) */
+        text_edit(name, sizeof(name), &caret, k);
         note[0] = 0;
     }
     return 0;

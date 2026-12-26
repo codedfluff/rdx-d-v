@@ -481,11 +481,13 @@ int readline(char *buf, int max) {
             break;
         }
         if (c == 8) {
+            /* (a whole UTF-8 character) */
+            while (n > 0 && (buf[n - 1] & 0xC0) == 0x80) n--;
             if (n > 0) {
                 n--;
                 write("\b", 1);
             }
-        } else if (c >= 32 && c < 127 && n < max - 1) {
+        } else if (((c >= 32 && c < 127) || c >= 0xC2 || (c >= 0x80 && n > 0 && (buf[n - 1] & 0x80))) && n < max - 1) {
             buf[n++] = (char)c;
             write(&buf[n - 1], 1);
         }

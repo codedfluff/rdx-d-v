@@ -1421,7 +1421,7 @@ static Regex *regex_compile(JsStr *pattern, JsStr *flags, const char **error) {
     int n = 0;
     for (int i = 0; i < pattern->len;) {
         unsigned c;
-        i += utf8_next(pattern->s + i, pattern->len - i, &c);
+        i += js_utf8_next(pattern->s + i, pattern->len - i, &c);
         if (c > 0xFFFF && !re->unicode) {
             p[n++] = 0xD800 + ((c - 0x10000) >> 10);
             c = 0xDC00 + ((c - 0x10000) & 0x3FF);

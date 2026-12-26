@@ -69,10 +69,18 @@ What's in it:
     a USB RDX disk; every disk and what is on it; the screen mode (from
     the modes the firmware offers, used from the next start); power (shut
     down, restart, lock, the screen going black when idle); mouse and keyboard
-    (layout: US, UK, German, French or Dvorak; key repeat, pointer,
+    (forty layouts, with accents, dead keys and AltGr; key repeat, pointer,
     double-click and wheel speed); date and time (time
     zone, 12/24-hour clock, setting the time, internet time over NTP); and
     the desktop's settings (wallpaper, start-up, lock screen);
+  - text in any script, as UTF-8, in every program, in file names and on the
+    text console. Letters the font in use lacks are taken from others:
+    RDX comes with Latin, Greek and Cyrillic, a few more scripts and 699
+    emoji. For Chinese, Japanese, Korean and so on, copy a font (`.ttf`,
+    `.otf` or `.ttc`) into `/Fonts`, or into `Fonts` in your own folder;
+  - several keyboard layouts at once: Super+Space goes from one to the next,
+    and the taskbar shows which it is (also on the login screen);
+  - emoji and symbols to pick from, by name or by looking: Super+.;
   - themes: nine colours for windows and buttons, light or dark, glass of any
     of those colours and as clear as you like, all saved as one small file
     (Control panel, Themes; dark is also in the quick settings, Super+A).
@@ -111,7 +119,7 @@ What's in it:
 - **Web browser** (`user/programs/browser.c` and `user/web/`):
   - HTML parsing and the CSS cascade;
   - layout: block, inline, flex, grid and tables;
-  - TrueType and web fonts (WOFF, WOFF2);
+  - TrueType, OpenType and web fonts (WOFF, WOFF2), emoji in colour;
   - backgrounds, gradients, rounded corners and shadows;
   - a JavaScript engine with a DOM, `fetch`, iframes and workers;
   - tabs that come back after a restart, bookmarks (Ctrl+D), the pages
@@ -219,4 +227,6 @@ version 2 (`user/doom/LICENSE`; what was changed for RDX is in `user/doom/README
 is not in this repository: put `freedoom1.wad.gz` and `freedoom2.wad.gz` (Freedoom, packed with
 gzip) into `games` before building, or copy your own `DOOM.WAD` into `/Games` on RDX.
 
-Everything else was written for RDX.
+Everything else was written for RDX, the emoji font (`tools/genemoji.py`) too. The font
+`tools/webtests/rdxtest.ttc`, for tests only, is made of a few letters of Liberation Sans and is
+under the same licence.

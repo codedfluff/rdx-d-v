@@ -36,11 +36,7 @@ static int compare(const void *x, const void *y) {
     return backwards ? -c : c;
 }
 
-static size_t cells(const char *s) {
-    size_t n = 0;
-    for (; *s; s++) n += (*s & 0xC0) != 0x80;
-    return n;
-}
+static size_t cells(const char *s) { return (size_t)text_cells(s, -1); }
 
 static void name(const Entry *e, size_t width) {
     size_t n = strlen(e->name);

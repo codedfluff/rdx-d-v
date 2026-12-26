@@ -212,7 +212,7 @@ static int window_back(gui_window *w) {
         if (got) remember(&m);
     }
     w->id = m.window;
-    m.text[39] = 0;
+    m.text[GUI_PIECE] = 0;
     unsigned *pixels = m.a == w->width && m.b == w->height ? shm_open(m.text, (size_t)w->width * (size_t)w->height * 4) : NULL;
     if (pixels) {
         /* Usually the same memory. If not, what was in it goes along. */
@@ -323,7 +323,7 @@ static gui_window *new_window(int width, int height, const char *title, int resi
         m.a = width;
         m.b = height;
         m.c = resizable;
-        for (int i = 0; title[i] && i < 39; i++) m.text[i] = title[i];
+        snprintf(m.text, sizeof(m.text), "%s", title);
         got = send_message(&m);
         /* Wait for the answer, keeping anything else for later. */
         while (got >= 0 && (got = fetch(&m, 1)) >= 0) {
@@ -395,7 +395,7 @@ void gui_set_title(gui_window *w, const char *title) {
     memset(&m, 0, sizeof(m));
     m.type = MSG_TITLE;
     m.window = w->id;
-    for (int i = 0; title[i] && i < 39; i++) m.text[i] = title[i];
+    snprintf(m.text, sizeof(m.text), "%s", title);
     send_message(&m);
 }
 
@@ -539,15 +539,15 @@ int gui_notify(const char *text) {
     if (gui_connect() < 0) return -1;
     int len = (int)strlen(text);
     if (len > GUI_NOTIFY_MAX) len = GUI_NOTIFY_MAX;
-    int pieces = len ? (len + 38) / 39 : 1;
+    int pieces = len ? (len + GUI_PIECE - 1) / GUI_PIECE : 1;
     for (int i = 0; i < pieces; i++) {
         gui_message m;
         memset(&m, 0, sizeof(m));
         m.type = MSG_NOTIFY;
         m.a = i;
         m.c = i == pieces - 1;
-        int n = len - i * 39;
-        memcpy(m.text, text + i * 39, (size_t)(n > 39 ? 39 : n));
+        int n = len - i * GUI_PIECE;
+        memcpy(m.text, text + i * GUI_PIECE, (size_t)(n > GUI_PIECE ? GUI_PIECE : n));
         send_message(&m);
     }
     return 0;
@@ -602,13 +602,13 @@ void gui_session(const char *what) {
 
 static void send_session(void) {
     int len = (int)strlen(session);
-    for (int i = 0; i == 0 || i * 39 < len; i++) {
+    for (int i = 0; i == 0 || i * GUI_PIECE < len; i++) {
         gui_message m;
         memset(&m, 0, sizeof(m));
         m.type = MSG_SESSION;
         m.a = i;
-        int n = len - i * 39;
-        memcpy(m.text, session + i * 39, (size_t)(n > 39 ? 39 : n));
+        int n = len - i * GUI_PIECE;
+        memcpy(m.text, session + i * GUI_PIECE, (size_t)(n > GUI_PIECE ? GUI_PIECE : n));
         send_message(&m);
     }
 }

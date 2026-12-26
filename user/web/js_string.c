@@ -288,7 +288,7 @@ static JsStr *str_case(JsStr *s, int lower) {
     int unit = 0;
     while (i < s->len) {
         unsigned c;
-        i += utf8_next(s->s + i, s->len - i, &c);
+        i += js_utf8_next(s->s + i, s->len - i, &c);
         const UniText *more = lower || c < 128 ? NULL : uni_text(UNI_SPECIAL, COUNT_OF(UNI_SPECIAL), c);
         if (more) buf_c(&b, more->to);
         else if (lower && c == 0x130) buf_c(&b, "i\xCC\x87");
@@ -393,7 +393,7 @@ NATIVE(string_well_formed) {
     int ok = 1;
     for (int i = 0; i < s->len && !str_is_ascii(s);) {
         unsigned c;
-        i += utf8_next(s->s + i, s->len - i, &c);
+        i += js_utf8_next(s->s + i, s->len - i, &c);
         if (c >= 0xD800 && c < 0xE000) ok = 0, c = 0xFFFD;
         put_utf8(&b, c);
     }
@@ -439,7 +439,7 @@ static int uni_normalize(JsStr *s, int compose, int compat, unsigned **out) {
     if (!a) return 0;
     for (int i = 0; i < s->len;) {
         unsigned c;
-        i += utf8_next(s->s + i, s->len - i, &c);
+        i += js_utf8_next(s->s + i, s->len - i, &c);
         if (n + 32 > cap) {
             unsigned *more = realloc(a, sizeof(unsigned) * (size_t)(cap * 2));
             if (!more) break;
@@ -455,7 +455,7 @@ static int uni_normalize(JsStr *s, int compose, int compat, unsigned **out) {
             if (k % 28) a[n++] = 0x11A7 + k % 28;
         } else if (t) {
             int len = (int)strlen(t->to);
-            for (int k = 0; k < len;) k += utf8_next(t->to + k, len - k, &a[n++]);
+            for (int k = 0; k < len;) k += js_utf8_next(t->to + k, len - k, &a[n++]);
         } else {
             a[n++] = c;
         }

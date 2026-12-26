@@ -13,7 +13,7 @@ static i64 walk(const char *path) {
     i64 *sizes = malloc(MAX_ENTRIES * sizeof(i64));
     if (!names || !sizes) return 0;
     int count = 0;
-    char name[64];
+    char name[256];
     i64 size, total = 0;
     for (int i = 0; count < MAX_ENTRIES && (size = file_list(i, name, sizeof(name))) != -1; i++) {
         strcpy(names[count], name);

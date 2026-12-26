@@ -50,7 +50,7 @@ static char *match(const char *s, const char *text) {
     pattern_span at[PATTERN_GROUPS];
     int group = strstr(text, "\\(") != NULL;
     int found = pattern_find(p, s, strlen(s), 0, at) && at[0].from == 0;
-    if (!group) return number(found ? at[0].to : 0);
+    if (!group) return number(found ? text_length(s, at[0].to) : 0);
     if (!found || at[1].from < 0) return "";
     size_t n = (size_t)(at[1].to - at[1].from);
     char *r = must(calloc(1, n + 1));
@@ -66,24 +66,34 @@ static char *one(void) {
             if (!next_is(")")) fail("a ( without its )");
             return v;
         }
-        if (next_is("length")) return number((i64)strlen(one()));
+        if (next_is("length")) return number(text_length(one(), -1));
         if (left > 2 && next_is("match")) {
             char *s = one();
             return match(s, one());
         }
         if (left > 2 && next_is("index")) {
             char *s = one(), *set = one();
-            for (int i = 0; s[i]; i++)
-                if (strchr(set, s[i])) return number(i + 1);
+            i64 count = 1;
+            for (unsigned c, d; *s; count++) {
+                s += utf8_get(s, -1, &c);
+                for (const char *t = set; *t;) {
+                    t += utf8_get(t, -1, &d);
+                    if (c == d) return number(count);
+                }
+            }
             return "0";
         }
         if (left > 3 && next_is("substr")) {
             char *s = one();
-            i64 from = 0, n = 0, len = (i64)strlen(s);
+            i64 from = 0, n = 0, len = text_length(s, -1);
             if (!is_number(one(), &from) || !is_number(one(), &n) || from < 1 || n < 1 || from > len) return "";
             if (n > len - from + 1) n = len - from + 1;
-            s[from - 1 + n] = 0;
-            return s + from - 1;
+            unsigned c;
+            while (--from > 0) s += utf8_get(s, -1, &c);
+            char *end = s;
+            while (n-- > 0) end += utf8_get(end, -1, &c);
+            *end = 0;
+            return s;
         }
     }
     left--;

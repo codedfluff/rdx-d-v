@@ -8,9 +8,13 @@
 #define TRAY_DESK_W 20
 #define TRAY_W (TRAY_STRIP + TRAY_CLOCK_W + 3 * TRAY_ICON_W + DESKS * TRAY_DESK_W + 14)
 
-enum { TRAY_NOTHING, TRAY_SHOW, TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_QUICK, TRAY_DESK /* + which */ };
+static key_layout layouts_used[LAYOUTS_USED]; /* those Super+Space goes through; shown when there are two */
+static int layouts_count, layout_now;
+#define TRAY_LAYOUT_W (layouts_count > 1 ? 34 : 0)
 
-static int tray_x(void) { return screen.width - TRAY_W; }
+enum { TRAY_NOTHING, TRAY_SHOW, TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_QUICK, TRAY_LAYOUT, TRAY_DESK /* + which */ };
+
+static int tray_x(void) { return screen.width - TRAY_W - TRAY_LAYOUT_W; }
 
 static int tray_hit(int px) {
     int right = screen.width - TRAY_STRIP;
@@ -19,6 +23,7 @@ static int tray_hit(int px) {
     if (px >= (right -= TRAY_ICON_W)) return TRAY_VOLUME;
     if (px >= (right -= TRAY_ICON_W)) return TRAY_NETWORK;
     if (px >= (right -= TRAY_ICON_W)) return TRAY_QUICK;
+    if (px >= (right -= TRAY_LAYOUT_W)) return TRAY_LAYOUT;
     right -= DESKS * TRAY_DESK_W;
     if (px >= right) return TRAY_DESK + (px - right) / TRAY_DESK_W;
     return TRAY_NOTHING;
@@ -82,6 +87,10 @@ static void tray_refresh(void) {
         }
         free(text);
     }
+    key_layout was = layouts_used[layout_now];
+    int count = layouts_count;
+    layouts_count = key_layouts_used(layouts_used, &layout_now);
+    if (count != layouts_count || strcmp(was.name, layouts_used[layout_now].name)) touch_taskbar();
     if (old != volume * 8 + muted * 4 + sound_card * 2 + net_up) touch_taskbar();
 }
 
@@ -167,7 +176,7 @@ static void quick_rect(int i, int *x, int *y, int *w, int *h) { /* (within the p
 
 static void panel_rect(int *x, int *y, int *w, int *h) {
     *w = panel == TRAY_CLOCK || panel == TRAY_QUICK ? 300 : 260;
-    *h = panel == TRAY_CLOCK ? 236 + (past_count ? 30 + past_count * 38 : 30) : panel == TRAY_VOLUME ? 84 : panel == TRAY_QUICK ? QUICK_H : 60 + net_lines * 20 + 10;
+    *h = panel == TRAY_LAYOUT ? 52 + layouts_count * 30 : panel == TRAY_CLOCK ? 236 + (past_count ? 30 + past_count * 38 : 30) : panel == TRAY_VOLUME ? 84 : panel == TRAY_QUICK ? QUICK_H : 60 + net_lines * 20 + 10;
     *x = screen.width - *w - 8;
     *y = work_height() - *h - 6;
 }
@@ -216,6 +225,20 @@ static void volume_key(int key) {
     }
     panel_until = uptime_ms() + 1500;
     touch_panel();
+}
+
+/* Super+Space: the kernel has switched. Say to what, and remember it. */
+static void layout_switched(void) {
+    tray_refresh();
+    key_layout_use(layouts_used[layout_now].name);
+    if (locked_now()) return;
+    if (panel != TRAY_LAYOUT) {
+        close_panel();
+        panel = TRAY_LAYOUT;
+    }
+    panel_until = uptime_ms() + 1500;
+    touch_panel();
+    touch_taskbar();
 }
 
 static int days_in(int year, int month) {
@@ -280,6 +303,15 @@ static void draw_panel(canvas *v, int ox, int oy) {
         draw_volume(v, x, y, w);
     } else if (panel == TRAY_QUICK) {
         draw_quick(v, x, y, w);
+    } else if (panel == TRAY_LAYOUT) {
+        for (int i = 0; i < layouts_count; i++) {
+            int ry = y + 8 + i * 30;
+            if (i == layout_now) draw_pick(v, x + 6, ry, w - 12, 28);
+            else if (inside(pointer_x - (x - ox) + x, pointer_y - (y - oy) + y, x + 6, ry, w - 12, 28)) ui_frame(v, x + 6, ry, w - 12, 28, 4, ui_theme(0xB4C1D0));
+            ui_text(v, x + 16, ry + 6, layouts_used[i].brief, UI_SIZE, 1, UI_ACCENT);
+            ui_text_fit(v, x + 50, ry + 6, w - 66, layouts_used[i].title, UI_SIZE, 0, UI_DARK);
+        }
+        draw_card_button(v, x + 16, y + h - 38, w - 32, 28, "Keyboard settings", 0);
     } else if (panel == TRAY_NETWORK) {
         for (int i = 0; i < net_lines; i++) ui_text(v, x + 16, y + 14 + i * 20, net_text[i], UI_SIZE, !i, i ? UI_GREY : UI_DARK);
         draw_card_button(v, x + 16, y + h - 40, w - 32, 28, "Network settings", 0);
@@ -387,6 +419,13 @@ static int panel_press(int px, int py) {
             panel_dragging = 1;
             panel_volume_to(px);
         }
+    } else if (panel == TRAY_LAYOUT) {
+        int i = (py - y - 8) / 30;
+        close_panel();
+        if (py >= y + h - 38) launch("control input");
+        else if (py >= y + 8 && i < layouts_count) key_layout_use(layouts_used[i].name);
+        tray_refresh();
+        return 1;
     } else if (panel == TRAY_NETWORK) {
         if (py >= y + h - 40) {
             close_panel();
@@ -440,6 +479,12 @@ static void draw_tray(canvas *v, int ox, int oy) {
         int ly = mid - 5 + i * 5;
         ui_box(v, x + 8, ly, 16, 1, 0, UI_LIGHT, UI_LIGHT);
         ui_box(v, x + (i == 1 ? 17 : 10 + i), ly - 1, 3, 3, 0, quiet || night ? 0xFFD777 : UI_LIGHT, quiet || night ? 0xFFD777 : UI_LIGHT);
+    }
+    if (layouts_count > 1) {
+        const char *brief = layouts_used[layout_now].brief;
+        x -= TRAY_LAYOUT_W;
+        if (over == TRAY_LAYOUT || panel == TRAY_LAYOUT) draw_glow(v, x, y + 3, TRAY_LAYOUT_W, TASKBAR_H - 6, panel == TRAY_LAYOUT);
+        text_on_glass(v, x + (TRAY_LAYOUT_W - text_w(brief)) / 2, mid - 8, TRAY_LAYOUT_W, brief, UI_LIGHT);
     }
     x -= DESKS * TRAY_DESK_W;
     for (int i = 0; i < DESKS; i++) {

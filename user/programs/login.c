@@ -64,7 +64,7 @@ static void clock_at(canvas *c) {
 }
 
 static void password_box(canvas *c, int middle, int y, const char *typed, int wrong, int lit) {
-    int x = middle - 130, n = (int)strlen(typed);
+    int x = middle - 130, n = (int)text_length(typed, -1);
     ui_box(c, x, y, 220, 30, 4, 0xFFFFFF, 0xF1F5FA);
     ui_frame(c, x, y, 220, 30, 4, wrong ? 0xE05050 : 0x3C7FB1);
     for (int i = 0; i < n && i < 16; i++) ui_box(c, x + 12 + i * 12, y + 11, 8, 8, 4, 0x1B2A3D, 0x1B2A3D);
@@ -91,6 +91,7 @@ static int password_on(stage *s, const account *who, int locked) {
         int y = my + 36;
         if (asks) password_box(c, mx, y, typed, wrong, lit == 1);
         else ui_button(c, mx - 60, y, 120, 30, "Unlock", lit == 1 ? UI_LIT : 0);
+        if (asks) stage_layout(s, c->width - 128, c->height - 50);
         centered(c, mx, y + 44, wrong ? "That is not the password." : "", 14, 0, 0xFFC9C9);
         if (!locked) {
             ui_box(c, mx - 60, y + 80, 120, 28, 4, lit == 2 ? 0xA0FFFFFF : 0xD0FFFFFF, 0xE0FFFFFF);
@@ -101,7 +102,7 @@ static int password_on(stage *s, const account *who, int locked) {
             int key = stage_wait(s, 5000);
             int on = asks ? (s->y >= y && s->y < y + 30 && s->x >= mx + 100 && s->x < mx + 130) : (s->y >= y && s->y < y + 30 && s->x >= mx - 60 && s->x < mx + 60);
             if (!on && !locked && s->y >= y + 80 && s->y < y + 108 && s->x >= mx - 60 && s->x < mx + 60) on = 2;
-            size_t n = strlen(typed);
+            int n = (int)strlen(typed);
             if (key == STAGE_GONE) result = 0;
             else if (key == STAGE_NOTHING) {
                 if ((int)(time_now() / 60) == minute) continue;
@@ -119,9 +120,9 @@ static int password_on(stage *s, const account *who, int locked) {
                 }
             } else if (key == STAGE_CLICK) continue;
             else if (key == '\b' || key == 127) {
-                if (n) typed[n - 1] = 0;
-            } else if (key >= 32 && key < 127 && n + 1 < sizeof(typed)) {
-                typed[n] = (char)key, typed[n + 1] = 0;
+                text_edit(typed, sizeof(typed), &n, key);
+            } else if (key_types(key)) {
+                text_edit(typed, sizeof(typed), &n, key);
                 wrong = 0;
             }
             break;

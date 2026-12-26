@@ -5,6 +5,7 @@ scratch disk (build/test-disk.img), never your build/disk.img.
 Usage: python tools/smoke.py     (after build.cmd)
 Exit code 0 = all checks passed.
 """
+import codecs
 import filecmp
 import os
 import re
@@ -411,11 +412,12 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # often split across reads: an unfinished one at the end is held back until
 # the rest of it comes.
 pending = ""
+letters = codecs.getincrementaldecoder("utf-8")("replace")  # (nor are letters whole)
 
 
 def take(data):
     global pending
-    text = pending + data.decode("utf-8", "replace")
+    text = pending + letters.decode(data)
     pending = ""
     cut = text.rfind("\x1b")
     if cut >= 0 and not ANSI.match(text, cut) and len(text) - cut < 32:
@@ -510,6 +512,17 @@ def tap(key, ms=120):
     time.sleep(ms / 1000 + 0.15)
 
 
+def layouts_typed():
+    """Czech, German and Russian letters, a dead key and AltGr, with Super+Space in between."""
+    run("write /proc/settings input.layouts=us,cz,de,ru", "rdx> ")
+    send(b"echo ")
+    time.sleep(0.3)
+    for key in ("meta_l-spc", "2", "3", "4", "equal", "a", "meta_l-spc", "semicolon", "alt_r-q", "meta_l-spc", "a", "shift-b", "meta_l-spc", "a", "ret"):
+        tap(key, 60)
+    fine = wait_for("\u011b\u0161\u010d\xe1\xf6@\u0444\u0418a\r\n", 5) and wait_for("rdx> ", 5)
+    return run("write /proc/settings input.layouts=us", "rdx> ") and fine
+
+
 def used_memory():
     run("mem", "identity-mapped")
     wait_for("rdx> ", 5)
@@ -553,6 +566,21 @@ try:
         check("/proc cannot be written to",
               run("write /proc/version hacked", "cannot be changed") and wait_for("rdx> ", 5)
               and run("rm /proc/mem", "rdx> ") and run("cat /proc/version", "RDX 0.2.0\r\n") and wait_for("rdx> ", 5))
+        check("other keyboard layouts: letters, dead keys, AltGr, Super+Space", layouts_typed())
+        name = "\u017elu\u0165ou\u010dk\xfd_\u65e5\u672c\u8a9e_\U0001f389.txt"
+        check("a file with a name in many scripts is made, found, renamed, searched and copied",
+              run(f"echo 'P\u0159\xedli\u0161 \u65e5\u672c' > {name}", "rdx> ") and run("ls \u017e*\u8a9e*", name) and wait_for("rdx> ", 5)
+              and run(f"mv {name} nov\xfd_{name}", "rdx> ") and run("grep -il 'P\u0158\xcdLI\u0160' nov*", f"nov\xfd_{name}\r\n") and wait_for("rdx> ", 5)
+              and run("find / -iname 'NOV\xdd*'", f"nov\xfd_{name}\r\n") and wait_for("rdx> ", 5)
+              and run(f"cp nov\xfd_{name} {name}; cat {name}", "P\u0159\xedli\u0161 \u65e5\u672c\r\n") and wait_for("rdx> ", 5)
+              and run(f"rm nov\xfd_{name} {name}; ls | grep -c luto", "\r\n0\r\n") and wait_for("rdx> ", 5))
+        check("the text tools go by characters, not bytes",
+              run("echo \u017elu\u0165\xe1_\u65e5\u672c | rev", "\u672c\u65e5_\xe1\u0165ul\u017e\r\n") and wait_for("rdx> ", 5)
+              and run("echo \u017elu\u0165\xe1_\u65e5\u672c | cut -c 4-6", "\u0165\xe1_\r\n") and wait_for("rdx> ", 5)
+              and run("echo \u017elu\u0165\xe1 | tr '\u017e\u0165\xe1' 'zta'", "zluta\r\n") and wait_for("rdx> ", 5)
+              and run("echo \u017elu\u0165\xe1 | sed 's/^./<&>/; s/[\u0160-\u0170]/T/'", "<\u017e>luT\xe1\r\n") and wait_for("rdx> ", 5)
+              and run("echo \u017elu\u0165\xe1 | awk '{print length($0), toupper($0), substr($0, 4, 2)}'", "5 \u017dLU\u0164\xc1 \u0165\xe1\r\n") and wait_for("rdx> ", 5)
+              and run("X=\u017elu\u0165\xe1_\u65e5\u672c; echo ${#X} ${X:3:2} ${X^^}", "8 \u0165\xe1 \u017dLU\u0164\xc1_\u65e5\u672c\r\n") and wait_for("rdx> ", 5))
         check("exit leaves the shell and init starts a new one",
               run("set GONE=yes", "rdx> ") and run("exit", "Type 'help'", 10) and wait_for("rdx> ", 5)
               and run("echo [$GONE]", "[]\r\n") and wait_for("rdx> ", 5))
@@ -908,9 +936,10 @@ try:
         # A snapshot can catch the shell in the instant it is woken to look at a
         # child that just finished, so allow a few tries.
         def shell_seen_waiting():
-            run("ps | grep sh.exe", "sh.exe")
+            # (into a file: in "ps | grep" the shell is still starting grep)
+            run("ps > ps.txt; grep sh.exe ps.txt", " sh.exe")
             wait_for("rdx> ", 5)
-            return re.search(r"waiting +- +3 +[\d.]+ +sh\.exe", log[log.rindex("ps | grep sh.exe"):]) is not None
+            return re.search(r"waiting +- +3 +[\d.]+ +sh\.exe", log[log.rindex("grep sh.exe ps.txt"):]) is not None
 
         check("ps shows the shell (a ring 3 program) waiting, not polling",
               any(shell_seen_waiting() for _ in range(3)))
@@ -1001,6 +1030,12 @@ try:
         # Keys now go to the desktop, which passes them to the focused window:
         # the terminal, whose shell writes these files.
         type_keys("echo typed-in-a-window > winfile.txt\r")
+        type_keys("echo ")  # and the picker of emoji types into it, too
+        tap("meta_l-dot")
+        time.sleep(0.6)  # (QEMU lets the keys go one after the other)
+        type_keys("tada\r")
+        tap("esc")
+        type_keys("> emo.txt\r")
         type_keys("desktop > second.txt\r")
         click_at(1100, 200)  # the background: no window has the keyboard...
         type_keys("m")        # ...so keys are shortcuts: m opens the monitor
@@ -1022,6 +1057,7 @@ try:
               wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5))
         check("typing in the terminal window reaches its shell",
               run("cat winfile.txt", "typed-in-a-window\r\n") and wait_for("rdx> ", 5))
+        check("Super+. finds an emoji by its name and types it", run("cat emo.txt", "\U0001f389\r\n") and wait_for("rdx> ", 5))
         check("a second desktop is refused (the name is taken)",
               run("cat second.txt", "already listening") and wait_for("rdx> ", 5))
         run("cat ps-open.txt", "rdx> ")
@@ -1263,6 +1299,9 @@ try:
               run("browser --dump help.html", "start page[1]", 15) and "cafe shows as cafe" in log[log.rindex("browser --dump help.html"):]
               and "&entities; and UTF-8" in log[log.rindex("browser --dump help.html"):]
               and wait_for("1. home.html", 5) and wait_for("rdx> ", 5))
+        check("letters missing in a font come from others: one in /Fonts (PostScript, a collection), emoji",
+              run("mkdir /Fonts; cp rdxtest.ttc /Fonts; browser --dump fonts.html", "FONTS TEST OK", 20) and wait_for("rdx> ", 5)
+              and run("rm -r /Fonts", "rdx> "))
         check("with no network, the browser says why a page cannot be opened",
               run("browser --dump https://example.com/", "Could not find the address of example.com", 15)
               and wait_for("rdx> ", 5))
@@ -1382,7 +1421,7 @@ try:
               run("ptyrun", "pseudo-terminal", 10) and wait_for("rdx> ", 10)
               and run("tty", "a terminal\r\n") and wait_for("rdx> ", 5))
         check("pipes, directories and screen control work inside it",
-              run("ls /proc | wc -l", "20\r\n") and wait_for("rdx> ", 5)
+              run("ls /proc | wc -l", "21\r\n") and wait_for("rdx> ", 5)
               and run("cd /proc", "rdx/proc> ") and run("cd /", "rdx> ")
               and run("top -n 1", "ptyrun.exe", 15) and wait_for("rdx> ", 5))
         send(b"sleep 100000\r")
@@ -1898,11 +1937,12 @@ try:
         check("/proc/disks says what is on each disk; keyboard layouts are a setting",
               run("cat /proc/disks", "RDX disk") and wait_for("rdx> ", 5)
               and "in use" in log[mark:] and "MBR, 1 partition(s): FAT" in log[mark:]
-              and run("write /proc/settings input.layout=qwerty", "us, uk, de, fr or dvorak") and wait_for("rdx> ", 5)
+              and run("write /proc/settings input.layout=qwerty", "there is no such keyboard layout") and wait_for("rdx> ", 5)
               and run("write /proc/settings input.layout=de", "rdx> ")
               and run("cat /proc/settings", "input.layout=de") and wait_for("rdx> ", 5)
               and run("write /proc/settings input.layout=us", "rdx> ")
               and run("write /proc/settings disk.eject=1", "no USB disk is in use") and wait_for("rdx> ", 5))
+        check("other keyboard layouts on a USB keyboard: letters, dead keys, AltGr, Super+Space", layouts_typed())
         mark = len(log)
         check("display modes are listed; a mode for the next boot is checked and kept",
               run("cat /proc/displaymodes", "current") and wait_for("rdx> ", 5)

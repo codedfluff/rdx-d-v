@@ -29,6 +29,11 @@ It turns grey after a few seconds, and the desktop offers to end the program. Yo
 # Keys | help
 These work everywhere. Super is the key with the Windows sign.
 
+## Other languages
+Control panel, Mouse and keyboard has forty keyboard layouts. Tick those you type with; Super+Space goes from one to the next, and the letters by the clock say which it is.
+Super+. opens a list of emoji and symbols: type a word such as heart, or look through it. Enter puts one into the window in front.
+For letters shown as boxes with numbers, copy a font that has them into the folder /Fonts and start the program again.
+
 ## Opening things
 = Super | Start menu, then type to search
 = Super + R | Run: a program, file, folder or address by its name

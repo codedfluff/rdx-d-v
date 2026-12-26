@@ -93,7 +93,8 @@ int pipe(int fds[2]) { return (int)syscall(19, (i64)fds, 0, 0); }
 int close(int fd) { return (int)syscall(20, fd, 0, 0); }
 int spawn(const char *cmdline, int stdin_fd, int stdout_fd) { return (int)syscall(21, (i64)cmdline, stdin_fd, stdout_fd); }
 int wait(int pid) { return (int)syscall(22, pid, 0, 0); }
-int console_key(void) { return (int)syscall(27, 0, 0, 0); }
+static int console_byte(void) { return (int)syscall(27, 0, 0, 0); }
+int console_key(void) { return key_from(console_byte(), console_byte); }
 int open(const char *path, int mode) { return (int)syscall(56, (i64)path, mode, 0); }
 int poll(pollfd *fds, int count, int timeout_ms) {
     flush();
@@ -1470,6 +1471,7 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
     Sink o = {buf, size, 0};
     format(&o, fmt, ap);
     if (size) buf[o.len < size ? o.len : size - 1] = 0;
+    if (size && o.len >= size) utf8_trim(buf); /* (no half letters at the end) */
     return (int)o.len;
 }
 
@@ -1565,6 +1567,7 @@ static void format(Sink *o, const char *fmt, va_list ap) {
             if (!text) text = "(null)";
             int len = 0;
             while (text[len] && (s.precision < 0 || len < s.precision)) len++;
+            if (s.width) s.width += len - text_cells(text, len);
             print_piece(o, &s, "", text, len, 0);
             break;
         }
@@ -1608,23 +1611,22 @@ int eprintf(const char *fmt, ...) {
 
 int readline(char *buf, int max) {
     int n = 0;
+    buf[0] = 0;
     for (;;) {
-        int c = getchar();
+        int c = getkey(), was = n;
         if (c == '\n') {
             write("\n", 1);
             break;
         }
-        if (c == 8) {
-            if (n > 0) {
-                n--;
-                write("\b", 1);
-            }
-        } else if (c >= 32 && c < 127 && n < max - 1) {
-            buf[n++] = (char)c;
-            write(&buf[n - 1], 1);
-        }
+        if (c == -1 && !isatty(0)) break;
+        if (c != 8 && c < 32) continue;
+        char typed[5];
+        if (c != 8 && !key_text(c, typed)) continue;
+        int cells = text_cells(buf, n);
+        text_edit(buf, (size_t)max, &n, c);
+        if (n > was) write(buf + was, (size_t)(n - was));
+        for (cells -= text_cells(buf, n); cells > 0; cells--) write("\b", 1);
     }
-    buf[n] = 0;
     return n;
 }
 

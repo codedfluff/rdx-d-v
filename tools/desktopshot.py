@@ -185,6 +185,9 @@ try:
                 time.sleep(0.1)
         elif cmd == "shot":
             shot(args[0])
+        elif cmd == "text":  # any letters: they come over the serial port
+            serial.sendall(rest.encode())
+            time.sleep(0.3)
         elif cmd == "wheel":  # wheel X Y STEPS (> 0: scroll down)
             move(int(args[0]), int(args[1]))
             steps = int(args[2])

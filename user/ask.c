@@ -1,5 +1,6 @@
 /* ask.c - questions by the system itself (see ask.h). */
 #include "ask.h"
+#include "tools.h"
 
 int stage_open(stage *s, int above) {
     memset(s, 0, sizeof(*s));
@@ -17,6 +18,7 @@ int stage_open(stage *s, int above) {
         return -1;
     }
     s->x = s->screen.mouse_x, s->y = s->screen.mouse_y;
+    s->layout_x = -1000;
     return 0;
 }
 
@@ -31,6 +33,7 @@ void stage_close(stage *s) {
 }
 
 /* The arrow, on the screen itself. */
+static int on_layout(const stage *s);
 static void show_arrow(stage *s) {
     static const char *ARROW[] = {"1", "11", "121", "1221", "12221", "122221", "1222221", "12222221", "122222221", "1222222221", "12222211111", "1221221", "121 1221", "11  1221", "1    1221", "     1221", "      11"};
     for (int j = 0; j < 17; j++)
@@ -65,10 +68,31 @@ int stage_wait(stage *s, int ms) {
             show_arrow(s);
         }
         s->buttons = (int)(e.code & 7);
+        if (!(was & 1) && s->buttons & 1 && on_layout(s)) {
+            key_layout used[LAYOUTS_USED];
+            int now, count = key_layouts_used(used, &now);
+            if (count > 1) key_layout_use(used[(now + 1) % count].name);
+            return KEY_LAYOUT;
+        }
         if (!(was & 1) && s->buttons & 1) return STAGE_CLICK;
         if (moved) return STAGE_MOVED;
     }
 }
+
+/* The keyboard layout, where there is more than one (Super+Space, or a
+   click, changes it): passwords are typed without being seen. */
+void stage_layout(stage *s, int x, int y) {
+    key_layout used[LAYOUTS_USED];
+    int now, n = key_layouts_used(used, &now);
+    s->layout_x = n > 1 ? x : -1000;
+    s->layout_y = y;
+    if (n < 2) return;
+    ui_box(&s->frame, x, y, 40, 26, 4, 0x3F86C9, 0x1F5B9E);
+    ui_frame(&s->frame, x, y, 40, 26, 4, 0xA9CCEE);
+    ui_text(&s->frame, x + (40 - ui_text_width(used[now].brief, 13, 1)) / 2, y + 5, used[now].brief, 13, 1, 0xFFFFFF);
+}
+
+static int on_layout(const stage *s) { return s->x >= s->layout_x && s->x < s->layout_x + 40 && s->y >= s->layout_y && s->y < s->layout_y + 26; }
 
 /* ---- the question ---- */
 
@@ -114,6 +138,7 @@ int ask_box(stage *s, const char *title, const char *text, const account *who, a
             if (i == at) fill_rect(c, x + 34 + (n < 30 ? n : 30) * 12, fy + 24, 1, 18, 0x1B2A3D);
         }
         if (wrong) ui_text_fit(c, x + 24, fy, BOX_W - 48, wrong, 13, 1, 0xB03020), fy += 26;
+        if (count) stage_layout(s, x + BOX_W - 52, y + 9);
         int by = y + h - 44, yx = x + BOX_W - 24 - 200 - 10, nx = x + BOX_W - 24 - 95;
         ui_box(c, yx, by, 100, 30, 4, lit == 1 ? 0x6FB4F0 : 0x5A9BDC, lit == 1 ? 0x2A72C0 : 0x235FA3);
         ui_text(c, yx + (100 - ui_text_width(yes, 13, 1)) / 2, by + 7, yes, 13, 1, 0xFFFFFF);
@@ -140,15 +165,9 @@ int ask_box(stage *s, const char *title, const char *text, const account *who, a
             if (key == '\n' && at + 1 < count) key = '\t';
             else if (key == '\n') return 1;
             if (!count) continue;
-            size_t n = strlen(fields[at].text);
+            int n = (int)strlen(fields[at].text);
             if (key == '\t') at = (at + 1) % count;
-            else if (key == '\b' || key == 127) {
-                while (n && (fields[at].text[n - 1] & 0xC0) == 0x80) fields[at].text[--n] = 0; /* (the rest of a letter) */
-                if (n) fields[at].text[n - 1] = 0;
-            } else if (key >= 32 && key < 127 && n + 1 < sizeof(fields[at].text)) {
-                fields[at].text[n] = (char)key;
-                fields[at].text[n + 1] = 0;
-            }
+            else if (key == '\b' || key == 127 || key_types(key)) text_edit(fields[at].text, sizeof(fields[at].text), &n, key);
             break;
         }
     }
@@ -165,25 +184,24 @@ int screen_in_use(void) {
 }
 
 int ask_line(const char *prompt, char *out, size_t max, int hidden) {
-    size_t n = 0;
+    int n = 0;
     out[0] = 0;
     printf("%s", prompt);
     flush();
     for (;;) {
-        int key = getchar();
+        int key = getkey(), was = n;
         if (key < 0 || key == 3 || key == 4) {
             putchar('\n');
             return -1;
         }
         if (key == '\n' || key == '\r') break;
         if (key == '\b' || key == 127) {
-            if (!n) continue;
-            out[--n] = 0;
-            if (!hidden) printf("\b \b");
-        } else if (key >= 32 && key < 127 && n + 1 < max) {
-            out[n++] = (char)key;
-            out[n] = 0;
-            if (!hidden) putchar(key);
+            int cells = text_cells(out, n);
+            text_edit(out, max, &n, key);
+            for (cells -= text_cells(out, n); cells > 0 && !hidden; cells--) printf("\b \b");
+        } else if (key_types(key)) {
+            text_edit(out, max, &n, key);
+            if (!hidden) printf("%s", out + was);
         }
         flush();
     }

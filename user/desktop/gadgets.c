@@ -128,20 +128,21 @@ static void gadget_drag(int x, int y, int released) {
 }
 
 static void note_key(int key) {
-    size_t n = strlen(note);
+    int n = (int)strlen(note);
     if (key == KEY_ESCAPE) {
         note_leave();
         return;
     }
     if (key == '\b' || key == 127) {
-        while (n && ((unsigned char)note[n - 1] & 0xC0) == 0x80) n--; /* (a whole character) */
-        if (n) note[n - 1] = 0;
+        text_edit(note, sizeof(note), &n, key);
     } else if (key == CTRL('V')) {
-        int got = gui_clipboard_get(note + n, (int)(sizeof(note) - n));
-        note[n + (size_t)(got > 0 ? got : 0)] = 0;
-    } else if ((key == '\r' || key == '\n' || (key >= 32 && key < 127)) && n < sizeof(note) - 1) {
-        note[n] = (char)(key == '\r' ? '\n' : key);
-        note[n + 1] = 0;
+        int got = gui_clipboard_get(note + n, (int)sizeof(note) - n);
+        note[n + (got > 0 ? got : 0)] = 0;
+        utf8_trim(note);
+    } else if (key == '\r' || key == '\n') {
+        text_insert(note, sizeof(note), &n, "\n", 1);
+    } else if (key_types(key)) {
+        text_edit(note, sizeof(note), &n, key);
     } else {
         return;
     }

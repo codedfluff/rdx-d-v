@@ -55,11 +55,7 @@ static void keep(const char *line) {
     free(text);
 }
 
-static int begins(const char *s, const char *with) {
-    for (; *with; s++, with++)
-        if (tolower((unsigned char)*s) != tolower((unsigned char)*with)) return 0;
-    return 1;
-}
+static int begins(const char *s, const char *with) { return text_begins(s, with); }
 
 static void offer(const char *what) {
     for (int i = 0; i < shown_count; i++)

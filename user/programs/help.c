@@ -45,14 +45,7 @@ static void load(void) {
     if (page_count) page[page_count - 1].end = line_count;
 }
 
-static int has(const char *s, const char *words) {
-    for (; *s; s++) {
-        int k = 0;
-        while (words[k] && tolower((unsigned char)s[k]) == tolower((unsigned char)words[k])) k++;
-        if (!words[k]) return 1;
-    }
-    return !words[0];
-}
+static int has(const char *s, const char *words) { return text_find(s, words) != NULL; }
 
 /* How often what is looked for is on a page (its title counts more). */
 static int fits(int p) {

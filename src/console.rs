@@ -6,11 +6,15 @@
 
 use core::fmt::{self, Write};
 
+use crate::cells::{NO_CELL, TWO_CELLS};
 use crate::serial;
 use crate::sync::IrqLock;
 use crate::uefi::BootInfo;
 
 static FONT: &[u8; 96 * 16] = include_bytes!("font.bin");
+/// Letters beyond ASCII (tools/gencells.py): how many, their numbers in
+/// order, their pictures.
+static FONT2: &[u8] = include_bytes!("font2.bin");
 const GLYPH_W: usize = 8;
 const GLYPH_H: usize = 16;
 
@@ -29,11 +33,12 @@ pub const DIM: u32 = 0x6C7380;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Cell {
-    ch: u8,
+    /// 0: the second half of the wide character before it.
+    ch: u32,
     fg: u32,
 }
 
-const BLANK: Cell = Cell { ch: b' ', fg: FG };
+const BLANK: Cell = Cell { ch: b' ' as u32, fg: FG };
 
 pub struct Console {
     ready: bool,
@@ -57,6 +62,9 @@ pub struct Console {
     /// Escape sequence being received: 0 none, 1 after ESC, 2 inside
     /// "ESC [" collecting numbers, 3 inside "ESC ]" (skipped), 4 at its end.
     esc: u8,
+    /// A UTF-8 character being received.
+    utf8: [u8; 4],
+    utf8_len: usize,
     params: [u16; 8],
     nparams: usize,
     cells: [Cell; MAX_COLS * MAX_ROWS],
@@ -82,6 +90,8 @@ static CONSOLE: IrqLock<Console> = IrqLock::new(Console {
     cy: 0,
     fg: FG,
     esc: 0,
+    utf8: [0; 4],
+    utf8_len: 0,
     params: [0; 8],
     nparams: 0,
     cells: [BLANK; MAX_COLS * MAX_ROWS],
@@ -92,6 +102,40 @@ const ANSI_COLORS: [u32; 16] = [
     0x2E3440, RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, FG, DIM, 0xFF8A85, 0x8CFFB0, 0xFAFFC8, 0x8FDBFF, 0xFF9CD8,
     0xC6F7FF, 0xFFFFFF,
 ];
+
+fn within(ranges: &[(u32, u32)], code: u32) -> bool {
+    let i = ranges.partition_point(|r| r.1 < code);
+    ranges.get(i).is_some_and(|r| r.0 <= code)
+}
+
+/// How many cells a character takes.
+fn cells_of(code: u32) -> usize {
+    match code {
+        0..0xA0 => 1,
+        _ if within(NO_CELL, code) => 0,
+        _ if within(TWO_CELLS, code) => 2,
+        _ => 1,
+    }
+}
+
+fn glyph(code: u32) -> &'static [u8] {
+    const BOX: &[u8; GLYPH_H] = &[0, 0, 0x7E, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x7E, 0, 0, 0];
+    match code {
+        0 => &FONT[..GLYPH_H], // (a space)
+        0x20..0x80 => &FONT[(code as usize - 32) * GLYPH_H..][..GLYPH_H],
+        0xA0 => &FONT[..GLYPH_H],
+        _ => {
+            let at = |i: usize| u16::from_le_bytes([FONT2[i], FONT2[i + 1]]);
+            let count = at(0) as usize;
+            let (mut low, mut high) = (0, count);
+            while low < high {
+                let middle = (low + high) / 2;
+                if (at(2 + 2 * middle) as u32) < code { low = middle + 1 } else { high = middle }
+            }
+            if low < count && at(2 + 2 * low) as u32 == code { &FONT2[2 + 2 * count + low * GLYPH_H..][..GLYPH_H] } else { BOX }
+        }
+    }
+}
 
 impl Console {
     fn native(&self, rgb: u32) -> u32 {
@@ -107,8 +151,7 @@ impl Console {
             return;
         }
         let cell = self.cells[row * MAX_COLS + col];
-        let ch = if (32..128).contains(&cell.ch) { cell.ch } else { b'?' };
-        let glyph = &FONT[(ch - 32) as usize * GLYPH_H..][..GLYPH_H];
+        let glyph = glyph(cell.ch);
         let fg = self.native(cell.fg);
         let bg = self.native(BG);
         let s = self.scale;
@@ -312,14 +355,17 @@ impl Console {
             self.esc = 1;
             return;
         }
+        if b >= 0x80 || self.utf8_len > 0 {
+            return self.put_utf8(b);
+        }
         match b {
             b'\n' => self.newline(),
             b'\r' => self.cx = 0,
             0x08 => {
+                // (one cell, whatever is in it: programs count in cells)
                 if self.cx > 0 {
                     self.cx -= 1;
-                    self.cells[self.cy * MAX_COLS + self.cx] = BLANK;
-                    self.draw_cell(self.cx, self.cy);
+                    self.set_cell(self.cx, BLANK);
                 }
             }
             b'\t' => {
@@ -328,18 +374,67 @@ impl Console {
                 }
             }
             _ => {
-                if self.cx >= self.cols {
-                    self.newline();
+                self.put_character(b as u32);
+            }
+        }
+    }
+
+    fn put_character(&mut self, code: u32) {
+        let width = cells_of(code);
+        if width == 0 {
+            return; // (accents to be put on the letter before are left out here)
+        }
+        if self.cx + width > self.cols {
+            self.newline();
+        }
+        for part in 0..width {
+            self.set_cell(self.cx, Cell { ch: if part == 0 { code } else { 0 }, fg: self.fg });
+            self.cx += 1;
+        }
+    }
+
+    /// Change a cell of the cursor's row. Of a wide character that loses one
+    /// half, the other goes too.
+    fn set_cell(&mut self, x: usize, cell: Cell) {
+        let row = self.cy * MAX_COLS;
+        // Skip the (slow) pixel work when the cell already shows this
+        // character: full-screen programs redraw a lot.
+        if self.cells[row + x] == cell {
+            return;
+        }
+        let was = self.cells[row + x].ch;
+        self.cells[row + x] = cell;
+        self.draw_cell(x, self.cy);
+        if was == 0 && cell.ch != 0 && x > 0 && cells_of(self.cells[row + x - 1].ch) == 2 {
+            self.cells[row + x - 1] = BLANK;
+            self.draw_cell(x - 1, self.cy);
+        }
+        if cells_of(was) == 2 && x + 1 < self.cols && self.cells[row + x + 1].ch == 0 {
+            self.cells[row + x + 1] = BLANK;
+            self.draw_cell(x + 1, self.cy);
+        }
+    }
+
+    /// Bytes from 0x80 up: put together to characters. Each byte that is not
+    /// part of one shows as one sign, as programs count them (utf8_get).
+    fn put_utf8(&mut self, b: u8) {
+        self.utf8[self.utf8_len] = b;
+        self.utf8_len += 1;
+        while self.utf8_len > 0 {
+            let bytes = self.utf8;
+            match core::str::from_utf8(&bytes[..self.utf8_len]) {
+                Ok(s) => {
+                    self.utf8_len = 0;
+                    for c in s.chars() {
+                        if c.is_ascii() { self.put(c as u8) } else { self.put_character(c as u32) }
+                    }
                 }
-                // Skip the (slow) pixel work when the cell already shows
-                // this character: full-screen programs redraw a lot.
-                let cell = Cell { ch: b, fg: self.fg };
-                let idx = self.cy * MAX_COLS + self.cx;
-                if self.cells[idx] != cell {
-                    self.cells[idx] = cell;
-                    self.draw_cell(self.cx, self.cy);
+                Err(e) if e.error_len().is_none() && e.valid_up_to() == 0 => return, // (not all of it yet)
+                Err(_) => {
+                    self.utf8.copy_within(1.., 0);
+                    self.utf8_len -= 1;
+                    if bytes[0] < 0x80 { self.put(bytes[0]) } else { self.put_character(0xFFFD) }
                 }
-                self.cx += 1;
             }
         }
     }
@@ -359,23 +454,29 @@ impl Console {
 
 impl Write for Console {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.write_bytes(s.as_bytes());
+        Ok(())
+    }
+}
+
+impl Console {
+    fn write_bytes(&mut self, s: &[u8]) {
         if self.mirror {
-            serial::write_str(s);
+            serial::write_bytes(s);
         }
         if !self.ready {
-            return Ok(());
+            return;
         }
         // Erase the cursor, draw the text, put the cursor back.
         if self.cx < self.cols {
             self.draw_cell(self.cx, self.cy);
         }
-        for b in s.bytes() {
+        for &b in s {
             self.put(b);
         }
         if self.cx < self.cols {
             self.draw_cursor();
         }
-        Ok(())
     }
 }
 
@@ -496,6 +597,11 @@ pub fn reset_fg() {
 pub fn _print(args: fmt::Arguments) {
     crate::klog::console(args);
     let _ = CONSOLE.lock().write_fmt(args);
+}
+
+/// What a program prints: UTF-8, but it may be cut anywhere.
+pub fn print_bytes(data: &[u8]) {
+    CONSOLE.lock().write_bytes(data);
 }
 
 /// Print without taking the lock. Only for the panic handler.

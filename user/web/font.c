@@ -4,7 +4,11 @@
    Sans, Serif and Mono: free fonts with the same character widths as
    Arial, Times New Roman and Courier New, which most pages ask for),
    scaled to any size and drawn anti-aliased. Drawn glyphs are kept in a
-   cache. Without the files, text falls back to the 8x16 bitmap font. */
+   cache. Without the files, text falls back to the 8x16 bitmap font.
+
+   A letter that a font lacks is taken from DejaVu Sans, from RDX's own
+   emoji (tools/genemoji.py), or from any font that was put into /Fonts,
+   in the order of their names; in no font: a box with its number. */
 
 enum { FACE_SANS, FACE_SERIF, FACE_MONO, FACE_WIDE, FACE_COUNT }; /* (wide: DejaVu Sans, for Verdana) */
 
@@ -15,6 +19,8 @@ typedef struct {
     int units, long_loca, num_glyphs, num_hmetrics;
     int ascent, descent, gap;       /* font units (descent is positive) */
     unsigned loca, glyf, hmtx, cmap; /* table offsets; cmap: the chosen subtable */
+    unsigned cff, cff_chars, cff_global, cff_local, cff_dicts, cff_select; /* PostScript outlines instead of glyf (web/cff.c) */
+    unsigned colr, cpal;            /* letters in several colours */
     int cmap_format;
     int var_weight;                 /* a variable font: its default weight (0: not variable) */
     unsigned short ascii_glyph[128], ascii_adv[128];
@@ -22,8 +28,10 @@ typedef struct {
 
 #define FONT_FALLBACK (FACE_WIDE * 4) /* DejaVu Sans: symbols and letters the others lack */
 #define WEB_FONTS 48
-#define FONT_WEB0 (FACE_COUNT * 4) /* fonts that pages bring (@font-face), after the built-in ones */
-static Font font_table[FACE_COUNT * 4 + WEB_FONTS];
+#define EXTRA_FONTS 24
+#define FONT_EMOJI (FACE_COUNT * 4)  /* then those from /Fonts */
+#define FONT_WEB0 (FACE_COUNT * 4 + EXTRA_FONTS) /* fonts that pages bring (@font-face), after the others */
+static Font font_table[FONT_WEB0 + WEB_FONTS];
 
 /* Fonts pages declare (@font-face): a face value of FACE_WEB and up names
    one: FACE_WEB + slot * 4 + the built-in face to use until it is loaded. */
@@ -173,7 +181,7 @@ static int web_font_install(int i, unsigned char *data, size_t len) {
         if (!plain) return 0;
         data = plain;
         len = n;
-    } else if (len < 4 || (wf_u32(data) != 0x00010000 && wf_u32(data) != 0x74727565)) { /* (not TrueType outlines: WOFF2, CFF) */
+    } else if (len < 4 || (wf_u32(data) != 0x00010000 && wf_u32(data) != 0x74727565 && wf_u32(data) != 0x4F54544F)) {
         free(data);
         return 0;
     }
@@ -240,17 +248,24 @@ static unsigned ft_glyph_index(const Font *f, unsigned code) {
     return 0;
 }
 
+/* A letter that no font has: a "glyph" of this and its number. */
+#define MISSING 0x40000000
+
 static unsigned ft_advance(const Font *f, unsigned g) {
+    if (g & MISSING) return (unsigned)f->units * (utf8_cells(g & ~MISSING) == 2 ? 100 : 66) / 100;
     if (!f->num_hmetrics) return 0;
     if (g >= (unsigned)f->num_hmetrics) g = (unsigned)f->num_hmetrics - 1;
     return ft_u16(f, f->hmtx + g * 4);
 }
 
+static int cff_parse(Font *f);
+
 static int font_parse(Font *f) {
     if (f->len < 12) return 0;
-    unsigned tables = ft_u16(f, 4), head = 0, hhea = 0, maxp = 0, cmap = 0;
+    unsigned start = ft_u32(f, 0) == 0x74746366 ? ft_u32(f, 12) : 0; /* (.ttc: the first of several) */
+    unsigned tables = ft_u16(f, start + 4), head = 0, hhea = 0, maxp = 0, cmap = 0;
     for (unsigned i = 0; i < tables; i++) {
-        unsigned rec = 12 + i * 16, tag = ft_u32(f, rec), off = ft_u32(f, rec + 8), length = ft_u32(f, rec + 12);
+        unsigned rec = start + 12 + i * 16, tag = ft_u32(f, rec), off = ft_u32(f, rec + 8), length = ft_u32(f, rec + 12);
         if (off > f->len || length > f->len - off) continue;
         if (tag == 0x68656164) head = off;      /* head */
         else if (tag == 0x68686561) hhea = off; /* hhea */
@@ -259,13 +274,18 @@ static int font_parse(Font *f) {
         else if (tag == 0x6C6F6361) f->loca = off;
         else if (tag == 0x676C7966) f->glyf = off;
         else if (tag == 0x686D7478) f->hmtx = off;
+        else if (tag == 0x43464620) f->cff = off;  /* CFF */
+        else if (tag == 0x434F4C52) f->colr = off; /* COLR */
+        else if (tag == 0x4350414C) f->cpal = off; /* CPAL */
         else if (tag == 0x66766172) { /* fvar: a variable font; drawn at its default, so note its weight */
             unsigned axes = off + ft_u16(f, off + 4), count = ft_u16(f, off + 8), size = ft_u16(f, off + 10);
             for (unsigned k = 0; k < count && k < 16; k++)
                 if (ft_u32(f, axes + k * size) == 0x77676874) f->var_weight = (int)(ft_u32(f, axes + k * size + 8) >> 16);
         }
     }
-    if (!head || !hhea || !maxp || !cmap || !f->loca || !f->glyf || !f->hmtx) return 0;
+    if (!head || !hhea || !maxp || !cmap || !f->hmtx) return 0;
+    if (f->loca && f->glyf) f->cff = 0;
+    else if (!f->cff || !cff_parse(f)) return 0;
     f->units = (int)ft_u16(f, head + 18);
     f->long_loca = ft_s16(f, head + 50) != 0;
     f->ascent = ft_s16(f, hhea + 4);
@@ -297,17 +317,70 @@ static int font_parse(Font *f) {
     return 1;
 }
 
+/* The fonts in /Fonts, by name, and those in one's own folder Fonts. */
+static char *extra_files[EXTRA_FONTS];
+
+char **folder_names(const char *path, int *count); /* (tools.c) */
+
+static int extra_add(const char *folder, int n) {
+    int count;
+    char **names = folder_names(folder, &count);
+    for (int i = 0; names && i < count && n < EXTRA_FONTS; i++) {
+        size_t len = strlen(names[i]);
+        const char *end = len > 4 ? names[i] + len - 4 : "";
+        if (strncasecmp(end, ".ttf", 5) && strncasecmp(end, ".otf", 5) && strncasecmp(end, ".ttc", 5)) continue;
+        size_t room = strlen(folder) + len + 2;
+        char *path = malloc(room);
+        if (!path) break;
+        snprintf(path, room, "%s/%s", folder, names[i]);
+        extra_files[n++] = path;
+    }
+    for (int i = 0; names && i < count; i++) free(names[i]);
+    free(names);
+    return n;
+}
+
+static void extra_look(void) {
+    static int looked;
+    if (looked) return;
+    looked = 1;
+    extra_files[0] = (char *)"/rdxemoji.ttf";
+    int n = extra_add("/Fonts", 1);
+    if (strcmp(home_path("Fonts"), "/Fonts")) extra_add(home_path("Fonts"), n);
+}
+
+/* Fonts with thousands of letters are large: in memory once for all
+   programs of a user. (All that open one write the same into it, so it
+   does not matter who is first. Where there are accounts, the system's
+   own programs read theirs: others could have made the block.) */
+static unsigned char *font_file(const char *path, size_t *len) {
+    file_info info;
+    if (!path || !*path) return NULL;
+    if (file_look(path, &info, 1) != 0 || info.size < 1 << 20 || (user_id() == 0 && file_stat("/etc/accounts", NULL, NULL) == 0)) return (unsigned char *)read_all(path, len);
+    char name[200];
+    snprintf(name, sizeof(name), "font%d:%s:%lld:%llu", user_id(), path, (long long)info.size, (unsigned long long)info.changed);
+    unsigned char *d = shm_open(name, (size_t)info.size + 8);
+    volatile unsigned *ready = d ? (volatile unsigned *)(d + ((size_t)info.size + 3) / 4 * 4) : NULL;
+    if (!d) return (unsigned char *)read_all(path, len);
+    if (*ready != 0x464F4E54) {
+        if (file_read(path, d, (size_t)info.size) != info.size) {
+            shm_close(d);
+            return NULL;
+        }
+        *ready = 0x464F4E54;
+    }
+    *len = (size_t)info.size;
+    return d;
+}
+
 static Font *font_load(int i) {
     Font *f = &font_table[i];
     if (!f->state) {
-        size_t len;
-        f->d = (unsigned char *)read_all(FONT_FILES[i], &len);
+        size_t len = 0;
+        if (i >= FONT_EMOJI) extra_look();
+        f->d = font_file(i < FONT_EMOJI ? FONT_FILES[i] : extra_files[i - FONT_EMOJI], &len);
         f->len = len;
         f->state = f->d && font_parse(f) ? 1 : -1;
-        if (f->state < 0 && f->d) {
-            free(f->d);
-            f->d = NULL;
-        }
     }
     return f->state > 0 ? f : NULL;
 }
@@ -321,17 +394,7 @@ static Font *font_get(int face, int bold, int italic) {
     }
     int i = (face < 0 || face >= FACE_COUNT ? FACE_SANS : face) * 4 + (bold ? 1 : 0) + (italic ? 2 : 0);
     Font *f = &font_table[i];
-    if (!f->state) {
-        size_t len;
-        f->d = (unsigned char *)read_all(FONT_FILES[i], &len);
-        f->len = len;
-        f->state = f->d && font_parse(f) ? 1 : -1;
-        if (f->state < 0 && f->d) {
-            free(f->d);
-            f->d = NULL;
-        }
-    }
-    if (f->state > 0) return f;
+    if (font_load(i)) return f;
     if (bold || italic) return font_get(face, 0, 0); /* (the regular one stands in) */
     return NULL;
 }
@@ -354,7 +417,7 @@ static unsigned font_next_char(const char *s, int len, int *i) {
 /* A character's glyph: from f, or else from the fallback font (the font it
    came from is returned), or else a question mark. */
 static const Font *font_char(const Font *f, unsigned code, unsigned *glyph, unsigned *advance) {
-    if ((code >= 0x200B && code <= 0x200F) || code == 0xFEFF || code == 0xAD || code == 0x2060) { /* (nothing to show) */
+    if ((code >= 0x200B && code <= 0x200F) || (code >= 0xFE00 && code <= 0xFE0F) || code == 0xFEFF || code == 0xAD || code == 0x2060) { /* (nothing to show) */
         *glyph = *advance = 0;
         return f;
     }
@@ -376,11 +439,43 @@ static const Font *font_char(const Font *f, unsigned code, unsigned *glyph, unsi
             *advance = ft_advance(fb, g2);
             return fb;
         }
-        g = ft_glyph_index(f, '?');
+        for (int i = 0; i < EXTRA_FONTS && code >= 0xA0; i++) {
+            fb = font_load(FONT_EMOJI + i);
+            if (!fb) continue;
+            g2 = ft_glyph_index(fb, code);
+            if (!g2) continue;
+            *glyph = g2;
+            *advance = ft_advance(fb, g2);
+            return fb;
+        }
+        g = code < 0xA0 ? ft_glyph_index(f, '?') : MISSING | code;
     }
     *glyph = g;
     *advance = ft_advance(f, g);
     return f;
+}
+
+/* The next glyph of the text: a character's, or that of several which make
+   one picture together (a flag is two letters; the colour of a skin is
+   left out). */
+static const Font *font_next_glyph(const Font *f, const char *s, int len, int *i, unsigned *code, unsigned *glyph, unsigned *advance) {
+    unsigned next = 0, c = font_next_char(s, len, i);
+    *code = c;
+    if (c < 0x203C || (c >= 0x3300 && c < 0x1F000)) return font_char(f, c, glyph, advance);
+    int then = *i;
+    if (then < len) next = font_next_char(s, len, &then);
+    int flag = c >= 0x1F1E6 && c <= 0x1F1FF && next >= 0x1F1E6 && next <= 0x1F1FF;
+    if (flag || next == 0xFE0F || (next != 0xFE0E && utf8_cells(c) == 2)) { /* wanted in colour */
+        const Font *emoji = font_load(FONT_EMOJI);
+        unsigned g = emoji ? ft_glyph_index(emoji, flag ? 0xF1000 + (c - 0x1F1E6) * 26 + next - 0x1F1E6 : c) : 0;
+        if (g) {
+            if (flag || (next >= 0x1F3FB && next <= 0x1F3FF)) *i = then;
+            *glyph = g;
+            *advance = ft_advance(emoji, g);
+            return emoji;
+        }
+    }
+    return font_char(f, c, glyph, advance);
 }
 
 /* Line metrics in pixels: above the baseline, below it, and the extra gap
@@ -413,8 +508,8 @@ static long long font_width64(int face, int bold, int italic, int size, const ch
     }
     long long w64 = 0;
     for (int i = 0; i < len;) {
-        unsigned adv, g, code = font_next_char(s, len, &i);
-        const Font *used = font_char(f, code, &g, &adv);
+        unsigned adv, g, code;
+        const Font *used = font_next_glyph(f, s, len, &i, &code, &g, &adv);
         w64 += (long long)adv * size / used->units;
     }
     return w64;
@@ -465,12 +560,43 @@ static void font_quad(float x0, float y0, float cx, float cy, float x1, float y1
     }
 }
 
+static void font_outline(const Font *f, unsigned g, const float m[6], int depth);
+#include "cff.c"
+
+/* The box for a letter that no font has, with its number in it. */
+static void font_missing(const Font *f, unsigned code, const float m[6]) {
+    float u = (float)f->units, w = (float)ft_advance(f, MISSING | code), edge = u / 22;
+    float box[2][4] = {{edge, -u * 0.12f, w - edge, u * 0.80f}, {2 * edge, -u * 0.12f + edge, w - 2 * edge, u * 0.80f - edge}};
+    for (int i = 0; i < 2; i++) { /* (the inner one the other way round: a hole) */
+        float x0 = box[i][0] * m[0] + m[4], x1 = box[i][2] * m[0] + m[4], y0 = box[i][1] * m[3] + m[5], y1 = box[i][3] * m[3] + m[5];
+        font_line(x0, i ? y1 : y0, x0, i ? y0 : y1);
+        font_line(x1, i ? y0 : y1, x1, i ? y1 : y0);
+    }
+    int digits = code > 0xFFFF ? 6 : 4, across = digits / 2;
+    float room = (w - 5 * edge) / (float)across, k = room / u / 0.60f;
+    if (k > 0.42f) k = 0.42f;
+    for (int i = 0; i < digits; i++) {
+        unsigned g = f->ascii_glyph[(unsigned char)"0123456789ABCDEF"[code >> 4 * (digits - 1 - i) & 15]];
+        float x = 2.5f * edge + room * (float)(i % across) + (room - 0.556f * u * k) / 2, y = i < across ? u * 0.39f : u * -0.01f;
+        float to[6] = {m[0] * k, 0, 0, m[3] * k, m[0] * x + m[4], m[3] * y + m[5]};
+        font_outline(f, g, to, 1);
+    }
+}
+
 /* Add glyph g's outline as lines, through the transform m (font units to
    pixels: x' = m0 x + m2 y + m4, y' = m1 x + m3 y + m5). */
 static void font_outline(const Font *f, unsigned g, const float m[6], int depth) {
     static int parts; /* (each of the parts can have parts: a broken file must not take for ever) */
     if (!depth) parts = 0;
+    if (g & MISSING) {
+        font_missing(f, g & ~MISSING, m);
+        return;
+    }
     if (g >= (unsigned)f->num_glyphs || depth > 6 || ++parts > 500) return;
+    if (f->cff) {
+        cff_outline(f, g, m);
+        return;
+    }
     unsigned start = f->long_loca ? ft_u32(f, f->loca + g * 4) : ft_u16(f, f->loca + g * 2) * 2;
     unsigned end = f->long_loca ? ft_u32(f, f->loca + g * 4 + 4) : ft_u16(f, f->loca + g * 2 + 2) * 2;
     if (end <= start) return; /* an empty glyph (a space) */
@@ -814,6 +940,29 @@ static void font_blend(canvas *c, int x, int y, const GlyphSlot *s, unsigned col
     }
 }
 
+/* The layers of a letter in colours: how many, and where the first is. */
+static unsigned font_layers(const Font *f, unsigned g, unsigned *first) {
+    unsigned low = 0, high = ft_u16(f, f->colr + 2), base = f->colr + ft_u32(f, f->colr + 4);
+    while (low < high) {
+        unsigned middle = (low + high) / 2, is = ft_u16(f, base + middle * 6);
+        if (is == g) {
+            *first = f->colr + ft_u32(f, f->colr + 8) + 4 * ft_u16(f, base + middle * 6 + 2);
+            return ft_u16(f, base + middle * 6 + 4);
+        }
+        if (is < g) low = middle + 1;
+        else high = middle;
+    }
+    return 0;
+}
+
+/* A colour of the font's; 0xFFFF is that of the text. */
+static unsigned font_palette(const Font *f, unsigned i, unsigned text) {
+    if (i == 0xFFFF || i >= ft_u16(f, f->cpal + 2)) return text;
+    unsigned at = f->cpal + ft_u32(f, f->cpal + 8) + 4 * (i + ft_u16(f, f->cpal + 12));
+    unsigned alpha = ft_u8(f, at + 3) * (255 - (text >> 24)) / 255;
+    return (255 - alpha) << 24 | ft_u8(f, at + 2) << 16 | ft_u8(f, at + 1) << 8 | ft_u8(f, at);
+}
+
 /* Draw UTF-8 text with its baseline at y. */
 static void font_draw(canvas *c, int x, int baseline, const char *s, int len, int face, int bold, int italic, int size,
                       unsigned color) {
@@ -827,8 +976,8 @@ static void font_draw(canvas *c, int x, int baseline, const char *s, int len, in
     if (baseline + size / 64 < 0 || baseline - size / 32 > c->height) return;
     long long pen = 0; /* 1/64 px */
     for (int i = 0; i < len;) {
-        unsigned adv, g, code = font_next_char(s, len, &i);
-        const Font *used = font_char(f, code, &g, &adv);
+        unsigned adv, g, code;
+        const Font *used = font_next_glyph(f, s, len, &i, &code, &g, &adv);
         long long px64 = (long long)x * 64 + pen;
         int whole = (int)(px64 >> 6), phase = (int)((px64 & 63) + 8) / 16;
         if (phase == 4) {
@@ -837,8 +986,16 @@ static void font_draw(canvas *c, int x, int baseline, const char *s, int len, in
         }
         if (whole > c->width) break;
         if (code != ' ' && g && whole > -size / 32) {
-            GlyphSlot *slot = font_render((int)(used - font_table), used, g, size, phase);
-            if (slot) font_blend(c, whole + slot->left, baseline + slot->top, slot, color);
+            unsigned layer, count = used->colr ? font_layers(used, g, &layer) : 0;
+            if (!count) {
+                GlyphSlot *slot = font_render((int)(used - font_table), used, g, size, phase);
+                if (slot) font_blend(c, whole + slot->left, baseline + slot->top, slot, color);
+            }
+            for (unsigned k = 0; k < count && k < 64; k++) { /* one colour on top of the other */
+                unsigned at = layer + k * 4, tint = font_palette(used, ft_u16(used, at + 2), color);
+                GlyphSlot *slot = font_render((int)(used - font_table), used, ft_u16(used, at), size, phase);
+                if (slot) font_blend(c, whole + slot->left, baseline + slot->top, slot, tint);
+            }
         }
         pen += (long long)adv * size / used->units;
     }

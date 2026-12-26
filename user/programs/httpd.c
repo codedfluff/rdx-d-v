@@ -51,7 +51,7 @@ static char *listing(size_t *len) {
     const char *head = "<html><body><h1>Files on RDX</h1><ul>\n";
     strcpy(page, head);
     n = strlen(head);
-    char name[64];
+    char name[256];
     for (int i = 0; file_list(i, name, sizeof(name)) != -1; i++) {
         if (file_list(i, name, sizeof(name)) == -2) continue; /* a directory */
         if (n + 200 > cap) page = realloc(page, cap *= 2);

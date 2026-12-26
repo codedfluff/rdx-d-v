@@ -355,7 +355,8 @@ fn read_line(history: &[String]) -> String {
     let mut browse = history.len();
     let mut stash = String::new();
     loop {
-        match input::read() {
+        // (only ASCII here: the real shell is a program)
+        match u8::try_from(input::read_key() & !input::SPECIAL).unwrap_or(0) {
             b'\n' => {
                 println!("{}", &edit.text[edit.cursor..]); // leave the cursor after the text
                 break;

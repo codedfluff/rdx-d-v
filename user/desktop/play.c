@@ -20,7 +20,9 @@ static void raw_event(const input_event *e) {
     int down = (e->code >> 8) & 1;
     if (focused < 0 || !windows[focused].keys || (down && own_business())) return; /* (up always: nothing stays held) */
     if (down && (mods & MOD_SUPER)) return;
-    send_to(windows[focused].client, MSG_RAWKEY, windows[focused].id, (int)(e->code & 0xFF), down, e->dx, NULL);
+    int key = (int)(e->code & 0xFF);
+    if (key >= 0x80 && key < RAW_SHIFT) key |= KEY_SPECIAL; /* (the arrows and the like: as in other messages) */
+    send_to(windows[focused].client, MSG_RAWKEY, windows[focused].id, key, down, e->dx, NULL);
 }
 
 /* A tablet, or a virtual machine's mouse, says where it is: at the edge of

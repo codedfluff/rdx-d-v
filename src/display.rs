@@ -276,18 +276,18 @@ fn push(s: &mut State, kind: u32, code: u32, dx: i32, dy: i32) {
 
 /// A key, while a graphical program has the input. Returns false if the
 /// console has it, in which case the caller queues it as usual.
-pub fn key(b: u8) -> bool {
+pub fn key(code: u32) -> bool {
     if !owned() {
         return false;
     }
-    push(&mut STATE.lock(), EVENT_KEY, b as u32, 0, 0);
+    push(&mut STATE.lock(), EVENT_KEY, code, 0, 0);
     sched::wake(Wait::Input);
     true
 }
 
 /// A key went down (code: the key and 0x100) or up (the key). dx: the
 /// character it types by itself, 0 if none.
-pub fn raw_key(key: u8, down: bool, types: u8) {
+pub fn raw_key(key: u8, down: bool, types: u16) {
     if owned() {
         push(&mut STATE.lock(), EVENT_RAW, key as u32 | (down as u32) << 8, types as i32, 0);
         sched::wake(Wait::Input);

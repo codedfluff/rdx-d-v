@@ -476,12 +476,16 @@ fn tick() {
     // Input is polled here as well as taken from interrupts, so a machine
     // whose legacy interrupt wiring is missing still has a keyboard.
     keyboard::poll();
+    static SERIAL: crate::sync::IrqLock<input::Decoder> = crate::sync::IrqLock::new(input::Decoder::new());
     while let Some(b) = serial::try_read() {
-        input::push(match b {
+        let key = SERIAL.lock().take(match b {
             b'\r' => b'\n',
             0x7F => 0x08,
             other => other,
         });
+        if let Some(code) = key {
+            input::key(code);
+        }
     }
 }
 

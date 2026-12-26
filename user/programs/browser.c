@@ -2311,12 +2311,13 @@ static void focus_next(int backwards) {
 static void type_into(Node *n, int k) {
     size_t len = n->value ? strlen(n->value) : 0;
     if (k == 8) {
-        if (len) n->value[len - 1] = 0;
-    } else if ((k >= 32 && k < 127) || (k == '\n' && is(n->tag, "textarea"))) {
-        char *bigger = realloc(n->value, len + 2);
+        if (len) n->value[utf8_prev(n->value, (i64)len)] = 0;
+    } else if (key_types(k) || (k == '\n' && is(n->tag, "textarea"))) {
+        char typed[5] = "\n";
+        if (k != '\n') key_text(k, typed);
+        char *bigger = realloc(n->value, len + strlen(typed) + 1);
         if (!bigger) return;
-        bigger[len] = (char)k;
-        bigger[len + 1] = 0;
+        strcpy(bigger + len, typed);
         n->value = bigger;
     } else if (k == CTRL('U')) {
         if (n->value) n->value[0] = 0;
@@ -2346,9 +2347,9 @@ static int key_event(int k) {
     case KEY_END: name = "End"; code = 35; break;
     case KEY_DELETE: name = "Delete"; code = 46; break;
     }
-    char ch[2] = {(char)k, 0};
+    char ch[5];
     if (!name) {
-        if (k < 32 || k >= 127) return 0;
+        if (!key_text(k, ch)) return 0;
         name = ch;
         code = k >= 'a' && k <= 'z' ? k - 32 : k;
     }
@@ -2373,7 +2374,7 @@ static void key(int k) {
             gui_clipboard_set(address, n);
             if (k == CTRL('C')) return;
         }
-        if (selected_all && ((k >= 32 && k < 127) || k == 8 || k == KEY_DELETE || k == CTRL('V') || k == CTRL('X'))) {
+        if (selected_all && (key_types(k) || k == 8 || k == KEY_DELETE || k == CTRL('V') || k == CTRL('X'))) {
             address[0] = 0;
             n = caret = 0;
             if (k == 8 || k == KEY_DELETE || k == CTRL('X')) k = 0;
@@ -2411,17 +2412,8 @@ static void key(int k) {
             show_offers();
             return;
         } else if (k == KEY_LEFT) {
-            if (caret > 0 && !selected_all) caret--;
             if (selected_all) caret = 0;
-        } else if (k == KEY_RIGHT) {
-            if (caret < n) caret++;
-        } else if (k == KEY_HOME) {
-            caret = 0;
-        } else if (k == KEY_END) {
-            caret = n;
-        } else if ((k == 8 && caret > 0) || (k == KEY_DELETE && caret < n)) {
-            if (k == 8) caret--;
-            memmove(address + caret, address + caret + 1, (size_t)(n - caret));
+            else text_edit(address, 1001, &caret, k);
         } else if (k == CTRL('U') || k == CTRL('X')) {
             address[0] = 0;
             caret = 0;
@@ -2435,13 +2427,12 @@ static void key(int k) {
                 memcpy(address + caret, clip, (size_t)kept);
                 caret += kept;
             }
-        } else if (k >= 32 && k < 127 && n < 1000) {
-            memmove(address + caret + 1, address + caret, (size_t)(n - caret + 1));
-            address[caret++] = (char)k;
+        } else {
+            text_edit(address, 1001, &caret, k);
         }
         selected_all = 0;
         if (!editing) return; /* (it went there) */
-        int typed = k == 0 || k == 8 || k == KEY_DELETE || (k >= 32 && k < 127) || k == CTRL('V') || k == CTRL('X') || k == CTRL('U');
+        int typed = k == 0 || k == 8 || k == KEY_DELETE || key_types(k) || k == CTRL('V') || k == CTRL('X') || k == CTRL('U');
         if (typed) {
             if (address[0]) offers_find(address);
             else offer_count = 0;

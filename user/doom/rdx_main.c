@@ -379,17 +379,17 @@ static void take(const gui_message *m) {
         game_away(!focused);
         break;
     case MSG_RAWKEY: {
-        int key = m->a & 255;
+        int key = m->a, slot = key & 255; /* (an arrow and a letter never have the same) */
         if (m->b && (key == KEY_F1 + 10 || (key == '\n' && (held[RAW_ALT] || held[RAW_ALT + 1])))) {
             gui_full(window, !window->full);
             break;
         }
         int as = doom_key(key);
-        if (!as || !m->b == !held[key]) break;
-        held[key] = (unsigned char)(m->b ? as : 0);
+        if (!as || !m->b == !held[slot]) break;
+        held[slot] = (unsigned char)(m->b ? as : 0);
         int other = 0; /* two keys for the same: up only when both are */
         for (int i = 0; i < 256 && !m->b; i++) other |= held[i] == as;
-        if (!other) game_key(m->b, as, m->b ? (m->c == '\n' ? DK_ENTER : m->c == '\b' ? DK_BACKSPACE : m->c) : 0);
+        if (!other) game_key(m->b, as, m->b ? (m->c == '\n' ? DK_ENTER : m->c == '\b' ? DK_BACKSPACE : m->c < 127 ? m->c : 0) : 0);
         break;
     }
     case MSG_MOVED:

@@ -10,7 +10,7 @@ static void walk(const char *prefix) {
     char names[256][64];
     int is_dir[256];
     int count = 0;
-    char name[64];
+    char name[256];
     i64 size;
     for (int i = 0; count < 256 && (size = file_list(i, name, sizeof(name))) != -1; i++) {
         strcpy(names[count], name);

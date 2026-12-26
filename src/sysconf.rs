@@ -13,7 +13,8 @@
 //!   input.pointer_speed=PCT    how far a mouse moves the pointer (25-400 %)
 //!   clock.zone=MINUTES         the time zone, minutes east of UTC (-720 to 840)
 //!   clock.set=SECONDS          (action) set the time, seconds since 1970 UTC
-//!   input.layout=NAME          the keyboard layout: us, uk, de, fr or dvorak
+//!   input.layout=NAME          the keyboard layout (/proc/layouts lists them)
+//!   input.layouts=NAME,NAME    those Super+Space goes through
 //!   display.mode=WxH|auto      the screen mode from the next boot on (see
 //!                              /proc/displaymodes); kept on the RDX disk too
 //!   sound.volume=0-100         how loud everything is
@@ -44,6 +45,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("input.pointer_speed", "100"),
     ("clock.zone", "0"),
     ("input.layout", "us"),
+    ("input.layouts", "us"),
     ("display.mode", "auto"),
     ("sound.volume", "70"),
     ("sound.muted", "0"),
@@ -69,7 +71,10 @@ fn get<'a>(values: &'a [(String, String)], name: &str) -> &'a str {
 /// The text of /proc/settings.
 pub fn list() -> String {
     let mut text = String::new();
-    for (name, value) in current() {
+    for (name, mut value) in current() {
+        if name == "input.layout" {
+            value = keyboard::layout_name().to_string(); // (Super+Space changes it, too)
+        }
         text.push_str(&name);
         text.push('=');
         text.push_str(&value);
@@ -107,10 +112,18 @@ fn check(name: &str, value: &str) -> Result<(), &'static str> {
         "input.pointer_speed" => number(value, 25, 400, "input.pointer_speed is 25 to 400 (percent)"),
         "clock.zone" => number(value, -720, 840, "clock.zone is -720 to 840 (minutes east of UTC)"),
         "input.layout" => {
-            if keyboard::LAYOUTS.contains(&value) {
+            if keyboard::is_layout(value) {
                 Ok(())
             } else {
-                Err("input.layout is us, uk, de, fr or dvorak")
+                Err("there is no such keyboard layout (cat /proc/layouts lists them)")
+            }
+        }
+        // (those that Super+Space goes through)
+        "input.layouts" => {
+            if value.split(',').all(keyboard::is_layout) && value.split(',').count() <= keyboard::RING_MAX {
+                Ok(())
+            } else {
+                Err("input.layouts are up to 8 names from /proc/layouts with commas between them")
             }
         }
         "sound.volume" => number(value, 0, 100, "sound.volume is 0 to 100"),
@@ -142,12 +155,40 @@ fn get_number(values: &[(String, String)], name: &str) -> i64 {
     get(values, name).parse().unwrap_or(0)
 }
 
+fn set(values: &mut [(String, String)], name: &str, value: &str) {
+    if let Some(entry) = values.iter_mut().find(|(n, _)| n == name) {
+        entry.1 = value.to_string();
+    }
+}
+
+/// The layout in use is always one of those Super+Space goes through. If
+/// it is not, the list is what changes, or (`list_first`) the layout.
+fn match_layouts(values: &mut Vec<(String, String)>, list_first: bool) {
+    let layout = get(values, "input.layout").to_string();
+    if !values.iter().any(|(n, _)| n == "input.layouts") {
+        values.push(("input.layouts".to_string(), layout.clone()));
+    }
+    let list = get(values, "input.layouts").to_string();
+    if list.split(',').any(|l| l == layout) {
+        return;
+    }
+    if list_first {
+        let first = list.split(',').next().unwrap_or("us").to_string();
+        set(values, "input.layout", &first);
+    } else if list.contains(',') && list.split(',').count() < keyboard::RING_MAX {
+        set(values, "input.layouts", &alloc::format!("{},{}", list, layout));
+    } else {
+        set(values, "input.layouts", &layout);
+    }
+}
+
 /// Make the keyboard, mouse and clock match the settings.
 fn apply_others(values: &[(String, String)]) {
     keyboard::set_repeat(get_number(values, "input.repeat_delay") as u32, get_number(values, "input.repeat_rate") as u32);
     display::set_pointer_speed(get_number(values, "input.pointer_speed") as u32);
     clock::set_zone_minutes(get_number(values, "clock.zone") as i32);
     keyboard::set_layout(get(values, "input.layout"));
+    keyboard::set_ring(get(values, "input.layouts"));
     crate::sound::set_volume(get_number(values, "sound.volume") as u32, get(values, "sound.muted") == "1");
 }
 
@@ -205,6 +246,8 @@ pub fn write(data: &[u8]) -> Result<(), &'static str> {
         return Err("you are not allowed to change that setting (sudo setting ...)");
     }
     let mut values = current();
+    set(&mut values, "input.layout", keyboard::layout_name());
+    let list_first = !changes.iter().any(|(name, _)| name == "input.layout");
     let mut net_changed = false;
     let mut others_changed = false;
     let mut renew = false;
@@ -246,6 +289,7 @@ pub fn write(data: &[u8]) -> Result<(), &'static str> {
         net::renew();
     }
     if others_changed {
+        match_layouts(&mut values, list_first);
         apply_others(&values);
     }
     if let Some(seconds) = set_time {
@@ -281,6 +325,7 @@ pub fn load() {
     if apply_net(&values).is_err() {
         serial::log("[settings] the saved network settings are incomplete; using DHCP\n");
     }
+    match_layouts(&mut values, false);
     apply_others(&values);
     *VALUES.lock() = values;
 }

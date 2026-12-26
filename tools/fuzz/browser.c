@@ -130,10 +130,27 @@ static void fuzz_font(const unsigned char *d, size_t n) {
     web_font_count = 1;
     unsigned char *data = malloc(n + 1);
     memcpy(data, d, n);
-    if (!web_font_install(0, data, n)) return;
     Font *f = &font_table[FONT_WEB0];
+    if (n > 4 && !memcmp(d, "ttcf", 4)) { /* (collections come from /Fonts only) */
+        memset(f, 0, sizeof(*f));
+        f->d = data;
+        f->len = n;
+        if (!font_parse(f)) {
+            free(data);
+            memset(f, 0, sizeof(*f));
+            return;
+        }
+        f->state = 1;
+    } else if (!web_font_install(0, data, n)) return;
     for (unsigned code = 'A'; code < 0x100; code += code == 'C' ? 1 : 37) font_render(FONT_WEB0, f, ft_glyph_index(f, code), 20 * 64, 0);
     for (unsigned g = 0; g < 12; g++) font_render(FONT_WEB0, f, g, 20 * 64, 0);
+    for (unsigned g = 0; f->colr && g < 40; g++) {
+        unsigned layer, count = font_layers(f, g, &layer);
+        for (unsigned k = 0; k < count && k < 64; k++) {
+            unsigned at = layer + k * 4;
+            if (font_palette(f, ft_u16(f, at + 2), 0x123456)) font_render(FONT_WEB0, f, ft_u16(f, at), 20 * 64, 0);
+        }
+    }
     free((void *)f->d);
     memset(f, 0, sizeof(*f));
 }

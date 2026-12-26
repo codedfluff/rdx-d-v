@@ -325,7 +325,7 @@ static void lex_template_chunk(int head) {
    names may have it (anything but spaces and the punctuation blocks), or 0. */
 static int ident_wide(int pos) {
     unsigned code;
-    int n = utf8_next(L.src + pos, L.len - pos, &code);
+    int n = js_utf8_next(L.src + pos, L.len - pos, &code);
     if (is_js_space(code) || code == 0xD7 || code == 0xF7 || (code < 0xC0 && code != 0xAA && code != 0xB5 && code != 0xB7 && code != 0xBA)) return 0;
     if (code >= 0x2000 && code < 0x2070 && code != 0x200C && code != 0x200D && code != 0x203F && code != 0x2040 && code != 0x2054) return 0;
     if ((code >= 0x2190 && code < 0x2C00) || (code >= 0x3001 && code < 0x3005) || (code >= 0x3008 && code < 0x3021)) return 0;
@@ -411,7 +411,7 @@ static void next_token(void) {
             t->newline_before = 1;
         } else if (c >= 0xC2) { /* other spaces: no-break, byte order mark ... */
             unsigned code;
-            int n = utf8_next(L.src + L.pos, L.len - L.pos, &code);
+            int n = js_utf8_next(L.src + L.pos, L.len - L.pos, &code);
             if (!is_js_space(code)) break;
             L.pos += n;
         } else if (c == '/' && L.pos + 1 < L.len && L.src[L.pos + 1] == '/') {

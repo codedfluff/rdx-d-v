@@ -240,18 +240,20 @@ impl Event {
 const LOWER: &[u8; 53] = b"abcdefghijklmnopqrstuvwxyz1234567890\n\x1b\x08\t -=[]\\\0;'`,./";
 const UPPER: &[u8; 53] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\n\x1b\x08\t _+{}|\0:\"~<>?";
 
-/// HID keyboard usage code -> the byte RDX programs see (0 = no character).
-fn translate(usage: u8, shift: bool, ctrl: bool, caps: bool, altgr: bool) -> u8 {
+/// The key that types a character (by its US name), for the keyboard layout.
+fn typing_key(usage: u8) -> Option<u8> {
     match usage {
-        // Keys that type characters go through the keyboard layout.
-        4..=39 | 44..=56 | 0x64 => {
-            let name = match usage {
-                0x32 => b'\\', // the ISO keyboard's # key, where US has \
-                0x64 => keyboard::ISO_KEY,
-                _ => LOWER[(usage - 4) as usize],
-            };
-            keyboard::character(name, shift, altgr, caps, ctrl)
-        }
+        0x32 => Some(b'\\'), // the ISO keyboard's # key, where US has \
+        0x64 => Some(keyboard::ISO_KEY),
+        0x87 => Some(keyboard::ABNT_KEY),
+        4..=39 | 44..=56 => Some(LOWER[(usage - 4) as usize]),
+        _ => None,
+    }
+}
+
+/// Other keys: HID usage code -> the byte RDX programs see (0 = none).
+fn translate(usage: u8, shift: bool) -> u8 {
+    match usage {
         40..=43 => {
             let i = (usage - 4) as usize;
             if shift { UPPER[i] } else { LOWER[i] }
@@ -305,7 +307,8 @@ struct Keyboard {
     kind: HidKind,
     // Auto-repeat of the most recently pressed key.
     repeat_usage: u8,
-    repeat_char: u8,
+    /// (as input::key takes it)
+    repeat_char: u32,
     repeat_at: u64,
     dead: bool,
 }
@@ -335,8 +338,9 @@ impl Keyboard {
         }
         let shift = report[0] & 0x22 != 0;
         let ctrl = report[0] & 0x11 != 0;
-        let alt = report[0] & 0x44 != 0;
-        if alt != (self.last[0] & 0x44 != 0) {
+        let alt_bits = keyboard::alt_bits();
+        let alt = report[0] & alt_bits != 0;
+        if alt != (self.last[0] & alt_bits != 0) {
             keyboard::alt(alt);
         }
         keyboard::usb_mods(report[0]);
@@ -377,9 +381,20 @@ impl Keyboard {
                 keyboard::caps_lock().fetch_xor(true, Ordering::Relaxed);
                 continue;
             }
-            let ch = translate(usage, shift, ctrl, keyboard::caps_lock().load(Ordering::Relaxed), report[0] & 0x40 != 0);
+            let ch = match typing_key(usage) {
+                Some(key) => keyboard::type_key(key, shift, report[0] & 0x40 != 0, keyboard::caps_lock().load(Ordering::Relaxed), ctrl),
+                None => {
+                    let byte = translate(usage, shift);
+                    if byte == 0 || (keyboard::forget_accent() && byte == 0x08) {
+                        0
+                    } else {
+                        input::push(byte);
+                        input::code(byte)
+                    }
+                }
+            };
+            self.repeat_usage = 0;
             if ch != 0 {
-                input::push(ch);
                 self.repeat_usage = usage;
                 self.repeat_char = ch;
                 self.repeat_at = arch::ticks() + sched::ms_to_ticks(keyboard::repeat_timing().0 as u64);
@@ -1312,7 +1327,7 @@ impl Controller {
         let now = arch::ticks();
         for k in self.keyboards.iter_mut() {
             if k.repeat_usage != 0 && now >= k.repeat_at {
-                input::push(k.repeat_char);
+                input::key(k.repeat_char);
                 k.repeat_at = now + sched::ms_to_ticks(keyboard::repeat_timing().1 as u64);
             }
         }

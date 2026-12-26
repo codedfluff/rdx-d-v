@@ -94,6 +94,8 @@ static const char *HELP[][2] = {
     {"Super + B", "Web browser"},
     {"Super + I", "Control panel"},
     {"Ctrl + Shift + Esc", "Task manager"},
+    {"Super + .", "Emoji and other characters"},
+    {"Super + Space", "The next keyboard layout"},
     {"Super + L", "Lock"},
     {"Super + F1", "Help"},
     {"Print Screen", "Save a picture of the screen"},
@@ -228,6 +230,7 @@ static int desktop_key(int key) {
     case 'a': open_panel(TRAY_QUICK); break;
     case 'z': if (window) open_layouts(focused); break;
     case 'v': set_clips(!clips_open); break;
+    case '.': case ';': set_emoji(!emo_open); break;
     case 'e': launch("files"); break;
     case 't': launch("terminal"); break;
     case 'b': launch("browser"); break;

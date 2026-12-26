@@ -88,9 +88,7 @@ static void index_files(void) {
 static int matches(const char *words, const char *query) {
     int best = 0;
     for (int i = 0; words[i]; i++) {
-        int k = 0;
-        while (query[k] && tolower((unsigned char)words[i + k]) == tolower((unsigned char)query[k])) k++;
-        if (query[k]) continue;
+        if (((unsigned char)words[i] & 0xC0) == 0x80 || !text_begins(words + i, query)) continue;
         if (i == 0 || words[i - 1] == ' ' || words[i - 1] == '-' || words[i - 1] == '_') return 2;
         best = 1;
     }
@@ -533,11 +531,10 @@ static void menu_key(int key) {
         } else menu_choose(menu_pick);
         return;
     } else if (key == '\b' || key == 127) {
-        if (n) menu_query[n - 1] = 0;
+        text_edit(menu_query, sizeof(menu_query), &n, key);
         menu_search();
-    } else if (key >= 32 && key < 127 && n < 36) {
-        menu_query[n] = (char)key;
-        menu_query[n + 1] = 0;
+    } else if (key_types(key) && text_cells(menu_query, n) < 36) {
+        text_edit(menu_query, sizeof(menu_query), &n, key);
         menu_search();
     }
     if (menu_pick >= 0 && menu_pick < menu_scroll) menu_scroll = menu_pick;

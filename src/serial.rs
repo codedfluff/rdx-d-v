@@ -30,9 +30,13 @@ pub fn write_byte(b: u8) {
 }
 
 pub fn write_str(s: &str) {
+    write_bytes(s.as_bytes());
+}
+
+pub fn write_bytes(s: &[u8]) {
     // A panic must get through whoever holds the lock.
     let _whole = if panicking() { None } else { Some(WRITING.lock()) };
-    for b in s.bytes() {
+    for &b in s {
         if b == b'\n' {
             write_byte(b'\r');
         }

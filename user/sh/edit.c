@@ -2,7 +2,7 @@
 
 #define HISTORY_MAX 200
 #define MAX_CANDIDATES 200
-#define NAME_MAX 64
+#define NAME_MAX 255
 
 static char *history[HISTORY_MAX];
 static int history_count;
@@ -85,17 +85,19 @@ static int cancelled; /* with Ctrl+C */
 
 /* Bring the screen in line after the text changed: step back to the start
    of the input, print the new text, blank out whatever the old one had
-   beyond it, and step back to where the cursor now is. */
+   beyond it, and step back to where the cursor now is. (The old length and
+   place of the cursor in cells of the screen, not bytes.) */
 static void repaint(int old_length, int old_cursor) {
+    int cells = text_cells(line, length);
     screen_left(old_cursor);
     put(line, (size_t)length);
-    int extra = old_length > length ? old_length - length : 0;
+    int extra = old_length > cells ? old_length - cells : 0;
     for (int i = 0; i < extra; i++) put(" ", 1);
-    screen_left(length + extra - cursor);
+    screen_left(cells + extra - text_cells(line, cursor));
 }
 
 static void replace_line(const char *text) {
-    int old_length = length, old_cursor = cursor;
+    int old_length = text_cells(line, length), old_cursor = text_cells(line, cursor);
     copy(line, text, sizeof(line));
     length = cursor = (int)strlen(line);
     repaint(old_length, old_cursor);
@@ -199,6 +201,7 @@ static void complete(void) {
         while (k < common && candidates[i][k] == candidates[0][k]) k++;
         common = k;
     }
+    while (common && ((unsigned char)candidates[0][common] & 0xC0) == 0x80) common--; /* (whole letters) */
 
     size_t have = strlen(partial);
     if (common > have) {
@@ -233,8 +236,9 @@ static int read_line(void) {
     int browse = history_count; /* history_count means "the line being typed" */
     char stash[LINE_MAX + 1] = "";
     for (;;) {
-        int c = getchar();
-        int old_length = length, old_cursor = cursor;
+        int c = getkey();
+        char typed[5];
+        int old_length = text_cells(line, length), old_cursor = text_cells(line, cursor), n;
         if (c == EINTR) continue;
         if (c < 0 || (c == 4 && length == 0)) return 0; /* end of input, or Ctrl+D */
         if (c == '\n') {
@@ -243,24 +247,28 @@ static int read_line(void) {
             return 1;
         } else if (c == 8) {
             if (cursor > 0) {
-                memmove(line + cursor - 1, line + cursor, (size_t)(length - cursor + 1));
-                cursor--;
-                length--;
+                int to = (int)utf8_prev(line, cursor);
+                memmove(line + to, line + cursor, (size_t)(length - cursor + 1));
+                length -= cursor - to;
+                cursor = to;
                 repaint(old_length, old_cursor);
             }
         } else if (c == KEY_DELETE) {
             if (cursor < length) {
-                memmove(line + cursor, line + cursor + 1, (size_t)(length - cursor));
-                length--;
+                int to = (int)utf8_next(line, length, cursor);
+                memmove(line + cursor, line + to, (size_t)(length - to + 1));
+                length -= to - cursor;
                 repaint(old_length, old_cursor);
             }
         } else if (c == KEY_LEFT) {
             if (cursor > 0) {
-                cursor--;
-                screen_left(1);
+                cursor = (int)utf8_prev(line, cursor);
+                screen_left(old_cursor - text_cells(line, cursor));
             }
         } else if (c == KEY_RIGHT) {
-            if (cursor < length) put(line + cursor++, 1);
+            int from = cursor;
+            cursor = (int)utf8_next(line, length, cursor);
+            put(line + from, (size_t)(cursor - from));
         } else if (c == KEY_HOME || c == CTRL('A')) {
             cursor = 0;
             repaint(old_length, old_cursor);
@@ -290,11 +298,12 @@ static int read_line(void) {
                 browse++;
                 replace_line(browse == history_count ? stash : history[browse]);
             }
-        } else if (c >= 32 && c < 127 && length < LINE_MAX) {
-            memmove(line + cursor + 1, line + cursor, (size_t)(length - cursor + 1));
-            line[cursor++] = (char)c;
-            length++;
-            if (cursor == length) put(line + cursor - 1, 1); /* typing at the end: nothing to repaint */
+        } else if ((n = key_text(c, typed)) != 0 && length + n <= LINE_MAX) {
+            memmove(line + cursor + n, line + cursor, (size_t)(length - cursor + 1));
+            memcpy(line + cursor, typed, (size_t)n);
+            cursor += n;
+            length += n;
+            if (cursor == length) put(typed, (size_t)n); /* typing at the end: nothing to repaint */
             else repaint(old_length, old_cursor);
         }
     }

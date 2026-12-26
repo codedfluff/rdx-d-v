@@ -25,7 +25,7 @@ typedef struct {
     size_t text_len;
     pattern *p;
     int global, print, number, file;
-    unsigned char *map;       /* y */
+    unsigned (*map)[2]; int mapped;       /* y */
 } Command;
 
 static Command *commands;
@@ -289,13 +289,15 @@ static void read_script(void) {
         case 'y': {
             char end = *at++;
             char *from = read_until(end, 0), *to = read_until(end, 0);
-            c->map = must(malloc(256));
-            for (int i = 0; i < 256; i++) c->map[i] = (unsigned char)i;
+            c->map = must(malloc((strlen(from) + 1) * sizeof(*c->map)));
             while (*from && *to) {
-                char a = *from++, b = *to++;
-                if (a == '\\') a = *from == 'n' ? '\n' : *from, from += *from != 0;
-                if (b == '\\') b = *to == 'n' ? '\n' : *to, to += *to != 0;
-                c->map[(unsigned char)a] = (unsigned char)b;
+                unsigned a, b;
+                from += utf8_get(from, -1, &a);
+                to += utf8_get(to, -1, &b);
+                if (a == '\\' && *from) from += utf8_get(from, -1, &a), a = a == 'n' ? '\n' : a;
+                if (b == '\\' && *to) to += utf8_get(to, -1, &b), b = b == 'n' ? '\n' : b;
+                c->map[c->mapped][0] = a;
+                c->map[c->mapped++][1] = b;
             }
             if (*from || *to) fail("y: the two sides are not of the same length");
             break;
@@ -413,6 +415,37 @@ static int selected(Command *c) {
 }
 
 /* The replacement of s: & and \1, and \U \L \u \l \E for the case. */
+/* Capitals or small letters from one place to the other. */
+static void change_case(Text *t, size_t from, size_t to, int upper) {
+    i64 n;
+    char *changed = must(text_to_case(t->s + from, (i64)(to - from), upper, &n)), *rest = must(malloc(t->n - to + 1));
+    size_t left = t->n - to;
+    memcpy(rest, t->s + to, left);
+    t->n = from;
+    add(t, changed, (size_t)n);
+    add(t, rest, left);
+    free(changed);
+    free(rest);
+}
+
+/* y */
+static void exchange(const Command *c) {
+    static Text made;
+    clear(&made);
+    for (size_t k = 0; k < space.n;) {
+        unsigned code;
+        int size = utf8_get(space.s + k, (i64)(space.n - k), &code), i = 0;
+        char other[4];
+        while (i < c->mapped && (c->map[i][0] != code || (code == 0xFFFD && size == 1))) i++;
+        if (i < c->mapped) add(&made, other, (size_t)utf8_put(other, c->map[i][1]));
+        else add(&made, space.s + k, (size_t)size);
+        k += (size_t)size;
+    }
+    Text t = space;
+    space = made;
+    made = t;
+}
+
 static void add_replacement(Text *t, const Command *c, const char *s, const pattern_span *spans) {
     int how = 0, once = 0;
     for (size_t i = 0; i < c->text_len; i++) {
@@ -439,9 +472,10 @@ static void add_replacement(Text *t, const Command *c, const char *s, const patt
         size_t begin = t->n;
         add(t, from, n);
         if (how)
-            for (size_t k = begin; k < t->n; k++) t->s[k] = (char)(how == 'U' ? toupper(t->s[k]) : tolower(t->s[k]));
+            change_case(t, begin, t->n, how == 'U');
         if (once && t->n > begin) {
-            t->s[begin] = (char)(once == 'u' ? toupper(t->s[begin]) : tolower(t->s[begin]));
+            unsigned code;
+            change_case(t, begin, begin + (size_t)utf8_get(t->s + begin, (i64)(t->n - begin), &code), once == 'u');
             once = 0;
         }
     }
@@ -607,7 +641,7 @@ static int run(void) {
             case 'T': if (!changed) i = c->target; changed = 0; break;
             case 'w': emit_line(c->file, space.s, space.n); break;
             case 'y':
-                for (size_t k = 0; k < space.n; k++) space.s[k] = (char)c->map[(unsigned char)space.s[k]];
+                exchange(c);
                 break;
             }
             if (deleted) break;

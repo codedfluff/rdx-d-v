@@ -168,13 +168,12 @@ static int key(int k) {
         break;
     case '\b':
     case 127:
-        if (find_len) find[--find_len] = 0;
+        text_edit(find, sizeof(find), &find_len, k);
         choose_lines();
         break;
     default:
-        if (k >= 32 && k < 127 && find_len < (int)sizeof(find) - 1) {
-            find[find_len++] = (char)k;
-            find[find_len] = 0;
+        if (key_types(k)) {
+            text_edit(find, sizeof(find), &find_len, k);
             follow = 1;
             choose_lines();
         }

@@ -2,17 +2,31 @@
    Usage: tr [-c] [-d] [-s] SET [SET]    sets: a-z, \n, [:alpha:], abc */
 #include "tools.h"
 
-static int next_one(const char **s) {
-    int c = (unsigned char)*(*s)++;
+/* Characters are UTF-8; a byte that is not part of one counts as this and
+   the byte, and goes through as it is. */
+#define RAW_BYTE 0x110000
+#define MOST 0x20000
+
+static unsigned decode(const char *s, i64 len, int *size) {
+    unsigned code;
+    *size = utf8_get(s, len, &code);
+    return *size == 1 && (unsigned char)*s >= 0x80 ? RAW_BYTE | (unsigned char)*s : code;
+}
+
+static unsigned next_one(const char **s) {
+    int size;
+    unsigned c = decode(*s, -1, &size);
+    *s += size;
     if (c != '\\' || !**s) return c;
-    c = (unsigned char)*(*s)++;
+    c = decode(*s, -1, &size);
+    *s += size;
     if (c >= '0' && c <= '7') {
-        int v = c - '0';
-        for (int i = 0; i < 2 && **s >= '0' && **s <= '7'; i++) v = v * 8 + (*(*s)++ - '0');
-        return v & 255;
+        unsigned v = c - '0';
+        for (int i = 0; i < 2 && **s >= '0' && **s <= '7'; i++) v = v * 8 + (unsigned)(*(*s)++ - '0');
+        return v < 128 ? v : RAW_BYTE | (v & 255);
     }
-    const char *known = "abfnrtv", *at = strchr(known, c);
-    return at ? "\a\b\f\n\r\t\v"[at - known] : c;
+    const char *known = "abfnrtv", *at = c < 128 ? strchr(known, (int)c) : NULL;
+    return at ? (unsigned)"\a\b\f\n\r\t\v"[at - known] : c;
 }
 
 static int in_class(const char *name, int c) {
@@ -31,28 +45,54 @@ static int in_class(const char *name, int c) {
     return 0;
 }
 
-static int read_set(const char *s, unsigned char *set, int max) {
+static int read_set(const char *s, unsigned *set) {
     int n = 0;
-    while (*s && n < max) {
+    while (*s && n < MOST) {
         const char *end;
         if (s[0] == '[' && s[1] == ':' && (end = strstr(s, ":]")) != NULL) {
-            for (int c = 0; c < 256 && n < max; c++)
-                if (in_class(s + 2, c)) set[n++] = (unsigned char)c;
+            for (int c = 0; c < 128 && n < MOST; c++)
+                if (in_class(s + 2, c)) set[n++] = (unsigned)c;
+            int upper = !strncmp(s + 2, "upper", 5), low = !strncmp(s + 2, "lower", 5), all = !strncmp(s + 2, "al", 2);
+            /* (capitals and small letters in the same order, so that one can become the other) */
+            for (unsigned c = 128; c < 0x1E944 && n < MOST; c++) {
+                unsigned small = utf8_lower(c);
+                if (all ? utf8_letter(c) : (upper || low) && small != c && utf8_upper(small) == c) set[n++] = low ? small : c;
+            }
             s = end + 2;
             continue;
         }
-        int a = next_one(&s), b = a;
+        unsigned a = next_one(&s), b = a;
         if (s[0] == '-' && s[1]) {
             s++;
             b = next_one(&s);
             if (b < a) {
-                eprintf("tr: this goes backwards: %c-%c\n", a, b);
+                eprintf("tr: a range goes backwards\n");
                 exit(1);
             }
         }
-        for (; a <= b && n < max; a++) set[n++] = (unsigned char)a;
+        for (; a <= b && n < MOST; a++) set[n++] = a;
     }
     return n;
+}
+
+/* Is it in the set? Where (the last place counts); -1: no. For the first
+   128 characters this is worked out beforehand. */
+typedef struct {
+    unsigned *is;
+    int count, place[128];
+} Members;
+
+static void get_ready(Members *m) {
+    for (int i = 0; i < 128; i++) m->place[i] = -1;
+    for (int i = 0; i < m->count; i++)
+        if (m->is[i] < 128) m->place[m->is[i]] = i;
+}
+
+static int find(const Members *m, unsigned c) {
+    if (c < 128) return m->place[c];
+    for (int i = m->count - 1; i >= 0; i--)
+        if (m->is[i] == c) return i;
+    return -1;
 }
 
 int main(int argc, char **argv) {
@@ -77,40 +117,43 @@ int main(int argc, char **argv) {
         eprintf("usage: tr [-c] [-d] [-s] SET [SET]\n");
         return 1;
     }
-    static unsigned char a[4096], b[4096], out[65536], in[65536];
-    char member[256] = {0}, squeezed[256] = {0};
-    int map[256], a_count = read_set(argv[i], a, 4096), b_count = sets > 1 ? read_set(argv[i + 1], b, 4096) : 0;
-    for (int k = 0; k < a_count; k++) member[a[k]] = 1;
-    if (others) {
-        a_count = 0;
-        for (int c = 0; c < 256; c++)
-            if ((member[c] = !member[c])) a[a_count++] = (unsigned char)c;
-    }
-    for (int c = 0; c < 256; c++) map[c] = c;
+    static unsigned a[MOST], b[MOST];
+    static char in[65536], out[3 * 65536 + 16]; /* (a character may become longer) */
+    Members first = {a, read_set(argv[i], a), {0}}, second = {b, sets > 1 ? read_set(argv[i + 1], b) : 0, {0}};
+    get_ready(&first);
+    get_ready(&second);
     int change = sets > 1 && !delete;
-    if (change && !b_count) {
+    if (change && !second.count) {
         eprintf("tr: the second set is empty\n");
         return 1;
     }
-    for (int k = 0; change && k < a_count; k++) map[a[k]] = b[k < b_count ? k : b_count - 1];
-    if (squeeze) {
-        if (sets > 1)
-            for (int k = 0; k < b_count; k++) squeezed[b[k]] = 1;
-        else memcpy(squeezed, member, 256);
-    }
-    i64 n;
-    int last = -1;
-    while ((n = read(0, in, sizeof(in))) > 0) {
+    i64 n, have = 0;
+    unsigned last = ~0u;
+    while ((n = read(0, in + have, sizeof(in) - (size_t)have)) > 0 || have) {
         size_t m = 0;
-        for (i64 k = 0; k < n; k++) {
-            int c = in[k];
-            if (delete && member[c]) continue;
-            if (change) c = map[c];
-            if (squeezed[c] && c == last) continue;
-            out[m++] = (unsigned char)c;
-            last = c;
+        i64 at = 0;
+        have += n > 0 ? n : 0;
+        while (at < have) {
+            int size = 1;
+            unsigned c = (unsigned char)in[at];
+            if (c >= 0x80) {
+                if (c >= 0xC2 && have - at < (c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4) && n > 0) break; /* (the rest comes with the next piece) */
+                c = decode(in + at, have - at, &size);
+            }
+            at += size;
+            int where = find(&first, c);
+            if (others) where = where < 0 ? second.count : -1; /* (all others become the last of the second set) */
+            if (delete && where >= 0) continue;
+            unsigned to = change && where >= 0 ? b[where < second.count ? where : second.count - 1] : c;
+            if (squeeze && to == last && (sets > 1 ? find(&second, to) >= 0 : where >= 0)) continue;
+            if (to >= RAW_BYTE) out[m++] = (char)to;
+            else m += (size_t)utf8_put(out + m, to);
+            last = to;
         }
+        have -= at;
+        memmove(in, in + at, (size_t)have);
         fd_write(1, out, m);
+        if (n <= 0) break;
     }
     return 0;
 }

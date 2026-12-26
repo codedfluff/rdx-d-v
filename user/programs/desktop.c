@@ -36,6 +36,7 @@
 #include "image.h"
 #include "worldtime.h"
 #include "fileops.h"
+#include "tools.h"
 
 #define MAX_WINDOWS 32
 #define MAX_CLIENTS 24
@@ -62,7 +63,7 @@ typedef struct {
     int snapped; /* the half or quarter of the screen it fills (ZONE_...) */
     int maximized, saved_x, saved_y, saved_w, saved_h; /* (where it was before) */
     unsigned generation; /* how many times its pixels were replaced (resizing) */
-    char title[40];
+    char title[GUI_TEXT];
     char takes[40]; /* what dropping files on it does; "": it wants none */
     char shm[48];
     canvas content;
@@ -73,7 +74,7 @@ typedef struct {
     unsigned char buf[sizeof(gui_message)];
     int have;
     char program[32]; /* its name (MSG_PROGRAM), or "" */
-    char session[200]; /* what it has open (MSG_SESSION) */
+    char session[3 * GUI_PIECE + 1]; /* what it has open (MSG_SESSION) */
     int pid;           /* its process, or 0 */
     u64 asked, asked_last, end_offered; /* when it was asked for a sign of life (again.c); 0: it is not being */
     int stuck, close_asked;
@@ -315,7 +316,7 @@ static void send_to(int client, unsigned type, unsigned window, int a, int b, in
     m.c = c;
     if (type == MSG_KEY || type == MSG_MOUSE || type == MSG_WHEEL || type == MSG_DROP) m.d = mods;
     if (text) {
-        for (int i = 0; text[i] && i < 39; i++) m.text[i] = text[i];
+        snprintf(m.text, sizeof(m.text), "%s", text);
     }
     /* A program that has stopped reading must not stall the desktop: if
        its connection is full, the message is dropped. */
@@ -470,7 +471,7 @@ static void create_window(int client, const gui_message *m) {
     w->w = m->a < 40 ? 40 : m->a > screen.width - 2 * BORDER ? screen.width - 2 * BORDER : m->a;
     w->h = m->b < 20 ? 20 : m->b > work_height() - TITLE_H - 2 * BORDER ? work_height() - TITLE_H - 2 * BORDER : m->b;
     memcpy(w->title, m->text, sizeof(w->title));
-    w->title[39] = 0;
+    w->title[GUI_PIECE] = 0;
     pixels_name(w);
     unsigned *pixels = shm_open(w->shm, (size_t)w->w * (size_t)w->h * 4);
     if (!pixels) return;
@@ -566,7 +567,7 @@ typedef struct {
 
 static Toast toasts[TOASTS];
 static int toast_count;
-static char notify_text[MAX_CLIENTS][GUI_NOTIFY_MAX + 40]; /* pieces arriving */
+static char notify_text[MAX_CLIENTS][GUI_NOTIFY_MAX + GUI_TEXT]; /* pieces arriving */
 
 static int toast_h(const Toast *t) {
     int h = 22 + (t->title[0] ? 20 : 0) + t->line_count * 17;
@@ -691,12 +692,12 @@ static void draw_toasts(canvas *v, int ox, int oy) {
 
 static void notify_piece(int client, const gui_message *m) {
     char *buf = notify_text[client];
-    if (m->a < 0 || m->a > GUI_NOTIFY_MAX / 39) return;
+    if (m->a < 0 || m->a > GUI_NOTIFY_MAX / GUI_PIECE) return;
     if (m->a == 0) buf[0] = 0;
-    char piece[40];
-    memcpy(piece, m->text, 39);
-    piece[39] = 0;
-    size_t at = (size_t)m->a * 39;
+    char piece[GUI_TEXT];
+    memcpy(piece, m->text, GUI_PIECE);
+    piece[GUI_PIECE] = 0;
+    size_t at = (size_t)m->a * GUI_PIECE;
     if (strlen(buf) != at) return; /* (a piece went missing) */
     strcpy(buf + at, piece);
     if (m->c) add_toast(buf);
@@ -739,9 +740,9 @@ static void handle_message(int client, const gui_message *m) {
         break;
     case MSG_SESSION: {
         char *what = clients[client].session;
-        if (m->a < 0 || m->a > 4 || (m->a && strlen(what) != (size_t)m->a * 39)) break;
-        memcpy(what + m->a * 39, m->text, 39);
-        what[m->a * 39 + 39] = 0;
+        if (m->a < 0 || m->a > 2 || (m->a && strlen(what) != (size_t)m->a * GUI_PIECE)) break;
+        memcpy(what + m->a * GUI_PIECE, m->text, GUI_PIECE);
+        what[m->a * GUI_PIECE + GUI_PIECE] = 0;
         break;
     }
     case MSG_PROGRESS:
@@ -765,7 +766,7 @@ static void handle_message(int client, const gui_message *m) {
     case MSG_TITLE:
         if (slot >= 0) {
             memcpy(windows[slot].title, m->text, sizeof(windows[slot].title));
-            windows[slot].title[39] = 0;
+            windows[slot].title[GUI_PIECE] = 0;
             touch_window(&windows[slot]);
             touch_taskbar();
         }
@@ -1688,6 +1689,7 @@ static void draw_drop_outline(canvas *v, int ox, int oy) {
 }
 
 #include "desktop/clips.c"
+#include "desktop/emoji.c"
 static void set_overview(int open);
 #include "desktop/shot.c"
 
@@ -1750,12 +1752,12 @@ static void lock_key(int key) {
         lock_len = 0;
         memset(lock_typed, 0, sizeof(lock_typed));
     } else if (key == '\b' || key == 127) {
-        if (lock_len) lock_typed[--lock_len] = 0;
+        text_edit(lock_typed, sizeof(lock_typed), &lock_len, key);
     } else if (key == KEY_ESCAPE) {
         lock_len = 0;
         memset(lock_typed, 0, sizeof(lock_typed));
-    } else if (key >= 32 && key < 127 && lock_len < (int)sizeof(lock_typed) - 1) {
-        lock_typed[lock_len++] = (char)key;
+    } else if (key_types(key)) {
+        text_edit(lock_typed, sizeof(lock_typed), &lock_len, key);
         lock_wrong = 0;
     }
     touched(0, 0, screen.width, screen.height);
@@ -1789,7 +1791,7 @@ static void draw_lock(canvas *v, int ox, int oy) {
     int bw = 260, bh = 30, bx = (screen.width - bw) / 2;
     ui_surface(v, bx + ox, y + oy, bw, bh, 4, 0xFFFFFF, 0xF1F5FA);
     ui_frame(v, bx + ox, y + oy, bw, bh, 4, lock_wrong ? 0xE05050 : ui_accent(0x3C7FB1));
-    for (int i = 0; i < lock_len && 16 + i * 12 < bw - 16; i++) ui_box(v, bx + 12 + i * 12 + ox, y + bh / 2 - 4 + oy, 8, 8, 4, UI_DARK, UI_DARK);
+    for (int i = 0; i < text_length(lock_typed, -1) && 16 + i * 12 < bw - 16; i++) ui_box(v, bx + 12 + i * 12 + ox, y + bh / 2 - 4 + oy, 8, 8, 4, UI_DARK, UI_DARK);
     if (lock_len == 0) text_at(v, bx + 12 + ox, y + 7 + oy, "Password", ui_theme(0x8394A9));
     draw_centered(v, y + bh + 14, lock_wrong ? "That is not the password." : "Type the password, then press Enter.", 14, lock_wrong ? 0xFFC9C9 : 0xE3ECF7, ox, oy);
 }
@@ -1863,6 +1865,7 @@ static void redraw(void) {
     draw_files(&v, -x0, -y0);
     draw_tip(&v, -x0, -y0);
     if (clips_open) draw_clips(&v, -x0, -y0);
+    if (emo_open) draw_emoji(&v, -x0, -y0);
     if (help_open) draw_help(&v, -x0, -y0);
     if (snipping) draw_snip(&v, -x0, -y0);
     show_part( x0, y0, x1 - x0, y1 - y0);
@@ -2060,6 +2063,11 @@ static void mouse_event(const input_event *e) {
         buttons = now;
         return;
     }
+    if (emo_open) {
+        emo_mouse(x, y, pressed);
+        buttons = now;
+        return;
+    }
     if (clips_open) {
         clips_mouse(x, y, pressed);
         buttons = now;
@@ -2214,6 +2222,10 @@ static void wheel_event(const input_event *e) {
         return;
     }
     if (locked || overview) return;
+    if (emo_open) {
+        emo_wheel(e->dy);
+        return;
+    }
     if (menu_open) {
         menu_scroll_by(e->dy);
         menu_hover(e->x, e->y);
@@ -2234,6 +2246,10 @@ static void wheel_event(const input_event *e) {
 
 static void key_event(int key) {
     hide_tip();
+    if (key == KEY_LAYOUT) {
+        layout_switched();
+        return;
+    }
     if (locked) {
         lock_key(key);
         return;
@@ -2265,6 +2281,10 @@ static void key_event(int key) {
     if (desktop_key(key)) return;
     if (overview) {
         ov_key(key);
+        return;
+    }
+    if (emo_open) {
+        emo_key(key);
         return;
     }
     if (clips_open) {

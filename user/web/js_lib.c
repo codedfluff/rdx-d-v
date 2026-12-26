@@ -1776,7 +1776,7 @@ NATIVE(uri_code) {
             }
             i--;
             unsigned c;
-            if (utf8_next(t, n, &c) != n || (c >= 0xD800 && c < 0xE000)) goto malformed;
+            if (js_utf8_next(t, n, &c) != n || (c >= 0xD800 && c < 0xE000)) goto malformed;
             if (mode == 3 && c && c < 128 && strchr(";/?:@&=+$,#", (int)c)) buf_add(&b, s->s + from, 3);
             else buf_add(&b, t, n);
         }
@@ -1800,7 +1800,7 @@ static JsStr *utf8_clean(const char *p, int n) {
             i++;
             continue;
         }
-        int k = utf8_next(p + i, n - i, &c);
+        int k = js_utf8_next(p + i, n - i, &c);
         bad = k == 1 || (c >= 0xD800 && c < 0xE000);
         i += k;
     }
@@ -1808,7 +1808,7 @@ static JsStr *utf8_clean(const char *p, int n) {
     Buf b = {0};
     for (int i = 0; i < n;) {
         unsigned c;
-        int k = utf8_next(p + i, n - i, &c);
+        int k = js_utf8_next(p + i, n - i, &c);
         if (c >= 0xD800 && c < 0xE000) c = 0xFFFD, k = 3;
         if (k == 1 && c == 0xFFFD) { /* skip what could have gone on to be a character */
             unsigned char lead = (unsigned char)p[i];

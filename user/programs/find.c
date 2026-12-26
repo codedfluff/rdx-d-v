@@ -18,11 +18,11 @@ static int word_count, at, most_depth = 0x7FFFFFFF, least_depth, folders_last, a
 static u64 now;
 
 static int fits(const char *p, const char *s, int any_case) { /* * ? [a-z] */
-    for (; *p; p++, s++) {
+    for (unsigned x, y; *p; p++, s += utf8_get(s, -1, &x)) {
         if (*p == '*') {
             while (*p == '*') p++;
             if (!*p) return 1;
-            for (; *s; s++)
+            for (; *s; s += utf8_get(s, -1, &x))
                 if (fits(p, s, any_case)) return 1;
             return 0;
         }
@@ -32,10 +32,13 @@ static int fits(const char *p, const char *s, int any_case) { /* * ? [a-z] */
             const char *q = p + 1;
             int not = *q == '!' || *q == '^', in = 0;
             if (not) q++;
-            for (int first = 1; *q && (first || *q != ']'); first = 0, q++) {
-                char low = *q, high = *q;
-                if (q[1] == '-' && q[2] && q[2] != ']') high = q[2], q += 2;
-                in |= *s >= low && *s <= high;
+            utf8_get(s, -1, &x);
+            for (int first = 1; *q && (first || *q != ']'); first = 0) {
+                unsigned low, high;
+                q += utf8_get(q, -1, &low);
+                high = low;
+                if (*q == '-' && q[1] && q[1] != ']') q += 1 + utf8_get(q + 1, -1, &high);
+                in |= x >= low && x <= high;
             }
             if (*q) {
                 if (in == not) return 0;
@@ -44,7 +47,9 @@ static int fits(const char *p, const char *s, int any_case) { /* * ? [a-z] */
             }
         }
         if (*p == '\\' && p[1]) p++;
-        if (any_case ? tolower(*p) != tolower(*s) : *p != *s) return 0;
+        p += utf8_get(p, -1, &y) - 1;
+        utf8_get(s, -1, &x);
+        if (any_case ? utf8_lower(x) != utf8_lower(y) : x != y) return 0;
     }
     return !*s;
 }
