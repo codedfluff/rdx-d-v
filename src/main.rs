@@ -56,6 +56,7 @@ mod sound;
 mod sync;
 mod syscall;
 mod sysconf;
+mod tcp;
 mod timer;
 mod uefi;
 mod xhci;

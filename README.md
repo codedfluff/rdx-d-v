@@ -12,7 +12,7 @@ What's in it:
   memory and saved to a data disk.
 - **Drivers:** PS/2 and USB (xHCI) keyboards, mouse/tablet, AHCI disks, an
   e1000 network card, ACPI and the framebuffer.
-- **Networking:** TCP/UDP, DHCP and DNS. `wget`, `nc`, `ping` and a small web
+- **Networking:** TCP (CUBIC, SACK) and UDP, DHCP, DNS and `/etc/hosts`. `wget`, `nc`, `ping` and a small web
   server are included.
 - **TLS:** TLS 1.3 and 1.2 with certificate checking (`user/tls.c`,
   `user/x509.c`).
@@ -184,6 +184,13 @@ on a pretended disk (from `tools/fstest`; the numbers are cuts and a seed):
 
 ```
 cargo run --release --target x86_64-pc-windows-msvc -- 300 1
+```
+
+TCP, too, over pretended lines that lose, delay and double packets (from
+`tools/nettest`; the numbers are conversations and a seed):
+
+```
+cargo run --release --target x86_64-pc-windows-msvc -- 400 1
 ```
 
 ## Layout

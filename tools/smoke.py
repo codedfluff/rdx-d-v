@@ -29,7 +29,7 @@ ESP = os.path.join(ROOT, "build", "esp")
 # with its own disks, ports and copy of the boot disk. Without arguments
 # they all run at the same time (about as long as the longest one);
 # `--part NAME` runs one, `--serial` one after the other in this process.
-ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk", "doom", "inputs", "accounts"]
+ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk", "doom", "inputs", "accounts", "line"]
 if "--part" in sys.argv:
     PARTS = [sys.argv[sys.argv.index("--part") + 1]]
     if PARTS[0] not in ALL_PARTS:
@@ -1835,7 +1835,7 @@ try:
         stop_mark = len(log)
         check("the server shuts down cleanly on Ctrl+C",
               wait_for("httpd: shutting down", 10) and wait_for("rdx> ", 10) and "was terminated" not in log[stop_mark:])
-        time.sleep(1.0)
+        time.sleep(3.5)  # (what is over is remembered for two seconds)
         run("net", "packets:")
         wait_for("rdx> ", 5)
         check("no sockets left open afterwards", "socket:" not in log[log.rindex("adapter:"):])
@@ -2459,6 +2459,69 @@ try:
         check("accounts can be removed again", typed("sudo account remove ben --files", "second-word", expect="has no account any more") and wait_for("> ", 5)
               and typed("sudo account remove anna", "second-word", expect="only administrator") and wait_for("> ", 5))
         stop_qemu()
+
+    if "line" in PARTS and not shutil.which("cargo"):
+        print("SKIP  the bad line (no cargo to build tools/nettest)")
+    elif "line" in PARTS:
+        # ---- TCP by itself, over pretended lines; then RDX at the end of a
+        # cable whose other end is tools/nettest: it loses 2 % of the packets
+        # and gives addresses for a few seconds only.
+        built = subprocess.run(["cargo", "build", "--release", "--target", "x86_64-pc-windows-msvc"], cwd=os.path.join(ROOT, "tools", "nettest"),
+                               env=dict(os.environ, CARGO_TARGET_DIR=os.path.join(ROOT, "build", "nettest")), capture_output=True, text=True)
+        nettest = os.path.join(ROOT, "build", "nettest", "x86_64-pc-windows-msvc", "release", "nettest.exe")
+        check("tools/nettest builds", built.returncode == 0)
+        tried = subprocess.run([nettest, "150", "1"], capture_output=True, text=True)
+        check("TCP: 150 conversations over bad lines, lines used well, random segments", tried.returncode == 0)
+        if tried.returncode:
+            print(tried.stdout[-1500:], tried.stderr[-1500:])
+        LINE, OURS = SERIAL_PORT + 1000, SERIAL_PORT + 1001
+        cable = ["-netdev", f"dgram,id=net0,local.type=inet,local.host=127.0.0.1,local.port={OURS},remote.type=inet,remote.host=127.0.0.1,remote.port={LINE}",
+                 "-device", "e1000e,netdev=net0"]
+        said = os.path.join(ROOT, "build", "line.txt")
+
+        def other_end(loss, lease):
+            out = open(said, "w")
+            return subprocess.Popen([nettest, "line", str(LINE), str(OURS), str(loss), str(lease)], stdout=out, stderr=out)
+
+        def heard(what):
+            with open(said) as f:
+                return f.read().count(what)
+
+        def speed(command):
+            at = len(log)
+            ok = run(command, "KB/s", 90) and wait_for("rdx> ", 5) and "NOT" not in log[at:]
+            return int(re.findall(r"(\d+) KB/s", log[at:])[-1]) if ok else 0
+
+        end = other_end(0, 3600)
+        try:
+            start_qemu(extra=cable)
+            check("a machine at the end of a cable gets its address", wait_for("rdx> ", 60) and run("sleep 2", "rdx> ", 10) and run("net", "DNS: 10.9.0.2,10.9.0.3") and wait_for("rdx> ", 5) and "10.9.0.50" in log[-900:])
+            down, up = speed("netbench 10.9.0.1 80 /100 /50000000"), speed("netbench -u 10.9.0.1 9 50000")
+            end.kill()
+            end = other_end(200, 8)
+            down2, up2 = speed("netbench 10.9.0.1 80 /100 /50000000"), speed("netbench -u 10.9.0.1 9 50000")
+            check(f"2 % of the packets lost: {down2} of {down} KB/s in, {up2} of {up} KB/s out", down and up and down2 >= down * 0.4 and up2 >= up * 0.4)
+            check("a name is found though the first name server is silent", run("nslookup far.test", "far.test has address 10.9.0.1", 10) and wait_for("rdx> ", 5))
+            asked = heard("dns 3 far.test.")
+            check("it is remembered", run("nslookup FAR.test", "address 10.9.0.1", 10) and wait_for("rdx> ", 5) and heard("dns 3 far.test.") == asked)
+            check("...for as long as it is good, and then the server that answered is asked", run("sleep 6", "rdx> ", 12) and run("nslookup far.test", "address 10.9.0.1", 10)
+                  and wait_for("rdx> ", 5) and heard("dns 3 far.test.") == asked + 1 and heard("dns 2 far.test.") == 1)
+            check("a name that does not exist", run("nslookup nowhere.test", "no address found", 10) and wait_for("rdx> ", 5))
+            run("mkdir -p /etc", "rdx> ")
+            run("echo '10.9.0.77 printer.test Printer  # by hand' > /etc/hosts", "rdx> ")
+            check("/etc/hosts: names kept by hand", run("nslookup PRINTER", "address 10.9.0.77") and wait_for("rdx> ", 5))
+            run("rm /etc/hosts", "rdx> ")
+            end.kill()
+            end = other_end(0, 8)
+            run("setting net.renew=1", "rdx> ")
+            check("an address for 8 seconds is kept for longer", wait_for("via DHCP", 10) and wait_for("is ours for longer", 10) and heard("dhcp extend") >= 1 and heard("dhcp discover") == 1)
+            end.kill()
+            check("without the server it is given up when its time is over", wait_for("too late to keep", 15))
+            end = other_end(0, 3600)
+            check("...and got again when the server is back", wait_for("via DHCP", 15))
+            stop_qemu()
+        finally:
+            end.kill()
 except Exception as e:  # noqa: BLE001
     check(f"harness error: {e!r}", False)
 finally:

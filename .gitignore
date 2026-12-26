@@ -1,5 +1,6 @@
 /target
 /tools/fstest/target
+/tools/nettest/target
 /build
 __pycache__/
 *.pyc

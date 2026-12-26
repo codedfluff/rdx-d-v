@@ -86,11 +86,21 @@ fn address(value: &str) -> Result<Ip, &'static str> {
     net::parse_ip(value).ok_or("that is not an IPv4 address (like 192.168.1.20)")
 }
 
+/// Up to three, with commas or spaces between them.
+fn addresses(value: &str) -> Result<Vec<Ip>, &'static str> {
+    let list = value.split([',', ' ']).filter(|p| !p.is_empty()).map(address).collect::<Result<Vec<Ip>, _>>()?;
+    if list.len() > 3 {
+        return Err("at most three name servers");
+    }
+    Ok(list)
+}
+
 fn check(name: &str, value: &str) -> Result<(), &'static str> {
     match name {
         "net.mode" if value == "dhcp" || value == "fixed" => Ok(()),
         "net.mode" => Err("net.mode is dhcp or fixed"),
-        "net.address" | "net.mask" | "net.gateway" | "net.dns" => address(value).map(|_| ()),
+        "net.address" | "net.mask" | "net.gateway" => address(value).map(|_| ()),
+        "net.dns" => addresses(value).map(|_| ()),
         "net.renew" => Ok(()),
         "input.repeat_delay" => number(value, 200, 1000, "input.repeat_delay is 200 to 1000 (milliseconds)"),
         "input.repeat_rate" => number(value, 2, 30, "input.repeat_rate is 2 to 30 (a second)"),
@@ -151,7 +161,7 @@ fn apply_net(values: &[(String, String)]) -> Result<(), &'static str> {
         return Err("a fixed address needs net.address");
     }
     let mask = address(get(values, "net.mask"))?;
-    net::set_fixed(ip, mask, address(get(values, "net.gateway"))?, address(get(values, "net.dns"))?);
+    net::set_fixed(ip, mask, address(get(values, "net.gateway"))?, addresses(get(values, "net.dns"))?);
     Ok(())
 }
 

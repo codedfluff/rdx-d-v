@@ -251,7 +251,7 @@ typedef struct {
 
 #define NET_FIELDS 4
 static Field net_field[NET_FIELDS];
-static const char *NET_LABELS[NET_FIELDS] = {"Address", "Mask", "Gateway", "DNS server"};
+static const char *NET_LABELS[NET_FIELDS] = {"Address", "Mask", "Gateway", "DNS servers"};
 static Field password = {"", 0, 1};
 static Field date_box, time_box, try_box, name_box, search_box;
 static int focus = -1; /* a field number (ID_FIELD + n), or -1 */
@@ -481,7 +481,7 @@ static void apply_network(void) {
         snprintf(text, sizeof(text), "net.mode=dhcp\n");
     } else {
         for (int i = 0; i < NET_FIELDS; i++) {
-            if ((i == 0 || net_field[i].len) && !is_address(net_field[i].text)) {
+            if (i != NET_FIELDS - 1 && (i == 0 || net_field[i].len) && !is_address(net_field[i].text)) {
                 char m[96];
                 snprintf(m, sizeof(m), "%s: \"%s\" is not an address like 192.168.1.20", NET_LABELS[i], net_field[i].text);
                 say(C_BAD, m);

@@ -506,7 +506,54 @@ void screen_left(int cells) {
 
 /* ---------------------------------------------------------------- networking */
 
-int net_resolve(const char *name, unsigned char ip[4]) { return (int)syscall(28, (i64)name, (i64)ip, 0); }
+/* Names kept by hand: lines of /etc/hosts are "address name name...". */
+static int hosts_lookup(const char *name, unsigned char ip[4]) {
+    static const char FILE_NAME[] = "/etc/hosts";
+    i64 size = file_read(FILE_NAME, 0, 0);
+    if (size <= 0 || size > 1 << 20) return 0;
+    char *text = malloc((size_t)size + 1);
+    if (!text) return 0;
+    i64 got = file_read(FILE_NAME, text, (size_t)size);
+    text[got < 0 ? 0 : got < size ? got : size] = 0;
+    size_t len = strlen(name);
+    if (len && name[len - 1] == '.') len--;
+    int found = 0;
+    for (char *line = text; line && *line && !found;) {
+        char *next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        char *note = strchr(line, '#');
+        if (note) *note = 0;
+        int a[4] = {0}, part = 0, digits = 0;
+        char *p = line + strspn(line, " \t");
+        for (; (*p >= '0' && *p <= '9') || *p == '.'; p++) {
+            if (*p == '.') {
+                if (!digits || ++part > 3) break;
+                digits = 0;
+            } else if (digits++ < 3) {
+                a[part] = a[part] * 10 + (*p - '0');
+            }
+        }
+        int good = part == 3 && digits && (*p == ' ' || *p == '\t');
+        for (int i = 0; i < 4; i++) good &= a[i] <= 255;
+        while (good && *p && !found) {
+            p += strspn(p, " \t\r");
+            size_t n = strcspn(p, " \t\r");
+            if (n == len && n && strncasecmp(p, name, n) == 0) {
+                for (int i = 0; i < 4; i++) ip[i] = (unsigned char)a[i];
+                found = 1;
+            }
+            p += n;
+        }
+        line = next;
+    }
+    free(text);
+    return found;
+}
+
+int net_resolve(const char *name, unsigned char ip[4]) {
+    if (hosts_lookup(name, ip)) return 0;
+    return (int)syscall(28, (i64)name, (i64)ip, 0);
+}
 int net_info(unsigned char out[16]) { return (int)syscall(36, (i64)out, 0, 0); }
 
 int tcp_connect(const unsigned char ip[4], int port) {

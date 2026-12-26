@@ -467,6 +467,8 @@ int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t n);
 int strncasecmp(const char *a, const char *b, size_t n);  /* ignoring upper/lower case */
 char *strchr(const char *s, int c);             /* first c in s, or NULL */
+size_t strspn(const char *s, const char *accept);   /* how long only characters of the list go on */
+size_t strcspn(const char *s, const char *reject);  /* ...only others */
 char *strstr(const char *haystack, const char *needle);
 char *strrchr(const char *s, int c);            /* last c in s, or NULL */
 char *strcat(char *dst, const char *src);
