@@ -297,8 +297,14 @@ static int definite_height(Node *n) {
 }
 
 /* The border-box size a replaced element gets in a container `cw` wide. */
+/* Pictures and videos keep their shape when one side is given; form
+   controls and frames just get that side. */
+static int keeps_shape(const Node *n) {
+    return !is(n->tag, "input") && !is(n->tag, "select") && !is(n->tag, "textarea") && !is(n->tag, "iframe") && !is(n->tag, "progress") && !is(n->tag, "meter");
+}
+
 static void replaced_size(Node *n, int cw, int *bw, int *bh) {
-    int nw, nh;
+    int nw, nh, shaped = keeps_shape(n);
     natural_size(n, &nw, &nh);
     Style *s = &n->style;
     int fw = frame_h(n, cw), fv = frame_v(n, cw);
@@ -315,19 +321,19 @@ static void replaced_size(Node *n, int cw, int *bw, int *bh) {
         w = nw;
         h = nh;
     } else if (w < 0) {
-        w = nh ? (int)((long long)nw * h / nh) : nw;
+        w = nh && shaped ? (int)((long long)nw * h / nh) : nw;
     } else if (h < 0) {
-        h = nw ? (int)((long long)nh * w / nw) : nh;
+        h = nw && shaped ? (int)((long long)nh * w / nw) : nh;
     }
     int maxw = cw <= 0 && s->max_width.unit != 'p' ? -1 : resolve(s->max_width, cw, -1);
     if (maxw >= 0 && s->box_sizing) maxw -= fw;
     if (maxw >= 0 && w > maxw) {
-        if (w) h = (int)((long long)h * maxw / w);
+        if (w && shaped) h = (int)((long long)h * maxw / w);
         w = maxw;
     }
     int maxh = resolve(s->max_height, 0, -1);
     if (s->max_height.unit == 'p' && maxh >= 0 && h > maxh) {
-        if (h) w = (int)((long long)w * maxh / h);
+        if (h && shaped) w = (int)((long long)w * maxh / h);
         h = maxh;
     }
     int minw = cw <= 0 && s->min_width.unit != 'p' ? -1 : resolve(s->min_width, cw, -1);
