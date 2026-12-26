@@ -467,7 +467,7 @@ fn tick() {
     if cpu_id() != 0 {
         return;
     }
-    TICKS.fetch_add(1, Ordering::Relaxed);
+    TICKS.fetch_max(timer::now_us() * TICK_HZ / 1_000_000, Ordering::Relaxed);
     // Input is polled here as well as taken from interrupts, so a machine
     // whose legacy interrupt wiring is missing still has a keyboard.
     keyboard::poll();
@@ -567,9 +567,12 @@ extern "sysv64" fn interrupt_dispatch(frame: *mut Frame) -> *mut Frame {
     match vector {
         0..=31 => handle_exception(frame),
         timer::VEC_TIMER => {
-            tick();
+            let ticked = timer::interrupted();
+            if ticked {
+                tick();
+            }
             timer::eoi();
-            sched::schedule(frame, true)
+            sched::schedule(frame, ticked)
         }
         timer::VEC_SPURIOUS => frame,
         // Another CPU made a task runnable and saw this one idle.

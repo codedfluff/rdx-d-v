@@ -340,11 +340,22 @@ impl Keyboard {
             keyboard::alt(alt);
         }
         keyboard::usb_mods(report[0]);
+        for bit in 0..8 {
+            if (report[0] ^ self.last[0]) & 1 << bit != 0 {
+                keyboard::raw(keyboard::USB_MOD_KEYS[bit], report[0] & 1 << bit != 0);
+            }
+        }
+        for &usage in &self.last[2..8] {
+            if usage >= 4 && !report[2..8].contains(&usage) {
+                keyboard::raw(keyboard::usb_key(usage), false);
+            }
+        }
         for &usage in &report[2..8] {
             if usage < 4 || self.last[2..8].contains(&usage) {
                 continue; // nothing, or already down last time
             }
             keyboard::pressed();
+            keyboard::raw(keyboard::usb_key(usage), true);
             let extra = match usage {
                 58..=69 => keyboard::KEY_F1 + usage - 58,
                 70 => keyboard::KEY_PRINT,

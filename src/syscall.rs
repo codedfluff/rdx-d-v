@@ -57,6 +57,9 @@
 //!  71 getrandom(buf, len)           unpredictable bytes (up to 4096), for keys
 //!  72 sound(what, ...)              73 rename(from, to)
 //!  74 proc_memory(pid)              75 memory of programs (see procmem.rs)
+//!  76 file_seek(fd, offset, from)   77 file_truncate(fd, size)
+//!  78 sync()                        79 time_us()   microseconds since boot
+//!  80 sleep_until_us(time)
 //!
 //! Calls that have to wait (for a key, a pipe, another process) do not block
 //! inside the kernel. They back the instruction pointer up over the 2-byte
@@ -572,11 +575,11 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // sleep
         3 => {
             f.rax = 0;
-            sched::sleep_current(sched::ms_to_ticks(a));
+            sched::sleep_current(crate::timer::now_us() + a.saturating_mul(1000));
             return sched::schedule(frame, false);
         }
         // uptime_ms
-        4 => arch::ticks() * 1000 / TICK_HZ,
+        4 => crate::timer::now_us() / 1000,
         // getpid
         5 => sched::current_pid() as u64,
         // sbrk
@@ -1086,7 +1089,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             } else if resumed {
                 sched::call_deadline()
             } else {
-                let d = arch::ticks() + sched::ms_to_ticks(c);
+                let d = crate::timer::now_us() + c.saturating_mul(1000);
                 sched::set_call_deadline(d);
                 d
             };
@@ -1123,12 +1126,12 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                     }
                 }
             }
-            if ready == 0 && arch::ticks() < deadline {
+            if ready == 0 && crate::timer::now_us() < deadline {
                 // Nothing yet: wait for anything to change, then look again.
                 // Sockets also need the passing of time watched.
                 let recheck = arch::ticks() + if sockets { 10 } else { 100 };
                 f.rip -= 2;
-                sched::block_until(Wait::Poll, seen, recheck.min(deadline));
+                sched::block_until_us(Wait::Poll, seen, recheck, deadline);
                 return sched::schedule(frame, false);
             }
             if copy_to_user(a, &entries) { ready } else { ERROR }
@@ -1353,6 +1356,17 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         },
         // sync: wait until all changes are on the disk
         78 => fs::sync().map_or_else(fail, |_| 0),
+        // time_us: microseconds since boot
+        79 => crate::timer::now_us(),
+        // sleep_until_us
+        80 => {
+            f.rax = 0;
+            if a > crate::timer::now_us() {
+                sched::sleep_current(a);
+                return sched::schedule(frame, false);
+            }
+            0
+        }
         _ => ERROR,
     };
     // Something had to come from the disk first: run the call again when it

@@ -15,7 +15,7 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use crate::arch::{inb, inl, outb, TICK_HZ};
+use crate::arch::{cpu_id, inb, inl, outb, MAX_CPUS, TICK_HZ};
 use crate::{acpi, memory};
 
 pub const VEC_TIMER: u64 = 48;
@@ -245,7 +245,8 @@ pub fn init() -> &'static str {
     let (ticks_per_10ms, source) = calibrate();
     let per_tick = (ticks_per_10ms as u64 * 100 / TICK_HZ).max(1) as u32;
     PER_TICK.store(per_tick, Ordering::Relaxed);
-    write(REG_LVT_TIMER, VEC_TIMER as u32 | 1 << 17); // periodic
+    measure_tsc(per_tick);
+    write(REG_LVT_TIMER, VEC_TIMER as u32); // one-shot: `arm` sets it anew each time
     write(REG_INITIAL_COUNT, per_tick);
     source
 }
@@ -264,7 +265,7 @@ pub fn init_secondary() {
     write(REG_TPR, 0);
     write(REG_SPURIOUS, 0x100 | VEC_SPURIOUS as u32);
     write(REG_DIVIDE, 0x3);
-    write(REG_LVT_TIMER, VEC_TIMER as u32 | 1 << 17);
+    write(REG_LVT_TIMER, VEC_TIMER as u32);
     write(REG_INITIAL_COUNT, PER_TICK.load(Ordering::Relaxed));
 }
 
@@ -290,18 +291,93 @@ pub fn send_ipi(destination: u32, command: u32) {
     }
 }
 
-/// Busy-wait for `ms` milliseconds by watching this CPU's timer count down.
+// ---------------------------------------------------------------- the clock
+//
+// Time is read from the processor's time-stamp counter, which was timed
+// against the APIC timer at boot. The system tick (TICK_HZ) is counted from
+// it, so that ticks a busy virtual machine misses are not lost. The APIC
+// timer is set anew after each interrupt: to the next tick, or to the moment
+// a task on this CPU wants to be woken if that is earlier.
+
+const TICK_US: u64 = 1_000_000 / TICK_HZ;
+/// Microseconds per count, times 2^32, and the count when the clock began.
+static TSC_SCALE: AtomicU64 = AtomicU64::new(0);
+static TSC_START: AtomicU64 = AtomicU64::new(0);
+/// The latest time anyone was told: time never goes back, even if the
+/// processors' counters differ a little.
+static LATEST: AtomicU64 = AtomicU64::new(0);
+
+fn tsc() -> u64 {
+    #[allow(unused_unsafe)]
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+/// Time the time-stamp counter for one tick of the APIC timer.
+fn measure_tsc(per_tick: u32) {
+    write(REG_INITIAL_COUNT, u32::MAX);
+    let (from, start) = (read(REG_CURRENT_COUNT), tsc());
+    let (mut to, mut end) = (from, start);
+    while from.wrapping_sub(to) < per_tick {
+        to = read(REG_CURRENT_COUNT);
+        end = tsc();
+    }
+    write(REG_INITIAL_COUNT, 0);
+    let us = (from - to) as u128 * TICK_US as u128;
+    TSC_SCALE.store(((us << 32) / per_tick as u128 / (end - start).max(1) as u128) as u64, Ordering::Relaxed);
+    TSC_START.store(start, Ordering::Relaxed);
+}
+
+/// Microseconds since boot.
+pub fn now_us() -> u64 {
+    let count = tsc().wrapping_sub(TSC_START.load(Ordering::Relaxed));
+    let count = if count > 1 << 63 { 0 } else { count }; // (a counter a little behind the first CPU's)
+    let us = (count as u128 * TSC_SCALE.load(Ordering::Relaxed) as u128 >> 32) as u64;
+    LATEST.fetch_max(us, Ordering::Relaxed).max(us)
+}
+
+const ZERO: AtomicU64 = AtomicU64::new(0);
+/// Per CPU: when its next tick is due, and what its timer is set to (0:
+/// it has gone off).
+static NEXT_TICK: [AtomicU64; MAX_CPUS] = [ZERO; MAX_CPUS];
+static ARMED: [AtomicU64; MAX_CPUS] = [ZERO; MAX_CPUS];
+
+/// The timer interrupt came: is it time for a tick? (Else it is for a task
+/// that wanted to be woken in between.)
+pub fn interrupted() -> bool {
+    let cpu = cpu_id();
+    ARMED[cpu].store(0, Ordering::Relaxed);
+    now_us() >= NEXT_TICK[cpu].load(Ordering::Relaxed)
+}
+
+/// Set this CPU's timer. `wake`: when a task wants to be woken (u64::MAX:
+/// none does). A CPU with nothing to do does not tick: the first one looks
+/// after sleeping tasks and nudges it (Scheduler::kick_idle).
+pub fn arm(idle: bool, wake: u64) {
+    let cpu = cpu_id();
+    let now = now_us();
+    let mut tick = NEXT_TICK[cpu].load(Ordering::Relaxed);
+    if tick <= now || tick > now + TICK_US {
+        tick = (now / TICK_US + 1) * TICK_US;
+    }
+    if idle && cpu != 0 {
+        tick = now + 1_000_000;
+    }
+    NEXT_TICK[cpu].store(tick, Ordering::Relaxed);
+    let at = tick.min(wake).max(now + 1);
+    let armed = ARMED[cpu].load(Ordering::Relaxed);
+    if armed == at || (armed != 0 && armed <= at && armed > now && !idle && at - armed < 50) {
+        return;
+    }
+    ARMED[cpu].store(at, Ordering::Relaxed);
+    let count = (at - now) as u128 * PER_TICK.load(Ordering::Relaxed) as u128 / TICK_US as u128;
+    write(REG_INITIAL_COUNT, count.clamp(1, u32::MAX as u128) as u32);
+}
+
+/// Busy-wait for `ms` milliseconds by watching the clock.
 /// Works with interrupts off, so it is usable during early boot.
 pub fn spin_ms(ms: u64) {
-    let per_tick = PER_TICK.load(Ordering::Relaxed) as u64;
-    let mut remaining = ms * per_tick * TICK_HZ / 1000;
-    let mut last = read(REG_CURRENT_COUNT) as u64;
-    while remaining > 0 {
-        let now = read(REG_CURRENT_COUNT) as u64;
-        // The counter runs down and reloads from per_tick.
-        let elapsed = if now <= last { last - now } else { last + per_tick - now };
-        remaining = remaining.saturating_sub(elapsed);
-        last = now;
+    let until = now_us() + ms * 1000;
+    while now_us() < until {
         core::hint::spin_loop();
     }
 }

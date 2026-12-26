@@ -1,7 +1,7 @@
 //! PS/2 keyboard: scancode set 1 -> ASCII. Also the keyboard layouts,
 //! which the USB keyboard driver uses too.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use crate::arch::{inb, outb};
 use crate::input;
@@ -88,6 +88,121 @@ pub fn usb_mods(report: u8) {
 pub fn pressed() {
     SUPER_ALONE.store(false, Ordering::Relaxed);
 }
+
+// Keys as such, for programs that need to know when each goes down and up
+// (games). A key is named by what it types on a US keyboard, by the numbers
+// above, or by these:
+pub const RAW_SHIFT: u8 = 0xB0; // then the right one; and so for the next three
+pub const RAW_CTRL: u8 = 0xB2;
+pub const RAW_ALT: u8 = 0xB4;
+pub const RAW_SUPER: u8 = 0xB6;
+pub const RAW_CAPS: u8 = 0xB8;
+/// The keypad: 0 to 9, then Enter + - * / .
+pub const RAW_PAD: u8 = 0xC0;
+
+const NONE_HELD: AtomicU64 = AtomicU64::new(0);
+static HELD: [AtomicU64; 4] = [NONE_HELD; 4];
+
+/// A key went down or up. (A keyboard that repeats a key says "down" again.)
+pub fn raw(key: u8, down: bool) {
+    if key == 0 {
+        return;
+    }
+    let (word, bit) = (&HELD[key as usize / 64], 1u64 << (key % 64));
+    let before = if down { word.fetch_or(bit, Ordering::Relaxed) } else { word.fetch_and(!bit, Ordering::Relaxed) };
+    if (before & bit != 0) != down {
+        let types = if key == ISO_KEY || (b' '..0x7F).contains(&key) { character(key, false, false, false, false) } else { 0 };
+        crate::display::raw_key(key, down, types);
+    }
+}
+
+/// The keypad's keys, from scancode 0x47 on.
+const PAD: &[u8; 13] = b"789-456+1230.";
+
+fn pad_key(ch: u8) -> u8 {
+    RAW_PAD + match ch {
+        b'0'..=b'9' => ch - b'0',
+        b'\n' => 10,
+        b'+' => 11,
+        b'-' => 12,
+        b'*' => 13,
+        b'/' => 14,
+        _ => 15,
+    }
+}
+
+/// The key a PS/2 scancode (without its top bit) stands for.
+fn ps2_key(code: u8, extended: bool) -> u8 {
+    if extended {
+        return match code {
+            0x1C => pad_key(b'\n'),
+            0x35 => pad_key(b'/'),
+            0x1D => RAW_CTRL + 1,
+            0x38 => RAW_ALT + 1,
+            0x5B | 0x5C => RAW_SUPER + code - 0x5B,
+            0x37 => KEY_PRINT,
+            0x52 => KEY_INSERT,
+            0x48 => KEY_UP,
+            0x50 => KEY_DOWN,
+            0x4B => KEY_LEFT,
+            0x4D => KEY_RIGHT,
+            0x47 => KEY_HOME,
+            0x4F => KEY_END,
+            0x49 => KEY_PAGE_UP,
+            0x51 => KEY_PAGE_DOWN,
+            0x53 => KEY_DELETE,
+            _ => 0,
+        };
+    }
+    match code {
+        0x2A => RAW_SHIFT,
+        0x36 => RAW_SHIFT + 1,
+        0x1D => RAW_CTRL,
+        0x38 => RAW_ALT,
+        0x3A => RAW_CAPS,
+        0x37 => pad_key(b'*'),
+        0x47..=0x53 => pad_key(PAD[code as usize - 0x47]),
+        0x56 => ISO_KEY,
+        0x3B..=0x44 => KEY_F1 + code - 0x3B,
+        0x57 | 0x58 => KEY_F1 + 10 + code - 0x57,
+        _ => LOWER.get(code as usize).copied().unwrap_or(0),
+    }
+}
+
+/// The key a USB keyboard's usage number stands for.
+pub fn usb_key(usage: u8) -> u8 {
+    const NAMES: &[u8; 53] = b"abcdefghijklmnopqrstuvwxyz1234567890\n\x1b\x08\t -=[]\\\\;'`,./";
+    match usage {
+        4..=56 => NAMES[usage as usize - 4],
+        57 => RAW_CAPS,
+        58..=69 => KEY_F1 + usage - 58,
+        70 => KEY_PRINT,
+        73 => KEY_INSERT,
+        74 => KEY_HOME,
+        75 => KEY_PAGE_UP,
+        76 => KEY_DELETE,
+        77 => KEY_END,
+        78 => KEY_PAGE_DOWN,
+        79 => KEY_RIGHT,
+        80 => KEY_LEFT,
+        81 => KEY_DOWN,
+        82 => KEY_UP,
+        84 => pad_key(b'/'),
+        85 => pad_key(b'*'),
+        86 => pad_key(b'-'),
+        87 => pad_key(b'+'),
+        88 => pad_key(b'\n'),
+        89..=97 => pad_key(b'1' + usage - 89),
+        98 => pad_key(b'0'),
+        99 => pad_key(b'.'),
+        100 => ISO_KEY,
+        _ => 0,
+    }
+}
+
+/// The key each bit of a USB report's first byte stands for.
+pub const USB_MOD_KEYS: [u8; 8] =
+    [RAW_CTRL, RAW_SHIFT, RAW_ALT, RAW_SUPER, RAW_CTRL + 1, RAW_SHIFT + 1, RAW_ALT + 1, RAW_SUPER + 1];
 
 /// A key for the graphical program, if one has the screen.
 pub fn graphical_key(key: u8) {
@@ -393,7 +508,11 @@ fn handle_scancode(code: u8) {
         EXTENDED.store(true, Ordering::Relaxed);
         return;
     }
-    if EXTENDED.swap(false, Ordering::Relaxed) {
+    let extended = EXTENDED.swap(false, Ordering::Relaxed);
+    if !(extended && matches!(code & 0x7F, 0x2A | 0x36)) {
+        raw(ps2_key(code & 0x7F, extended), code & 0x80 == 0);
+    }
+    if extended {
         // Extended keys: right ctrl, and the navigation cluster, which is
         // delivered to programs as single bytes 0x80..0x88.
         if code & 0x7F == 0x1D {
@@ -430,6 +549,8 @@ fn handle_scancode(code: u8) {
                 0x49 => KEY_PAGE_UP,
                 0x51 => KEY_PAGE_DOWN,
                 0x53 => KEY_DELETE,
+                0x1C => b'\n', // the keypad's Enter and /
+                0x35 => b'/',
                 _ => 0,
             };
             if key != 0 {
@@ -459,6 +580,7 @@ fn handle_scancode(code: u8) {
         _ if released => {}
         0x3B..=0x44 => graphical_key(KEY_F1 + key - 0x3B),
         0x57 | 0x58 => graphical_key(KEY_F1 + 10 + key - 0x57),
+        0x47..=0x53 => input::push(PAD[key as usize - 0x47]),
         // Keys that type characters: through the layout.
         0x56 | 0x02..=0x0D | 0x10..=0x1B | 0x1E..=0x29 | 0x2B..=0x35 | 0x39 => {
             let name = if key == 0x56 { ISO_KEY } else { LOWER[key as usize] };

@@ -167,8 +167,16 @@ struct Task {
     /// The task's last system call could not finish and is set to run
     /// again (see `block_current`). Cleared when the next call starts.
     retrying: bool,
-    /// When a waiting system call with a time limit gives up (in ticks).
+    /// When a waiting system call with a time limit gives up (in
+    /// microseconds since boot).
     deadline: u64,
+    /// While it sleeps or waits: wake it at this moment exactly (in
+    /// microseconds; u64::MAX: only as `wake_at` says), and the CPU whose
+    /// timer sees to that.
+    fine_at: u64,
+    fine_cpu: usize,
+    /// (Idle tasks) the tick at which it began to run.
+    since: u64,
     cpu_ticks: u64,
     /// When the task was created, in ticks since boot.
     started: u64,
@@ -312,6 +320,9 @@ fn idle_task(id: u32, cpu: usize) -> Task {
         in_handler: None,
         retrying: false,
         deadline: 0,
+        fine_at: u64::MAX,
+        fine_cpu: 0,
+        since: 0,
         cpu_ticks: 0,
         started: arch::ticks(),
         process: None,
@@ -386,6 +397,9 @@ fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Opti
         in_handler: None,
         retrying: false,
         deadline: 0,
+        fine_at: u64::MAX,
+        fine_cpu: 0,
+        since: 0,
         cpu_ticks: 0,
         started: arch::ticks(),
         process,
@@ -395,6 +409,7 @@ fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Opti
         kstack_top: top as u64,
         _kstack: Some(stack),
     });
+    s.kick_idle(1);
     id
 }
 
@@ -536,7 +551,10 @@ pub fn spawn_thread_in(process: Arc<Process>, pid: u32, entry: u64, arg1: u64, a
 /// longer true.
 pub fn schedule(frame: *mut Frame, timer_tick: bool) -> *mut Frame {
     let mut guard = SCHED.lock();
-    let Some(s) = guard.as_mut() else { return frame };
+    let Some(s) = guard.as_mut() else {
+        crate::timer::arm(false, u64::MAX);
+        return frame;
+    };
     let cpu = arch::cpu_id();
     KICKED[cpu].store(false, Ordering::Relaxed);
     let now = arch::ticks();
@@ -545,9 +563,13 @@ pub fn schedule(frame: *mut Frame, timer_tick: bool) -> *mut Frame {
     {
         let t = &mut s.tasks[cur];
         t.frame = frame as usize;
-        if timer_tick {
+        if t.idle {
+            t.cpu_ticks += now.saturating_sub(t.since); // (it does not tick)
+            t.since = now;
+        } else if timer_tick {
             t.cpu_ticks += 1;
         }
+        t.fine_cpu = cpu;
         if t.state == State::Running {
             t.state = State::Ready;
         }
@@ -558,10 +580,17 @@ pub fn schedule(frame: *mut Frame, timer_tick: bool) -> *mut Frame {
     if s.tasks[cur].state == State::Dead {
         s.wake(Wait::Exit);
     }
-    for t in s.tasks.iter_mut() {
-        if matches!(t.state, State::Sleeping | State::Blocked) && now >= t.wake_at {
+    let mut wake = u64::MAX;
+    let mut now_us = 0; // (read only if it matters)
+    for t in s.tasks.iter_mut().filter(|t| matches!(t.state, State::Sleeping | State::Blocked)) {
+        if t.fine_at != u64::MAX && now_us == 0 {
+            now_us = crate::timer::now_us();
+        }
+        if now >= t.wake_at || now_us >= t.fine_at {
             t.state = State::Ready;
             t.waiting = None;
+        } else if t.fine_cpu == cpu {
+            wake = wake.min(t.fine_at);
         }
     }
 
@@ -581,12 +610,19 @@ pub fn schedule(frame: *mut Frame, timer_tick: bool) -> *mut Frame {
     let t = &mut s.tasks[next];
     t.state = State::Running;
     t.on_cpu = Some(cpu);
+    t.fine_at = u64::MAX;
+    t.since = now;
+    let idle = t.idle;
     if t.kstack_top != 0 {
         arch::set_kernel_stack(t.kstack_top);
     }
     memory::switch_address_space(t.process.as_ref().map_or(memory::kernel_address_space(), |p| p.space));
     let next_frame = t.frame as *mut Frame;
     s.current[cpu] = t.id;
+    // Others that could run now: idle CPUs do not look by themselves.
+    let waiting = s.tasks.iter().filter(|t| !t.idle && t.state == State::Ready && t.on_cpu.is_none()).count();
+    s.kick_idle(waiting);
+    crate::timer::arm(idle, wake);
 
     core::mem::forget(guard);
     UNLOCK_PENDING[cpu].store(true, Ordering::Relaxed);
@@ -605,9 +641,10 @@ pub fn yield_now() {
     unsafe { asm!("int 0x81") };
 }
 
-/// Mark the running task as asleep for `ticks` timer ticks. It keeps running
-/// until the next call to `schedule`, so follow this with a yield.
-pub fn sleep_current(ticks: u64) -> bool {
+/// Mark the running task as asleep until `until` (microseconds since boot).
+/// It keeps running until the next call to `schedule`, so follow this with a
+/// yield.
+pub fn sleep_current(until: u64) -> bool {
     let mut guard = SCHED.lock();
     let Some(s) = guard.as_mut() else { return false };
     let t = s.current();
@@ -620,7 +657,8 @@ pub fn sleep_current(ticks: u64) -> bool {
     if t.state == State::Dead {
         return false;
     }
-    t.wake_at = arch::ticks() + ticks.max(1);
+    t.wake_at = u64::MAX;
+    t.fine_at = until;
     t.state = State::Sleeping;
     true
 }
@@ -642,6 +680,11 @@ pub fn block_current(on: Wait, seen: u64) -> bool {
 
 /// Like `block_current`, but look again at tick `until` at the latest.
 pub fn block_until(on: Wait, seen: u64, until: u64) -> bool {
+    block_until_us(on, seen, until, u64::MAX)
+}
+
+/// The same, and at the moment `fine` (microseconds since boot).
+pub fn block_until_us(on: Wait, seen: u64, until: u64, fine: u64) -> bool {
     let mut guard = SCHED.lock();
     let Some(s) = guard.as_mut() else { return false };
     let t = s.current();
@@ -659,6 +702,7 @@ pub fn block_until(on: Wait, seen: u64, until: u64) -> bool {
         return false;
     }
     t.wake_at = until.max(arch::ticks() + 1);
+    t.fine_at = fine;
     t.waiting = Some(on);
     t.state = State::Blocked;
     true
@@ -672,16 +716,17 @@ pub fn syscall_started() -> bool {
     guard.as_mut().map_or(false, |s| core::mem::replace(&mut s.current().retrying, false))
 }
 
-/// The time limit of the calling task's current system call, in ticks.
+/// The time limit of the calling task's current system call, in
+/// microseconds since boot.
 pub fn call_deadline() -> u64 {
     let mut guard = SCHED.lock();
     guard.as_mut().map_or(0, |s| s.current().deadline)
 }
 
-pub fn set_call_deadline(tick: u64) {
+pub fn set_call_deadline(at: u64) {
     let mut guard = SCHED.lock();
     if let Some(s) = guard.as_mut() {
-        s.current().deadline = tick;
+        s.current().deadline = at;
     }
 }
 
@@ -713,7 +758,7 @@ pub fn ms_to_ticks(ms: u64) -> u64 {
 }
 
 pub fn sleep_ms(ms: u64) {
-    if sleep_current(ms_to_ticks(ms)) {
+    if sleep_current(crate::timer::now_us() + ms.saturating_mul(1000)) {
         yield_now();
     }
 }
@@ -1091,7 +1136,7 @@ pub fn list() -> Vec<TaskInfo> {
                 pid: t.pid,
                 name: t.name.clone(),
                 state: t.state,
-                cpu_ticks: t.cpu_ticks,
+                cpu_ticks: t.cpu_ticks + if t.idle && t.on_cpu.is_some() { arch::ticks().saturating_sub(t.since) } else { 0 },
                 user: t.process.is_some(),
                 cpu: t.on_cpu,
                 started: t.started,

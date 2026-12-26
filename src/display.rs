@@ -15,9 +15,9 @@
 //! or crashes - hands everything back to the console. So a broken
 //! graphical program can never leave the machine with a dead screen.
 //!
-//! Each event is 16 bytes: kind (u32: 1 key, 2 mouse, 3 wheel), code (u32:
-//! the key's byte, or the mouse buttons held: bit 0 left, 1 right, 2
-//! middle), then four i16: movement since the last event (dx, dy) and the
+//! Each event is 16 bytes: kind (u32: 1 key, 2 mouse, 3 wheel, 4 modifiers,
+//! 5 a key going down or up), code (u32: the key's byte, or the mouse
+//! buttons held: bit 0 left, 1 right, 2 middle; bit 8: a tablet), then four i16: movement since the last event (dx, dy) and the
 //! pointer's position on the screen (x, y), which the kernel keeps within
 //! the screen. A wheel event's dy is the steps turned (> 0: scroll down).
 
@@ -37,6 +37,9 @@ pub const EVENT_KEY: u32 = 1;
 pub const EVENT_MOUSE: u32 = 2;
 pub const EVENT_WHEEL: u32 = 3;
 const EVENT_MODIFIERS: u32 = 4;
+const EVENT_RAW: u32 = 5;
+/// In a mouse event's code: the device says where it is, not how far it moved.
+const ABSOLUTE: u32 = 0x100;
 const MAX_EVENTS: usize = 512;
 
 #[derive(Clone, Copy)]
@@ -211,6 +214,15 @@ pub fn key(b: u8) -> bool {
     true
 }
 
+/// A key went down (code: the key and 0x100) or up (the key). dx: the
+/// character it types by itself, 0 if none.
+pub fn raw_key(key: u8, down: bool, types: u8) {
+    if owned() {
+        push(&mut STATE.lock(), EVENT_RAW, key as u32 | (down as u32) << 8, types as i32, 0);
+        sched::wake(Wait::Input);
+    }
+}
+
 /// Shift, Ctrl, Alt or Super went down or up (code: the MOD_ bits held now).
 pub fn modifiers(held: u8) {
     if owned() {
@@ -222,6 +234,10 @@ pub fn modifiers(held: u8) {
 /// The mouse moved (dx, dy in pixels, y growing downwards) and/or its
 /// buttons changed. From the PS/2 and USB mouse drivers.
 pub fn mouse(dx: i32, dy: i32, buttons: u32) {
+    moved(dx, dy, buttons, 0);
+}
+
+fn moved(dx: i32, dy: i32, buttons: u32, how: u32) {
     MOUSE_SEEN.store(true, Ordering::Relaxed);
     let wake = {
         let mut s = STATE.lock();
@@ -239,7 +255,7 @@ pub fn mouse(dx: i32, dy: i32, buttons: u32) {
         if let Some(last) = s.events.back_mut() {
             let kind = u32::from_le_bytes([last[0], last[1], last[2], last[3]]);
             let code = u32::from_le_bytes([last[4], last[5], last[6], last[7]]);
-            if !changed && kind == EVENT_MOUSE && code == buttons {
+            if !changed && kind == EVENT_MOUSE && code == buttons | how {
                 let old_dx = i16::from_le_bytes([last[8], last[9]]) as i32;
                 let old_dy = i16::from_le_bytes([last[10], last[11]]) as i32;
                 let clamp = |v: i32| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
@@ -250,7 +266,7 @@ pub fn mouse(dx: i32, dy: i32, buttons: u32) {
                 return;
             }
         }
-        push(&mut s, EVENT_MOUSE, buttons, dx, dy);
+        push(&mut s, EVENT_MOUSE, buttons | how, dx, dy);
         true
     };
     if wake {
@@ -308,7 +324,7 @@ pub fn mouse_absolute(x: u32, y: u32, range: u32, buttons: u32) {
         let ty = (y as u64 * mode.height as u64 / (range as u64 + 1)) as i32;
         (tx - s.x, ty - s.y)
     };
-    mouse(dx, dy, buttons);
+    moved(dx, dy, buttons, ABSOLUTE);
 }
 
 /// Take waiting events, as many whole ones as fit.
