@@ -8,7 +8,9 @@ typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
 
+#ifndef MAX_PIXELS /* (tools/fuzz has it smaller) */
 #define MAX_PIXELS (16 * 1024 * 1024)
+#endif
 
 static int fail(char *error, const char *text) {
     size_t n = strlen(text);

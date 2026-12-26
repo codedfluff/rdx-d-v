@@ -14,7 +14,7 @@
 #define PIECES_AHEAD 8
 
 typedef struct MediaFile {
-    char url[2048], from[1024];
+    char url[2048], from[URL_MAX];
     mutex_t lock;
     long long size;           /* 0: not known yet */
     char **piece;             /* [size / PIECE], NULL: not here */

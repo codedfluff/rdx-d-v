@@ -157,11 +157,13 @@ pub fn unview(address: u64) -> Answer {
 
 /// Start a thread in the program at `entry`, with one argument.
 pub fn thread(pid: u64, entry: u64, arg: u64) -> Answer {
+    let target = program(pid)?;
+    // (Also in the caller itself: with an address that cannot be one, the
+    // processor would complain on the way out of the kernel.)
+    memory::reach(target.space, entry).ok_or("that address is not in use there")?;
     if pid == 0 {
         return sched::spawn_thread(entry, arg, 0).map(|id| id as u64).ok_or("too many threads");
     }
-    let target = program(pid)?;
-    memory::reach(target.space, entry).ok_or("that address is not in use there")?;
     note_change(&target);
     sched::spawn_thread_in(target, pid as u32, entry, arg, 0).map(|id| id as u64).ok_or("too many threads")
 }

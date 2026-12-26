@@ -5,7 +5,7 @@
 #define MAX_PAGE (32 * 1024 * 1024) /* (YouTube has a script of 11 MB) */
 
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
-static char current_url[1024];
+static char current_url[URL_MAX];
 #pragma clang section bss="" data=""
 
 /* Sites the user chose to open although their identity could not be
@@ -30,7 +30,7 @@ static void allow_insecure(const char *url) {
     insecure_hosts[insecure_count++][n] = 0;
 }
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
-static char base_url[1024]; /* what relative addresses in the page are relative to */
+static char base_url[URL_MAX]; /* what relative addresses in the page are relative to */
 #pragma clang section bss="" data=""
 
 static void resolve_url_part(const char *base, const char *href, char *out, size_t max);
@@ -502,7 +502,7 @@ typedef struct {
     int cookies_everywhere;   /* (with script) cookies to other sites too */
     volatile i64 *got, *whole; /* a download: where to say how far it is */
     int ask;                  /* what fetch() said about kept copies: one of CACHE_... */
-    size_t url_max;           /* room for the address after redirects (0: 1024) */
+    size_t url_max;           /* room for the address after redirects (0: URL_MAX) */
 } Request;
 
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
@@ -693,9 +693,9 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
                 return -1;
             }
             /* a file's name ends where a ?query or #fragment begins */
-            char path[1024];
+            char path[URL_MAX];
             int pn = 0;
-            while (url[pn] && url[pn] != '?' && url[pn] != '#' && pn < 1023) path[pn] = url[pn], pn++;
+            while (url[pn] && url[pn] != '?' && url[pn] != '#' && pn < URL_MAX - 1) path[pn] = url[pn], pn++;
             path[pn] = 0;
             char *data = read_all(path, &f->len);
             if (!data) {
@@ -884,7 +884,7 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
         char location[2048];
         if (f->status >= 300 && f->status < 400 && f->status != 304 && header_value(reply, "Location", location, sizeof(location))) {
             char next[2048];
-            resolve_url(url, location, next, rq->url_max && rq->url_max < sizeof(next) ? rq->url_max : rq->url_max ? sizeof(next) : 1024);
+            resolve_url(url, location, next, rq->url_max && rq->url_max < sizeof(next) ? rq->url_max : rq->url_max ? sizeof(next) : URL_MAX);
             /* the fragment of the original address carries over when the new one has none */
             strcpy(url, next);
             free(reply);
@@ -1028,7 +1028,7 @@ typedef struct {
     size_t ready_bytes; /* fetched, not taken yet */
     mutex_t lock;
     int tids[PREFETCH_THREADS], threads;
-    char from[1024];    /* the page */
+    char from[URL_MAX];    /* the page */
 } PrefetchSet;
 
 static PrefetchSet *prefetch_begin(int capacity) {
@@ -1151,7 +1151,7 @@ static void prefetch_end(PrefetchSet *s) {
    address (or reload) after some seconds ---- */
 
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
-static char refresh_url[1024];
+static char refresh_url[URL_MAX];
 static u64 refresh_due; /* uptime; 0: none */
 #pragma clang section bss="" data=""
 
@@ -1170,10 +1170,10 @@ static void schedule_refresh(const char *value, const char *base) {
         if (*q == '=') p = q + 1;
     }
     while (*p == ' ') p++;
-    char target[1024];
+    char target[URL_MAX];
     int n = 0;
     char quote = *p == '\'' || *p == '"' ? *p++ : 0;
-    while (*p && n < 1023 && (quote ? *p != quote : 1)) target[n++] = *p++;
+    while (*p && n < URL_MAX - 1 && (quote ? *p != quote : 1)) target[n++] = *p++;
     while (n > 0 && target[n - 1] == ' ') n--;
     target[n] = 0;
     if (!target[0]) strcpy(target, base);

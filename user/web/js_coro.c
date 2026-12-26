@@ -141,14 +141,26 @@ static void coro_unlink(Coro *c) {
 static char *stack_pool[CORO_POOL];
 static int stack_pool_n;
 
+#ifdef RDX_FUZZ /* (what was left on it when a coroutine was given up is not there any more) */
+void __asan_unpoison_memory_region(const volatile void *, size_t);
+#else
+#define __asan_unpoison_memory_region(p, n) (void)0
+#endif
+
+static char *stack_again(void) {
+    char *s = stack_pool[--stack_pool_n];
+    __asan_unpoison_memory_region(s, CORO_STACK);
+    return s;
+}
+
 static char *stack_get(void) {
-    if (stack_pool_n) return stack_pool[--stack_pool_n];
+    if (stack_pool_n) return stack_again();
     heap_since_gc += CORO_STACK; /* (a new stack counts towards the next collection) */
     if (heap_since_gc > GC_TRIGGER_BYTES) js_gc_during();
     char *s = malloc(CORO_STACK);
     if (!s) { /* collect, and try again */
         js_gc_during();
-        if (stack_pool_n) return stack_pool[--stack_pool_n];
+        if (stack_pool_n) return stack_again();
         s = malloc(CORO_STACK);
     }
     return s;

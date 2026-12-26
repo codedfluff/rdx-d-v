@@ -490,7 +490,7 @@ NATIVE(proxy_location) {
     JsStr *s;
     TRY(arg_string(args, argc, 0, &s));
     if (r >= 0 && realm_list[r].kind == REALM_FRAME && realm_list[r].parent == my_realm_id() && realm_list[r].owner) {
-        char url[1024];
+        char url[URL_MAX];
         resolve_url(base_url, s->s, url, sizeof(url));
         set_attr(realm_list[r].owner, "src", url);
         dom_dirty = 1;
@@ -551,7 +551,7 @@ NATIVE(worker_ctor) {
     if (!native_new_target) return throw_type("Failed to construct 'Worker': Please use the 'new' operator", NULL, NULL);
     JsStr *src;
     TRY(to_string(ARG(0), &src));
-    char url[1024];
+    char url[URL_MAX];
     resolve_url(base_url, src->s, url, sizeof(url));
     if (!fetch_allowed(url)) return throw_error(ErrorProto, "SecurityError: Failed to construct 'Worker': the script may not be loaded");
     int i = realm_new(REALM_WORKER);
@@ -594,7 +594,7 @@ NATIVE(worker_scope_method) {
     for (int k = 0; k < argc; k++) {
         JsStr *src;
         TRY(to_string(args[k], &src));
-        char url[1024], error[400];
+        char url[URL_MAX], error[400];
         resolve_url(base_url, src->s, url, sizeof(url));
         Fetched f;
         if (!fetch_allowed(url) || fetch_url(url, NULL, &f, error) != 0)

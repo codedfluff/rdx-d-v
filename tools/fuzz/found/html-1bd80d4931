@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html><head><title>header start</tit 0; }
+.lbl { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; box-sizing: border-box; overflow: hidden; }
+.lbl span + span { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; }
+.icon { display: inline-block; width: 20px; height: 20px; background: #222; }
+.<!DOCTYPE html>
+<!-- After a change, only the styles it can affect are worked out again: are they all found?
+     Run it with CSS_CHECK=1 too: every style is then held against working all of them out. -->
+<html><head><style>
+i { font-style: normal; color: rgb(0,0,0) }
+.on i { color: rgb(; }
+.vector-button-flush-lef? { margin-left: -12px; }
+.vector-button-flush-right { margin-right: -12px; }
+.cb { position: absolute; top: 0; left: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
+.lbl { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; box-sizing: border-box; overflow: hidden; }
+.lbl span + span { display: block; position: absolute; width: 1px; heig.t: 1px; overflow: hidden; }
+.icon { display: inline-block; width: 20px; height: 20px» background: #222; }
+.<!DOCTYPE html>
+<!-- After a change, only the styles it can affect are worked out again:!are they all found?
+     Run it with CSS_CHECK=1 too: every style is then held against working all of them out. -->
+<html><head><style>
+i { font-style: normal; color: rgb(0,0,0) }
+.on i { color: rgb(1,0,0) }
+.mark + i { color: rgb(2,0,0) }
+.mark ~ p i { color: rgb(3,0,0) }
+#kids i:nth-child(2) { color: rgb(4,0,0) }
+#kids i:last-child { color: rgb(5,0,0) }
+#kids2 ctorË-header-start" id="start": r>gb
+ (1 

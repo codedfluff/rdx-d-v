@@ -121,7 +121,7 @@ static int load_web_fonts(void) {
             char type[64];
             bytes = (unsigned char *)data_url(w->url, &len, type, sizeof(type));
         } else {
-            char url[1024], error[400];
+            char url[URL_MAX], error[400];
             Fetched f;
             resolve_url(base_url, w->url, url, sizeof(url));
             if (fetch_url(url, NULL, &f, error) == 0) {
@@ -397,7 +397,7 @@ static char *css_absolute_urls(const char *css, size_t len, const char *sheet_ur
     int count = 0;
     for (size_t i = 0; i + 4 <= len; i++) count += !strncasecmp(css + i, "url(", 4);
     if (!count) return NULL;
-    size_t cap = len + (size_t)count * 1100 + 1;
+    size_t cap = len + (size_t)count * (URL_MAX + 80) + 1;
     char *out = malloc(cap);
     if (!out) return NULL;
     size_t n = 0;
@@ -414,13 +414,13 @@ static char *css_absolute_urls(const char *css, size_t len, const char *sheet_ur
                 i = k;
                 continue;
             }
-            char rel[1024];
+            char rel[URL_MAX];
             int k = 0;
-            while (j < len && (quote ? css[j] != quote : css[j] != ')') && k < 1023) rel[k++] = css[j++];
+            while (j < len && (quote ? css[j] != quote : css[j] != ')') && k < URL_MAX - 1) rel[k++] = css[j++];
             rel[k] = 0;
             while (k > 0 && is_space(rel[k - 1])) rel[--k] = 0;
             if (quote && j < len) j++;
-            char abs[1100];
+            char abs[URL_MAX];
             if (!k || !strncasecmp(rel, "data:", 5) || rel[0] == '#') strcpy(abs, rel);
             else resolve_url(sheet_url, rel, abs, sizeof(abs));
             memcpy(out + n, "url(\"", 5);
@@ -462,7 +462,7 @@ static void free_page(void) {
 /* <meta http-equiv="refresh" content="3; url=..."> (not one inside
    <noscript> when scripts run: that is for browsers without them). */
 static void find_meta_refresh(void) {
-    char kind[32], content[1024];
+    char kind[32], content[URL_MAX];
     for (Node *n = document; n; n = next_in_tree(n, document)) {
         if (n->type != NODE_ELEMENT || !is(n->tag, "meta")) continue;
         if (!attr(n, "http-equiv", kind, sizeof(kind)) || strncasecmp(kind, "refresh", 8) || !attr(n, "content", content, sizeof(content))) continue;
@@ -489,7 +489,7 @@ static int update_page_title(void) {
         int raw_len = text_content(title, raw, sizeof(raw));
         ascii_text(raw, raw_len, text, sizeof(text));
         int k = 0, space = 0;
-        for (const char *p = text; *p && k < (int)sizeof(page_title) - 1; p++) {
+        for (const char *p = text; *p && k < (int)sizeof(page_title) - 2; p++) { /* (room for a space and a letter) */
             if (is_space(*p)) {
                 space = k > 0;
                 continue;
@@ -619,12 +619,12 @@ static void sheet_of_text(char *text, int len, int origin) {
 }
 
 /* Is this <link> a style sheet that counts now? Its address. */
-static int linked_sheet(Node *n, char url[1024]) {
-    char value[1024], media[128] = "";
+static int linked_sheet(Node *n, char url[URL_MAX]) {
+    char value[URL_MAX], media[128] = "";
     if (!is(n->tag, "link") || !attr(n, "rel", value, sizeof(value)) || !strstr(value, "stylesheet") || strstr(value, "alternate") || has_attr(n, "disabled")) return 0;
     attr(n, "media", media, sizeof(media));
     if (!media_applies(media, (int)strlen(media)) || !attr(n, "href", value, sizeof(value)) || !value[0]) return 0;
-    resolve_url(base_url, value, url, 1024);
+    resolve_url(base_url, value, url, URL_MAX);
     return 1;
 }
 
@@ -655,7 +655,7 @@ static void sheet_arrived(const char *url, Fetched *f) {
 /* A <link>'s style sheet: asked for, whatever its media and also when it is
    only to be ready (rel=preload), and its load event. Once per address. */
 static void link_look(Node *n) {
-    char value[1024], url[1024];
+    char value[URL_MAX], url[URL_MAX];
     n->img_state = 2;
     if (!attr(n, "rel", value, sizeof(value))) return;
     if (!strstr(value, "stylesheet") && !(strstr(value, "preload") && attr(n, "as", value, sizeof(value)) && !strcasecmp_word(value, "style"))) {
@@ -686,7 +686,7 @@ static void load_stylesheets(int whole) {
         if (text) sheet_of_text(text, (int)sizeof(show) - 1, 0);
     }
     int fetched = 0;
-    char url[1024];
+    char url[URL_MAX];
     /* the linked ones, fetched all at once */
     int later = pictures_behind(); /* (those not there yet come in their own time: link_look) */
     PrefetchSet *coming = later ? NULL : prefetch_begin(SHEETS_MAX);
@@ -695,7 +695,7 @@ static void load_stylesheets(int whole) {
     prefetch_go(coming);
     for (Node *n = document; n; n = next_in_tree(n, document)) {
         if (n->type != NODE_ELEMENT) continue;
-        char media[128] = "", value[1024];
+        char media[128] = "", value[URL_MAX];
         if (is(n->tag, "style")) {
             attr(n, "media", media, sizeof(media));
             int len = 0;
@@ -751,7 +751,7 @@ static void load_stylesheets(int whole) {
             }
             if (text) sheet_new(sum, (int)len, 1, text, (int)abs_len);
         } else if (is(n->tag, "base") && attr(n, "href", value, sizeof(value)) && value[0]) {
-            char full[1024];
+            char full[URL_MAX];
             resolve_url(base_url, value, full, sizeof(full));
             strcpy(base_url, full);
         }
@@ -826,14 +826,26 @@ static void relayout(void) {
 
 static int page_failed; /* what is shown is an error, not the page */
 
+/* Add text to a page being made (`max`: how long it may get): what it says is
+   shown, not read as HTML. */
+static void html_text(char *page, const char *text, size_t max) {
+    size_t at = strlen(page);
+    for (; *text && at + 8 < max; text++) {
+        const char *as = *text == '<' ? "&lt;" : *text == '>' ? "&gt;" : *text == '&' ? "&amp;" : *text == '"' ? "&quot;" : *text == '\'' ? "&#39;" : NULL;
+        if (as) strcpy(page + at, as), at += strlen(as);
+        else page[at++] = *text;
+    }
+    page[at] = 0;
+}
+
 static void error_page(const char *message, const char *url) {
     page_failed = 1;
-    static char page[4096];
+    static char page[8 * URL_MAX];
     strcpy(page, "<html><head><title>Can't open this page</title></head><body style='margin:24px'>"
                  "<h1>Can't open this page</h1><p>");
-    strncat_safe(page, message, 600);
+    html_text(page, message, 2000);
     strncat_safe(page, "</p><p>Address: <code>", 40);
-    strncat_safe(page, url, 900);
+    html_text(page, url, strlen(page) + 1000);
     strncat_safe(page, "</code></p>", 30);
     if (strstr(message, "untrusted certificate")) {
         strncat_safe(page,
@@ -841,7 +853,7 @@ static void error_page(const char *message, const char *url) {
                      "Someone between you and it could be reading or changing what you send and see. "
                      "Do not type passwords or other private things into it.</p><p><a href='rdx-proceed:",
                      400);
-        strncat_safe(page, url, 900);
+        html_text(page, url, strlen(page) + 5 * URL_MAX);
         strncat_safe(page, "'>Go on anyway (not safe)</a></p>", 40);
     }
     strncat_safe(page, "</body></html>", 20);
@@ -877,7 +889,8 @@ static void show_kept(const char *url, const Fetched *f) {
 /* Load `address` (GET, or POST with `post`) and lay it out. */
 static void load(const char *address, const char *post) {
     page_epoch++;
-    static char url[1024];
+    static char url[URL_MAX];
+    if (strlen(address) >= sizeof(url)) address = "about:too-long"; /* (nobody asks for one that is: resolve_url) */
     strcpy(url, address);
     static char error[400], fragment[512];
     error[0] = 0;
@@ -927,9 +940,9 @@ static void load(const char *address, const char *post) {
         } else if (!strncasecmp(f.type, "text/html", 9) || !strncasecmp(f.type, "application/xhtml", 17)) {
             parse_html(f.body, (int)f.len);
         } else if (!strncasecmp(f.type, "image/", 6) || image_sniff((unsigned char *)f.body, f.len)) {
-            static char page[1400];
+            static char page[4 * URL_MAX];
             strcpy(page, "<html><body style='margin:0;background:#2b2f3a;text-align:center'><img style='max-width:100%' src='");
-            strncat_safe(page, url, 1000);
+            html_text(page, url, sizeof(page) - 40);
             strncat_safe(page, "'></body></html>", 20);
             parse_html(page, (int)strlen(page));
         } else if (!strncasecmp(f.type, "text/", 5) || !strncasecmp(f.type, "application/json", 16) ||
@@ -1164,7 +1177,7 @@ static int load_images(int (*each)(void)) {
     }
     int loaded = 0;
     unsigned page = page_epoch, dom = dom_epoch;
-    static char src[1024], url[2048];
+    static char src[URL_MAX], url[2048];
     /* the pictures still to get, fetched several at once */
     int wanted = 0;
     for (Node *n = document; n; n = next_in_tree(n, document)) {
@@ -1175,7 +1188,7 @@ static int load_images(int (*each)(void)) {
     PrefetchSet *pictures = wanted > 1 ? prefetch_begin(wanted < MAX_IMAGES ? wanted : MAX_IMAGES) : NULL;
     for (Node *n = document; n && pictures; n = next_in_tree(n, document)) {
         if (n->type != NODE_ELEMENT || n->img_state || !is(n->tag, "img") || n->style.display == D_NONE) continue;
-        if (image_address(n, url, 1024)) prefetch_add(pictures, url);
+        if (image_address(n, url, sizeof(url))) prefetch_add(pictures, url);
     }
     for (Node *n = document; n && pictures; n = next_in_tree(n, document)) {
         if (n->type != NODE_ELEMENT || n->bg_state || !n->style.bg_image || n->style.display == D_NONE) continue;
@@ -1195,7 +1208,7 @@ static int load_images(int (*each)(void)) {
 
 static int load_images_from(int (*each)(void), PrefetchSet *pictures, unsigned page, unsigned dom, int *loaded_count) {
     int loaded = *loaded_count;
-    static char src[1024], url[2048], error[400];
+    static char src[URL_MAX], url[2048], error[400];
     for (Node *n = document; n && loaded < MAX_IMAGES; n = next_in_tree(n, document)) {
         if (n->type == NODE_ELEMENT && n->style.display != D_NONE && ((!n->bg_state && n->style.bg_image) || (!n->mask_state && n->style.mask_image))) {
             int had = css_picture_count;
@@ -1219,7 +1232,7 @@ static int load_images_from(int (*each)(void), PrefetchSet *pictures, unsigned p
         }
         if (!is(n->tag, "img")) continue;
         if (n->style.display == D_NONE) continue;
-        int other = image_address(n, url, 1024);
+        int other = image_address(n, url, sizeof(url));
         if (!other && attr(n, "src", src, sizeof(src)) && !strncasecmp(src, "data:", 5)) {
             char *data = attr_long(n, "src"); /* a picture written into the page */
             n->img_state = 2;
@@ -1342,7 +1355,7 @@ static void submit(Node *form, Node *submitter) {
             add_field(data, sizeof(data), name, value);
         }
     }
-    static char action[1024];
+    static char action[URL_MAX];
     char method[16] = "get";
     action[0] = 0;
     attr(form, "action", action, sizeof(action));
@@ -1663,7 +1676,7 @@ static void print_page_text(void) {
     if (link_count) {
         printf("\nLinks:\n");
         for (int i = 0; i < link_count; i++) {
-            static char full[1024];
+            static char full[URL_MAX];
             resolve_url(base_url, links[i], full, sizeof(full));
             printf("%4d. %s\n", i + 1, full);
         }
@@ -1674,7 +1687,7 @@ static void print_page_text(void) {
 
 #pragma clang section bss="" data=""
 static gui_window *win;
-static char address[1024];
+static char address[URL_MAX];
 static int editing, selected_all, caret; /* the address bar: typing in it, at byte `caret` */
 #define HISTORY_MAX 100
 #pragma clang section bss=".rlmb$m" data=".rlmd$m" /* (each tab has these) */
@@ -2375,11 +2388,11 @@ static void key(int k) {
             return;
         }
         if (k == '\n') {
-            static char url[1100];
+            static char url[URL_MAX + 10];
             if (!strstr(address, "://") && address[0] != '/' && address[0] != '.' && strchr(address, '.') && !strstr(address, ".htm") &&
                 !strchr(address, ' ')) {
                 strcpy(url, "https://");
-                strncat_safe(url, address, 1000);
+                strncat_safe(url, address, URL_MAX - 10);
             } else if (strchr(address, ' ') || (!strchr(address, '.') && address[0] != '/' && !strstr(address, "://"))) {
                 /* Words, not an address: search for them. */
                 strcpy(url, "https://html.duckduckgo.com/html/?q=");
@@ -2596,7 +2609,7 @@ static void fit_page(void);
 static void mark_this(void);
 static void click(int x, int y) {
     if (offer_at(x, y) >= 0) {
-        static char url[1024];
+        static char url[URL_MAX];
         strcpy(url, offer[offer_at(x, y)].url);
         go(url, 1, NULL);
         return;
@@ -2617,7 +2630,7 @@ static void click(int x, int y) {
         else if (on == HOT_PLACES) go(PLACES_PAGE, 1, NULL);
         else if (on == HOT_STAR) mark_this();
         else if (on >= HOT_MARK) {
-            static char url[1024];
+            static char url[URL_MAX];
             snprintf(url, sizeof(url), "%s", marks[on - HOT_MARK].url);
             go(url, 1, NULL);
         }
@@ -2988,7 +3001,7 @@ static void tab_show(int realm) {
     if (window_view_w != PAGE_W || window_view_h != view_height() || page_dark != css_dark) fit_page(); /* (the window changed meanwhile) */
     set_window_title();
     if (asleep) {
-        static char url[1024];
+        static char url[URL_MAX];
         asleep = 0;
         strcpy(url, current_url);
         window_size();

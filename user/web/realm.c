@@ -37,8 +37,8 @@ typedef struct {
     int started;         /* workers: running their script */
     int doomed;          /* to be taken down (terminate(), close()) */
     struct NetJob *job;  /* frames: the page is still being fetched, and nothing else is there yet */
-    char url[1024];      /* the page it shows (after redirects) */
-    char src[1024];      /* frames: the address the <iframe> gave */
+    char url[URL_MAX];      /* the page it shows (after redirects) */
+    char src[URL_MAX];      /* frames: the address the <iframe> gave */
 } Realm;
 
 #define MAX_REALMS 64
@@ -51,11 +51,20 @@ static size_t realm_bss_size, realm_data_size;
 static int frames_changed;       /* a frame's page changed: draw again */
 static char *main_stack_top;
 
+/* All of a section at once: what is in it, and between. */
+#ifdef RDX_FUZZ
+__attribute__((no_sanitize("address"))) static void realm_copy(void *to, const void *from, size_t n) {
+    for (size_t i = 0; i < n; i++) ((volatile char *)to)[i] = ((const char *)from)[i];
+}
+#else
+#define realm_copy memcpy
+#endif
+
 static void realm_boot(char *stack_top) {
     realm_bss_size = (size_t)(realm_bss_end - realm_bss_begin);
     realm_data_size = (size_t)(realm_data_end - realm_data_begin);
     realm_fresh_data = malloc(realm_data_size);
-    if (realm_fresh_data) memcpy(realm_fresh_data, realm_data_begin, realm_data_size);
+    if (realm_fresh_data) realm_copy(realm_fresh_data, realm_data_begin, realm_data_size);
     main_stack_top = stack_top;
     Realm *r = &realm_list[0];
     r->used = 1;
@@ -91,10 +100,10 @@ static void realm_switch(int i) {
     }
     int t = js_next_timer();
     from->next_due = t < 0 ? 0 : uptime_ms() + (u64)t;
-    memcpy(from->bss, realm_bss_begin, realm_bss_size);
-    memcpy(from->data, realm_data_begin, realm_data_size);
-    memcpy(realm_bss_begin, to->bss, realm_bss_size);
-    memcpy(realm_data_begin, to->data, realm_data_size);
+    realm_copy(from->bss, realm_bss_begin, realm_bss_size);
+    realm_copy(from->data, realm_data_begin, realm_data_size);
+    realm_copy(realm_bss_begin, to->bss, realm_bss_size);
+    realm_copy(realm_data_begin, to->data, realm_data_size);
     realm_now = i;
     fetch_realm_id = to->id;
 }
@@ -183,7 +192,7 @@ static void frame_box(Node *n, int *x, int *y, int *w, int *h) {
 /* What an <iframe> shows: its src, resolved; "" for none or about:blank
    (shown empty, and in the same realm: scripts get this window). */
 static void frame_address(Node *n, char *out, size_t max) {
-    char src[1024];
+    char src[URL_MAX];
     out[0] = 0;
     if (!attr(n, "src", src, sizeof(src)) || !src[0] || !strncasecmp(src, "about:", 6) || !strncasecmp(src, "javascript:", 11)) return;
     resolve_url(base_url, src, out, max);
@@ -232,11 +241,11 @@ static void frames_update(void) {
         if (!r->used || r->kind != REALM_FRAME || r->parent != me) continue;
         int found = 0;
         for (Node *n = document; n && !found; n = next_in_tree(n, document)) found = n == r->owner;
-        char url[1024];
+        char url[URL_MAX];
         if (found) frame_address(r->owner, url, sizeof(url));
         if (!found || strcmp(url, r->src)) realm_destroy(i); /* (hidden frames load and run too, as in browsers) */
     }
-    char url[1024]; /* (not static: laying out a frame comes back here) */
+    char url[URL_MAX]; /* (not static: laying out a frame comes back here) */
     for (Node *n = document; n; n = next_in_tree(n, document)) {
         if (n->type != NODE_ELEMENT || !is(n->tag, "iframe")) continue;
         int x, y, w, h;
@@ -284,7 +293,7 @@ static void frames_arrived(void) {
         if (parent < 0) continue;
         realm_switch(parent);
         if (realm_now == parent) {
-            char url[1024]; /* (not static: that would be another realm's in there) */
+            char url[URL_MAX]; /* (not static: that would be another realm's in there) */
             strcpy(url, r->url);
             frame_load(i, url);
             if (parent != back) frame_after_js(); /* (what its load event did; the caller looks after its own) */

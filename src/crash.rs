@@ -82,10 +82,15 @@ static COUNT: AtomicU32 = AtomicU32::new(0);
 
 /// Put a crash of the running program aside. `address` is what a page fault
 /// was about. Only for faults in user mode (the program holds no locks).
-pub fn record(frame: &Frame, address: u64) {
-    let Some(process) = sched::current_process() else { return };
+/// False if the program asked not to be reported (CRASH_REPORT=no).
+pub fn record(frame: &Frame, address: u64) -> bool {
+    let Some(process) = sched::current_process() else { return true };
     if process.file == REPORTER {
-        return;
+        return true;
+    }
+    // A program that crashes on purpose, over and over, asks for no reports.
+    if exec::env_get(&process.env.lock(), "CRASH_REPORT") == Some("no") {
+        return false;
     }
     let mut crashes = CRASHES.lock();
     let number = COUNT.load(Ordering::Relaxed) + 1;
@@ -112,6 +117,7 @@ pub fn record(frame: &Frame, address: u64) {
         at += n as u64;
     }
     COUNT.store(number, Ordering::Release);
+    true
 }
 
 /// The text of /proc/crash-N.

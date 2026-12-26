@@ -177,7 +177,7 @@ static void visits_save(int now) {
 
 /* The shown page is `url`: note it, once, and its title when that comes. */
 static void visit_note(const char *url, const char *title, int failed) {
-    static char last[1024];
+    static char last[URL_MAX];
     static char last_title[128];
     if (failed || (strncasecmp(url, "http://", 7) && strncasecmp(url, "https://", 8))) return;
     int again = !strcmp(url, last);
@@ -205,7 +205,7 @@ static void mark_toggle(const char *url, const char *title) {
 /* ---- what the address bar offers ---- */
 
 #define OFFER_MAX 8
-static struct { char url[1024], title[128]; int marked; } offer[OFFER_MAX];
+static struct { char url[URL_MAX], title[128]; int marked; } offer[OFFER_MAX];
 static int offer_count, offer_pick = -1;
 
 /* The part of an address a person would type. */

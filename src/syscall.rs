@@ -577,7 +577,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // sleep
         3 => {
             f.rax = 0;
-            sched::sleep_current(crate::timer::now_us() + a.saturating_mul(1000));
+            sched::sleep_current(crate::timer::now_us().saturating_add(a.saturating_mul(1000)));
             return sched::schedule(frame, sched::Why::Turn);
         }
         // uptime_ms
@@ -933,7 +933,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // kill(pid, signal): 2 interrupt, 15 terminate (both can be handled
         // by the target), 9 kill (cannot)
         45 => {
-            let result = if sched::send_signal(a as u32, b as u32).is_ok() { 0 } else { ERROR };
+            let result = sched::send_signal(a as u32, b as u32).map_or_else(fail, |_| 0);
             // The caller may just have ended itself.
             f.rax = result;
             return sched::schedule(frame, sched::Why::Turn);
@@ -1099,7 +1099,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             } else if resumed {
                 sched::call_deadline()
             } else {
-                let d = crate::timer::now_us() + c.saturating_mul(1000);
+                let d = crate::timer::now_us().saturating_add(c.saturating_mul(1000));
                 sched::set_call_deadline(d);
                 d
             };
@@ -1164,9 +1164,11 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 0
             } else {
                 if let Some(process) = sched::current_process() {
+                    // (They may be gone already: another of its threads, or
+                    // the end of the program, can empty the table meanwhile.)
                     let closed: Vec<Option<Fd>> = {
                         let mut fds = process.fds.lock();
-                        [m, s].iter().filter(|&&n| n != ERROR).map(|&n| fds[n as usize].take()).collect()
+                        [m, s].iter().map(|&n| fds.get_mut(n as usize).and_then(|slot| slot.take())).collect()
                     };
                     drop(closed);
                 }
@@ -1358,8 +1360,10 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 let base = [0, position, length].get(c as usize).copied().unwrap_or(0);
                 match base.checked_add_signed(b as i64) {
                     Some(at) => {
-                        if let Some(Fd::Data { position, .. }) = sched::current_process().unwrap().fds.lock()[a as usize].as_mut() {
-                            *position = at as usize;
+                        if let Some(process) = sched::current_process() {
+                            if let Some(Some(Fd::Data { position, .. })) = process.fds.lock().get_mut(a as usize) {
+                                *position = at as usize;
+                            }
                         }
                         at
                     }

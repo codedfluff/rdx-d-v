@@ -205,7 +205,7 @@ static const char *const FONT_FILES[FACE_COUNT * 4] = {
     "/dejavusans.ttf", "/dejavusans-bold.ttf", "", ""};
 
 static unsigned ft_u8(const Font *f, unsigned at) { return at < f->len ? f->d[at] : 0; }
-static unsigned ft_u16(const Font *f, unsigned at) { return at + 2 <= f->len ? (unsigned)f->d[at] << 8 | f->d[at + 1] : 0; }
+static unsigned ft_u16(const Font *f, unsigned at) { return at < f->len && at + 1 < f->len ? (unsigned)f->d[at] << 8 | f->d[at + 1] : 0; }
 static int ft_s16(const Font *f, unsigned at) { return (short)ft_u16(f, at); }
 static unsigned ft_u32(const Font *f, unsigned at) { return ft_u16(f, at) << 16 | ft_u16(f, at + 2); }
 
@@ -229,7 +229,7 @@ static unsigned ft_glyph_index(const Font *f, unsigned code) {
         return g ? (g + delta) & 0xFFFF : 0;
     }
     if (f->cmap_format == 12) {
-        unsigned groups = ft_u32(f, t + 12), lo = 0, hi = groups;
+        unsigned groups = ft_u32(f, t + 12), lo = 0, hi = groups < f->len / 12 ? groups : (unsigned)(f->len / 12);
         while (lo < hi) {
             unsigned mid = (lo + hi) / 2, g = t + 16 + mid * 12;
             if (code < ft_u32(f, g)) hi = mid;
@@ -434,7 +434,7 @@ static FontSeg *font_segs;
 static int font_seg_count, font_seg_cap;
 
 static void font_line(float x0, float y0, float x1, float y1) {
-    if (y0 == y1) return; /* (horizontal lines add no coverage) */
+    if (y0 == y1 || font_seg_count > 60000) return; /* (horizontal lines add no coverage; no letter has that many) */
     if (font_seg_count == font_seg_cap) {
         int cap = font_seg_cap ? font_seg_cap * 2 : 512;
         FontSeg *n = realloc(font_segs, sizeof(FontSeg) * (size_t)cap);
@@ -468,7 +468,9 @@ static void font_quad(float x0, float y0, float cx, float cy, float x1, float y1
 /* Add glyph g's outline as lines, through the transform m (font units to
    pixels: x' = m0 x + m2 y + m4, y' = m1 x + m3 y + m5). */
 static void font_outline(const Font *f, unsigned g, const float m[6], int depth) {
-    if (g >= (unsigned)f->num_glyphs || depth > 6) return;
+    static int parts; /* (each of the parts can have parts: a broken file must not take for ever) */
+    if (!depth) parts = 0;
+    if (g >= (unsigned)f->num_glyphs || depth > 6 || ++parts > 500) return;
     unsigned start = f->long_loca ? ft_u32(f, f->loca + g * 4) : ft_u16(f, f->loca + g * 2) * 2;
     unsigned end = f->long_loca ? ft_u32(f, f->loca + g * 4 + 4) : ft_u16(f, f->loca + g * 2 + 2) * 2;
     if (end <= start) return; /* an empty glyph (a space) */

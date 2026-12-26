@@ -6,6 +6,8 @@
    ignores stray end tags. Text inside <script> and <style> is kept as is
    for the script engine and the stylesheet parser. */
 
+#define URL_MAX 2048 /* the longest address, with its 0: longer ones are cut (resolve_url) */
+
 /* ---------------------------------------------------------------- small helpers */
 
 static int grow(void **array, int *cap, int need, size_t item) {
@@ -806,7 +808,7 @@ static void parse_html(const char *html, int len) {
         if (closing) j++;
         char name[TAG_MAX];
         int n = 0;
-        while (j < len && (is_alpha(html[j]) || (html[j] >= '0' && html[j] <= '9') || html[j] == '-' || html[j] == ':' || (html[j] == '_' && n))) {
+        while (j < len && (is_alpha(html[j]) || (n && ((html[j] >= '0' && html[j] <= '9') || html[j] == '-' || html[j] == ':' || html[j] == '_')))) { /* (a letter first: a ":" is for boxes of our own) */
             if (n < TAG_MAX - 1) name[n++] = (char)tolower((unsigned char)html[j]);
             j++;
         }

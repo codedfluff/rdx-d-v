@@ -125,7 +125,7 @@ static Node *read_one(Reader *r, int at_begin) {
     if (at_operator(r, '(')) {
         skip_operator(r);
         int number = ++r->p->groups;
-        r->depth++;
+        if (++r->depth > 500) r->error = "too many ( inside each other";
         Node *inside = read_either(r);
         r->depth--;
         if (at_operator(r, ')')) skip_operator(r);
@@ -180,13 +180,13 @@ static Node *read_one(Reader *r, int at_begin) {
 static int read_counts(Reader *r, int *low, int *high) {
     const char *s = r->s + (r->extended ? 1 : 2);
     if (*s < '0' || *s > '9') return 0;
-    for (*low = 0; *s >= '0' && *s <= '9'; s++) *low = *low * 10 + (*s - '0');
+    for (*low = 0; *s >= '0' && *s <= '9'; s++) *low = *low > 1000 ? *low : *low * 10 + (*s - '0'); /* (over 500 is refused below) */
     *high = *low;
     if (*s == ',') {
         s++;
         *high = -1;
         if (*s >= '0' && *s <= '9')
-            for (*high = 0; *s >= '0' && *s <= '9'; s++) *high = *high * 10 + (*s - '0');
+            for (*high = 0; *s >= '0' && *s <= '9'; s++) *high = *high > 1000 ? *high : *high * 10 + (*s - '0');
     }
     if (!r->extended && *s++ != '\\') return 0;
     if (*s != '}') return 0;

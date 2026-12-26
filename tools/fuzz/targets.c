@@ -1,0 +1,199 @@
+/* targets.c - what tools/fuzz/run.py feeds: for each kind of file a function
+   that gives the bytes to RDX's own code and looks at all that comes out.
+   (The checks are in how it is built: every access outside of what belongs
+   to a program is caught.) TARGET is the one that is built. */
+#include "rdx.h"
+#include "brotli.h"
+#include "image.h"
+#include "inflate.h"
+#include "pattern.h"
+#include "webp.h"
+#include "x509.h"
+#include "media/aac.h"
+#include "media/h264.h"
+#include "media/mp4.h"
+#include "guard.h"
+
+static volatile unsigned sink;
+static void look(const void *p, size_t n) { /* every byte has to be there */
+    unsigned v = 0;
+    for (size_t i = 0; i < n; i++) v += ((const unsigned char *)p)[i];
+    sink = v;
+}
+
+static void fuzz_image(const unsigned char *d, size_t n) {
+    char why[96];
+    image img;
+    if (image_decode(d, n, &img, why) != 0) return;
+    look(img.pixels, (size_t)img.width * (size_t)img.height * 4);
+    image_free(&img);
+}
+
+static void fuzz_inflate(const unsigned char *d, size_t n) {
+    if (!n) return;
+    unsigned char *out = NULL;
+    size_t len = 0;
+    int (*const how[])(const unsigned char *, size_t, unsigned char **, size_t *, size_t) = {inflate_raw, zlib_decompress, gzip_decompress};
+    if (how[d[0] % 3](d + 1, n - 1, &out, &len, 1 << 20) == 0) {
+        look(out, len);
+        free(out);
+    }
+}
+
+static void fuzz_brotli(const unsigned char *d, size_t n) {
+    static unsigned char *dict;
+    if (!dict) {
+        size_t len;
+        dict = (unsigned char *)read_all("brotli-dict.bin", &len);
+        brotli_set_dictionary(dict);
+    }
+    unsigned char *out = NULL;
+    size_t len = 0;
+    if (brotli_decompress(d, n, &out, &len, 1 << 20) == 0) {
+        look(out, len);
+        free(out);
+    }
+}
+
+/* Certificates: two bytes of length before each. The first is the site's. */
+static void fuzz_x509(const unsigned char *d, size_t n) {
+    const unsigned char *certs[8];
+    size_t lens[8];
+    int count = 0;
+    for (size_t at = 0; at + 2 <= n && count < 8; count++) {
+        size_t len = (size_t)d[at] << 8 | d[at + 1];
+        if (len > n - at - 2) len = n - at - 2;
+        unsigned char *own = malloc(len); /* (its end is the end of the memory) */
+        memcpy(own, d + at + 2, len);
+        certs[count] = own;
+        lens[count] = len;
+        at += 2 + len;
+    }
+    char who[128], why[160], text[300];
+    if (count) {
+        x509_check_chain(certs, lens, count, "test.rdx", who, sizeof(who), why);
+        x509_describe(certs[0], lens[0], text, sizeof(text));
+        for (int i = 0; i < 4 && count > 1; i++) {
+            static const int schemes[] = {0x0401, 0x0804, 0x0403, 0x0503};
+            x509_check_signature(certs[0], lens[0], schemes[i], d, n < 100 ? n : 100, certs[1], lens[1]);
+        }
+    }
+    for (int i = 0; i < count; i++) free((void *)certs[i]);
+}
+
+static int samples_seen;
+static int one_sample(void *ctx, const Mp4Sample *s) {
+    const Mp4 *m = ctx;
+    if (s->track < 0 || s->track >= m->count) __builtin_trap();
+    return ++samples_seen > 100000;
+}
+
+static void fuzz_mp4(const unsigned char *d, size_t n) {
+    Mp4 m;
+    memset(&m, 0, sizeof(m));
+    samples_seen = 0;
+    size_t at = 0;
+    for (int boxes = 0; at < n && boxes < 100; boxes++) {
+        char type[5];
+        i64 size = mp4_box(d + at, n - at, type);
+        if (size <= 0) break;
+        size_t len = (u64)size > n - at ? n - at : (size_t)size;
+        if (!strcmp(type, "moov")) mp4_moov(&m, d + at, len, one_sample, &m);
+        else if (!strcmp(type, "moof")) mp4_moof(&m, d + at, len, (i64)at, one_sample, &m);
+        at += len;
+    }
+    for (int i = 0; i < m.count; i++) look(m.tracks[i].config, m.tracks[i].config_len);
+    mp4_free(&m);
+}
+
+/* First byte 1: a configuration (its length in the second byte) and pictures
+   with their length in two bytes in front; else a stream with start codes. */
+static void fuzz_h264(const unsigned char *d, size_t n) {
+    if (n < 2) return;
+    H264 *h = h264_new();
+    if (!h) return;
+    VideoPicture p;
+    int pictures = 0;
+    size_t at = 1;
+    if (d[0] == 1) {
+        size_t len = d[1] < n - 2 ? d[1] : n - 2;
+        at = 2 + len;
+        if (h264_config(h, d + 2, len) != 0) at = n;
+    }
+    for (i64 time = 0; at < n && time < 30; time++) {
+        size_t len = n - at;
+        if (d[0] == 1) {
+            if (len < 2) break;
+            size_t said = (size_t)d[at] << 8 | d[at + 1];
+            at += 2;
+            len = said < n - at ? said : n - at;
+        }
+        unsigned char *own = malloc(len + 1); /* (as big as the player's copy of it) */
+        memcpy(own, d + at, len);
+        h264_decode(h, own, len, time);
+        free(own);
+        at += len;
+        while (pictures < 60 && h264_picture(h, &p, at >= n)) {
+            pictures++;
+            for (int y = 0; y < p.height; y++) look(p.y + (i64)y * p.y_stride, (size_t)p.width);
+            for (int y = 0; y < p.height / 2; y++) look(p.u + (i64)y * p.uv_stride, (size_t)p.width / 2), look(p.v + (i64)y * p.uv_stride, (size_t)p.width / 2);
+        }
+    }
+    h264_free(h);
+}
+
+/* The configuration's length, itself, then frames with their length in two bytes. */
+static void fuzz_aac(const unsigned char *d, size_t n) {
+    if (n < 1) return;
+    size_t len = d[0] < n - 1 ? d[0] : n - 1, at = 1 + len;
+    const char *why;
+    Aac *a = aac_new(d + 1, len, &why);
+    if (!a) return;
+    short out[2048];
+    for (int frames = 0; at + 2 <= n && frames < 30; frames++) {
+        len = (size_t)d[at] << 8 | d[at + 1];
+        at += 2;
+        if (len > n - at) len = n - at;
+        unsigned char *own = malloc(len ? len : 1);
+        memcpy(own, d + at, len);
+        aac_decode(a, own, len, out);
+        free(own);
+        look(out, sizeof(out));
+        at += len;
+    }
+    aac_free(a);
+}
+
+/* A search pattern (grep, sed), a 0, and what to search. */
+static void fuzz_pattern(const unsigned char *d, size_t n) {
+    if (n < 2) return;
+    char *text = malloc(n + 1);
+    memcpy(text, d, n);
+    text[n] = 0;
+    size_t len = strlen(text + 1);
+    const char *error = NULL;
+    pattern *p = pattern_new(text + 1, d[0] & 3, &error);
+    if (p) {
+        const char *in = len + 2 <= n ? text + 2 + len : "aaaaaaaaaab";
+        pattern_span spans[PATTERN_GROUPS];
+        pattern_find(p, in, strlen(in), 0, spans);
+        pattern_free(p);
+    }
+    free(text);
+}
+
+void host_ready(void);
+void _start(char *line) { (void)line; } /* (hostsys.c has a start for whole programs, not used here) */
+int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size);
+int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
+    static int ready;
+    if (!ready) {
+        host_ready();
+        ready = 1;
+    }
+    guard_try(data, size);
+    TARGET(data, size);
+    guard_done();
+    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern;
+    return 0;
+}

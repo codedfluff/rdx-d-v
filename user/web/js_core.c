@@ -977,6 +977,7 @@ static double pow10_int(int e) {
         e -= 22;
         if (r > 1e300) break;
     }
+    if (e > 22) return neg ? 0 : js_inf();
     r *= POW10[e];
     return neg ? 1 / r : r;
 }
@@ -1184,7 +1185,7 @@ static double parse_number(const char *s, int len, int *used_out, int allow_trai
             double v = (double)mant;
             if (exp10 >= 0 && exp10 <= 22) v *= POW10[exp10];
             else if (exp10 < 0 && exp10 >= -22) v /= POW10[-exp10];
-            else if (mant) v = exp10 > 0 ? v * pow10_int(exp10) : v / pow10_int(-exp10);
+            else if (mant) v = exp10 > 0 ? v * pow10_int(exp10) : exp10 < -300 ? v / 1e300 / pow10_int(-exp10 - 300) : v / pow10_int(-exp10);
             result = neg ? -v : v;
         }
     }

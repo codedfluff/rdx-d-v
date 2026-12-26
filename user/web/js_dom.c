@@ -177,7 +177,7 @@ static Node *node_of(Value v) { return v.t == V_OBJ && v.u.o->cls == CL_NODE ? v
 
 /* Text from a script to text in the page: UTF-8 becomes what the font can show. */
 static char *page_text(const char *s, int len, int *out_len) {
-    char *out = malloc((size_t)len * 1 + 8);
+    char *out = malloc((size_t)len * 3 + 8); /* (a byte that is no character becomes three) */
     if (!out) {
         *out_len = 0;
         return NULL;
@@ -197,7 +197,7 @@ static char *page_text(const char *s, int len, int *out_len) {
         i += j;
         char buf[8];
         int m = utf8_for(n ? code : 0xFFFD, buf); /* (kept as UTF-8) */
-        for (int q = 0; q < m && k < len + 7; q++) out[k++] = buf[q];
+        for (int q = 0; q < m; q++) out[k++] = buf[q];
     }
     out[k] = 0;
     *out_len = k;
@@ -3498,7 +3498,7 @@ NATIVE(base64) {
 
 /* Split a URL into location-like parts on object o. */
 static void set_url_parts(JsObj *o, const char *url) {
-    char protocol[16] = "", host[256] = "", hostname[256] = "", port[16] = "", path[2048] = "/", search[2048] = "", hash[1024] = "";
+    char protocol[16] = "", host[256] = "", hostname[256] = "", port[16] = "", path[2048] = "/", search[2048] = "", hash[URL_MAX] = "";
     const char *p = url, *colon = strchr(url, ':');
     if (colon && colon - url < 15) {
         memcpy(protocol, url, (size_t)(colon - url + 1));
@@ -3529,7 +3529,7 @@ static void set_url_parts(JsObj *o, const char *url) {
     }
     k = 0;
     if (*p == '#') {
-        while (*p && k < 1023) hash[k++] = *p++;
+        while (*p && k < URL_MAX - 1) hash[k++] = *p++;
         hash[k] = 0;
     }
     char origin[300] = "";
@@ -3597,7 +3597,7 @@ NATIVE(history_method) {
     if (mode == 0 && argc >= 3 && !is_nullish(args[2])) {
         JsStr *u;
         TRY(to_string(args[2], &u));
-        char full[1024];
+        char full[URL_MAX];
         resolve_url(base_url, u->s, full, sizeof(full));
         strcpy(current_url, full); /* the address bar shows it; nothing is loaded */
         set_url_parts(location_obj, full);
@@ -4559,6 +4559,7 @@ static int gc_build_index(void) {
     return 1;
 }
 
+__attribute__((no_sanitize("address"))) /* (it reads all of a stack, whatever is there: tools/fuzz) */
 static void gc_scan_range(const char *lo, const char *hi) {
     if (!gc_index_n) return;
     unsigned long long first = (unsigned long long)gc_index[0];

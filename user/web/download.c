@@ -11,7 +11,7 @@ enum { DOWNLOAD_RUNNING = 1, DOWNLOAD_ARRIVED, DOWNLOAD_DONE, DOWNLOAD_FAILED };
 typedef struct {
     volatile int state;
     int tid;
-    char url[2048], from[1024];
+    char url[2048], from[URL_MAX];
     char name[120];  /* the page's own idea of it, then the file's */
     char path[256];  /* where it is, once done */
     volatile i64 got, whole; /* bytes; whole is 0 until known */

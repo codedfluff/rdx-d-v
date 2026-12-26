@@ -464,6 +464,7 @@ static void next_token(void) {
         t->type = c == '#' ? T_PRIVATE : T_IDENT;
         if (L.pos == start || L.pos > L.len) {
             L.pos = L.len;
+            t->type = T_EOF; /* (not a name without its letters) */
             syntax_error("an unexpected character");
             return;
         }

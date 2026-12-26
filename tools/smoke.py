@@ -18,6 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import doomlevel  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "shtests"))
 import make as shtests  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fuzz"))
+import run as fuzz  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EFI = os.path.join(ROOT, "target", "x86_64-unknown-uefi", "release", "rdx.efi")
@@ -27,7 +29,7 @@ ESP = os.path.join(ROOT, "build", "esp")
 # with its own disks, ports and copy of the boot disk. Without arguments
 # they all run at the same time (about as long as the longest one);
 # `--part NAME` runs one, `--serial` one after the other in this process.
-ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk", "doom"]
+ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk", "doom", "inputs"]
 if "--part" in sys.argv:
     PARTS = [sys.argv[sys.argv.index("--part") + 1]]
     if PARTS[0] not in ALL_PARTS:
@@ -513,6 +515,16 @@ def used_memory():
 
 
 try:
+    if "inputs" in PARTS:
+        # The parsers, here on this PC, with every input that broke one once (see tools/fuzz).
+        if os.path.exists(fuzz.CLANG):
+            replay = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "fuzz", "run.py"), "--found"], capture_output=True, text=True, errors="replace")
+            check("inputs that broke a parser once do not any more", replay.returncode == 0 and "all fine" in replay.stdout)
+            if replay.returncode:
+                print((replay.stdout + replay.stderr)[-3000:])
+        else:
+            print("SKIP  inputs that broke a parser once (no clang)")
+
     if "core" in PARTS:
         # ================================================================ first boot
         start_qemu()
@@ -668,6 +680,14 @@ try:
               run("waittest", "all waiting checks passed", 30) and wait_for("rdx> ", 5))
         check("programs and threads start with clean floating point registers",
               run("fputest", "200 programs and 200 threads started with clean registers", 30) and wait_for("rdx> ", 5))
+        # Whatever a program asks for, or is, the kernel goes on.
+        check("random system calls do not harm the system", run("callstorm 15 1", " programs: RDX goes on", 60) and wait_for("rdx> ", 5)
+              and "crashed in kernel mode" not in log[log.rindex("callstorm 15 1"):])
+        check("damaged program files do not harm the system", run("callstorm programs 6 1", " started: RDX goes on", 40) and wait_for("rdx> ", 5))
+        run("ps", "rdx> ")
+        disk_thread = re.findall(r"(\d+) +\d+ +\w+ +\S+ +0 +[\d.]+ +disk", log)
+        check("a part of the kernel cannot be ended by a program",
+              bool(disk_thread) and run(f"kill.exe -9 {disk_thread[-1]}", "part of the kernel") and wait_for("rdx> ", 5))
         check("nice and renice", run("nice -n 7 nice", "7\r\n") and wait_for("rdx> ", 5) and run("nice -n -3 nice", "-3\r\n")
               and wait_for("rdx> ", 5) and run("sleep 9 & renice 5 $!", "0 before, 5 now") and wait_for("rdx> ", 5))
         # The kernel stopped at a program's memory, and only that program ends.
@@ -1700,6 +1720,10 @@ try:
               page_says(f"coming.html?{NET_PORT}", "all coming checks passed", "BROWSER_IMAGES=2"))
         check("requests sent on to elsewhere get there while the page works out addresses of its own; addresses of any length",
               page_says(f"sentonto.html?{NET_PORT}", "all addresses right"))
+        check("odd input does not break a page", page_says("odd.html", "nothing odd breaks the page"))
+        check("a page can send itself to an address of 1800 letters", page_says("long.html", "the long address is whole"))
+        check("a page that cannot be opened shows its address as text, whatever is in it",
+              run("browser --dump 'http://10.0.2.2:1/<b>x</b><script>document.title=1</script>'", "Address: http://10.0.2.2:1/<b>x</b><script>", 60) and wait_for("rdx> ", 5))
         check("documents made by scripts are real ones; performance.mark and measure", page_says("docimpl.html", "all document checks passed"))
         check("aspect-ratio: boxes, pictures and frames get the side that is not given", page_says("aspect.html", "all shape checks passed"))
         check("array holes as in the standard; bound constructors", page_says("holes.html", "holes ok") and page_says("bind.html", "bind ok"))

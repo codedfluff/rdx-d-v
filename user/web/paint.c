@@ -243,6 +243,19 @@ static int round_cover(const Radii *r, float w, float h, int px, int py) {
     return n;
 }
 
+/* The part of a box at (x, y) that is in view, counted from its corner: a page
+   can ask for a box of any size. */
+typedef struct {
+    int x0, y0, x1, y1;
+} Seen;
+static Seen seen_part(const canvas *v, int x, int y, int w, int h) {
+    i64 right = (i64)v->width - x, bottom = (i64)v->height - y;
+    if (x < -0x7FFFFFFF) x = -0x7FFFFFFF;
+    if (y < -0x7FFFFFFF) y = -0x7FFFFFFF;
+    Seen s = {x < 0 ? -x : 0, y < 0 ? -y : 0, w < right ? w : (int)right, h < bottom ? h : (int)bottom};
+    return s;
+}
+
 /* Fill a box with round corners at (x, y); with `inner` set, only the
    ring between it and the box inset by bt/br/bb/bl (a border). */
 static void paint_round(canvas *v, int x, int y, int w, int h, const Radii *r, int inner, int bt, int br, int bb, int bl, unsigned color) {
@@ -261,15 +274,14 @@ static void paint_round(canvas *v, int x, int y, int w, int h, const Radii *r, i
     }
     float top_zone = r->ry[0] > r->ry[1] ? r->ry[0] : r->ry[1], bottom_zone = r->ry[2] > r->ry[3] ? r->ry[2] : r->ry[3];
     float left_zone = r->rx[0] > r->rx[3] ? r->rx[0] : r->rx[3], right_zone = r->rx[1] > r->rx[2] ? r->rx[1] : r->rx[2];
-    for (int py = 0; py < h; py++) {
+    Seen view = seen_part(v, x, y, w, h);
+    for (int py = view.y0; py < view.y1; py++) {
         int vy = y + py;
-        if (vy < 0 || vy >= v->height) continue;
         unsigned *row = v->pixels + (size_t)vy * (size_t)v->stride;
         int corner_row = (float)py < top_zone + 1 || (float)py >= (float)h - bottom_zone - 1;
         int band = py < bt || py >= h - bb; /* a row of the top or bottom border */
-        for (int px = 0; px < w; px++) {
+        for (int px = view.x0; px < view.x1; px++) {
             int vx = x + px;
-            if (vx < 0 || vx >= v->width) continue;
             int corner = corner_row && ((float)px < left_zone + 1 || (float)px >= (float)w - right_zone - 1);
             int cover;
             if (corner) {
@@ -641,14 +653,13 @@ static void paint_gradient(canvas *v, int x, int y, int w, int h, const char *g,
     if (!gradient_lut(args, lens, first, count, length, lut)) return;
     float top_zone = radii ? (radii->ry[0] > radii->ry[1] ? radii->ry[0] : radii->ry[1]) : 0;
     float bottom_zone = radii ? (radii->ry[2] > radii->ry[3] ? radii->ry[2] : radii->ry[3]) : 0;
-    for (int py = 0; py < h; py++) {
+    Seen view = seen_part(v, x, y, w, h);
+    for (int py = view.y0; py < view.y1; py++) {
         int vy = y + py;
-        if (vy < 0 || vy >= v->height) continue;
         unsigned *row = v->pixels + (size_t)vy * (size_t)v->stride;
         int corner_row = radii && ((float)py < top_zone + 1 || (float)py >= (float)h - bottom_zone - 1);
-        for (int px = 0; px < w; px++) {
+        for (int px = view.x0; px < view.x1; px++) {
             int vx = x + px;
-            if (vx < 0 || vx >= v->width) continue;
             float t;
             if (conic) t = 0;
             else if (radial) {

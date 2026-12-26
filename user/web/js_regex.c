@@ -1373,6 +1373,9 @@ static void regex_free(Regex *re) {
 /* The compiled ones are kept a while: a literal in a loop, or the same
    pattern made again, need not be compiled again. */
 #define REGEX_KEPT 512
+#ifndef REGEX_STEPS /* (tools/fuzz has it smaller) */
+#define REGEX_STEPS 40000000
+#endif
 static Regex *regex_kept[REGEX_KEPT];
 
 static Regex *regex_compile(JsStr *pattern, JsStr *flags, const char **error) {
@@ -1813,7 +1816,7 @@ static int regex_exec(const Regex *re, JsStr *s, int start, int sticky, int *cap
     M.b = (const unsigned char *)s->s;
     M.regs = regs;
     M.sp = M.looks = 0;
-    M.budget = 40000000;
+    M.budget = REGEX_STEPS;
     int wide = M.w != NULL, found = 0;
     if (wide && re->unicode && start > 0 && start < M.len && M.w[start] >= 0xDC00 && M.w[start] < 0xE000 && M.w[start - 1] >= 0xD800 && M.w[start - 1] < 0xDC00)
         start--; /* (the middle of a pair) */

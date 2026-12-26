@@ -18,7 +18,7 @@ int main(int argc, char **argv) {
         }
         targets++;
         if (kill(atoi(argv[i]), number) != 0) {
-            eprintf("kill: no process %s\n", argv[i]);
+            eprintf("kill: %s: %s\n", argv[i], last_error());
             failed = 1;
         }
     }

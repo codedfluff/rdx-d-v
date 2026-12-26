@@ -691,12 +691,13 @@ fn handle_exception(frame: *mut Frame) -> *mut Frame {
     // A fault inside an ordinary task kills that task, not the kernel.
     if f.vector != 8 && f.vector != 18 {
         let address = if f.vector == 14 { read_cr2() } else { 0 };
-        if f.cs & 3 == 3 {
-            crate::crash::record(f, address); // (for the report: see crash.rs)
-        }
+        let told = f.cs & 3 != 3 || crate::crash::record(f, address); // (for the report: see crash.rs)
         if let Some((id, program, next)) = sched::kill_current(frame) {
             let end = program.iter().position(|&b| b == 0).unwrap_or(program.len());
             let program = core::str::from_utf8(&program[..end]).unwrap_or("?");
+            if !told {
+                return next;
+            }
             crate::console::set_fg(crate::console::RED);
             let ring = if f.cs & 3 == 3 { "user" } else { "kernel" };
             crate::print!("task {} ({}) crashed in {} mode: {} (error {:#x}) at rip {:#x}", id, program, ring, name, f.error, f.rip);

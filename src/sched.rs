@@ -953,7 +953,7 @@ pub fn ms_to_ticks(ms: u64) -> u64 {
 }
 
 pub fn sleep_ms(ms: u64) {
-    if sleep_current(crate::timer::now_us() + ms.saturating_mul(1000)) {
+    if sleep_current(crate::timer::now_us().saturating_add(ms.saturating_mul(1000))) {
         yield_now();
     }
 }
@@ -1094,6 +1094,11 @@ pub fn kill(pid: u32) -> Result<(), &'static str> {
     }
 }
 
+fn is_kernel_part(pid: u32) -> bool {
+    let guard = SCHED.lock();
+    guard.as_ref().map_or(false, |s| s.tasks.iter().any(|t| t.pid == pid && t.process.is_none() && t.name != "worker"))
+}
+
 /// Is any thread of this process still alive?
 pub fn is_alive(pid: u32) -> bool {
     let guard = SCHED.lock();
@@ -1153,6 +1158,11 @@ pub fn send_signal(pid: u32, signal: u32) -> Result<(), &'static str> {
         guard.as_mut().map_or(false, |s| s.signal(pid, signal))
     };
     if !delivered {
+        // Parts of the kernel (the disk, the network ...) are nobody's to end:
+        // they would not come back. Only the ones made for trying things are.
+        if is_kernel_part(pid) {
+            return Err("that is a part of the kernel");
+        }
         return kill(pid);
     }
     Ok(())

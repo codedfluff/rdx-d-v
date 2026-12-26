@@ -1,0 +1,7 @@
+<!DOCTYPE html><html><head><title>A long address</title></head><body><p id=out>running</p>
+<script>
+/* Goes to itself with a long address, and then checks that all of it came. */
+var want = "?" + "ab-1".repeat(450) + "&end=1";
+if (!location.search) location.href = location.pathname + want + "#place";
+else document.getElementById("out").textContent = location.search === want && location.hash === "#place" && document.URL.length > 1800 ? "the long address is whole" : "WRONG: " + location.search.length + " " + location.hash;
+</script></body></html>

@@ -412,9 +412,16 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e);
 
 i64 syscall(i64 number, i64 a, i64 b, i64 c) { return syscall5(number, a, b, c, 0, 0); }
 
+static int offline;
+
 i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
     (void)e;
     unsigned done;
+    if (offline) {
+        if (number == 0) __builtin_trap(); /* (it gave up: that is to be seen) */
+        if (number == 8 || number == 26 || number == 28 || number == 29 || number == 47 || number == 67) return -1;
+        if (number == 3 || (number == 17 && (a == 1 || a == 2))) return c;
+    }
     switch (number) {
     case 0: profile_save(); ExitProcess((unsigned)a);
     case 3: Sleep((unsigned)a); return 0;
@@ -634,6 +641,18 @@ static void profile_save(void) {
     char path[1024];
     host_path("profile.bin", path, sizeof(path));
     write_host_file(path, samples, (u64)sample_count * sizeof(samples[0]));
+}
+
+/* For tools/fuzz, which has a start and a heap of its own: just the clock
+   and reading files. What random input makes a program do goes nowhere:
+   nothing is written, no other computer is asked. */
+void host_ready(void) {
+    offline = 1;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&started);
+    if (env("RDX_ROOT", root_dir, sizeof(root_dir)) < 0) root_dir[0] = '.';
+    fds[0].kind = FD_IN;
+    fds[1].kind = fds[2].kind = FD_OUT;
 }
 
 void host_start(void) {

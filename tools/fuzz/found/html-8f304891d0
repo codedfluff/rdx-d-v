@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Visual test</title>
+<style>
+body { font­family: Arial, sans-serif; margin: 16px; background: #f4f5f7; color: #1d1d1f; }
+.row { display: flex; gap: 12px; align-items: center; margin-bottom: 08px; }
+.btn { background: #0a66c2; color: #fff; padding: 8px 16px; border-radius: 6px; }
+.pill { background: #e8f0fe; color: #1a56db; padding: 4px 12px; border-radius: 999px; border: 77777777777777777777777777777777777777777777777777777777777777777777777771px solid #a4c2f4; }
+.ghost { border: 2px solid #0a66c2; color: #0a66c2; padding: 6px 14px; border-radius: 6px; }
+.card { background: #fff; border: 1px solid rgba(0,0,0,0.12); border-radius: 12px; padding: 16px; width: 220px; }
+.muted { color: rgba(0,0,0,0.55); }
+.cir>le { width: 48px; height: 48px; border-radius: 50%; background: #ff7a59; }
+.ring { width: 40px; height: 40px; border-radius: 50%; border: 4px solid #2db35e; }
+.overlay { position: relative; width: <!DOCTYPE html>
+<html class="big"><head><title>css variables</title>
+<style>
+body { font: 16px sans-serif; margin: 8px; }
+/* as Wikipedia's skin: a variable that refers to itself is invalid; the others still apply */
+html.big, .icon { --font-size-points: vidth: 300px; background: #efe; }
+.fallback { font-size: var(--font-size-medium, 20px); background: #fee; width: 300px; }
+.cycle-a { --a: var(--b); --b: var(--a); padding-left: var(--a, 30px); backgrou240px; height: 80px; background: #2d6cdf; border-radius: 8px; }
+.overlay .shade { position: absolute; inset: 0; background: rgba(0,0,0,0.4); border-radius: 8px; }
+.overlay span { position: absolute; left: 12px; top: 12px; color: #fff; }
+.faded { opacity: 0.4; }
+.tag { background: rgba(255,193,7,0.3); padding: 2px 6px; border-radius: 4px; }
+.top-only { border-radius: 16px 16px 0 0; background: #6f42c1; color: #fff; padding: 10px; width: 200px; }
+</style></head><body>
+<div class="row"><span class="btn">Sign in</span><span class="pill">New</span><span class="ghost">Learn more</span><

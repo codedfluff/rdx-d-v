@@ -1,0 +1,20 @@
+<!DOCTYPE html><html><head><title>Odd input</title>
+<style>
+#g { display: grid; grid-template-columns: minmax(100px); grid-template-rows: repeat(2, minmax(; }
+#r { border-radius: 9px; border: 77777777777777777777px solid red; position: absolute; left: 0; top: 5000px; }
+</style></head><body><p id=out>running</p>
+<: a=b><div id=g><p>one</p></div><div id=r>x</div>
+<svg width=20 height=20><g id=u><use href="#u"/><use href="#u"/></g><text>ÿþ€</text></svg>
+<script>a \ b</script>
+<script>
+var bad = [];
+function check(name, ok) { if (!ok) bad.push(name); }
+check("1e400", 1e400 === Infinity && -1e400 === -Infinity && 1e-400 === 0 && 1e308 > 9e307);
+check("numbers", Number("0.00000000000000000001e320") === 1e300);
+check("nested pattern", new RegExp("(".repeat(600) + "a" + ")".repeat(600)).test("a"));
+var kind = "none";
+try { new RegExp("(".repeat(200000) + ")".repeat(200000)); } catch (e) { kind = e.name; }
+check("a pattern too deep: " + kind, kind === "SyntaxError" || kind === "none");
+check("text", document.querySelector("svg text").textContent.length > 0);
+document.getElementById("out").textContent = bad.length ? "WRONG: " + bad : "nothing odd breaks the page";
+</script></body></html>

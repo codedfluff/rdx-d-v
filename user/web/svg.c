@@ -83,6 +83,7 @@ typedef struct {
     unsigned *px;
     int w, h;
     float *cov; /* one row of coverage */
+    int seen;   /* elements so far: <use>s that use each other would never end */
 } Raster;
 
 typedef struct {
@@ -645,7 +646,7 @@ static void draw_shape(Raster *R, Outline *o, SvgStyle *st, Mat m) {
 }
 
 static void svg_element(Raster *R, Node *root, Node *n, Mat m, SvgStyle st, int depth) {
-    if (depth > 40) return;
+    if (depth > 40 || ++R->seen > 50000) return;
     const char *t = n->tag;
     if (is(t, "defs") || is(t, "symbol") || is(t, "clippath") || is(t, "mask") || is(t, "title") || is(t, "desc") ||
         is(t, "style") || is(t, "script") || is(t, "lineargradient") || is(t, "radialgradient") || is(t, "pattern") ||
@@ -806,6 +807,7 @@ static int svg_render_node(Node *svg, int w, int h, unsigned color, image *out) 
     Raster R;
     R.w = w;
     R.h = h;
+    R.seen = 0;
     R.px = malloc(sizeof(unsigned) * (size_t)w * (size_t)h);
     R.cov = malloc(sizeof(float) * (size_t)w);
     if (!R.px || !R.cov) {

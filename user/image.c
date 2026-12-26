@@ -8,7 +8,9 @@ typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
 
+#ifndef MAX_PIXELS /* (tools/fuzz has it smaller) */
 #define MAX_PIXELS (16 * 1024 * 1024)
+#endif
 
 static void say(char *error, const char *text) {
     size_t n = strlen(text);
@@ -689,6 +691,7 @@ static int jpeg_decode(const u8 *d, size_t len, image *out, char *error) {
                 say(error, "this JPEG uses 12-bit samples, which are not supported");
                 goto done;
             }
+            if (frame) break; /* (one picture only: show what came of it) */
             j->progressive = marker == 0xC2;
             j->height = s[1] << 8 | s[2];
             j->width = s[3] << 8 | s[4];
@@ -742,7 +745,7 @@ static int jpeg_decode(const u8 *d, size_t len, image *out, char *error) {
             while (q < n) {
                 int precision = s[q] >> 4, tq = s[q] & 3;
                 q++;
-                for (int k = 0; k < 64 && q < n; k++) {
+                for (int k = 0; k < 64 && q + (precision ? 1 : 0) < n; k++) {
                     int value = precision ? s[q] << 8 | s[q + 1] : s[q];
                     q += precision ? 2 : 1;
                     j->qt[tq][ZIGZAG[k]] = (u16)value;

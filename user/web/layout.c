@@ -1793,6 +1793,7 @@ typedef struct {
 static GSize grid_size(const char *t, int len, int font, int base) {
     char buf[64];
     if (len > 63) len = 63;
+    if (len < 0) len = 0; /* ("minmax(1px)": there is no second one) */
     memcpy(buf, t, (size_t)len);
     buf[len] = 0;
     if (!strncasecmp(buf, "auto", 4)) return (GSize){'a', 0};
@@ -3012,7 +3013,7 @@ static void place_pending(void) {
 static void collect_links(void) {
     for (int i = 0; i < link_count; i++) free(links[i]);
     link_count = 0;
-    char href[1024];
+    char href[URL_MAX];
     for (Node *n = document; n; n = next_in_tree(n, document)) {
         n->link = -1;
         if (n->type == NODE_ELEMENT && (is(n->tag, "a") || is(n->tag, "area")) && attr(n, "href", href, sizeof(href)) && href[0]) {

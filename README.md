@@ -150,12 +150,18 @@ python tools/smoke.py
 This boots RDX several times in QEMU and checks around 200 things: the
 shell, the filesystem, processes, networking, TLS, the desktop and the
 browser. Its parts run at the same time, in about a minute and a half;
-`--part browser` (or `core`, `net`, `usb`, `desktop`, `disk`, `doom`) runs one, `--serial` runs them one
+`--part browser` (or `core`, `net`, `usb`, `desktop`, `disk`, `doom`, `inputs`) runs one, `--serial` runs them one
 after the other. To run a few commands in a fresh VM:
 
 ```
 python tools/try.py "ls" "cat /proc/version"
 ```
+
+`tools/fuzz/run.py` feeds the parsers (pictures, fonts, pages, scripts,
+videos, certificates ...) random input on this PC, with LLVM's libFuzzer:
+`--seconds 600 image font` for some of them, `--found` for everything that
+broke one once. In RDX, `callstorm` makes random system calls, and
+`callstorm programs` starts damaged program files.
 
 `tools/test262.py` runs a sample of [test262](https://github.com/tc39/test262),
 the JavaScript standard's own tests, in a build of the browser that runs on
