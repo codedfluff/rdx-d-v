@@ -465,6 +465,13 @@ pub fn adopt_idle() {
     CPUS.fetch_max(cpu as u32 + 1, Ordering::Relaxed);
 }
 
+/// Saved floating point registers as a program is to find them at its start.
+unsafe fn clean_registers(fx: *mut u8) {
+    fx.write_bytes(0, FX_AREA);
+    (fx as *mut u16).write_unaligned(0x037F);
+    (fx.add(24) as *mut u32).write_unaligned(0x1F80);
+}
+
 extern "sysv64" fn task_entry(entry: usize) -> ! {
     let entry: fn() = unsafe { core::mem::transmute(entry) };
     entry();
@@ -480,10 +487,10 @@ fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Opti
     let frame = (top - core::mem::size_of::<Frame>()) as *mut Frame;
     unsafe {
         // The stub restores FPU/SSE state from just below the frame, so give
-        // the new task a sane one: default x87 control word and MXCSR.
+        // the new task a clean one: all registers empty (the stack was
+        // another task's before), default x87 control word and MXCSR.
         let fx = (frame as usize - FX_AREA) as *mut u8;
-        (fx as *mut u16).write_unaligned(0x037F);
-        (fx.add(24) as *mut u32).write_unaligned(0x1F80);
+        clean_registers(fx);
         let mut f = template;
         if process.is_none() {
             f.rsp = (top - 8) as u64; // kernel threads run on this same stack
@@ -1205,6 +1212,7 @@ pub fn deliver_signals(frame: *mut Frame) {
     }
     unsafe {
         core::ptr::copy_nonoverlapping(fx_area, saved.fx.as_mut_ptr(), FX_AREA);
+        clean_registers(fx_area); // (the handler starts like a program)
     }
     memory::copy_to(process.space, stack, &SIGNAL_RETURN.to_le_bytes());
     memory::copy_to(process.space, stack + 8, &(signal as u64).to_le_bytes());
