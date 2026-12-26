@@ -1,0 +1,24 @@
+<!DOCTYPE html><title>cache</title><p id=o>running</p><p id=k></p><script>
+var B="http://10.0.2.2:"+(location.search.slice(1)||8767)+"/kept/",out=[],run=Date.now()+"";
+var T=function(n,c,w){if(!c)out.push(n+(w!==undefined?" ("+w+")":""))};
+var get=function(kind,o){return fetch(B+kind+"?"+kind+run,o).then(r=>r.text())},asked=function(kind){return fetch(B+"asked?"+kind+run).then(r=>r.text())};
+var wait=ms=>new Promise(d=>setTimeout(d,ms));
+(async function(){
+ var a;
+ a=[await get("long"),await get("long")].join();T("a copy is used",a==="1,1",a);
+ a=[await get("long",{cache:"no-store"}),await get("long")].join();T("no-store neither reads nor keeps",a==="2,1",a);
+ a=[await get("long",{cache:"reload"}),await get("long")].join();T("reload replaces",a==="3,3",a);
+ a=await get("long",{cache:"no-cache"});T("no-cache asks",a==="4",a);
+ a=[await get("long",{headers:{"X-A":"b"}}),await get("long")].join();T("own headers",a==="5,4",a);
+ await get("long",{method:"POST"});a=await get("long");T("a POST drops it",a==="7",a);
+ a=[await get("never"),await get("never")].join();T("no-store",a==="1,2",a);
+ a=[await get("tag"),await get("tag"),await get("tag"),await asked("tag")].join();T("still right?",a==="1,1,1,3,2",a);
+ a=await get("tag",{cache:"force-cache"})+","+await asked("tag");T("force-cache",a==="1,3,2",a);
+ a=[await get("soon"),await get("soon")];await wait(2100);a.push(await get("soon"));a=a.join();T("until its time is up",a==="1,1,2"||a==="1,2,3",a);
+ a=[await get("vary"),await get("vary")].join();T("Vary on what is not known",a==="1,2",a);
+ a=[await get("cookie"),await get("cookie")].join();T("Vary: Cookie",a==="1,1",a);
+ a=[await get("plain"),await get("plain")].join();T("nothing said: asked again",a==="1,2",a);
+ document.getElementById("k").textContent="from before: "+await fetch(B+"long?stays").then(r=>r.text())+" of "+await fetch(B+"asked?stays").then(r=>r.text());
+ document.getElementById("o").textContent=out.length?"FAIL "+out.join(" ; "):"all cache checks passed";
+})().catch(function(e){document.getElementById("o").textContent="THREW "+e+" after "+out.join()});
+</script>

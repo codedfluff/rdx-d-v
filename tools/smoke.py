@@ -1649,6 +1649,9 @@ try:
         check("array holes as in the standard; bound constructors", page_says("holes.html", "holes ok") and page_says("bind.html", "bind ok"))
         check("fetch and XMLHttpRequest in the background: CORS, preflights, credentials, abort, streams, script order",
               page_says(f"net.html?{NET_PORT}", "all network checks passed", "BROWSER_WAIT=30000"))
+        check("the cache on the disk: how long, asked whether still right, no-store, Vary; it outlasts the browser",
+              page_says(f"cache.html?{NET_PORT}", "all cache checks passed", "BROWSER_WAIT=30000")
+              and page_says(f"cache.html?{NET_PORT}", "from before: 1 of 1,0", "BROWSER_WAIT=30000"))
         check("a picture whose connection breaks is asked for once more",
               run("set BROWSER_IMAGES=1", "rdx> ") and run(f"browser --dump http://10.0.2.2:{WEB_PORT}/pictures.html", "PICTURES", 30)
               and wait_for("rdx> ", 20) and run("unset BROWSER_IMAGES", "rdx> ") and FLAKY == {"/flaky1.png": 2, "/flaky2.png": 2})

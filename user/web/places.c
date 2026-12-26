@@ -333,7 +333,7 @@ static char *places_page(void) {
     for (int i = 0; i < mark_count; i++) put_place(&t, &marks[i], "bookmark:", NULL);
     put_plain(&t, "<h2>Pages visited</h2>");
     if (!visited_count) put_plain(&t, "<p class=u>None.</p>");
-    else put_plain(&t, "<p><a href='rdx-forget:all:'>Forget all of them</a></p>");
+    else put_plain(&t, "<p><a href='rdx-forget:all:'>Forget all of them</a> <span class=u>and what was kept of them on the disk</span></p>");
     int zone = time_zone_minutes(), left = visited_count;
     i64 day = -1;
     /* The newest first, a heading for each day; no more than 500. */
@@ -375,8 +375,13 @@ static void places_forget(const char *what) {
     } else {
         visited_read();
         int i = !strncmp(what, "visit:", 6) ? place_find(visited, visited_count, what + 6) : -1;
-        if (i >= 0) place_remove(visited, &visited_count, i);
-        else if (!strncmp(what, "all:", 4)) places_free(&visited, &visited_count);
+        if (i >= 0) {
+            cache_forget(what + 6);
+            place_remove(visited, &visited_count, i);
+        } else if (!strncmp(what, "all:", 4)) {
+            places_free(&visited, &visited_count);
+            cache_forget(NULL);
+        }
         visited_write();
     }
 }

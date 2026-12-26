@@ -17,6 +17,7 @@ typedef struct NetJob {
     int gone;                /* nobody wants it any more */
     int later;               /* pictures: after everything else */
     int page;                /* what a frame is to show (realm.c takes it) */
+    int ask;                 /* what fetch() said about kept copies */
     int mode, with_cookies;  /* with_cookies: also to other sites */
     char url[2048], from[1024], method[16], type[200];
     char *headers, *body;
@@ -209,6 +210,7 @@ static int net_perform(NetJob *j) {
     rq.from = j->from;
     rq.script = !j->page;
     rq.navigation = j->page;
+    rq.ask = j->ask;
     rq.url_max = j->page ? 1024 : sizeof(j->url);
     rq.cookies_everywhere = j->with_cookies;
     int failed = fetch_request(j->url, &rq, &j->f, j->error) != 0;
@@ -341,7 +343,9 @@ static int net_from_args(Value *args, int argc, NetJob **out) {
             j->body_len = (size_t)ARG(3).u.s->len;
         }
     }
-    j->mode = ARG(4).t == V_NUM ? (int)ARG(4).u.n : MODE_CORS;
+    int how = ARG(4).t == V_NUM ? (int)ARG(4).u.n : MODE_CORS; /* (the mode, and 16 times what is said about copies) */
+    j->mode = how & 15;
+    j->ask = how >> 4;
     j->with_cookies = to_boolean(ARG(5));
     *out = j;
     return C_NORMAL;

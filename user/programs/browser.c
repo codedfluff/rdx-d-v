@@ -1187,6 +1187,7 @@ typedef struct {
 static void print_page_text(void);
 
 static int dump(const char *address) {
+    cache_open();
     dumping = 1;
     realm_dumping = 1;
     if (getenv("BROWSER_CONSOLE")) console_echo = 1;
@@ -1794,6 +1795,16 @@ static void note_verified(void) { page_verified = !strncmp(current_url, "https:/
 
 static int typing_next; /* a new tab: what is typed from now on is its address */
 
+static void go(const char *url, int remember, const char *post);
+static int asking; /* load_again is at work */
+
+/* The same page again: whatever was kept, the servers are asked. */
+static void load_again(void) {
+    asking = 1;
+    go(current_url, 0, NULL);
+    asking = 0;
+}
+
 static void go(const char *url, int remember, const char *post) {
     if (realm_now != shown_realm) {
         frame_go(url, post);
@@ -1812,6 +1823,7 @@ static void go(const char *url, int remember, const char *post) {
         return;
     }
     navigate_requested = 1;
+    cache_ask = asking;
     if (remember && !dumping) {
         remember_page(history, &history_count);
         forget_ahead();
@@ -2202,7 +2214,7 @@ static void key(int k) {
         start_editing();
         draw();
         break;
-    case CTRL('R'): go(current_url, 0, NULL); break;
+    case CTRL('R'): load_again(); break;
     }
 }
 
@@ -2335,7 +2347,7 @@ static void click(int x, int y) {
         int on = button_at(x, y);
         if (on == 1) back();
         else if (on == 2) forward();
-        else if (on == 3) go(current_url, 0, NULL);
+        else if (on == 3) load_again();
         else if (on == 4) go(HOME, 1, NULL);
         else if (on == HOT_PLACES) go(PLACES_PAGE, 1, NULL);
         else if (on == HOT_STAR) mark_this();
@@ -2954,7 +2966,11 @@ int main(int argc, char **argv) {
     if (getenv("BROWSER_CONSOLE")) console_echo = 1;
     if (getenv("BROWSER_TRACE")) js_trace_throws = 1;
     if (getenv("BROWSER_NOJS")) js_enabled = 0; /* scripts off */
-    if (argc > 2 && strcmp(argv[1], "--dump") == 0) return dump(argv[2]);
+    if (argc > 2 && strcmp(argv[1], "--dump") == 0) {
+        int r = dump(argv[2]);
+        cache_close();
+        return r;
+    }
     if (gui_connect() < 0) {
         printf("browser: the desktop is not running (start it with: desktop)\n");
         printf("         or print a page as text with: browser --dump <address>\n");
@@ -2962,6 +2978,7 @@ int main(int argc, char **argv) {
     }
     win = gui_window_new_resizable(W, H, "Browser");
     if (!win) return 1;
+    cache_open();
     gui_want_hover(win);
     gui_want_files(win, "Open in a new tab");
     snprintf(tabs_file, sizeof(tabs_file), "tabs-%d", getpid());
@@ -2992,6 +3009,7 @@ int main(int argc, char **argv) {
         if (got < 0) { /* the desktop is gone */
             visits_save(1);
             tabs_save(1);
+            cache_close();
             return 0;
         }
         turn = uptime_ms();
@@ -3035,5 +3053,6 @@ int main(int argc, char **argv) {
     snprintf(mine, sizeof(mine), PLACES_FOLDER "/%s", tabs_file);
     file_replace(mine, PLACES_FOLDER "/tabs");
     gui_window_close(win);
+    cache_close();
     return 0;
 }

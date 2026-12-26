@@ -443,6 +443,8 @@ typedef struct {
     char *head;           /* the reply's status line and headers (only for rq->script; malloc'd) */
 } Fetched;
 
+enum { CACHE_DEFAULT, CACHE_NO_STORE, CACHE_RELOAD, CACHE_NO_CACHE, CACHE_FORCE };
+
 /* What to ask for. */
 typedef struct {
     const char *method;       /* NULL: GET, or POST when there is a body */
@@ -455,6 +457,7 @@ typedef struct {
     int script;               /* from a script (web/net.c): cookies only to its own site, the reply's head is kept */
     int cookies_everywhere;   /* (with script) cookies to other sites too */
     volatile i64 *got, *whole; /* a download: where to say how far it is */
+    int ask;                  /* what fetch() said about kept copies: one of CACHE_... */
     size_t url_max;           /* room for the address after redirects (0: 1024) */
 } Request;
 
@@ -491,11 +494,14 @@ static void add_number(char *s, size_t v) {
     s[at] = 0;
 }
 
+#include "cache.c"
+
 /* Get `url` (updated to where redirects lead). Returns 0, or -1 with the
    reason in `error`. */
-static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *error, char *request, char *cookie, char *referrer, char *path);
+static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *error, char *request, char *cookie, char *referrer, char *path, char *key, CacheEntry **copy);
 
 #define REQUEST_MAX 32768
+#define KEY_MAX (2048 + 320)
 
 /* "https://host[:port]" of an address ("null" for files and the like) */
 static void origin_of(const char *url, char *out, size_t max) {
@@ -517,15 +523,17 @@ static void origin_of(const char *url, char *out, size_t max) {
 
 static int fetch_request(char *url, const Request *rq, Fetched *f, char *error) {
     /* (big buffers on the heap: threads have small stacks) */
-    char *request = malloc(REQUEST_MAX + 8192 + 1100 + 2048);
+    char *request = malloc(REQUEST_MAX + 8192 + 1100 + 2048 + KEY_MAX);
+    CacheEntry *copy = NULL;
     if (!request) {
         memset(f, 0, sizeof(*f));
         strcpy(error, "Not enough memory for that page.");
         return -1;
     }
     mutex_lock(&fetch_lock);
-    int r = fetch_request_locked(url, rq, f, error, request, request + REQUEST_MAX, request + REQUEST_MAX + 8192, request + REQUEST_MAX + 8192 + 1100);
+    int r = fetch_request_locked(url, rq, f, error, request, request + REQUEST_MAX, request + REQUEST_MAX + 8192, request + REQUEST_MAX + 8192 + 1100, request + REQUEST_MAX + 8192 + 1100 + 2048, &copy);
     mutex_unlock(&fetch_lock);
+    cache_entry_free(copy);
     request_buffers_free(request);
     return r;
 }
@@ -600,7 +608,7 @@ static void blobs_clear(void) {
     mutex_unlock(&fetch_lock);
 }
 
-static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *error, char *request, char *cookie, char *referrer, char *path) {
+static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *error, char *request, char *cookie, char *referrer, char *path, char *key, CacheEntry **copy) {
     memset(f, 0, sizeof(*f));
     if (!strncasecmp(url, "blob:", 5)) {
         char *fragment = strchr(url, '#');
@@ -746,6 +754,30 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
             strcat(request, "\r\n");
         }
         if (rq->headers && strlen(request) + strlen(rq->headers) < REQUEST_MAX - 8) strcat(request, rq->headers);
+
+        /* is there a copy? (with headers of its own, or a part of a file: never) */
+        cache_entry_free(*copy);
+        *copy = NULL;
+        key[0] = 0;
+        if (cache_room && !rq->got && !(rq->headers && rq->headers[0]) && rq->ask != CACHE_NO_STORE && strcmp(method, "HEAD")) {
+            snprintf(key, KEY_MAX, "%s %s%s", url, rq->navigation ? "page" : mine, cross ? cookies ? " cookies" : " none" : "");
+            if (unsafe) {
+                cache_drop(key); /* (it changes something there) */
+                key[0] = 0;
+            } else if (rq->ask != CACHE_RELOAD) {
+                int again = cache_ask || rq->ask == CACHE_NO_CACHE || (rq->navigation && !strcmp(url, from));
+                mutex_unlock(&fetch_lock);
+                CacheEntry *e = *copy = cache_find(key, request);
+                int answered = e && ((!again && e->until > time_now()) || rq->ask == CACHE_FORCE) && cache_answer(e, f, rq->script) == 0;
+                mutex_lock(&fetch_lock);
+                if (answered) {
+                    __atomic_fetch_add(&cache_used, 1, __ATOMIC_RELAXED);
+                    return 0;
+                }
+                if (e && e->etag[0]) strcat(strcat(strcat(request, "If-None-Match: "), e->etag), "\r\n");
+                if (e && e->modified[0]) strcat(strcat(strcat(request, "If-Modified-Since: "), e->modified), "\r\n");
+            }
+        }
         strcat(request, "\r\n");
 
         /* send it, and read the reply: on a kept connection the server may
@@ -820,6 +852,14 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
             }
             continue;
         }
+        if (f->status == 304 && *copy && cache_answer(*copy, f, rq->script) == 0) { /* the copy is still right */
+            __atomic_fetch_add(&cache_renewed, 1, __ATOMIC_RELAXED);
+            mutex_unlock(&fetch_lock);
+            cache_renew(*copy, reply, rq->navigation);
+            mutex_lock(&fetch_lock);
+            free(reply);
+            return 0;
+        }
         char encoding[32] = "", content_encoding[32] = "";
         strcpy(f->type, "text/html");
         header_value(reply, "Content-Type", f->type, sizeof(f->type));
@@ -880,22 +920,25 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
         }
         stat_unpack_ms += uptime_ms() - unpack_t0;
         if (unpacked) {
-            free(reply);
             f->body = (char *)unpacked;
             f->len = unpacked_len;
-            return 0;
-        }
-        f->body = malloc(content_len + 1);
-        if (!f->body) {
+        } else if (!(f->body = malloc(content_len + 1))) {
             free(reply);
             free(f->head);
             f->head = NULL;
             strcpy(error, "Not enough memory for that page.");
             return -1;
         }
-        memcpy(f->body, content, content_len);
-        f->body[content_len] = 0;
-        f->len = content_len;
+        if (!unpacked) {
+            memcpy(f->body, content, content_len);
+            f->body[content_len] = 0;
+            f->len = content_len;
+        }
+        if (key[0] && f->status == 200 && !cut) {
+            mutex_unlock(&fetch_lock);
+            cache_keep(key, request, reply, f, rq->navigation);
+            mutex_lock(&fetch_lock);
+        }
         free(reply);
         return 0;
     }

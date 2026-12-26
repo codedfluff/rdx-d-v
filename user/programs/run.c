@@ -96,6 +96,12 @@ static void look(void) {
         if (begins(programs[i], box.text)) offer(programs[i]);
 }
 
+/* An address, and not a command that is given one ("browser https://..."). */
+static int is_web(const char *s) {
+    const char *mark = strstr(s, "://"), *space = strchr(s, ' ');
+    return (mark && (!space || mark < space)) || !strncmp(s, "www.", 4);
+}
+
 static void draw(void) {
     canvas *c = &win->pixels;
     fill_rect(c, 0, 0, W, H, UI_PANEL);
@@ -109,7 +115,7 @@ static void draw(void) {
         int y = 95 + i * ROW_H;
         if (i == pick || i == lit) ui_pick(c, 63, y, W - 82, ROW_H - 1, i == pick);
         int icon = shown[i][0] == '/' ? ui_icon_for_file(shown[i], shown[i][strlen(shown[i]) - 1] == '/' || file_stat(shown[i], NULL, NULL) == 1)
-                   : strstr(shown[i], "://") || !strncmp(shown[i], "www.", 4) ? ICON_WEB : ui_icon_for_command(shown[i]);
+                   : is_web(shown[i]) ? ICON_WEB : ui_icon_for_command(shown[i]);
         ui_icon(c, 68, y + 3, 16, icon);
         ui_text_fit(c, 92, y + 4, W - 116, shown[i], UI_SIZE, 0, UI_INK);
     }
@@ -123,7 +129,7 @@ static void draw(void) {
 
 /* example.com, www.x.org/page, but not notes.txt */
 static int is_address(const char *s) {
-    if (strstr(s, "://") || begins(s, "www.")) return 1;
+    if (is_web(s)) return 1;
     if (strchr(s, ' ') || s[0] == '/' || s[0] == '.') return 0;
     size_t n = strcspn(s, "/");
     const char *dot = NULL;
