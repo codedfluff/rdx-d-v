@@ -1369,6 +1369,33 @@ try:
                 pictures = [line.split(",") for line in seen.stdout.splitlines() if line and line[0] != "#"]
                 good = not seen.stderr and len(pictures) == int(told[2]) and len({p[5] for p in pictures}) >= 2 and "400x300" in seen.stdout
         check("record: a video of a part of the screen, as others can play it; Super+Shift+S ends one", good)
+        # Notifications that ask: a button, a line written back, one that is put away.
+        run("desktop terminal", "desktop: running on a", 15)
+        time.sleep(2.0)
+        type_keys("notify --button Yes --button No 'Go on?\\nIt takes a while' > /said.txt\r")
+        time.sleep(1.0)
+        click_at(1062, 728)
+        time.sleep(0.5)
+        type_keys("notify --answer Reply 'From Kim\\nComing?' >> /said.txt\r")
+        time.sleep(1.0)
+        click_at(1040, 727)
+        type_keys("at eight\r")
+        time.sleep(0.5)
+        type_keys("notify --button Fine put away >> /said.txt; echo code $? >> /said.txt\r")
+        time.sleep(1.0)
+        click_at(1210, 783)                 # the clock's panel: Clear
+        time.sleep(0.5)
+        click_at(1240, 650)
+        time.sleep(0.5)
+        tap("esc")
+        click_at(135, 300)
+        type_keys("exit\r")
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("notifications ask: a button, a line written back, put away without an answer",
+              run("cat /said.txt; rm /said.txt", "No\r\nat eight\r\ncode 1\r\n") and wait_for("rdx> ", 5))
         # The keys that open things, and menus used from the keyboard.
         run("desktop terminal", "desktop: running on a", 15)
         time.sleep(2.0)
@@ -2807,7 +2834,12 @@ try:
             end = other_end(200, 8)
             down2, up2 = speed("netbench 10.9.0.1 80 /100 /50000000"), speed("netbench -u 10.9.0.1 9 50000")
             check(f"2 % of the packets lost: {down2} of {down} KB/s in, {up2} of {up} KB/s out", down and up and down2 >= down * 0.4 and up2 >= up * 0.4)
-            check("a name is found though the first name server is silent", run("nslookup far.test", "far.test has address 10.9.0.1", 10) and wait_for("rdx> ", 5))
+            at = len(log)
+            found = run("time nslookup far.test", "far.test has address 10.9.0.1", 10) and wait_for("rdx> ", 5)
+            if not found:                   # (seen once in 45 runs: what was heard, for next time)
+                with open(said) as f:
+                    print("the servers heard:", f.read()[-600:].split("\n"), "RDX said:", log[at:])
+            check("a name is found though the first name server is silent", found)
             asked = heard("dns 3 far.test.")
             check("it is remembered", run("nslookup FAR.test", "address 10.9.0.1", 10) and wait_for("rdx> ", 5) and heard("dns 3 far.test.") == asked)
             check("...for as long as it is good, and then the server that answered is asked", run("sleep 6", "rdx> ", 12) and run("nslookup far.test", "address 10.9.0.1", 10)

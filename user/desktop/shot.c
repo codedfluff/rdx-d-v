@@ -13,9 +13,8 @@ static void save_shot(int x, int y, int w, int h) {
     snprintf(path, sizeof(path), "%s/Screenshot-%s.png", SHOTS_FOLDER, now);
     gui_clipboard_set_picture(&frame, x, y, w, h);
     if (png_save(path, &frame, x, y, w, h) == 0) {
-        add_notice("Screenshot saved", path, ICON_PICTURE, path);
         snprintf(text, sizeof(text), "paint %s", path);
-        toast_button("Draw on it", text);
+        add_notice_with("Screenshot saved", path, ICON_PICTURE, path, "Draw on it", text);
         return;
     }
     snprintf(text, sizeof(text), "Could not save the screenshot: %s", last_error());

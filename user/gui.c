@@ -634,7 +634,7 @@ int gui_dropped_file(char *out, int max) {
     return got;
 }
 
-int gui_notify(const char *text) {
+static int notify_as(const char *text, int ask) {
     if (gui_connect() < 0) return -1;
     int len = (int)strlen(text);
     if (len > GUI_NOTIFY_MAX) len = GUI_NOTIFY_MAX;
@@ -645,11 +645,23 @@ int gui_notify(const char *text) {
         m.type = MSG_NOTIFY;
         m.a = i;
         m.c = i == pieces - 1;
+        m.d = ask;
         int n = len - i * GUI_PIECE;
         memcpy(m.text, text + i * GUI_PIECE, (size_t)(n > GUI_PIECE ? GUI_PIECE : n));
         send_message(&m);
     }
     return 0;
+}
+
+int gui_notify(const char *text) { return notify_as(text, 0); }
+
+int gui_ask(const char *text, const char *buttons, const char *hint) {
+    static int number;
+    char all[GUI_NOTIFY_MAX + 1];
+    int room = GUI_NOTIFY_MAX - (int)strlen(buttons ? buttons : "") - (int)strlen(hint ? hint : "") - 2;
+    if (room < 0) return -1;
+    snprintf(all, sizeof(all), "%.*s\x1F%s%s%s", room, text, buttons ? buttons : "", hint ? "\x1F" : "", hint ? hint : "");
+    return notify_as(all, ++number) < 0 ? -1 : number;
 }
 
 int gui_record(int on) {

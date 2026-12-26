@@ -34,11 +34,15 @@ static char ringing[80];  /* what for; "" silence */
 static int card = -1;
 static unsigned tone_at;
 
+static int ring_asked;    /* the notification with its buttons */
+static u64 again_at;      /* when it rings again (uptime_ms), or 0 */
+static char again_for[80];
+
 static void ring(const char *what) {
     snprintf(ringing, sizeof(ringing), "%s", what);
     char text[120];
-    snprintf(text, sizeof(text), "%s\nOpen the clock to stop it ringing.", what);
-    gui_notify(text);
+    snprintf(text, sizeof(text), "%s\nIt rings until you stop it.", what);
+    ring_asked = gui_ask(text, "Stop|Again in 5 minutes", NULL);
     card = sound_open(8000);
     tone_at = 0;
 }
@@ -214,6 +218,10 @@ static void load_alarms(void) {
 }
 
 static void look_at_alarms(void) {
+    if (again_at && uptime_ms() >= again_at && !ringing[0]) {
+        again_at = 0;
+        ring(again_for);
+    }
     u64 minute = local_time() / 60;
     if (minute == alarm_looked) return;
     alarm_looked = minute;
@@ -431,6 +439,13 @@ int main(int argc, char **argv) {
         if (got < 0) break;
         if (got == 0) continue;
         if (m.type == MSG_CLOSE) break;
+        if (m.type == MSG_ANSWER && m.a == ring_asked && ringing[0]) {
+            if (m.b == 2) {
+                strcpy(again_for, ringing);
+                again_at = uptime_ms() + 5 * 60000;
+            }
+            hush();
+        }
         if (m.type == MSG_KEY) {
             if (m.a >= '1' && m.a <= '4') page = m.a - '1', picking = 0;
             if (ringing[0]) hush();

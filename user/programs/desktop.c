@@ -31,6 +31,7 @@
    if there is no screen, or if a desktop is running already. */
 #include "accounts.h"
 #include "gui.h"
+#include "oneline.h"
 #include "png.h"
 #include "ui.h"
 #include "image.h"
@@ -179,7 +180,6 @@ static void close_popup(void);
 static void hide_peek(void);
 static void touch_peek(void);
 static void load_pins(void);
-static void remember_notification(const char *title, const char *text, int icon);
 
 /* Text programs get a terminal window of their own (see gui_launch). */
 static void add_toast(const char *text);
@@ -550,182 +550,7 @@ static void resize_window(int slot, int x, int y, int width, int height) {
 #include "desktop/snap.c"
 #include "desktop/look.c"
 
-/* ---------------------------------------------------------------- notifications */
-
-/* Shown in the bottom right corner, newest lowest, for a few seconds (a
-   click puts one away sooner). */
-#define TOASTS 4
-#define TOAST_W 340
-#define TOAST_LINES 5
-#define TOAST_MS 6000
-
-typedef struct {
-    char title[48]; /* may be empty */
-    char lines[TOAST_LINES][100];
-    char open[120]; /* a file a click on it opens, or "" */
-    char button[24], run[200]; /* a button in it, and the command that it starts */
-    int line_count, icon;
-    u64 until;
-} Toast;
-
-static Toast toasts[TOASTS];
-static int toast_count;
-static char notify_text[MAX_CLIENTS][GUI_NOTIFY_MAX + GUI_TEXT]; /* pieces arriving */
-
-static int toast_h(const Toast *t) {
-    int h = 22 + (t->title[0] ? 20 : 0) + t->line_count * 17 + (t->button[0] ? 32 : 0);
-    return h < 56 ? 56 : h;
-}
-
-/* The whole stack's area (to redraw it). */
-static void touch_toasts(void) {
-    int h = 0;
-    for (int i = 0; i < toast_count; i++) h += toast_h(&toasts[i]) + 10;
-    touched(screen.width - TOAST_W - 24, work_height() - h - 12, TOAST_W + 24, h + 12);
-}
-
-static int quiet; /* do not disturb: notifications only go into the clock's list */
-
-#include "desktop/sounds.c"
-
-static void add_notice(const char *title, const char *text, int icon, const char *open) {
-    remember_notification(title, text, icon);
-    if (!quiet) sound_play(icon == ICON_WARNING ? SOUND_WARNING : SOUND_NOTICE);
-    if (quiet && icon != ICON_WARNING) return; /* (it is in the clock's list) */
-    touch_toasts();
-    if (toast_count == TOASTS) { /* full: the oldest goes */
-        memmove(&toasts[0], &toasts[1], sizeof(Toast) * (TOASTS - 1));
-        toast_count--;
-    }
-    Toast *t = &toasts[toast_count++];
-    memset(t, 0, sizeof(*t));
-    snprintf(t->title, sizeof(t->title), "%s", title);
-    if (open) snprintf(t->open, sizeof(t->open), "%s", open);
-    t->icon = icon;
-    /* Word-wrapped into lines that fit. */
-    for (const char *p = text; *p && t->line_count < TOAST_LINES;) {
-        int n = ui_text_break(p, TOAST_W - 56 - 30, UI_SIZE, 0);
-        if (n > (int)sizeof(t->lines[0]) - 1) n = (int)sizeof(t->lines[0]) - 1;
-        memcpy(t->lines[t->line_count++], p, (size_t)n);
-        p += n;
-        while (*p == ' ' || *p == '\n') p++;
-    }
-    t->until = uptime_ms() + TOAST_MS;
-    touch_toasts();
-}
-
-/* A button for the one that was just added. */
-static void toast_button(const char *label, const char *command) {
-    if (!toast_count || quiet) return;
-    touch_toasts();
-    Toast *t = &toasts[toast_count - 1];
-    snprintf(t->button, sizeof(t->button), "%s", label);
-    snprintf(t->run, sizeof(t->run), "%s", command);
-    t->until = uptime_ms() + TOAST_MS;
-    touch_toasts();
-}
-
-/* A message by itself: with more than one line, the first is its title. If
-   the last line is a file, a click opens it. */
-static void add_toast(const char *text) {
-    char title[48] = "";
-    const char *end = strchr(text, '\n');
-    int bad = !strncmp(text, "Could not", 9);
-    if (end && end - text < (int)sizeof(title)) {
-        snprintf(title, (size_t)(end - text) + 1, "%s", text);
-        text = end + 1;
-    }
-    const char *last = strrchr(text, '\n') ? strrchr(text, '\n') + 1 : text;
-    int file = !bad && last[0] == '/' && file_stat(last, NULL, NULL) >= 0;
-    add_notice(title, text, bad ? ICON_WARNING : ICON_INFO, file ? last : NULL);
-}
-
-static void remove_toast(int i) {
-    touch_toasts();
-    memmove(&toasts[i], &toasts[i + 1], sizeof(Toast) * (size_t)(toast_count - i - 1));
-    toast_count--;
-}
-
-static int toast_at(int px, int py);
-
-static void expire_toasts(void) {
-    u64 now = uptime_ms();
-    int read = toast_at(pointer_x, pointer_y); /* (one under the pointer is being read: it stays) */
-    if (read >= 0 && toasts[read].until < now + 1500) toasts[read].until = now + 1500;
-    for (int i = 0; i < toast_count;) {
-        if (now >= toasts[i].until) remove_toast(i);
-        else i++;
-    }
-}
-
-/* Where toast i is (the newest is at the bottom). */
-static void toast_rect(int i, int *x, int *y, int *w, int *h) {
-    int bottom = work_height() - 8;
-    for (int k = toast_count - 1; k > i; k--) bottom -= toast_h(&toasts[k]) + 10;
-    *w = TOAST_W;
-    *h = toast_h(&toasts[i]);
-    *x = screen.width - TOAST_W - 10;
-    *y = bottom - *h;
-}
-
-static int toast_at(int px, int py) {
-    for (int i = 0; i < toast_count; i++) {
-        int x, y, w, h;
-        toast_rect(i, &x, &y, &w, &h);
-        if (inside(px, py, x, y, w, h)) return i;
-    }
-    return -1;
-}
-
-/* Its little cross, at the top right. */
-static int on_toast_cross(int i, int px, int py) {
-    int x, y, w, h;
-    toast_rect(i, &x, &y, &w, &h);
-    return inside(px, py, x + w - 26, y + 4, 22, 20);
-}
-
-static int on_toast_button(int i, int px, int py) {
-    int x, y, w, h;
-    toast_rect(i, &x, &y, &w, &h);
-    return toasts[i].button[0] && inside(px, py, x + 56, y + h - 36, ui_text_width(toasts[i].button, UI_SIZE, 0) + 28, 26);
-}
-
-static void draw_toasts(canvas *v, int ox, int oy) {
-    for (int i = 0; i < toast_count; i++) {
-        const Toast *t = &toasts[i];
-        int x, y, w, h;
-        toast_rect(i, &x, &y, &w, &h);
-        int lit = on_toast_cross(i, pointer_x, pointer_y), pressed = on_toast_button(i, pointer_x, pointer_y);
-        x += ox;
-        y += oy;
-        draw_card(v, x, y, w, h);
-        ui_icon(v, x + 12, y + 12, 32, t->icon);
-        int ty = t->title[0] || t->line_count > 1 ? y + 11 : y + (h - 16) / 2;
-        if (t->title[0]) {
-            ui_text_fit(v, x + 56, ty, w - 86, t->title, UI_SIZE, 1, ui_theme(0x1D4F91));
-            ty += 20;
-        }
-        for (int l = 0; l < t->line_count; l++) text_at(v, x + 56, ty + l * 17, t->lines[l], UI_DARK);
-        if (t->button[0]) ui_button(v, x + 56, y + h - 36, ui_text_width(t->button, UI_SIZE, 0) + 28, 26, t->button, pressed ? UI_LIT : 0);
-        for (int k = 0; k < 7; k++) {
-            fill_rect(v, x + w - 19 + k, y + 10 + k, 2, 1, lit ? ui_theme(0xC0392B) : ui_theme(0x8A98AA));
-            fill_rect(v, x + w - 13 - k, y + 10 + k, 2, 1, lit ? ui_theme(0xC0392B) : ui_theme(0x8A98AA));
-        }
-    }
-}
-
-static void notify_piece(int client, const gui_message *m) {
-    char *buf = notify_text[client];
-    if (m->a < 0 || m->a > GUI_NOTIFY_MAX / GUI_PIECE) return;
-    if (m->a == 0) buf[0] = 0;
-    char piece[GUI_TEXT];
-    memcpy(piece, m->text, GUI_PIECE);
-    piece[GUI_PIECE] = 0;
-    size_t at = (size_t)m->a * GUI_PIECE;
-    if (strlen(buf) != at) return; /* (a piece went missing) */
-    strcpy(buf + at, piece);
-    if (m->c) add_toast(buf);
-}
+#include "desktop/notices.c"
 
 static void handle_message(int client, const gui_message *m) {
     int slot = m->type == MSG_CREATE ? -1 : find_window(client, m->window);
@@ -826,6 +651,7 @@ static void drop_client(int client) {
     close(clients[client].fd);
     clients[client].fd = -1;
     record_asked(client, 0);
+    notices_without(client);
 }
 
 static void read_client(int client) {
@@ -2063,7 +1889,9 @@ static void mouse_event(const input_event *e) {
     if (after >= 0 && after != before) touch_title(&windows[after]);
     if (after >= 0) touch_title(&windows[after]);
     light_icon(&icon_lit, after < 0 && y < work_height() && !locked && !menu_open && !popup_open && !snipping ? icon_at(x, y) : -1);
-    if (toast_count && toast_at(x, y) >= 0) touch_toasts(); /* (the little cross) */
+    if (toast_count && toast_at(x, y) >= 0) touch_toasts(); /* (the little cross, the buttons) */
+    if (clock_panel_open()) touch_panel();
+    if (pressed) answer_left(); /* (a press on its line begins again) */
     if (y >= work_height() || bar_lit) touch_taskbar(); /* (its buttons light up too) */
     bar_lit = y >= work_height();
     if (pressed) hide_tip();
@@ -2130,13 +1958,7 @@ static void mouse_event(const input_event *e) {
     } else if (pressed) {
         int toast = toast_at(x, y);
         if (toast >= 0) { /* a click puts a notification away, and opens what it is about */
-            char open[120];
-            char run[200];
-            strcpy(open, on_toast_cross(toast, x, y) ? "" : toasts[toast].open);
-            strcpy(run, on_toast_button(toast, x, y) ? toasts[toast].run : "");
-            remove_toast(toast);
-            if (run[0]) launch(run);
-            else if (open[0]) gui_open(open);
+            toast_press(toast, x, y);
             buttons = now;
             return;
         }
@@ -2305,6 +2127,7 @@ static void key_event(int key) {
         snip_key(key);
         return;
     }
+    if (answer_key(key)) return;
     if (help_open) {
         set_help(0);
         if (key == KEY_ESCAPE) return;

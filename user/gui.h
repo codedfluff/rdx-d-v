@@ -84,6 +84,8 @@ typedef struct {
 #define MSG_SHOWN 34     /* (inside the library: gui_frame_ready) */
 #define MSG_RECORD 35    /* a = 1: lend this program the picture of the screen, 0: no more. The answer: a, b = its
                             size, text = the shared memory (ScreenShare); a = 0: it is over, or cannot be */
+#define MSG_ANSWER 36    /* to a notification (gui_ask): a = its number; b = 1 and up: that button, 100: text is what
+                            was written, -1: put away without an answer */
 #define MSG_WHEEL 22   /* a, b = x, y inside the window; c = steps the wheel turned (> 0: scroll down) */
 
 /* The picture of the screen as the desktop draws it, for programs that
@@ -238,8 +240,13 @@ int gui_desktop_put(const char *path); /* the same, without telling the desktop 
 /* Show a notification in the corner of the desktop for a few seconds (up
    to GUI_NOTIFY_MAX bytes; a newline starts a new line). Works from any
    program while the desktop runs; -1 if it does not. */
-#define GUI_NOTIFY_MAX 156
+#define GUI_NOTIFY_MAX 380
 int gui_notify(const char *text);
+/* The same with up to 3 buttons ("In 5 minutes|Stop"), and a line to write
+   an answer in if `hint` is not NULL (it is shown as long as the line is
+   empty). MSG_ANSWER with the number this gives (-1: no desktop) comes when
+   something was chosen; after the program has ended nothing can be. */
+int gui_ask(const char *text, const char *buttons, const char *hint);
 
 /* The clipboard, shared by every program (a block of shared memory, so it
    works whether or not the desktop is running). Text only, up to

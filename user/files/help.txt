@@ -64,6 +64,9 @@ Services are programs that work without a window, such as the clock being set fr
 = Super + Tab | All windows and desktops
 = Ctrl + Super + left, right | The desktop before, the one after
 
+## Notifications
+What programs have to say comes up in the corner for a few seconds. Some have buttons, or a line to write an answer in. All of them stay in the clock's panel (Super+N) until you put them away, those of one program together: a click on its name shows them all.
+
 ## The computer
 = Super + L | Lock the screen
 = Super + A | Quick settings

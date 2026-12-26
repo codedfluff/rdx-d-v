@@ -675,7 +675,8 @@ impl Net {
             }
             if now > query.started + ms(30_000) {
                 self.dns_queries.remove(i); // (nobody has waited for this one for long: anew)
-            } else if now > query.started + ms(6000) {
+            } else if now > query.started + ms(6000) && query.asked >= 2 * self.dns.len() {
+                // (Not by the time alone: the machine may have stood still.)
                 query.result = Some(None); // no server ever answered
                 query.until = now + ms(3000);
                 return Lookup::Failed;
@@ -923,7 +924,7 @@ impl Net {
     /// a while.
     fn asking(&self) -> bool {
         let now = arch::ticks();
-        self.dns_queries.iter().any(|q| q.result.is_none() && now < q.started + ms(6500)) || self.arp_asked.iter().any(|&(_, when)| now < when + ms(5000))
+        self.dns_queries.iter().any(|q| q.result.is_none() && now < q.started + ms(30_000)) || self.arp_asked.iter().any(|&(_, when)| now < when + ms(5000))
     }
 
     /// Take in what has arrived and keep everything moving. Called by the

@@ -47,8 +47,8 @@ static void describe(int x, int y, char *out, int max) {
     if (locked || snipping || switching || help_open || popup_open || dragging >= 0 || sizing >= 0 || icon_dragging || buttons) return;
     int toast = toast_at(x, y);
     if (toast >= 0) {
-        if (on_toast_button(toast, x, y)) return;
-        if (toasts[toast].open[0]) snprintf(out, (size_t)max, "Click to open it");
+        const Notice *n = notice_of(toasts[toast].number);
+        if (n && n->open[0] && !toast_action(toast, x, y)) snprintf(out, (size_t)max, "Click to open it");
         return;
     }
     if (menu_open) {
@@ -104,7 +104,7 @@ static void describe(int x, int y, char *out, int max) {
             int year = atoi(now), month = atoi(now + 5), day = atoi(now + 8);
             if (month < 1 || month > 12) return;
             snprintf(out, (size_t)max, "%s, %d %s %d\n%s", DAYS[weekday(year, month, day)], day, MONTHS[month - 1], year, clock);
-            if (past_unread) snprintf(out + strlen(out), (size_t)max - strlen(out), past_unread == 1 ? "\n%d new notification" : "\n%d new notifications", past_unread);
+            if (notice_unread) snprintf(out + strlen(out), (size_t)max - strlen(out), notice_unread == 1 ? "\n%d new notification" : "\n%d new notifications", notice_unread);
         } else if (what == TRAY_VOLUME && panel != TRAY_VOLUME) {
             if (!sound_card) snprintf(out, (size_t)max, "No sound card");
             else snprintf(out, (size_t)max, muted ? "Volume: %d%% (muted)" : "Volume: %d%%\nTurn the wheel to change it", volume);
