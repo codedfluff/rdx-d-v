@@ -134,6 +134,7 @@ typedef struct {
 #define POLLOUT 4
 #define POLLHUP 16
 #define POLLNVAL 32
+#define POLLPROC 64 /* asked for: fd is not a descriptor but a process, and it has ended */
 int poll(pollfd *fds, int count, int timeout_ms);
 
 /* ---- pseudo-terminals: being the terminal for another program ----
@@ -357,6 +358,24 @@ typedef struct {
 } mutex_t;
 void mutex_lock(mutex_t *m);
 void mutex_unlock(mutex_t *m);
+
+/* For threads that wait for each other: with the lock held, cond_wait lets
+   go of it, sleeps until another thread calls cond_wake, and takes it
+   again. It may also return for no reason: look whether what you wait for
+   is there, in a loop. cond_wait_for gives up after a while (-1). Start it
+   as {0}. */
+typedef struct {
+    volatile int count;
+} cond_t;
+void cond_wait(cond_t *c, mutex_t *m);
+int cond_wait_for(cond_t *c, mutex_t *m, u64 ms);
+void cond_wake(cond_t *c); /* all that wait */
+
+/* What both are made of. word_wait sleeps while *word is `value`, until
+   word_wake (it may return early: look again); -1 if timeout_us passed
+   (-1: no limit). It works between programs too, in memory they share. */
+int word_wait(volatile int *word, int value, i64 timeout_us);
+int word_wake(volatile int *word, int count); /* how many were woken */
 
 /* ---- sound: streams of 16-bit stereo samples, which the system mixes ---- */
 int sound_open(int rate);                       /* a new stream's number, or -1 (no sound card) */

@@ -59,12 +59,17 @@ pub enum Wait {
     Exit,
     /// Anything changing in the network stack.
     Net,
+    /// Work for the network's own thread.
+    NetWork,
     /// Something coming from the RDX disk, or being saved to it.
     Disk,
     /// Work for the thread that owns the disk.
     DiskWork,
-    /// Several things at once (the poll system call): woken by every wake.
+    /// Several things at once (the poll system call): those in the task's list.
     Poll,
+    /// A number in memory being changed (its physical address): the locks
+    /// between threads, and between programs that share memory.
+    Word(u64),
 }
 
 /// Signals a process can be sent. A process with a handler installed gets
@@ -77,10 +82,6 @@ pub const SIGTERM: u32 = 15;
 /// A blocked task is looked at again after this long even if nobody woke
 /// it: a safety net, not the mechanism.
 const BLOCK_RECHECK_TICKS: u64 = 100;
-/// Network waits are rechecked more often, because some of what they wait
-/// for is the passing of time (retransmissions, timeouts) rather than an
-/// arriving packet.
-const NET_RECHECK_TICKS: u64 = 10;
 
 /// Counts every `wake`. A task about to block passes the value it read
 /// before checking its condition; if the count has moved since, something
@@ -160,6 +161,8 @@ struct Task {
     wake_at: u64,
     /// What a Blocked task is waiting for.
     waiting: Option<Wait>,
+    /// The same for `Wait::Poll`.
+    polls: Vec<Wait>,
     /// Signals not yet delivered (bit n = signal n).
     signals: u32,
     /// The interrupted state, while this task is inside a signal handler.
@@ -289,14 +292,20 @@ impl Scheduler {
     /// Make every task blocked on `on` runnable again.
     fn wake(&mut self, on: Wait) {
         EVENTS.fetch_add(1, Ordering::SeqCst);
+        self.wake_some(on, usize::MAX);
+    }
+
+    /// The same for the first `most` of them. How many there were.
+    fn wake_some(&mut self, on: Wait, most: usize) -> usize {
         let mut woke = 0;
         for t in self.tasks.iter_mut() {
-            if t.state == State::Blocked && (t.waiting == Some(on) || t.waiting == Some(Wait::Poll)) {
+            if woke < most && t.state == State::Blocked && (t.waiting == Some(on) || t.waiting == Some(Wait::Poll) && t.polls.contains(&on)) {
                 t.ready(self.vmin);
                 woke += 1;
             }
         }
         self.nudge(woke);
+        woke
     }
 
     /// How much a task counts.
@@ -414,6 +423,7 @@ fn idle_task(id: u32, cpu: usize) -> Task {
         frame: 0,
         wake_at: 0,
         waiting: None,
+        polls: Vec::new(),
         signals: 0,
         in_handler: None,
         retrying: false,
@@ -508,6 +518,7 @@ fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Opti
         frame: frame as usize,
         wake_at: 0,
         waiting: None,
+        polls: Vec::new(),
         signals: 0,
         in_handler: None,
         retrying: false,
@@ -826,8 +837,7 @@ pub fn events() -> u64 {
 /// from `events`: the thing it is waiting for may already be there. Like
 /// `sleep_current`, the task keeps running until the next `schedule`.
 pub fn block_current(on: Wait, seen: u64) -> bool {
-    let recheck = if on == Wait::Net { NET_RECHECK_TICKS } else { BLOCK_RECHECK_TICKS };
-    block_until(on, seen, arch::ticks() + recheck)
+    block_until(on, seen, arch::ticks() + BLOCK_RECHECK_TICKS)
 }
 
 /// Like `block_current`, but look again at tick `until` at the latest.
@@ -903,6 +913,30 @@ pub fn wake(on: Wait) {
             EVENTS.fetch_add(1, Ordering::SeqCst);
         }
     }
+}
+
+/// A number in memory was changed: wake up to `most` that wait for that.
+pub fn wake_word(address: u64, most: usize) -> usize {
+    let mut guard = SCHED.lock();
+    EVENTS.fetch_add(1, Ordering::SeqCst);
+    guard.as_mut().map_or(0, |s| s.wake_some(Wait::Word(address), most))
+}
+
+/// Block until one of several things happens (see `block_until_us`).
+pub fn block_poll(on: Vec<Wait>, seen: u64, until: u64, fine: u64) -> bool {
+    let old = {
+        let mut guard = SCHED.lock();
+        let Some(s) = guard.as_mut() else { return false };
+        core::mem::replace(&mut s.current().polls, on)
+    };
+    drop(old);
+    block_until_us(Wait::Poll, seen, until, fine)
+}
+
+/// Is any thread of this process still running?
+pub fn alive(pid: u32) -> bool {
+    let guard = SCHED.lock();
+    guard.as_ref().map_or(false, |s| s.tasks.iter().any(|t| t.pid == pid && t.state != State::Dead))
 }
 
 pub fn ms_to_ticks(ms: u64) -> u64 {

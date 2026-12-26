@@ -26,6 +26,8 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::e1000::Nic;
 use crate::sync::IrqLock;
 use crate::{arch, sched, serial};
@@ -505,6 +507,8 @@ struct Net {
     arp: Vec<(Ip, Mac)>,
     /// Addresses we have recently asked about: (address, when).
     arp_asked: Vec<(Ip, u64)>,
+    /// When programs with a question open are woken next.
+    nudge_at: u64,
     /// Echo replies received: (sequence number, tick it arrived).
     echo_replies: Vec<(u16, u64)>,
     sockets: Vec<Socket>,
@@ -1011,11 +1015,15 @@ impl Net {
     }
 
     /// Let every connection send what it can, and free finished ones.
-    fn run_tcp(&mut self, out: &mut Vec<Outgoing>) {
+    /// Returns true if a connection was given up.
+    fn run_tcp(&mut self, out: &mut Vec<Outgoing>) -> bool {
         let (local, now) = (self.ip, arch::ticks());
+        let mut lost = false;
         for socket in self.sockets.iter_mut() {
             if let Kind::Tcp(tcp) = &mut socket.kind {
+                let before = tcp.failed;
                 tcp.output(local, now, out);
+                lost |= tcp.failed != before;
             }
         }
         // A connection whose descriptor is closed lingers until it has shut
@@ -1036,6 +1044,7 @@ impl Net {
         for (local_port, remote, remote_port, sequence) in resets {
             Tcp::new(TcpState::Closed, local_port, remote, remote_port, 0).emit(local, TCP_RST, sequence, &[], out);
         }
+        lost
     }
 
     fn flush(&mut self, out: Vec<Outgoing>) {
@@ -1044,8 +1053,30 @@ impl Net {
         }
     }
 
-    /// Take in what has arrived and keep everything moving. Called every
-    /// tick by the network thread, and by socket calls that want promptness.
+    /// Nothing is under way that depends on the time.
+    fn quiet(&self) -> bool {
+        (self.fixed || self.dhcp == Dhcp::Bound)
+            && !self.asking()
+            && self.sockets.iter().all(|s| match &s.kind {
+                Kind::Tcp(t) => {
+                    t.orphaned_at.is_none()
+                        && (t.state == TcpState::Closed
+                            || t.state == TcpState::Established && t.snd_una == t.snd_nxt && t.send_buf.is_empty() && !t.fin_wanted)
+                }
+                _ => true,
+            })
+    }
+
+    /// Programs wait for the answer to a question that is asked again after
+    /// a while.
+    fn asking(&self) -> bool {
+        let now = arch::ticks();
+        self.dns_queries.iter().any(|q| q.result.is_none() && now < q.started + ms(5000)) || self.arp_asked.iter().any(|&(_, when)| now < when + ms(5000))
+    }
+
+    /// Take in what has arrived and keep everything moving. Called by the
+    /// network thread, when the adapter reports something and while there is
+    /// time to be watched, and by socket calls that want promptness.
     fn poll(&mut self) {
         let mut out = Vec::new();
         let mut arrived = false;
@@ -1053,19 +1084,26 @@ impl Net {
             self.handle_frame(&frame, &mut out);
             arrived = true;
         }
-        if arrived {
-            // Whatever came in may be what a blocked program is waiting for.
-            sched::wake(sched::Wait::Net);
-        }
         let now = arch::ticks();
+        // Whatever came in may be what a blocked program is waiting for; and
+        // those with a question open look again now and then.
+        let mut news = arrived;
+        if now >= self.nudge_at && self.asking() {
+            self.nudge_at = now + ms(100);
+            news = true;
+        }
         if !self.fixed && self.dhcp != Dhcp::Bound && now >= self.dhcp_next_try && self.nic.link_up() {
             self.dhcp = Dhcp::Discovering;
             self.dhcp_id = self.dhcp_id.wrapping_mul(1_103_515_245).wrapping_add(12_345 + now as u32);
             self.send_dhcp(1, None);
             self.dhcp_next_try = now + ms(3000);
         }
-        self.run_tcp(&mut out);
+        news |= self.run_tcp(&mut out);
         self.flush(out);
+        self.nic.tell();
+        if news {
+            sched::wake(sched::Wait::Net);
+        }
     }
 
     fn tcp_mut(&mut self, id: u32) -> Option<&mut Tcp> {
@@ -1076,12 +1114,41 @@ impl Net {
     }
 }
 
+/// The adapter has reported something by an interrupt at least once: it need
+/// not be asked all the time.
+static REPORTS: AtomicBool = AtomicBool::new(false);
+/// The network's thread waits for longer than a tick.
+static RESTS: AtomicBool = AtomicBool::new(false);
+
+/// An interrupt came. Was it the network adapter's?
+pub fn interrupt() -> bool {
+    let ours = crate::e1000::interrupt();
+    if ours {
+        REPORTS.store(true, Ordering::Relaxed);
+        sched::wake(sched::Wait::NetWork);
+    }
+    ours
+}
+
+/// They do not work here.
+pub fn no_interrupts() {
+    REPORTS.store(false, Ordering::Relaxed);
+}
+
 fn task() {
     loop {
-        if let Some(net) = NET.lock().as_mut() {
+        let seen = sched::events();
+        let quiet = {
+            let mut guard = NET.lock();
+            let Some(net) = guard.as_mut() else { return };
             net.poll();
+            let quiet = REPORTS.load(Ordering::Relaxed) && net.quiet();
+            RESTS.store(quiet, Ordering::SeqCst);
+            quiet
+        };
+        if sched::block_until(sched::Wait::NetWork, seen, arch::ticks() + if quiet { 100 } else { 1 }) {
+            sched::yield_now();
         }
-        sched::sleep_ms(10);
     }
 }
 
@@ -1105,6 +1172,7 @@ pub fn start() -> Option<String> {
         dhcp_next_try: 0,
         arp: Vec::new(),
         arp_asked: Vec::new(),
+        nudge_at: 0,
         echo_replies: Vec::new(),
         sockets: Vec::new(),
         next_socket: 0,
@@ -1311,6 +1379,10 @@ fn with_net<R>(f: impl FnOnce(&mut Net) -> R) -> Option<R> {
     let net = guard.as_mut()?;
     let result = f(net);
     net.poll();
+    if RESTS.load(Ordering::SeqCst) && !net.quiet() {
+        RESTS.store(false, Ordering::SeqCst);
+        sched::wake(sched::Wait::NetWork); // (there is time to be watched now)
+    }
     Some(result)
 }
 

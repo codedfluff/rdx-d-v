@@ -657,6 +657,8 @@ try:
         check("and all of it is given back", abs(int(free_after) - int(free_before)) < 1024)
         check("the processors are shared by how much each program matters, and one that waited goes first",
               run("schedtest", "the processors are shared well", 40) and wait_for("rdx> ", 5))
+        check("threads and programs sleep while they wait: locks, conditions, poll for a process",
+              run("waittest", "all waiting checks passed", 30) and wait_for("rdx> ", 5))
         check("nice and renice", run("nice -n 7 nice", "7\r\n") and wait_for("rdx> ", 5) and run("nice -n -3 nice", "-3\r\n")
               and wait_for("rdx> ", 5) and run("sleep 9 & renice 5 $!", "0 before, 5 now") and wait_for("rdx> ", 5))
         ok = run("memtest", "memtest: ", 20) and wait_for("rdx> ", 10)
@@ -1603,6 +1605,10 @@ try:
         check("tabs come back, each page when it is looked at",
               run("cut -f2,3 /.browser/history", f"2\t{big}\r\n2\t{small}\r\n") and wait_for("rdx> ", 5)
               and run("rm -r /.browser", "rdx> "))
+        ok = run(f"netbench 10.0.2.2 {WEB_PORT} /small.txt /big.txt", "KB/s", 60) and wait_for("rdx> ", 5)
+        each = re.findall(r"a small page: (\d+) us each", log)
+        check(f"the network card says when something came ({each[-1] if each else '?'} us for a small page)",
+              ok and bool(each) and int(each[-1]) < 9000)
         check("the browser fetches a page over HTTP, following a redirect",
               run(f"browser --dump http://10.0.2.2:{WEB_PORT}/old", "Links:", 30) and wait_for("rdx> ", 10)
               and "Title: Host page" in log[browse_mark:] and "Served by the host" in log[browse_mark:])

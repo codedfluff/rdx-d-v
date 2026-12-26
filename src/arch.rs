@@ -261,7 +261,8 @@ pub const VEC_YIELD: u64 = 0x81;
 // Slots 0..47 are vectors 0..47; slot 48 is the system call vector (0x80),
 // slot 49 the kernel-internal yield vector (0x81), slot 50 the APIC timer
 // (vector 48), slot 51 the APIC spurious vector (255) and slot 52 the
-// "reschedule now" interrupt one CPU sends another (vector 49).
+// "reschedule now" interrupt one CPU sends another (vector 49), slot 53 the
+// network card (vector 50).
 //
 // isr_common saves all GPRs plus the FPU/SSE state, hands the frame to
 // `interrupt_dispatch`, and resumes whichever frame it returns — that return
@@ -343,6 +344,7 @@ ISR_NOERR 129
 ISR_NOERR 48
 ISR_NOERR 255
 ISR_NOERR 49
+ISR_NOERR 50
 
 .balign 16
 isr_common:
@@ -440,6 +442,7 @@ pub fn init_idt() {
         set_gate(timer::VEC_TIMER as usize, base + 16 * 50, 0, false);
         set_gate(timer::VEC_SPURIOUS as usize, base + 16 * 51, 0, false);
         set_gate(timer::VEC_RESCHEDULE as usize, base + 16 * 52, 0, false);
+        set_gate(timer::VEC_NET as usize, base + 16 * 53, 0, false);
         let ptr = TablePtr { limit: (256 * 16 - 1) as u16, base: addr_of!(IDT) as u64 };
         asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags));
     }
@@ -504,6 +507,28 @@ pub fn init_pic() {
     outb(PIC1 + 1, 0xF9); // unmask keyboard and cascade only...
     outb(PIC2 + 1, 0xEF); // ...and the PS/2 mouse (IRQ 12)
 }
+
+static LINES: crate::sync::IrqLock<()> = crate::sync::IrqLock::new(());
+
+/// Let a line of these chips through that a PCI device uses. Such lines may
+/// be shared, and stay raised until the device has been asked (level, not
+/// edge).
+pub fn open_line(line: u8) {
+    let _held = LINES.lock();
+    let (port, bit) = if line < 8 { (0x4D0, line) } else { (0x4D1, line - 8) };
+    outb(port, inb(port) | 1 << bit);
+    let mask = if line < 8 { PIC1 + 1 } else { PIC2 + 1 };
+    outb(mask, inb(mask) & !(1 << bit));
+}
+
+fn close_line(line: u8) {
+    let _held = LINES.lock();
+    let (mask, bit) = if line < 8 { (PIC1 + 1, line) } else { (PIC2 + 1, line - 8) };
+    outb(mask, inb(mask) | 1 << bit);
+}
+
+/// Interrupts in a row that nobody had asked for.
+static STRAY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 fn pic_eoi(irq: u64) {
     if irq >= 8 {
@@ -593,6 +618,11 @@ extern "sysv64" fn interrupt_dispatch(frame: *mut Frame) -> *mut Frame {
             pic_eoi(12);
             sched::schedule(frame, sched::Why::Turn)
         }
+        timer::VEC_NET => {
+            crate::net::interrupt();
+            timer::eoi();
+            sched::schedule(frame, sched::Why::Turn)
+        }
         VEC_SYSCALL => syscall::handle(frame),
         VEC_YIELD => sched::schedule(frame, sched::Why::Yield),
         39 => frame, // spurious IRQ7: no EOI
@@ -601,8 +631,16 @@ extern "sysv64" fn interrupt_dispatch(frame: *mut Frame) -> *mut Frame {
             frame
         }
         32..=47 => {
+            let ours = crate::net::interrupt();
+            // Another device on the line that nobody answers would keep it
+            // raised for ever: then the network does without.
+            let stray = if ours { STRAY.store(0, Ordering::Relaxed); 0 } else { STRAY.fetch_add(1, Ordering::Relaxed) };
+            if stray > 1000 {
+                close_line(vector as u8 - 32);
+                crate::net::no_interrupts();
+            }
             pic_eoi(vector - 32);
-            frame
+            if ours { sched::schedule(frame, sched::Why::Turn) } else { frame }
         }
         _ => frame,
     }

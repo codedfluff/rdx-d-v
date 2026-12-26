@@ -97,8 +97,8 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 3.4 Swap: compressed in memory first, then on the RDX disk (L)
 - [x] 3.5 Priorities: what the user looks at first, background work last; `nice` (M)
 - [ ] 3.6 Limits per program: memory, processor, open files (M)
-- [ ] 3.7 Waiting without polling: a futex, and one call that waits for files, sockets, timers, processes and windows (M)
-- [ ] 3.8 All network and local calls sleep until woken instead of retrying (M)
+- [x] 3.7 Waiting without polling: a futex, and one call that waits for files, sockets, timers, processes and windows (M)
+- [x] 3.8 All network and local calls sleep until woken instead of retrying (M)
 - [x] 3.9 Timers finer than 10 ms; no ticking when idle, so that an idle RDX uses next to no processor (M)
 - [ ] 3.10 Services: described in files, started in order, restarted when they die, `service` and a Control panel page (M)
 - [ ] 3.11 Tasks at set times (cron) (S)
@@ -342,3 +342,4 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-26: **Handy finished** but for `ln`, `chmod`, `nice` and `lsof` of 5.8, with 9.4, 9.20 and 11.5: a tour at the first start, Help, the Run box, menus by keyboard (Super+X, Ctrl+Alt+Delete), bookmarks, the pages visited, suggestions under the address bar, and tabs that come back after a restart. Smoke passes in 165 s (it was 143 s). The tour, clicks on suggestions and the page of bookmarks were looked at in pictures and have no check in smoke. Not tested: several browser windows changing bookmarks at the same time, a history of thousands of pages, a real PC.
 - 2026-12-26: **Correction:** until today most parts of the smoke test ran with one processor whatever was asked for; only the network part (and Doom) had four. What the lines above say about 4 and 8 processors holds for those parts only. `RDX_CPUS` now sets it for every part (4 if it is not set), and each part checks that they all run.
 - 2026-12-26: 3.1 and 3.5 (part of Quick): memory comes when it is first touched (64 MiB asked for: 20 us, was 10 ms; a program from start to end 25 us, was 44, with one processor). With 24 busy programs, one that waits gets its turn within 0.2 ms, was up to 105 ms. Measured in QEMU only. With several processors, waking one that has nothing to do costs about 50 us there (`pingpong`), before and after; not improved yet.
+- 2026-12-26: 3.7 and 3.8 (part of Quick): the network card interrupts now (by message, or by its old line) where it was asked every 10 ms: a small page from the PC takes 1.8 ms, was 12 to 17; a big file 64 to 147 MB/s, was 16. `poll` wakes only those it concerns and can wait for a process; locks between threads sleep (`word_wait`, `cond_wait`). Measured in QEMU with its two Intel cards, against a server on the same PC: over a real line the line decides. Not tried on a real card.

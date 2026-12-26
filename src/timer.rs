@@ -22,6 +22,8 @@ pub const VEC_TIMER: u64 = 48;
 pub const VEC_SPURIOUS: u64 = 255;
 /// Sent from one CPU to another to make it reschedule straight away.
 pub const VEC_RESCHEDULE: u64 = 49;
+/// The network card, if it can send messages.
+pub const VEC_NET: u64 = 50;
 
 const MSR_APIC_BASE: u32 = 0x1B;
 const REG_TPR: u32 = 0x80;

@@ -45,6 +45,44 @@ impl Device {
         self.write(0x04, self.read(0x04) | 0x6);
     }
 
+    /// Have the device interrupt this CPU by a message (MSI) that arrives there
+    /// as `vector`. False if it cannot.
+    pub fn enable_msi(&self, vector: u8) -> bool {
+        if self.read(0x04) & 1 << 20 == 0 {
+            return false; // no list of capabilities
+        }
+        let mut at = self.read(0x34) as u8 & 0xFC;
+        for _ in 0..48 {
+            if at == 0 {
+                return false;
+            }
+            let head = self.read(at);
+            if head as u8 != 0x05 {
+                at = (head >> 8) as u8 & 0xFC;
+                continue;
+            }
+            self.write(at + 4, 0xFEE0_0000 | crate::timer::local_id() << 12);
+            let wide = head & 1 << 23 != 0;
+            if wide {
+                self.write(at + 8, 0);
+            }
+            let data = at + if wide { 12 } else { 8 };
+            self.write(data, self.read(data) & 0xFFFF_0000 | vector as u32);
+            // On, with one message (not several); and the old wire off.
+            self.write(at, head & !(7 << 20) | 1 << 16);
+            self.write(0x04, self.read(0x04) & 0xFFFF | 1 << 10);
+            return true;
+        }
+        false
+    }
+
+    /// The line of the old interrupt controller its wire was connected to by
+    /// the firmware.
+    pub fn line(&self) -> Option<u8> {
+        let line = self.read(0x3C) as u8;
+        (self.read(0x3C) >> 8 & 0xFF != 0 && matches!(line, 3..=7 | 9..=11 | 14..=15)).then_some(line)
+    }
+
     /// Address of a memory-mapped BAR (32- or 64-bit), or None for an I/O
     /// port BAR or one the firmware left unassigned.
     pub fn bar_mmio(&self, index: u8) -> Option<u64> {

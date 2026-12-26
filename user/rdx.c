@@ -565,15 +565,38 @@ int gettid(void) { return (int)syscall(15, 0, 0, 0); }
 int cpu_count(void) { return (int)syscall(16, 0, 0, 0); }
 
 void mutex_lock(mutex_t *m) {
-    /* Try to take it; spin briefly (the holder may be on another core and
-       about to release), then start giving up the CPU between tries. */
-    int tries = 0;
-    while (__sync_lock_test_and_set(&m->locked, 1)) {
-        if (++tries > 100) yield();
+    /* 0: free, 1: held, 2: held and somebody sleeps until it is free. Try
+       for a moment (the holder may be on another processor and about to be
+       done), then sleep. */
+    if (__sync_bool_compare_and_swap(&m->locked, 0, 1)) return;
+    for (int i = 0; i < 200; i++) {
+        __builtin_ia32_pause();
+        if (!m->locked && __sync_bool_compare_and_swap(&m->locked, 0, 1)) return;
     }
+    while (__atomic_exchange_n(&m->locked, 2, __ATOMIC_ACQUIRE)) word_wait(&m->locked, 2, -1);
 }
 
-void mutex_unlock(mutex_t *m) { __sync_lock_release(&m->locked); }
+void mutex_unlock(mutex_t *m) {
+    if (__atomic_exchange_n(&m->locked, 0, __ATOMIC_RELEASE) == 2) word_wake(&m->locked, 1);
+}
+
+int word_wait(volatile int *word, int value, i64 timeout_us) { return (int)syscall(82, (i64)word, value, timeout_us); }
+int word_wake(volatile int *word, int count) { return (int)syscall(83, (i64)word, count, 0); }
+
+int cond_wait_for(cond_t *c, mutex_t *m, u64 ms) {
+    int seen = c->count;
+    mutex_unlock(m);
+    int r = word_wait(&c->count, seen, ms == ~(u64)0 ? -1 : (i64)ms * 1000);
+    mutex_lock(m);
+    return r == -1 ? -1 : 0;
+}
+
+void cond_wait(cond_t *c, mutex_t *m) { cond_wait_for(c, m, ~(u64)0); }
+
+void cond_wake(cond_t *c) {
+    __atomic_fetch_add(&c->count, 1, __ATOMIC_SEQ_CST);
+    word_wake(&c->count, 1 << 30);
+}
 
 /* The library's own shared state: the heap and the output buffer. */
 static mutex_t heap_lock, out_lock;

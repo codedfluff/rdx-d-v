@@ -60,6 +60,7 @@
 //!  76 file_seek(fd, offset, from)   77 file_truncate(fd, size)
 //!  78 sync()                        79 time_us()   microseconds since boot
 //!  80 sleep_until_us(time)              81 priority(pid, what, niceness)
+//!  82 word_wait(addr, value, us)       83 word_wake(addr, count)
 //!
 //! Calls that have to wait (for a key, a pipe, another process) do not block
 //! inside the kernel. They back the instruction pointer up over the 2-byte
@@ -1082,6 +1083,8 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             const POLLOUT: u16 = 4;
             const POLLHUP: u16 = 16;
             const POLLNVAL: u16 = 32;
+            const POLLPROC: u16 = 64; // (fd is a process: has it ended?)
+            let mut on: Vec<Wait> = Vec::new();
             let count = b.min(64);
             let Some(mut entries) = user_bytes(a, count * 8) else { return { f.rax = ERROR; frame } };
             let deadline = if (c as i64) < 0 {
@@ -1094,7 +1097,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 d
             };
             let Some(process) = sched::current_process() else { return { f.rax = ERROR; frame } };
-            let (mut ready, mut sockets) = (0u64, false);
+            let mut ready = 0u64;
             {
                 let fds = process.fds.lock();
                 for entry in entries.chunks_exact_mut(8) {
@@ -1102,10 +1105,18 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                     let wanted = u16::from_le_bytes([entry[4], entry[5]]);
                     let found = if fd < 0 { None } else { fds.get(fd as usize).and_then(|slot| slot.as_ref()) };
                     let events = match found {
+                        _ if wanted & POLLPROC != 0 => {
+                            on.push(Wait::Exit);
+                            if sched::alive(fd as u32) { 0 } else { POLLPROC }
+                        }
                         None if fd < 0 => 0, // a slot the caller is not using
                         None => POLLNVAL,
                         Some(descriptor) => {
-                            sockets |= matches!(descriptor, Fd::Socket(_));
+                            for channel in [descriptor.read_channel(), descriptor.write_channel()] {
+                                if !on.contains(&channel) {
+                                    on.push(channel);
+                                }
+                            }
                             let (readable, writable, hung_up) = descriptor.readiness();
                             let mut got = 0;
                             if readable {
@@ -1127,11 +1138,10 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 }
             }
             if ready == 0 && crate::timer::now_us() < deadline {
-                // Nothing yet: wait for anything to change, then look again.
-                // Sockets also need the passing of time watched.
-                let recheck = arch::ticks() + if sockets { 10 } else { 100 };
+                // Nothing yet: wait for one of them to change, then look again.
+                let recheck = arch::ticks() + 100;
                 f.rip -= 2;
-                sched::block_until_us(Wait::Poll, seen, recheck, deadline);
+                sched::block_poll(on, seen, recheck, deadline);
                 return sched::schedule(frame, sched::Why::Turn);
             }
             if copy_to_user(a, &entries) { ready } else { ERROR }
@@ -1373,6 +1383,42 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             }
             0
         }
+        // word_wait(address, value, timeout_us): sleep for as long as the
+        // 4 bytes there hold `value`, until word_wake is called for them
+        // (or something else happens: look again after it). 0, or -1 if the
+        // time is up (-1: no limit).
+        82 => {
+            let space = memory::current_address_space();
+            let deadline = if (c as i64) < 0 {
+                u64::MAX
+            } else if resumed {
+                sched::call_deadline()
+            } else {
+                let d = crate::timer::now_us().saturating_add(c);
+                sched::set_call_deadline(d);
+                d
+            };
+            let mut now = [0u8; 4];
+            match memory::reach(space, a) {
+                Some(place) if a % 4 == 0 && memory::copy_from(space, a, &mut now) => {
+                    if crate::timer::now_us() >= deadline {
+                        ERROR
+                    } else if resumed || u32::from_le_bytes(now) != b as u32 {
+                        0
+                    } else {
+                        f.rip -= 2;
+                        sched::block_until_us(Wait::Word(place), seen, u64::MAX, deadline);
+                        return sched::schedule(frame, sched::Why::Turn);
+                    }
+                }
+                _ => fail("that is no number in memory"),
+            }
+        }
+        // word_wake(address, count): wake up to `count` that wait there
+        83 => match memory::reach(memory::current_address_space(), a) {
+            Some(place) => sched::wake_word(place, b as usize) as u64,
+            None => ERROR,
+        },
         // priority: of a process (0: the caller): what=0 get, 1 set to
         // `c`, 2 the user looks at it now. Its niceness + 20.
         81 => {

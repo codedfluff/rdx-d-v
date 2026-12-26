@@ -12,10 +12,15 @@
 
 use alloc::vec::Vec;
 
-use crate::{memory, pci};
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use crate::{arch, memory, pci, timer};
 
 const REG_CTRL: u64 = 0x0000;
 const REG_STATUS: u64 = 0x0008;
+const REG_ICR: u64 = 0x00C0;
+const REG_ITR: u64 = 0x00C4;
+const REG_IMS: u64 = 0x00D0;
 const REG_IMC: u64 = 0x00D8;
 const REG_RCTL: u64 = 0x0100;
 const REG_TCTL: u64 = 0x0400;
@@ -33,7 +38,7 @@ const REG_RAL: u64 = 0x5400;
 
 /// Descriptors per ring (16 bytes each: 256 fill the one page a ring has).
 /// The receive ring must hold a whole TCP window's worth of packets
-/// (64 KiB is about 45), since it is emptied only every few milliseconds:
+/// (64 KiB is about 45), as it may be a while before it is emptied:
 /// anything that arrives while it is full is dropped, and TCP then stalls
 /// waiting to send it again.
 const RING: usize = 256;
@@ -57,6 +62,27 @@ pub struct Nic {
     tx_buffers: [u64; RING],
     rx_next: usize,
     tx_next: usize,
+    /// Buffers emptied, and frames ready to go, that the adapter has not
+    /// been told of: each time costs a good deal in a virtual machine.
+    rx_untold: usize,
+    tx_untold: usize,
+}
+
+/// Where the adapter's registers are, for its interrupts (0: it has none).
+static REGS: AtomicU64 = AtomicU64::new(0);
+
+/// An interrupt came: was it the adapter's? (Asking takes it back.)
+pub fn interrupt() -> bool {
+    let regs = REGS.load(Ordering::Relaxed);
+    if regs == 0 {
+        return false;
+    }
+    let why = unsafe { ((regs + REG_ICR) as *const u32).read_volatile() };
+    if why != 0 && why != u32::MAX {
+        unsafe { ((regs + REG_ICR) as *mut u32).write_volatile(why) };
+        return true;
+    }
+    false
 }
 
 unsafe impl Send for Nic {}
@@ -88,6 +114,8 @@ impl Nic {
             tx_buffers: [0; RING],
             rx_next: 0,
             tx_next: 0,
+            rx_untold: 0,
+            tx_untold: 0,
         };
         for i in 0..RING {
             nic.rx_buffers[i] = memory::try_alloc_zeroed_frame()?;
@@ -140,6 +168,17 @@ impl Nic {
         // Enable; pad short packets; standard collision settings.
         nic.write(REG_TCTL, 1 << 1 | 1 << 3 | 0x10 << 4 | 0x40 << 12);
         nic.write(REG_TIPG, 0x0060_200A);
+        // An interrupt when frames came in or the link changed, 20,000 a
+        // second at most. (Without one, net.rs looks every 10 ms.)
+        nic.write(REG_ITR, 195);
+        nic.read(REG_ICR);
+        REGS.store(regs, Ordering::Relaxed);
+        if !device.enable_msi(timer::VEC_NET as u8) {
+            if let Some(line) = device.line() {
+                arch::open_line(line);
+            }
+        }
+        nic.write(REG_IMS, 1 << 7 | 1 << 6 | 1 << 4 | 1 << 2);
         pci::claim(&device, "e1000");
         Some(nic)
     }
@@ -171,8 +210,24 @@ impl Nic {
             descriptor.add(12).write_volatile(0);
         }
         self.tx_next = (i + 1) % RING;
-        self.write(REG_TDT, self.tx_next as u32);
+        self.tx_untold += 1;
+        if self.tx_untold >= 32 {
+            self.tell();
+        }
         true
+    }
+
+    /// Tell the adapter of what there is to send and of free buffers. To be
+    /// called when done with a round of `send` and `receive`.
+    pub fn tell(&mut self) {
+        if self.tx_untold > 0 {
+            self.write(REG_TDT, self.tx_next as u32);
+            self.tx_untold = 0;
+        }
+        if self.rx_untold > 0 {
+            self.write(REG_RDT, ((self.rx_next + RING - 1) % RING) as u32);
+            self.rx_untold = 0;
+        }
     }
 
     /// The next received frame, if one is waiting.
@@ -189,8 +244,11 @@ impl Nic {
             let frame = core::slice::from_raw_parts(self.rx_buffers[i] as *const u8, length).to_vec();
             // Hand the descriptor back to the adapter.
             descriptor.add(12).write_volatile(0);
-            self.write(REG_RDT, i as u32);
             self.rx_next = (i + 1) % RING;
+            self.rx_untold += 1;
+            if self.rx_untold >= 64 {
+                self.tell();
+            }
             // Whole frames only (bit 1 = end of packet), and no errors.
             if status & 2 != 0 && errors == 0 { Some(frame) } else { Some(Vec::new()) }
         }
