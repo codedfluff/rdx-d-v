@@ -81,8 +81,9 @@ copy /y "user\files\*" "build\esp\bin\" >nul
 
 rem The data disk: where files created inside RDX are saved. It is created
 rem once and then kept, so your files survive rebuilds. RDX only writes to a
-rem disk that starts with the signature RDXDISK1. Delete the file to wipe it.
-if not exist "build\disk.img" powershell -NoProfile -Command "$f=[IO.File]::Create('build\disk.img'); $f.SetLength(64MB); $b=[Text.Encoding]::ASCII.GetBytes('RDXDISK1'); $f.Write($b,0,8); $f.Close()"
+rem disk that starts with the signature RDXDISK1 or RDXDISK2. Delete the file
+rem to wipe it. It has 8 GB, but takes only as much room as is in use.
+if not exist "build\disk.img" powershell -NoProfile -ExecutionPolicy Bypass -File tools\disk.ps1 new build\disk.img 8
 if not exist "build\disk.img" (
     echo ERROR: could not create build\disk.img
     exit /b 1

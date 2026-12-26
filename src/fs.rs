@@ -1,66 +1,194 @@
-//! The filesystem. Files live in memory; if an RDX disk is attached, every
-//! change is also saved to it and loaded back at the next boot.
+//! The filesystem as the rest of the kernel and programs see it.
+//!
+//! Your files are in a `rdxfs::Volume`: on the RDX disk if there is one (of
+//! which only what is used is in memory), otherwise in memory only. Next to
+//! it are the *boot files*: programs and scripts read from \bin on the boot
+//! disk. They are loaded from there on every boot, are not saved, and all
+//! live in the root directory. A file of yours with the same name wins.
 //!
 //! Paths are hierarchical, like `/docs/notes.txt`. Internally a path is
-//! stored as a normalised *key*: no leading slash, no `.` or `..`, with the
-//! root directory being the empty string. A file key is its whole path
-//! (`docs/notes.txt`); a directory key is the path of the directory
-//! (`docs`). Directories that were made explicitly, or that hold files, are
-//! tracked so they can be listed and persisted even when empty.
+//! handed around as a normalised *key*: no leading slash, no `.` or `..`,
+//! the root directory being the empty string.
 //!
-//! Two kinds of file:
-//!   * boot files — programs and scripts read from \bin on the boot disk.
-//!     They are reloaded from there on every boot and are not saved. These
-//!     all live in the root directory.
-//!   * your files — anything created or changed from inside RDX, at any
-//!     path. These are saved to the RDX disk, and win over a boot file of
-//!     the same name.
-//!
-//! Every file and directory has a "last modified" time. On disk these
-//! travel in one extra snapshot entry with a name no real file can have
-//! (it starts with a control character), so disks written before
-//! timestamps existed still load: their files just show no date.
+//! One thread owns the disk and calls `tend`: for a SATA disk one of its own
+//! (see `start`), for a USB drive the USB driver's. Everybody else works on
+//! what is in memory, in `run`. When something has to come from the disk
+//! first, a kernel thread sleeps until it is there; a program's system call
+//! returns with `take_waiting` set, and syscall.rs runs it again later.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::disk::{self, FileMap, Mount};
-use crate::{clock, console, procfs};
+use crate::disk::{self, Prepared};
+use crate::rdxfs::{self, BlockDevice, Bytes, Error, Inode, Volume, BLOCK, DIR, FILE, ROOT};
+use crate::sched::{self, Wait};
 use crate::sync::IrqLock;
 use crate::uefi::BootInfo;
+use crate::{arch, clock, memory, procfs};
 
-struct Fs {
-    files: FileMap,
-    /// Directories (made explicitly, or holding files). Root is not listed.
-    dirs: BTreeSet<String>,
-    /// Keys that came from the boot disk and haven't been modified.
-    boot: BTreeSet<String>,
-    /// When each file or directory was last changed (seconds since 1970).
-    times: BTreeMap<String, u64>,
+/// The disk the volume is on.
+#[derive(Clone)]
+struct Disk {
+    /// "SATA" or "USB".
+    kind: &'static str,
+    model: String,
+    bytes: u64,
+    /// It was unplugged without a word. What was changed since the last save
+    /// is kept, in case it comes back.
+    lost: bool,
 }
 
-static FS: IrqLock<Fs> = IrqLock::new(Fs {
-    files: FileMap::new(),
-    dirs: BTreeSet::new(),
-    boot: BTreeSet::new(),
-    times: BTreeMap::new(),
-});
-
-/// Name of the snapshot entry that carries the timestamps.
-const TIMES_ENTRY: &str = "\u{1}mtimes";
-
-/// Can this key be used for a new file or directory? Control characters
-/// are reserved (see `TIMES_ENTRY`), and there has to be a name.
-fn valid_key(key: &str) -> bool {
-    !key.is_empty() && key.bytes().all(|b| b >= 0x20 && b != 0x7F)
+/// A file someone has closed.
+struct Closed {
+    generation: u64,
+    file: u64,
+    /// It was written from scratch: now it takes this name.
+    key: Option<String>,
 }
 
-/// Set when files have changed that a USB disk has yet to be given. The USB
-/// driver's thread watches it (see `take_dirty`).
-static DIRTY: AtomicBool = AtomicBool::new(false);
+struct State {
+    v: Volume,
+    disk: Option<Disk>,
+    boot: BTreeMap<String, Bytes>,
+    boot_time: u64,
+    /// Counts the volumes there have been. File numbers belong to one of
+    /// them; `moved` has the new ones of files that were open meanwhile.
+    generation: u64,
+    moved: BTreeMap<(u64, u64), u64>,
+    closed: VecDeque<Closed>,
+    /// Nothing may look at or change files right now (they are being moved,
+    /// or repaired).
+    frozen: bool,
+    /// When the oldest change not saved yet was made (0: there is none).
+    first_change: u64,
+    /// The last save failed: why, and when to try again.
+    failed: Option<&'static str>,
+    retry_at: u64,
+    /// The disk's thread has been told that there is something to do.
+    kicked: bool,
+    /// Better words for the error a function returns.
+    why: Option<&'static str>,
+    /// The last directory listed: programs ask for it entry by entry.
+    listed: Option<(String, (u64, u64, u64), Arc<Vec<Entry>>)>,
+    boot_changes: u64,
+    /// Who waits for a save, and for which one.
+    syncs: BTreeMap<u32, u64>,
+    note: Option<Vec<u8>>,
+    /// A check of the disk was asked for (true: and to repair it).
+    job: Option<bool>,
+    report: String,
+    stop: Stop,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stop {
+    No,
+    Asked,
+    Done,
+    Failed(&'static str),
+}
+
+static STATE: IrqLock<Option<State>> = IrqLock::new(None);
+
+/// The SATA disk, until its thread runs (see `start`).
+static DEVICE: IrqLock<Option<Box<dyn BlockDevice + Send>>> = IrqLock::new(None);
+
+const GONE: &str = "the RDX disk is not there any more";
+const NO_MEMORY: &str = "there is not enough memory";
+
+// ---------------------------------------------------------------- waiting for the disk
+
+/// What a system call gets as its error when it has to be run again.
+const WAITING: &str = "waiting for the disk";
+
+static ASKED: [AtomicBool; arch::MAX_CPUS] = [const { AtomicBool::new(false) }; arch::MAX_CPUS];
+
+/// Did the system call running on this processor find that it has to wait for
+/// the disk? Whatever it returned then means nothing. (Interrupts are off
+/// in system calls, so the processor stays the same.)
+pub fn waiting() -> bool {
+    ASKED[arch::cpu_id()].load(Ordering::Relaxed)
+}
+
+pub fn take_waiting() -> bool {
+    ASKED[arch::cpu_id()].swap(false, Ordering::Relaxed)
+}
+
+fn words(e: Error) -> &'static str {
+    match e {
+        Error::Full => "the disk is full",
+        Error::Damaged => "the disk is damaged there (run fsck)",
+        Error::Missing => "no such file or directory",
+        Error::Exists => "something with that name already exists",
+        Error::NotEmpty => "the directory is not empty (use rm -r)",
+        Error::BadName => "that is not a usable name",
+        Error::Miss | Error::Busy => "the disk did not answer",
+    }
+}
+
+fn run<T>(f: impl FnMut(&mut State) -> Result<T, Error>) -> Result<T, &'static str> {
+    run_as(false, f)
+}
+
+/// Do something with the files. `here`: even in a program's system call,
+/// wait right here for the disk instead of having the call run again (for
+/// what cannot be done twice).
+fn run_as<T>(here: bool, mut f: impl FnMut(&mut State) -> Result<T, Error>) -> Result<T, &'static str> {
+    loop {
+        let seen = sched::events();
+        let mut kick = false;
+        {
+            let mut guard = STATE.lock();
+            let Some(s) = guard.as_mut() else { return Err("there are no files yet") };
+            s.why = None;
+            let result = if s.frozen { Err(Error::Busy) } else { s.finish().and_then(|_| f(s)) };
+            match result {
+                Ok(value) => {
+                    s.settle();
+                    return Ok(value);
+                }
+                Err(e @ (Error::Miss | Error::Busy)) => {
+                    if s.disk.as_ref().is_some_and(|d| d.lost) {
+                        s.v.wants.clear();
+                        return Err(GONE);
+                    }
+                    if !s.frozen && s.disk.is_none() {
+                        return Err(NO_MEMORY);
+                    }
+                    if let (Error::Busy, Some(why), false) = (e, s.failed, s.frozen) {
+                        return Err(why);
+                    }
+                    kick |= !core::mem::replace(&mut s.kicked, true);
+                }
+                Err(e) => return Err(s.why.take().unwrap_or(words(e))),
+            }
+        }
+        // Before the disk has a thread, do its work here.
+        let device = DEVICE.lock().take();
+        if let Some(mut device) = device {
+            tend(&mut *device);
+            *DEVICE.lock() = Some(device);
+            continue;
+        }
+        if kick {
+            sched::wake(Wait::DiskWork);
+        }
+        if !sched::is_user() {
+            sched::wait_for(Wait::Disk, seen);
+        } else if here {
+            sched::sleep_ms(10);
+        } else {
+            ASKED[arch::cpu_id()].store(true, Ordering::Relaxed);
+            return Err(WAITING);
+        }
+    }
+}
 
 // ---------------------------------------------------------------- paths
 
@@ -100,252 +228,9 @@ fn split_parent(key: &str) -> (&str, &str) {
     }
 }
 
-impl Fs {
-    /// Does a directory exist at this key? The root always does.
-    fn is_dir(&self, key: &str) -> bool {
-        if key.is_empty() {
-            return true;
-        }
-        if self.dirs.contains(key) {
-            return true;
-        }
-        // Implicit: something lives inside it.
-        let prefix = alloc::format!("{}/", key);
-        self.files.keys().any(|k| k.starts_with(&prefix)) || self.dirs.iter().any(|k| k.starts_with(&prefix))
-    }
-
-    /// Record a directory and all of its parents.
-    fn add_dir(&mut self, key: &str) {
-        let mut parts: Vec<&str> = key.split('/').filter(|c| !c.is_empty()).collect();
-        while !parts.is_empty() {
-            let dir = parts.join("/");
-            if self.dirs.insert(dir.clone()) {
-                self.times.entry(dir).or_insert_with(clock::now);
-            }
-            parts.pop();
-        }
-    }
-
-    /// The timestamps as the contents of their snapshot entry:
-    /// (u16 name length, name, u64 time) for each saved file and directory.
-    fn encode_times(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        for (key, &time) in &self.times {
-            if self.boot.contains(key) || !(self.files.contains_key(key) || self.dirs.contains(key)) {
-                continue;
-            }
-            out.extend_from_slice(&(key.len() as u16).to_le_bytes());
-            out.extend_from_slice(key.as_bytes());
-            out.extend_from_slice(&time.to_le_bytes());
-        }
-        out
-    }
-
-    /// Take in timestamps read from a snapshot, for things that exist.
-    fn decode_times(&mut self, data: &[u8]) {
-        let mut pos = 0;
-        while pos + 2 <= data.len() {
-            let len = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
-            pos += 2;
-            let (Some(name), Some(time)) = (data.get(pos..pos + len), data.get(pos + len..pos + len + 8)) else {
-                break;
-            };
-            pos += len + 8;
-            let key = String::from_utf8_lossy(name).into_owned();
-            if self.files.contains_key(&key) || self.dirs.contains(&key) {
-                self.times.insert(key, u64::from_le_bytes(time.try_into().unwrap()));
-            }
-        }
-    }
-
-    /// Save everything that isn't an untouched boot file: straight away on
-    /// a SATA disk, or by flagging the change for the USB thread.
-    fn persist(&self) {
-        if !disk::sata_mounted() {
-            DIRTY.store(true, Ordering::Relaxed);
-            return;
-        }
-        if let Err(e) = disk::save(&self.snapshot_entries()) {
-            console::set_fg(console::RED);
-            crate::println!("warning: could not save to disk: {}", e);
-            crate::klog::write_fmt(format_args!("[disk] could not save: {}\n", e));
-            console::reset_fg();
-        }
-    }
-
-    /// Everything to write to disk: non-boot files, plus every directory as
-    /// a marker whose name ends in `/` (which no real file name does).
-    fn snapshot_entries(&self) -> Vec<disk::Entry> {
-        let mut entries: Vec<disk::Entry> = self
-            .files
-            .iter()
-            .filter(|(name, _)| !self.boot.contains(*name))
-            .map(|(name, data)| (name.clone(), data.clone()))
-            .collect();
-        for dir in &self.dirs {
-            entries.push((alloc::format!("{}/", dir), Arc::new(Vec::new())));
-        }
-        entries.push((String::from(TIMES_ENTRY), Arc::new(self.encode_times())));
-        entries
-    }
-
-    /// Would the disk be too small with `len` bytes stored at `key`?
-    fn too_big_for_disk(&self, key: &str, len: usize) -> bool {
-        let Some(info) = disk::info() else { return false };
-        let entry = |name: &str, len: usize| disk::ENTRY_BYTES + 2 * name.len() as u64 + 10 + len as u64; // (with its time)
-        let files: u64 =
-            self.files.iter().filter(|(k, _)| *k != key && !self.boot.contains(*k)).map(|(k, d)| entry(k, d.len())).sum();
-        let dirs: u64 = self.dirs.iter().map(|k| entry(k, 1)).sum();
-        files + dirs + entry(key, len) + 4096 > info.capacity_bytes
-    }
-}
-
-/// Have files changed since this was last asked? (Clears the flag.)
-pub fn take_dirty() -> bool {
-    DIRTY.swap(false, Ordering::Relaxed)
-}
-
-/// The save after `take_dirty` failed: there is still something to save.
-pub fn mark_dirty() {
-    DIRTY.store(true, Ordering::Relaxed);
-}
-
-/// Everything that should be on disk.
-pub fn snapshot() -> Vec<disk::Entry> {
-    FS.lock().snapshot_entries()
-}
-
-/// Sort loaded entries into files and directory markers.
-fn load_entries(fs: &mut Fs, entries: Vec<(String, Vec<u8>)>, from_boot: bool) -> usize {
-    let mut count = 0;
-    let mut times = Vec::new();
-    for (name, data) in entries {
-        if name == TIMES_ENTRY {
-            times = data;
-            continue;
-        }
-        // A disk from before timestamps: files show no date rather than a
-        // made-up one. (Overridden below when the disk does carry them.)
-        if !from_boot {
-            fs.times.insert(String::from(name.trim_end_matches('/')), 0);
-        }
-        if let Some(dir) = name.strip_suffix('/') {
-            if !dir.is_empty() {
-                fs.add_dir(dir);
-            }
-            continue;
-        }
-        // Make sure the parents of a loaded file exist as directories.
-        let (parent, _) = split_parent(&name);
-        if !parent.is_empty() {
-            fs.add_dir(parent);
-        }
-        if from_boot {
-            fs.boot.insert(name.clone());
-        } else {
-            fs.boot.remove(&name);
-        }
-        fs.files.insert(name, Arc::new(data));
-        count += 1;
-    }
-    fs.decode_times(&times);
-    count
-}
-
-/// A disk appeared after boot: bring in the files saved on it. Files already
-/// created or changed in this session win over the disk's copies, and are
-/// then written to it along with everything else.
-pub fn merge_saved(saved: Vec<(String, Vec<u8>)>) -> usize {
-    let mut fs = FS.lock();
-    let mut added = 0;
-    // Timestamps from the disk apply only to what is actually taken from it.
-    let mut disk_times = Fs { files: FileMap::new(), dirs: BTreeSet::new(), boot: BTreeSet::new(), times: BTreeMap::new() };
-    let mut times = Vec::new();
-    let mut taken: Vec<String> = Vec::new();
-    for (name, data) in saved {
-        if name == TIMES_ENTRY {
-            times = data;
-            continue;
-        }
-        if let Some(dir) = name.strip_suffix('/') {
-            if !dir.is_empty() && !fs.dirs.contains(dir) {
-                fs.add_dir(dir);
-                taken.push(String::from(dir));
-            }
-            continue;
-        }
-        if !fs.files.contains_key(&name) || fs.boot.contains(&name) {
-            let (parent, _) = split_parent(&name);
-            if !parent.is_empty() {
-                fs.add_dir(parent);
-            }
-            fs.boot.remove(&name);
-            taken.push(name.clone());
-            fs.files.insert(name, Arc::new(data));
-            added += 1;
-        }
-    }
-    for key in &taken {
-        disk_times.dirs.insert(key.clone());
-        fs.times.insert(key.clone(), 0);
-    }
-    disk_times.decode_times(&times);
-    for (key, time) in disk_times.times {
-        fs.times.insert(key, time);
-    }
-    DIRTY.store(true, Ordering::Relaxed);
-    added
-}
-
-/// Returns (files from the boot disk, files from the RDX disk or None if
-/// there is no RDX disk).
-pub fn init(boot: &BootInfo) -> (usize, Option<usize>) {
-    let mut fs = FS.lock();
-    fs.files.insert(
-        String::from("readme.txt"),
-        b"Welcome to RDX.\n\nPrograms (.exe) and scripts (.rx) come from the \\bin folder of the boot disk.\nRun a program by typing its name:   hello      guess      primes 1000\nThe graphical desktop:              desktop    (Log out on its taskbar comes back here)\nMake folders and move around:       mkdir docs    cd docs    pwd    cd ..\nWrite a script:                     edit mine.rx   then   rx mine\nWrite a C program:                  edit mine.c    then   c-comp mine.c   then   mine\nExamples:                           rx demo    rx worm    c-comp sample.c\nFiles you create are saved to the RDX disk when one is attached (see: disk).\n".to_vec().into(),
-    );
-    fs.boot.insert(String::from("readme.txt"));
-    // Boot files are loaded fresh each time, so they date from this boot.
-    let now = clock::now();
-    fs.times.insert(String::from("readme.txt"), now);
-
-    let mut from_boot = 1;
-    for f in boot.files() {
-        let name = String::from_utf8_lossy(f.name()).to_ascii_lowercase();
-        fs.boot.insert(name.clone());
-        fs.times.insert(name.clone(), now);
-        fs.files.insert(name, Arc::new(f.data().to_vec()));
-        from_boot += 1;
-    }
-
-    let from_disk = match disk::init() {
-        Mount::NoDisk => None,
-        Mount::Ready(saved) => Some(load_entries(&mut fs, saved, false)),
-    };
-    (from_boot, from_disk)
-}
-
-// ---------------------------------------------------------------- files
-
-pub fn read(key: &str) -> Option<Arc<Vec<u8>>> {
-    // Files in /proc are made up on the spot (and before taking the lock:
-    // some of them report on the filesystem itself).
-    if let Some(name) = procfs::entry(key) {
-        return procfs::read(name).map(|text| Arc::new(text.into_bytes()));
-    }
-    FS.lock().files.get(key).cloned()
-}
-
-pub fn exists(key: &str) -> bool {
-    if let Some(name) = procfs::entry(key) {
-        return procfs::ENTRIES.contains(&name);
-    }
-    FS.lock().files.contains_key(key)
-}
-
-pub fn is_dir(key: &str) -> bool {
-    key == procfs::DIR || FS.lock().is_dir(key)
+/// Can this key be used for a new file or directory?
+fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key.split('/').all(rdxfs::good_name)
 }
 
 /// Is this key /proc or something inside it? Nothing there can be changed.
@@ -355,110 +240,345 @@ fn in_proc(key: &str) -> bool {
 
 const PROC_READ_ONLY: &str = "/proc is maintained by the kernel and cannot be changed";
 
+// ---------------------------------------------------------------- the state
+
+/// What a key names.
+enum Found {
+    Nothing,
+    Boot(Bytes),
+    File(u64),
+    Dir(u64),
+}
+
+impl State {
+    fn new(boot: BTreeMap<String, Bytes>) -> State {
+        State {
+            v: State::nowhere(),
+            disk: None,
+            boot,
+            boot_time: clock::now(),
+            generation: 0,
+            moved: BTreeMap::new(),
+            closed: VecDeque::new(),
+            frozen: false,
+            first_change: 0,
+            failed: None,
+            retry_at: 0,
+            kicked: false,
+            why: None,
+            listed: None,
+            boot_changes: 0,
+            syncs: BTreeMap::new(),
+            note: None,
+            job: None,
+            report: String::from("The disk has not been checked since RDX was started.\n"),
+            stop: Stop::No,
+        }
+    }
+
+    /// A volume in memory only. (How much really fits is up to `room`.)
+    fn nowhere() -> Volume {
+        Volume::in_memory(memory::heap_state().0 as u64 / BLOCK as u64 + 1024)
+    }
+
+    fn fail<T>(&mut self, why: &'static str) -> Result<T, Error> {
+        self.why = Some(why);
+        Err(Error::Missing)
+    }
+
+    fn find(&mut self, key: &str) -> Result<Found, Error> {
+        if let Some((file, kind)) = self.v.walk(key)? {
+            return Ok(if kind == DIR { Found::Dir(file) } else { Found::File(file) });
+        }
+        Ok(self.boot.get(key).map_or(Found::Nothing, |data| Found::Boot(data.clone())))
+    }
+
+    /// The directory at this key, made if it is not there.
+    fn folder(&mut self, key: &str) -> Result<u64, Error> {
+        let mut at = ROOT;
+        for part in key.split('/').filter(|p| !p.is_empty()) {
+            at = match self.v.find(at, part)? {
+                Some((dir, DIR)) => dir,
+                Some(_) => return self.fail("a file has the name of a directory on the way"),
+                None => self.v.create(at, part, DIR, clock::now())?,
+            };
+        }
+        Ok(at)
+    }
+
+    /// The directory at this key, if it is there.
+    fn existing_folder(&mut self, key: &str, why: &'static str) -> Result<u64, Error> {
+        match self.v.walk(key)? {
+            Some((dir, DIR)) => Ok(dir),
+            _ => self.fail(why),
+        }
+    }
+
+    fn forget_boot(&mut self, key: &str) -> bool {
+        let was = self.boot.remove(key).is_some();
+        self.boot_changes += was as u64;
+        was
+    }
+
+    /// The number a file has now that had this one in that volume.
+    fn number(&mut self, generation: u64, file: u64) -> Result<u64, Error> {
+        let (mut generation, mut file) = (generation, file);
+        while generation != self.generation {
+            match self.moved.get(&(generation, file)) {
+                Some(&now) => file = now,
+                None => return self.fail(GONE),
+            }
+            generation += 1;
+        }
+        Ok(file)
+    }
+
+    /// Finish what closing files left to do.
+    fn finish(&mut self) -> Result<(), Error> {
+        while let Some(c) = self.closed.front() {
+            let (generation, file, key) = (c.generation, c.file, c.key.clone());
+            if let Ok(file) = self.number(generation, file) {
+                if let Some(key) = key {
+                    match self.name_it(&key, file) {
+                        Err(e @ (Error::Miss | Error::Busy)) => return Err(e),
+                        Err(e) => {
+                            let why = self.why.take().unwrap_or(words(e));
+                            crate::klog::write_fmt(format_args!("[files] /{} was not written: {}\n", key, why));
+                        }
+                        Ok(()) => {}
+                    }
+                }
+                self.v.close(file);
+            }
+            self.closed.pop_front();
+        }
+        Ok(())
+    }
+
+    fn name_it(&mut self, key: &str, file: u64) -> Result<(), Error> {
+        if let Found::Dir(_) = self.find(key)? {
+            return self.fail("a directory with that name already exists");
+        }
+        let (parent, name) = split_parent(key);
+        let dir = self.folder(parent)?;
+        self.v.replace(dir, name, file, clock::now())?;
+        self.forget_boot(key);
+        Ok(())
+    }
+
+    /// How much of the disk may be kept in memory: what nothing else needs.
+    fn limit(&self) -> u64 {
+        let (size, used) = memory::heap_state();
+        let cached = self.v.cached_bytes();
+        let spare = (size - size / 6).saturating_sub(used) as u64;
+        (cached + spare).min(size as u64 / 2).max(1 << 20)
+    }
+
+    /// Is there memory for `len` bytes more of changed contents?
+    fn room(&mut self, len: u64) -> Result<(), Error> {
+        let need = (len + len / 8 + 65536) as usize;
+        if self.disk.is_none() {
+            return if memory::heap_has_room(need) { Ok(()) } else { self.fail(NO_MEMORY) };
+        }
+        let changed = self.v.dirty_bytes();
+        if changed > 0 && changed + len > self.limit() / 2 {
+            self.v.hurry = true;
+            return Err(Error::Busy);
+        }
+        if !memory::heap_has_room(need) {
+            let cached = self.v.cached_bytes();
+            self.v.shrink(cached.saturating_sub(need as u64 * 2));
+            if !memory::heap_has_room(need) {
+                if changed > 0 {
+                    self.v.hurry = true;
+                    return Err(Error::Busy);
+                }
+                return self.fail(NO_MEMORY);
+            }
+        }
+        Ok(())
+    }
+
+    /// After something was done.
+    fn settle(&mut self) {
+        if self.disk.is_none() {
+            self.v.tidy();
+            return;
+        }
+        if self.first_change == 0 && self.v.has_changes() {
+            self.first_change = arch::ticks().max(1);
+        }
+        let limit = self.limit();
+        if self.v.cached_bytes() > limit {
+            self.v.shrink(limit - limit / 8);
+        }
+    }
+
+    fn list(&mut self, dir: &str) -> Result<Arc<Vec<Entry>>, Error> {
+        let stamp = (self.generation, self.v.changes, self.boot_changes);
+        if let Some((key, when, entries)) = &self.listed {
+            if key == dir && *when == stamp {
+                return Ok(entries.clone());
+            }
+        }
+        let mut children: BTreeMap<String, Entry> = BTreeMap::new();
+        if let Found::Dir(number) = self.find(dir)? {
+            let on_disk = self.disk.is_some();
+            for n in self.v.list(number)? {
+                let inode = self.v.inode(n.file)?;
+                let is_dir = n.kind == DIR;
+                let entry = Entry { name: n.name.clone(), size: inode.size as usize, is_dir, saved: on_disk && !is_dir, modified: inode.changed };
+                children.insert(n.name, entry);
+            }
+        }
+        if dir.is_empty() {
+            for (name, data) in &self.boot {
+                let entry = Entry { name: name.clone(), size: data.len(), is_dir: false, saved: false, modified: self.boot_time };
+                children.entry(name.clone()).or_insert(entry);
+            }
+            let name = String::from(procfs::DIR);
+            children.insert(name.clone(), Entry { name, size: 0, is_dir: true, saved: false, modified: 0 });
+        }
+        let entries: Arc<Vec<Entry>> = Arc::new(children.into_values().collect());
+        self.listed = Some((String::from(dir), stamp, entries.clone()));
+        Ok(entries)
+    }
+}
+
+// ---------------------------------------------------------------- whole files
+
+/// The first `most` bytes of a file (or more), and its size.
+pub fn read_start(key: &str, most: u64) -> Result<(u64, Bytes), &'static str> {
+    // Files in /proc are made up on the spot (and before taking the lock:
+    // some of them report on the filesystem itself).
+    if let Some(name) = procfs::entry(key) {
+        let text = procfs::read(name).ok_or("no such file")?;
+        return Ok((text.len() as u64, Arc::new(text.into_bytes())));
+    }
+    run(|s| {
+        let file = match s.find(key)? {
+            Found::Boot(data) => return Ok((data.len() as u64, data)),
+            Found::File(file) => file,
+            _ => return s.fail("no such file"),
+        };
+        let size = s.v.inode(file)?.size;
+        let n = size.min(most);
+        if s.disk.is_some() && n > s.limit() / 2 {
+            return s.fail("the file is too big to be read all at once");
+        }
+        let Some(mut data) = memory::try_room(n as usize) else { return s.fail(NO_MEMORY) };
+        data.resize(n as usize, 0);
+        s.v.read_at(file, 0, &mut data)?;
+        Ok((size, Arc::new(data)))
+    })
+}
+
+pub fn read(key: &str) -> Option<Bytes> {
+    read_start(key, u64::MAX).ok().map(|(_, data)| data)
+}
+
+pub fn exists(key: &str) -> bool {
+    if let Some(name) = procfs::entry(key) {
+        return procfs::ENTRIES.contains(&name);
+    }
+    run(|s| Ok(matches!(s.find(key)?, Found::File(_) | Found::Boot(_)))).unwrap_or(false)
+}
+
+pub fn is_dir(key: &str) -> bool {
+    key == procfs::DIR || run(|s| Ok(matches!(s.find(key)?, Found::Dir(_)))).unwrap_or(false)
+}
+
 /// Write a file, creating any parent directories. Fails if the path names
 /// an existing directory, or there is no room for it (then nothing changes).
-pub fn write(key: &str, data: Vec<u8>) -> Result<(), &'static str> {
+pub fn write(key: &str, data: &[u8]) -> Result<(), &'static str> {
+    write_as(false, key, data)
+}
+
+/// The same for the kernel itself in the middle of a system call that cannot
+/// be run twice.
+pub fn write_here(key: &str, data: &[u8]) -> Result<(), &'static str> {
+    write_as(true, key, data)
+}
+
+fn write_as(here: bool, key: &str, data: &[u8]) -> Result<(), &'static str> {
     if !valid_key(key) {
         return Err("that is not a usable file name");
     }
     if in_proc(key) {
         // A few /proc files take commands (see procfs::writable).
         return match procfs::entry(key) {
-            Some(name) if procfs::writable(name) => procfs::write(name, &data),
+            Some(name) if procfs::writable(name) => procfs::write(name, data),
             _ => Err(PROC_READ_ONLY),
         };
     }
-    let mut fs = FS.lock();
-    if fs.is_dir(key) {
-        return Err("a directory with that name already exists");
-    }
-    // (Making a file smaller always works: that is how room is made.)
-    if fs.files.get(key).map_or(0, |old| old.len()) < data.len() && fs.too_big_for_disk(key, data.len()) {
-        return Err("the disk is full");
-    }
-    let (parent, _) = split_parent(key);
-    if !parent.is_empty() {
-        fs.add_dir(parent);
-    }
-    fs.boot.remove(key);
-    fs.times.insert(String::from(key), clock::now());
-    fs.files.insert(String::from(key), Arc::new(data));
-    fs.persist();
-    Ok(())
+    run_as(here, |s| {
+        if let Found::Dir(_) = s.find(key)? {
+            return s.fail("a directory with that name already exists");
+        }
+        s.room(data.len() as u64)?;
+        let (parent, name) = split_parent(key);
+        let dir = s.folder(parent)?;
+        s.v.write_whole(dir, name, data, clock::now())?;
+        s.forget_boot(key);
+        Ok(())
+    })
 }
 
 pub fn remove(key: &str) -> bool {
-    if in_proc(key) {
-        return false;
-    }
-    let mut fs = FS.lock();
-    if fs.files.remove(key).is_none() {
-        return false;
-    }
-    fs.times.remove(key);
-    if !fs.boot.remove(key) {
-        fs.persist();
-    }
-    true
+    !in_proc(key)
+        && run(|s| match s.find(key)? {
+            Found::File(_) => {
+                let (parent, name) = split_parent(key);
+                let dir = s.existing_folder(parent, "no such directory")?;
+                s.v.remove(dir, name, false, clock::now())
+            }
+            Found::Boot(_) => {
+                s.forget_boot(key);
+                Ok(())
+            }
+            _ => s.fail("no such file"),
+        })
+        .is_ok()
 }
 
 /// Give a file or directory (with everything in it) another name or place.
 /// Nothing may be at the new path yet.
 pub fn rename(from: &str, to: &str) -> Result<(), &'static str> {
-    if in_proc(from) || in_proc(to) || from == procfs::DIR || to == procfs::DIR {
+    if in_proc(from) || in_proc(to) {
         return Err(PROC_READ_ONLY);
     }
     if !valid_key(to) {
         return Err("that is not a usable name");
     }
-    let mut fs = FS.lock();
-    if fs.files.contains_key(to) || fs.is_dir(to) {
-        return Err("something with the new name already exists");
-    }
-    let (parent, _) = split_parent(to);
-    if !parent.is_empty() && !fs.is_dir(parent) {
-        return Err("the new place is not a directory");
-    }
-    let inside = alloc::format!("{}/", from);
-    if to.starts_with(&inside) {
-        return Err("a directory cannot be moved into itself");
-    }
-    if let Some(data) = fs.files.remove(from) {
-        fs.boot.remove(from);
-        fs.files.insert(String::from(to), data);
-        let time = fs.times.remove(from).unwrap_or(0);
-        fs.times.insert(String::from(to), time);
-    } else if !from.is_empty() && fs.is_dir(from) {
-        let new_key = |old: &str| alloc::format!("{}{}", to, &old[from.len()..]);
-        let files: Vec<String> = fs.files.keys().filter(|k| k.starts_with(&inside)).cloned().collect();
-        for old in files {
-            if let Some(data) = fs.files.remove(&old) {
-                fs.boot.remove(&old);
-                fs.files.insert(new_key(&old), data);
+    run(|s| {
+        if !matches!(s.find(to)?, Found::Nothing) {
+            return s.fail("something with the new name already exists");
+        }
+        if to.strip_prefix(from).is_some_and(|rest| rest.starts_with('/')) {
+            return s.fail("a directory cannot be moved into itself");
+        }
+        let (to_parent, to_name) = split_parent(to);
+        let to_dir = s.existing_folder(to_parent, "the new place is not a directory")?;
+        match s.find(from)? {
+            Found::Nothing => s.fail("no such file or directory"),
+            Found::Boot(data) => {
+                s.room(data.len() as u64)?;
+                s.v.write_whole(to_dir, to_name, &data, clock::now())?;
+                s.forget_boot(from);
+                Ok(())
+            }
+            _ if from.is_empty() => s.fail("the root directory cannot be moved"),
+            _ => {
+                let (parent, name) = split_parent(from);
+                let dir = s.existing_folder(parent, "no such directory")?;
+                s.v.rename((dir, name), (to_dir, to_name), clock::now())
             }
         }
-        let dirs: Vec<String> = fs.dirs.iter().filter(|k| *k == from || k.starts_with(&inside)).cloned().collect();
-        for old in dirs {
-            fs.dirs.remove(&old);
-            fs.dirs.insert(new_key(&old));
-        }
-        let times: Vec<String> = fs.times.keys().filter(|k| *k == from || k.starts_with(&inside)).cloned().collect();
-        for old in times {
-            if let Some(time) = fs.times.remove(&old) {
-                fs.times.insert(new_key(&old), time);
-            }
-        }
-        fs.add_dir(to);
-    } else {
-        return Err("no such file or directory");
-    }
-    fs.persist();
-    Ok(())
+    })
 }
 
 /// Make an empty directory. Fails if something already exists at the path.
 pub fn make_dir(key: &str) -> Result<(), &'static str> {
-    let mut fs = FS.lock();
     if key.is_empty() {
         return Err("the root directory already exists");
     }
@@ -468,56 +588,36 @@ pub fn make_dir(key: &str) -> Result<(), &'static str> {
     if in_proc(key) {
         return Err(PROC_READ_ONLY);
     }
-    if fs.files.contains_key(key) {
-        return Err("a file with that name already exists");
-    }
-    if fs.dirs.contains(key) {
-        return Err("that directory already exists");
-    }
-    let (parent, _) = split_parent(key);
-    if !parent.is_empty() && !fs.is_dir(parent) {
-        return Err("the parent directory does not exist");
-    }
-    fs.add_dir(key);
-    fs.persist();
-    Ok(())
+    run(|s| {
+        match s.find(key)? {
+            Found::File(_) | Found::Boot(_) => return s.fail("a file with that name already exists"),
+            Found::Dir(_) => return s.fail("that directory already exists"),
+            Found::Nothing => {}
+        }
+        let (parent, name) = split_parent(key);
+        let dir = s.existing_folder(parent, "the parent directory does not exist")?;
+        s.v.create(dir, name, DIR, clock::now()).map(|_| ())
+    })
 }
 
 /// Remove a directory. Without `recursive` it must be empty.
 pub fn remove_dir(key: &str, recursive: bool) -> Result<(), &'static str> {
-    let mut fs = FS.lock();
     if key.is_empty() {
         return Err("the root directory cannot be removed");
     }
     if in_proc(key) {
         return Err(PROC_READ_ONLY);
     }
-    if !fs.is_dir(key) {
-        return Err("no such directory");
-    }
-    let prefix = alloc::format!("{}/", key);
-    let has_children =
-        fs.files.keys().any(|k| k.starts_with(&prefix)) || fs.dirs.iter().any(|k| k.starts_with(&prefix));
-    if has_children && !recursive {
-        return Err("the directory is not empty (use rm -r)");
-    }
-    let doomed: Vec<String> =
-        fs.files.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
-    let mut persist = false;
-    for k in doomed {
-        fs.files.remove(&k);
-        if !fs.boot.remove(&k) {
-            persist = true;
-        }
-    }
-    fs.dirs.retain(|k| k != key && !k.starts_with(&prefix));
-    fs.times.retain(|k, _| k != key && !k.starts_with(&prefix));
-    fs.persist();
-    let _ = persist;
-    Ok(())
+    run(|s| {
+        let Found::Dir(_) = s.find(key)? else { return s.fail("no such directory") };
+        let (parent, name) = split_parent(key);
+        let dir = s.existing_folder(parent, "no such directory")?;
+        s.v.remove(dir, name, !recursive, clock::now())
+    })
 }
 
 /// One entry in a directory listing.
+#[derive(Clone)]
 pub struct Entry {
     pub name: String,
     pub size: usize,
@@ -528,80 +628,714 @@ pub struct Entry {
 }
 
 /// What is at a key: (is it a directory, size in bytes, last modified).
-pub fn stat(key: &str) -> Option<(bool, usize, u64)> {
+pub fn stat(key: &str) -> Option<(bool, u64, u64)> {
     if key == procfs::DIR {
         return Some((true, 0, clock::now()));
     }
     if let Some(name) = procfs::entry(key) {
-        return procfs::read(name).map(|text| (false, text.len(), clock::now()));
+        return procfs::read(name).map(|text| (false, text.len() as u64, clock::now()));
     }
-    let fs = FS.lock();
-    let modified = fs.times.get(key).copied().unwrap_or(0);
-    if let Some(data) = fs.files.get(key) {
-        return Some((false, data.len(), modified));
-    }
-    fs.is_dir(key).then_some((true, 0, modified))
+    run(|s| match s.find(key)? {
+        Found::Nothing => Ok(None),
+        Found::Boot(data) => Ok(Some((false, data.len() as u64, s.boot_time))),
+        Found::File(file) => s.v.inode(file).map(|i| Some((false, i.size, i.changed))),
+        Found::Dir(file) => s.v.inode(file).map(|i| Some((true, 0, i.changed))),
+    })
+    .ok()
+    .flatten()
 }
 
-/// Bytes held in files, and how many files there are.
-pub fn usage() -> (usize, usize) {
-    let fs = FS.lock();
-    (fs.files.values().map(|data| data.len()).sum(), fs.files.len())
+/// Bytes in files, and how many files there are.
+pub fn usage() -> (u64, u64) {
+    let guard = STATE.lock();
+    let Some(s) = guard.as_ref() else { return (0, 0) };
+    let (bytes, files) = s.v.usage();
+    (bytes + s.boot.values().map(|d| d.len() as u64).sum::<u64>(), files + s.boot.len() as u64)
 }
 
-/// List the immediate children of a directory.
-pub fn list(dir: &str) -> Vec<Entry> {
+/// The immediate children of a directory, sorted by name.
+pub fn list(dir: &str) -> Arc<Vec<Entry>> {
     if dir == procfs::DIR {
         let now = clock::now();
-        return procfs::ENTRIES
-            .iter()
-            .map(|name| Entry {
-                name: String::from(*name),
-                size: procfs::read(name).map_or(0, |text| text.len()),
-                is_dir: false,
-                saved: false,
-                modified: now,
-            })
-            .collect();
+        return Arc::new(
+            procfs::ENTRIES
+                .iter()
+                .map(|name| Entry {
+                    name: String::from(*name),
+                    size: procfs::read(name).map_or(0, |text| text.len()),
+                    is_dir: false,
+                    saved: false,
+                    modified: now,
+                })
+                .collect(),
+        );
     }
-    let fs = FS.lock();
-    let mounted = disk::is_mounted();
-    let prefix = if dir.is_empty() { String::new() } else { alloc::format!("{}/", dir) };
-    // child name -> (is_dir, size, is a saved (non-boot) file?)
-    let mut children: BTreeMap<String, (bool, usize, bool)> = BTreeMap::new();
+    run(|s| s.list(dir)).unwrap_or_default()
+}
 
-    let mut consider = |key: &str, size: usize, is_file: bool, saved: bool| {
-        let Some(rest) = key.strip_prefix(&prefix) else { return };
-        if rest.is_empty() {
-            return;
+// ---------------------------------------------------------------- open files
+
+/// How `open` opens a file.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Read,
+    /// Written from scratch: what is written becomes the file when it is
+    /// closed. Until then the old one stays.
+    Replace,
+    /// Added to at its end.
+    Append,
+    /// Read and changed where it is.
+    Change,
+}
+
+/// An open file. (Copies of a descriptor share it, and so its position.)
+pub struct Open {
+    generation: u64,
+    file: u64,
+    mode: Mode,
+    key: IrqLock<Option<String>>,
+    position: IrqLock<u64>,
+}
+
+/// What opening a file gives: the file, or (for /proc and boot files) its
+/// contents.
+pub enum Opened {
+    File(Open),
+    Data(Bytes),
+}
+
+pub fn open(key: &str, mode: Mode) -> Result<Opened, &'static str> {
+    if mode == Mode::Read {
+        if let Some(name) = procfs::entry(key) {
+            return procfs::read(name).map(|text| Opened::Data(Arc::new(text.into_bytes()))).ok_or("no such file");
         }
-        match rest.find('/') {
-            // A deeper key: its first component is a subdirectory.
-            Some(cut) => {
-                children.entry(String::from(&rest[..cut])).or_insert((true, 0, false));
+    } else if in_proc(key) {
+        return Err(PROC_READ_ONLY);
+    } else if !valid_key(key) {
+        return Err("that is not a usable file name");
+    }
+    run(|s| {
+        let found = s.find(key)?;
+        let now = clock::now();
+        let (parent, name) = split_parent(key);
+        let (file, replaces) = match (found, mode) {
+            (Found::Dir(_), _) => return s.fail("that is a directory"),
+            (Found::Nothing, Mode::Read) => return s.fail("no such file"),
+            (Found::Boot(data), Mode::Read) => return Ok(Opened::Data(data)),
+            (_, Mode::Replace) => (s.v.create_unnamed(now)?, true),
+            (Found::File(file), _) => (file, false),
+            (Found::Nothing, _) => {
+                let dir = s.folder(parent)?;
+                (s.v.create(dir, name, FILE, now)?, false)
             }
-            None => {
-                let entry = children.entry(String::from(rest)).or_insert((!is_file, size, saved));
-                if is_file {
-                    *entry = (false, size, saved);
+            // A boot file is changed: that makes it one of yours.
+            (Found::Boot(data), _) => {
+                s.room(data.len() as u64)?;
+                let file = s.v.write_whole(ROOT, name, &data, now)?;
+                s.forget_boot(key);
+                (file, false)
+            }
+        };
+        s.v.open(file);
+        Ok(Opened::File(Open {
+            generation: s.generation,
+            file,
+            mode,
+            key: IrqLock::new(replaces.then(|| String::from(key))),
+            position: IrqLock::new(0),
+        }))
+    })
+}
+
+impl Open {
+    pub fn read(&self, out: &mut [u8]) -> Result<usize, &'static str> {
+        run(|s| {
+            let file = s.number(self.generation, self.file)?;
+            let mut position = self.position.lock();
+            let n = s.v.read_at(file, *position, out)?;
+            *position += n as u64;
+            Ok(n)
+        })
+    }
+
+    pub fn write(&self, data: &[u8]) -> Result<(), &'static str> {
+        if self.mode == Mode::Read {
+            return Err("the file was opened for reading only");
+        }
+        run(|s| {
+            let file = s.number(self.generation, self.file)?;
+            s.room(data.len() as u64)?;
+            let at = if self.mode == Mode::Append { s.v.inode(file)?.size } else { *self.position.lock() };
+            s.v.write_at(file, at, data, clock::now())?;
+            *self.position.lock() = at + data.len() as u64;
+            Ok(())
+        })
+    }
+
+    /// Move to a place counted from the start (0), from here (1) or from
+    /// the end (2). Returns the new place.
+    pub fn seek(&self, offset: i64, from: u64) -> Result<u64, &'static str> {
+        run(|s| {
+            let file = s.number(self.generation, self.file)?;
+            let base = match from {
+                0 => 0,
+                1 => *self.position.lock(),
+                2 => s.v.inode(file)?.size,
+                _ => return s.fail("there is no such way to seek"),
+            };
+            match base.checked_add_signed(offset).filter(|at| *at < 1 << 52) {
+                Some(at) => {
+                    *self.position.lock() = at;
+                    Ok(at)
+                }
+                None => s.fail("that is before the start of the file"),
+            }
+        })
+    }
+
+    pub fn truncate(&self, size: u64) -> Result<(), &'static str> {
+        if self.mode == Mode::Read {
+            return Err("the file was opened for reading only");
+        }
+        if size >= 1 << 52 {
+            return Err("files cannot be that long");
+        }
+        run(|s| {
+            let file = s.number(self.generation, self.file)?;
+            while s.v.truncate(file, size, clock::now())? {}
+            Ok(())
+        })
+    }
+
+    /// A file written from scratch is not to take its name after all.
+    pub fn abandon(&self) {
+        *self.key.lock() = None;
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let mut guard = STATE.lock();
+        let Some(s) = guard.as_mut() else { return };
+        s.closed.push_back(Closed { generation: self.generation, file: self.file, key: self.key.lock().take() });
+        // Usually it can be finished at once; if not, the disk's thread will.
+        if !s.frozen && s.finish().is_ok() {
+            s.settle();
+        } else if !core::mem::replace(&mut s.kicked, true) {
+            drop(guard);
+            sched::wake(Wait::DiskWork);
+        }
+    }
+}
+
+/// Wait until everything changed up to now is on the disk.
+pub fn sync() -> Result<(), &'static str> {
+    let me = sched::current_id();
+    let result = run(|s| {
+        if s.disk.is_none() {
+            return Ok(());
+        }
+        let changes = s.v.changes;
+        let wanted = *s.syncs.entry(me).or_insert(changes);
+        if s.v.saved >= wanted || !s.v.has_changes() {
+            s.syncs.remove(&me);
+            return Ok(());
+        }
+        s.v.hurry = true;
+        Err(Error::Busy)
+    });
+    if result.is_err() && !waiting() {
+        if let Some(s) = STATE.lock().as_mut() {
+            s.syncs.remove(&me);
+        }
+    }
+    result
+}
+
+// ---------------------------------------------------------------- the disk's side
+
+fn with(f: &mut dyn FnMut(&mut Volume)) {
+    if let Some(s) = STATE.lock().as_mut() {
+        f(&mut s.v);
+    }
+}
+
+/// Read what someone is waiting for.
+fn serve(device: &mut dyn BlockDevice) -> bool {
+    let any = rdxfs::serve(device, &mut |f| with(f));
+    if any {
+        sched::wake(Wait::Disk);
+    }
+    any
+}
+
+/// The disk during long work: whoever waits for something from it gets that
+/// in between.
+struct Polite<'a>(&'a mut dyn BlockDevice);
+
+impl BlockDevice for Polite<'_> {
+    fn sectors(&self) -> u64 {
+        self.0.sectors()
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> bool {
+        serve(self.0);
+        self.0.read(lba, buf)
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> bool {
+        serve(self.0);
+        self.0.write(lba, buf)
+    }
+    fn flush(&mut self) -> bool {
+        self.0.flush()
+    }
+}
+
+fn log(text: &str) {
+    crate::klog::write_fmt(format_args!("[disk] {}\n", text));
+}
+
+/// Do what there is to do with the disk the files are on. Called by the
+/// thread that owns it, again and again (see `rest`).
+pub fn tend(device: &mut dyn BlockDevice) {
+    loop {
+        let mut again = false;
+        if let Some(s) = STATE.lock().as_mut() {
+            s.kicked = false;
+            if !s.frozen && !s.closed.is_empty() {
+                again = s.finish() == Err(Error::Miss);
+                s.settle();
+            }
+        }
+        if !serve(device) && !again {
+            break;
+        }
+    }
+    let now = arch::ticks();
+    let (note, save, stop, job, kind) = {
+        let mut guard = STATE.lock();
+        let Some(s) = guard.as_mut() else { return };
+        let Some(disk) = &s.disk else { return };
+        let stop = s.stop == Stop::Asked;
+        let due = s.v.hurry || (s.first_change != 0 && now >= s.first_change + arch::TICK_HZ);
+        (s.note.take(), s.v.has_changes() && now >= s.retry_at && due, stop, s.job, disk.kind)
+    };
+    if let Some(note) = note {
+        if let Err(e) = disk::write_note(device, &note) {
+            log(&format!("could not write the boot note: {}", e));
+        }
+    }
+    if save || stop {
+        let result = rdxfs::commit(&mut Polite(device), &mut |f| with(f), stop);
+        saved(result, stop, kind);
+    }
+    if let (Some(repair), false) = (job, stop) {
+        let text = check(device, repair);
+        if let Some(s) = STATE.lock().as_mut() {
+            s.report = text;
+            s.job = None;
+            s.frozen = false;
+        }
+        sched::wake(Wait::Disk);
+    }
+}
+
+fn saved(result: Result<(), &'static str>, stop: bool, kind: &str) {
+    let mut guard = STATE.lock();
+    let Some(s) = guard.as_mut() else { return };
+    let before = s.failed;
+    s.failed = result.err();
+    s.first_change = if s.v.has_changes() { arch::ticks().max(1) } else { 0 };
+    if stop {
+        s.stop = result.map_or_else(Stop::Failed, |_| Stop::Done);
+    }
+    if result.is_err() {
+        s.retry_at = arch::ticks() + 5 * arch::TICK_HZ;
+    } else {
+        s.retry_at = 0;
+        let limit = s.limit();
+        s.v.shrink(limit);
+    }
+    drop(guard);
+    sched::wake(Wait::Disk);
+    match (before, result) {
+        (None, Err(e)) => log(&format!("could not save to the {} disk: {} (trying again every 5 seconds)", kind, e)),
+        (Some(_), Ok(())) => log(&format!("the files are saved to the {} disk now", kind)),
+        _ => {}
+    }
+}
+
+/// Sleep until there is something to do for `tend`, but not for longer than
+/// so many ticks. `seen`: from sched::events, before the last look.
+pub fn rest(seen: u64, ticks: u64) {
+    if sched::block_until(Wait::DiskWork, seen, arch::ticks() + ticks) {
+        sched::yield_now();
+    }
+}
+
+/// Look the whole disk over, and put it in order if need be and wanted.
+fn check(device: &mut dyn BlockDevice, repair: bool) -> String {
+    let started = arch::ticks();
+    if repair {
+        // Nothing may change from here on: it would be lost.
+        if let Some(s) = STATE.lock().as_mut() {
+            s.frozen = true;
+        }
+    }
+    if let Err(e) = rdxfs::commit(&mut Polite(device), &mut |f| with(f), false) {
+        return format!("The disk could not be checked: {}.\n", e);
+    }
+    let r = rdxfs::check(&mut Polite(device), true, false);
+    let mut text = format!(
+        "{} files and {} directories in {} MiB, looked through in {} s.\n",
+        r.files,
+        r.dirs,
+        r.used * BLOCK as u64 >> 20,
+        (arch::ticks() - started) / arch::TICK_HZ
+    );
+    if r.count == 0 {
+        text.push_str("Everything is in order.\n");
+        return text;
+    }
+    text.push_str(&format!("{} problem(s):\n", r.count));
+    for p in &r.problems {
+        text.push_str(&format!("  {}\n", p));
+    }
+    if !repair {
+        text.push_str("To repair what can be repaired: fsck repair\n");
+        return text;
+    }
+    match rdxfs::repair(device) {
+        Ok(v) => {
+            let left = rdxfs::check(device, false, false).count;
+            if let Some(s) = STATE.lock().as_mut() {
+                s.v.replaced_by(v);
+                s.listed = None;
+            }
+            text.push_str(if left == 0 {
+                "Repaired. Files that had lost their name are in /lost+found; damaged contents stay damaged.\n"
+            } else {
+                "Repaired, but not everything is in order.\n"
+            });
+            log("the disk was repaired");
+        }
+        Err(e) => text.push_str(&format!("It could not be repaired: {}.\n", e)),
+    }
+    text
+}
+
+/// Ask for a check of the disk. `report` says how it went.
+pub fn ask_check(repair: bool) -> Result<(), &'static str> {
+    let mut guard = STATE.lock();
+    let Some(s) = guard.as_mut() else { return Err("there are no files yet") };
+    if !s.disk.as_ref().is_some_and(|d| !d.lost) {
+        return Err("there is no RDX disk to check");
+    }
+    if s.job.is_none() {
+        s.job = Some(repair);
+    }
+    drop(guard);
+    sched::wake(Wait::DiskWork);
+    Ok(())
+}
+
+/// /proc/fsck
+pub fn report() -> String {
+    STATE.lock().as_ref().map_or(String::new(), |s| if s.job.is_some() { String::from("checking\n") } else { s.report.clone() })
+}
+
+/// A note for the boot code, to be written into the disk's first sector.
+pub fn set_note(area: Vec<u8>) -> bool {
+    let mut guard = STATE.lock();
+    let Some(s) = guard.as_mut().filter(|s| s.disk.is_some()) else { return false };
+    s.note = Some(area);
+    drop(guard);
+    sched::wake(Wait::DiskWork);
+    true
+}
+
+/// Save everything and mark the disk as properly closed; wait for that.
+/// Fine (true) if there is no disk.
+pub fn stop() -> Result<bool, &'static str> {
+    {
+        let mut guard = STATE.lock();
+        let Some(s) = guard.as_mut() else { return Ok(false) };
+        if !s.disk.as_ref().is_some_and(|d| !d.lost) {
+            return Ok(false);
+        }
+        s.stop = Stop::Asked;
+    }
+    sched::wake(Wait::DiskWork);
+    let deadline = arch::ticks() + 90 * arch::TICK_HZ; // (a slow drive may need long)
+    while arch::ticks() < deadline {
+        let answer = STATE.lock().as_ref().map_or(Stop::Done, |s| s.stop);
+        match answer {
+            Stop::Done => return Ok(true),
+            Stop::Failed(why) => {
+                go_on();
+                return Err(why);
+            }
+            _ => sched::sleep_ms(10),
+        }
+    }
+    go_on();
+    Err("the disk did not answer")
+}
+
+/// After `stop`: the disk stays in use after all.
+pub fn go_on() {
+    if let Some(s) = STATE.lock().as_mut() {
+        s.stop = Stop::No;
+    }
+}
+
+// ---------------------------------------------------------------- disks coming and going
+
+/// What `attach` did.
+pub enum Attached {
+    /// So many files were on it.
+    Files(u64),
+    /// It is the one that was pulled out; what was not saved then is now.
+    Again,
+}
+
+/// Use this disk from now on. Files made while there was none move onto it
+/// (and win over what has the same name there).
+pub fn attach(device: &mut dyn BlockDevice, mut v: Volume, kind: &'static str, model: &str) -> Result<Attached, &'static str> {
+    type Moving = (Option<String>, u64, Inode, Vec<(u64, Bytes)>);
+    let disk = Disk { kind, model: String::from(model), bytes: device.sectors() * rdxfs::SECTOR as u64, lost: false };
+    let mut things: Vec<Moving> = Vec::new();
+    {
+        let mut guard = STATE.lock();
+        let s = guard.as_mut().ok_or("there are no files yet")?;
+        if s.disk.as_ref().is_some_and(|d| d.lost) {
+            if s.v.id == v.id && (s.v.saves() == v.saves() || s.v.saves() == v.saves() + 1) {
+                s.disk = Some(disk);
+                s.failed = None;
+                s.retry_at = 0;
+                drop(guard);
+                sched::wake(Wait::Disk);
+                return Ok(Attached::Again);
+            }
+            if s.v.has_changes() {
+                log("this is not the disk that was unplugged, or it was changed since: the last changes are lost");
+            }
+            s.let_go();
+        }
+        if s.disk.is_some() {
+            return Err("another RDX disk is already in use");
+        }
+        s.frozen = true;
+        // (Everything is in memory, so none of this can miss.)
+        let mut todo = vec![(String::new(), ROOT)];
+        let mut named = alloc::collections::BTreeSet::new();
+        while let Some((path, dir)) = todo.pop() {
+            for n in s.v.list(dir).unwrap_or_default() {
+                let Ok(inode) = s.v.inode(n.file) else { continue };
+                let full = if path.is_empty() { n.name } else { format!("{}/{}", path, n.name) };
+                named.insert(n.file);
+                things.push((Some(full.clone()), n.file, inode, s.v.pages_of(n.file)));
+                if n.kind == DIR {
+                    todo.push((full, n.file));
                 }
             }
         }
-    };
-
-    for (key, data) in fs.files.iter() {
-        consider(key, data.len(), true, mounted && !fs.boot.contains(key));
+        let opened: Vec<(u64, u32)> = s.v.opened().collect();
+        for (file, _) in opened {
+            if !named.contains(&file) {
+                if let Ok(inode) = s.v.inode(file) {
+                    things.push((None, file, inode, s.v.pages_of(file)));
+                }
+            }
+        }
     }
-    for key in fs.dirs.iter() {
-        consider(key, 0, false, false);
+    let mut count = v.usage().1;
+    let mut numbers = BTreeMap::new();
+    let result = (|| -> Result<(), Error> {
+        for (path, old, inode, pages) in things {
+            let file = match &path {
+                None => rdxfs::insist(device, &mut v, |v| v.create_unnamed(inode.changed))?,
+                Some(path) => {
+                    let (parent, name) = split_parent(path);
+                    let dir = rdxfs::insist(device, &mut v, |v| v.walk(parent))?.ok_or(Error::Missing)?.0;
+                    match rdxfs::insist(device, &mut v, |v| v.find(dir, name))? {
+                        Some((there, DIR)) if inode.kind == DIR => there,
+                        there => {
+                            if there.is_some() {
+                                rdxfs::insist(device, &mut v, |v| v.remove(dir, name, false, inode.changed))?;
+                                count = count.saturating_sub(1);
+                            }
+                            rdxfs::insist(device, &mut v, |v| v.create(dir, name, inode.kind, inode.changed))?
+                        }
+                    }
+                }
+            };
+            if inode.kind == FILE {
+                v.open(file); // (or it might be cleared away meanwhile)
+                for (page, data) in pages {
+                    let at = page * BLOCK as u64;
+                    let n = inode.size.saturating_sub(at).min(BLOCK as u64) as usize;
+                    rdxfs::insist(device, &mut v, |v| v.write_at(file, at, &data[..n], inode.changed))?;
+                }
+                while rdxfs::insist(device, &mut v, |v| v.truncate(file, inode.size, inode.changed))? {}
+            }
+            numbers.insert(old, file);
+        }
+        Ok(())
+    })();
+    let names = rdxfs::insist(device, &mut v, |v| v.list(ROOT)).unwrap_or_default();
+    let mut guard = STATE.lock();
+    let s = guard.as_mut().unwrap();
+    s.frozen = false;
+    if let Err(e) = result {
+        drop(guard);
+        sched::wake(Wait::Disk);
+        return Err(words(e));
     }
-    consider(procfs::DIR, 0, false, false); // /proc shows up in the root
+    let open: BTreeMap<u64, u32> = s.v.opened().collect();
+    for (old, new) in &numbers {
+        if let Some(&n) = open.get(old) {
+            s.moved.insert((s.generation, *old), *new);
+            for _ in 0..n {
+                v.open(*new);
+            }
+        }
+        v.close(*new); // (does nothing for a directory)
+    }
+    for n in names {
+        s.forget_boot(&n.name);
+    }
+    s.v = v;
+    s.generation += 1;
+    s.disk = Some(disk);
+    s.stop = Stop::No;
+    s.failed = None;
+    s.retry_at = 0;
+    s.settle();
+    drop(guard);
+    sched::wake(Wait::Disk);
+    Ok(Attached::Files(count))
+}
 
-    children
-        .into_iter()
-        .map(|(name, (is_dir, size, saved))| {
-            let modified = fs.times.get(&alloc::format!("{}{}", prefix, name)).copied().unwrap_or(0);
-            Entry { name, size, is_dir, saved, modified }
-        })
-        .collect()
+impl State {
+    /// Go on without the disk, and without what is on it.
+    fn let_go(&mut self) {
+        self.v = State::nowhere();
+        self.generation += 1;
+        self.moved.clear();
+        self.disk = None;
+        self.first_change = 0;
+        self.failed = None;
+        self.stop = Stop::No;
+        self.job = None;
+        self.frozen = false;
+    }
+}
+
+/// The disk was closed (see `stop`) and is not used any more.
+pub fn detach() {
+    if let Some(s) = STATE.lock().as_mut() {
+        s.let_go();
+    }
+    sched::wake(Wait::Disk);
+}
+
+/// The disk was pulled out.
+pub fn lost() {
+    if let Some(s) = STATE.lock().as_mut() {
+        if let Some(d) = &mut s.disk {
+            d.lost = true;
+        }
+        s.job = None;
+        s.frozen = false;
+    }
+    sched::wake(Wait::Disk);
+}
+
+pub fn disk_info() -> Option<disk::Info> {
+    let guard = STATE.lock();
+    let s = guard.as_ref()?;
+    let d = s.disk.as_ref().filter(|d| !d.lost)?;
+    let overhead = s.v.overhead();
+    let waiting = s.v.dirty_bytes() / BLOCK as u64;
+    Some(disk::Info {
+        kind: d.kind,
+        model: d.model.clone(),
+        size_bytes: d.bytes,
+        capacity_bytes: (s.v.blocks - overhead) * BLOCK as u64,
+        used_bytes: (s.v.used_blocks().saturating_sub(overhead) + waiting) * BLOCK as u64,
+        saves: s.v.saves(),
+    })
+}
+
+// ---------------------------------------------------------------- starting
+
+/// Returns (files from the boot disk, files from the RDX disk or None if
+/// there is no RDX disk).
+pub fn init(boot: &BootInfo) -> (usize, Option<usize>) {
+    let mut files: BTreeMap<String, Bytes> = BTreeMap::new();
+    files.insert(
+        String::from("readme.txt"),
+        b"Welcome to RDX.\n\nPrograms (.exe) and scripts (.rx) come from the \\bin folder of the boot disk.\nRun a program by typing its name:   hello      guess      primes 1000\nThe graphical desktop:              desktop    (Log out on its taskbar comes back here)\nMake folders and move around:       mkdir docs    cd docs    pwd    cd ..\nWrite a script:                     edit mine.rx   then   rx mine\nWrite a C program:                  edit mine.c    then   c-comp mine.c   then   mine\nExamples:                           rx demo    rx worm    c-comp sample.c\nFiles you create are saved to the RDX disk when one is attached (see: disk).\n".to_vec().into(),
+    );
+    let mut from_boot = 1;
+    for f in boot.files() {
+        let name = String::from_utf8_lossy(f.name()).to_ascii_lowercase();
+        files.insert(name, Arc::new(f.data().to_vec()));
+        from_boot += 1;
+    }
+    *STATE.lock() = Some(State::new(files));
+
+    let mut from_disk = None;
+    for mut found in disk::sata_disks() {
+        if from_disk.is_some() || !found.rdx {
+            disk::found_add(found.entry);
+            continue;
+        }
+        let model = found.entry.model.clone();
+        match disk::prepare(&mut found.device) {
+            Prepared::Ready(v) => match attach(&mut found.device, v, "SATA", &model) {
+                Ok(attached) => {
+                    from_disk = Some(if let Attached::Files(n) = attached { n as usize } else { 0 });
+                    found.entry.state = "in use";
+                    *DEVICE.lock() = Some(Box::new(found.device));
+                }
+                Err(e) => crate::println!("       the RDX disk cannot be used: {}", e),
+            },
+            Prepared::Old(contents, why) => {
+                crate::println!("       WARNING: the RDX disk is not being written to: {}", why);
+                found.entry.state = "RDX disk, only read";
+                take_in(contents);
+            }
+            Prepared::Not(why) => {
+                crate::println!("       the RDX disk cannot be used: {}", why);
+                found.entry.state = "RDX disk, damaged";
+            }
+        }
+        disk::found_add(found.entry);
+    }
+    (from_boot, from_disk)
+}
+
+/// Files from a disk that could only be read: have them in memory at least.
+pub fn take_in(c: crate::olddisk::Contents) {
+    for dir in &c.dirs {
+        let _ = run(|s| s.folder(dir).map(|_| ()));
+    }
+    for (key, data) in &c.files {
+        let _ = write(key, data);
+    }
+}
+
+/// Give the SATA disk a thread of its own. (Until then `run` does its work.)
+pub fn start() {
+    if DEVICE.lock().is_some() {
+        sched::spawn("disk", || {
+            let Some(mut device) = DEVICE.lock().take() else { return };
+            loop {
+                let seen = sched::events();
+                tend(&mut *device);
+                rest(seen, arch::TICK_HZ / 5);
+            }
+        });
+    }
 }

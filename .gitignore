@@ -1,4 +1,5 @@
 /target
+/tools/fstest/target
 /build
 __pycache__/
 *.pyc

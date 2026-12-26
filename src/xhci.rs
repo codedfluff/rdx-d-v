@@ -25,10 +25,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::sync::IrqLock;
-use crate::disk::{self, BlockDevice, Volume, SECTOR};
+use crate::disk::{self, BlockDevice, Prepared, SECTOR};
 use crate::{arch, fs, input, keyboard, memory, pci, sched, serial};
 
 // ---------------------------------------------------------------- status log
@@ -99,9 +99,8 @@ pub fn devices() -> Vec<String> {
         .collect()
 }
 
-/// Asking the USB thread to eject the RDX disk: 0 nothing asked, 1 asked,
-/// 2 done, 3 there was none, 4 the last save failed.
-static EJECT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+/// The files are saved and the USB thread is to stop using the RDX disk.
+static LET_GO: AtomicBool = AtomicBool::new(false);
 
 /// Write out any changed files, then stop using the USB RDX disk so it can
 /// be unplugged safely.
@@ -109,17 +108,16 @@ pub fn eject() -> Result<(), &'static str> {
     if !disk::info().is_some_and(|info| info.kind == "USB") {
         return Err("no USB disk is in use");
     }
-    EJECT.store(1, Ordering::SeqCst);
-    let deadline = arch::ticks() + sched::ms_to_ticks(90_000); // (a slow drive may need long)
-    while arch::ticks() < deadline {
-        match EJECT.load(Ordering::SeqCst) {
-            1 => sched::sleep_ms(20),
-            2 => return Ok(()),
-            3 => return Err("no USB disk is in use"),
-            _ => return Err("the files could not be saved to it first, so it was not ejected"),
-        }
+    if fs::stop().is_err() {
+        return Err("the files could not be saved to it first, so it was not ejected");
     }
-    EJECT.store(0, Ordering::SeqCst);
+    LET_GO.store(true, Ordering::SeqCst);
+    for _ in 0..500 {
+        if !disk::is_mounted() {
+            return Ok(());
+        }
+        sched::sleep_ms(10);
+    }
     Err("the USB driver did not answer")
 }
 
@@ -419,7 +417,8 @@ struct Drive {
     tag: u32,
     name: String,
     /// The RDX filesystem on it, if it has one and we are using it.
-    volume: Option<Volume>,
+    /// It is the RDX disk that files are kept on.
+    in_use: bool,
 }
 
 /// Lets the generic disk code read and write a drive through its controller.
@@ -502,7 +501,6 @@ struct Controller {
     keyboards: Vec<Keyboard>,
     drives: Vec<Drive>,
     /// A save failed: when to try again (0: none did).
-    save_again: u64,
     /// What `enumerate` learnt about the device it last brought up.
     last_found: Option<UsbDevice>,
 }
@@ -581,7 +579,6 @@ impl Controller {
                 port_slot: vec![0; ports],
                 keyboards: Vec::new(),
                 drives: Vec::new(),
-            save_again: 0,
                 last_found: None,
             };
             const OOM: &str = "out of suitable memory";
@@ -1031,7 +1028,7 @@ impl Controller {
             sectors: 0,
             tag: 1,
             name: String::from("USB drive"),
-            volume: None,
+            in_use: false,
         });
         let d = self.drives.len() - 1;
 
@@ -1092,18 +1089,36 @@ impl Controller {
         if disk::is_mounted() {
             return Ok("drive ready (not used: another RDX disk is already mounted)");
         }
-        let mounted = Volume::mount(&mut DriveIo { controller: self, drive: d });
-        match mounted {
-            Some((volume, files)) => {
-                let restored = fs::merge_saved(files);
-                disk::set_info(Some(volume.info("USB", &self.drives[d].name, self.drives[d].sectors)));
-                self.drives[d].volume = Some(volume);
-                disk::found_state(&place, "in use");
-                log(format!("RDX disk mounted, {} saved file(s) restored", restored));
-                Ok("drive ready, in use as the RDX disk")
-            }
-            None => Ok("drive ready (no RDX signature, so it will not be written to)"),
+        if !rdx {
+            return Ok("drive ready (no RDX signature, so it will not be written to)");
         }
+        let name = self.drives[d].name.clone();
+        let mut device = DriveIo { controller: self, drive: d };
+        let volume = match disk::prepare(&mut device) {
+            Prepared::Ready(volume) => volume,
+            Prepared::Old(contents, why) => {
+                fs::take_in(contents);
+                disk::found_state(&place, "RDX disk, only read");
+                log(format!("the RDX disk is not being written to: {}", why));
+                return Ok("drive ready (an RDX disk, only read)");
+            }
+            Prepared::Not(why) => {
+                disk::found_state(&place, "RDX disk, damaged");
+                log(format!("the RDX disk cannot be used: {}", why));
+                return Err("RDX disk cannot be used");
+            }
+        };
+        match fs::attach(&mut device, volume, "USB", &name) {
+            Ok(fs::Attached::Files(n)) => log(format!("RDX disk mounted, {} saved file(s) restored", n)),
+            Ok(fs::Attached::Again) => log(String::from("the RDX disk is back; what was not saved yet is being saved now")),
+            Err(why) => {
+                log(format!("the RDX disk cannot be used: {}", why));
+                return Err("RDX disk cannot be used");
+            }
+        }
+        self.drives[d].in_use = true;
+        disk::found_state(&place, "in use");
+        Ok("drive ready, in use as the RDX disk")
     }
 
     /// Run one SCSI command using the bulk-only transport: a 31-byte command
@@ -1264,63 +1279,21 @@ impl Controller {
         true
     }
 
-    /// If files have changed, write them to the mounted USB disk.
+    /// Look after the RDX disk, if it is one of these drives.
     fn sync_drives(&mut self) {
-        let Some(d) = self.drives.iter().position(|drive| drive.volume.is_some()) else { return };
-        if let Some(note) = disk::take_pending_note() {
-            if let Err(e) = disk::write_note(&mut DriveIo { controller: self, drive: d }, &note) {
-                log(format!("could not write the boot note to the USB disk: {}", e));
-            }
+        let Some(d) = self.drives.iter().position(|drive| drive.in_use) else { return };
+        fs::tend(&mut DriveIo { controller: self, drive: d });
+        if LET_GO.swap(false, Ordering::SeqCst) {
+            self.drives[d].in_use = false;
+            fs::detach();
+            disk::found_state(&format!("USB port {}", self.drives[d].port + 1), "ejected");
+            log(String::from("the RDX disk was ejected: it is safe to unplug; files are no longer being saved"));
         }
-        if arch::ticks() < self.save_again || !fs::take_dirty() {
-            return;
-        }
-        let mut volume = self.drives[d].volume.take().unwrap();
-        let result = volume.save(&mut DriveIo { controller: self, drive: d }, &fs::snapshot());
-        match result {
-            Ok(()) => {
-                if self.save_again != 0 {
-                    log(String::from("the files are saved to the USB disk now"));
-                }
-                self.save_again = 0;
-                disk::set_info(Some(volume.info("USB", &self.drives[d].name, self.drives[d].sectors)));
-            }
-            Err(e) => {
-                if self.save_again == 0 {
-                    log(format!("could not save to the USB disk: {} (trying again every 5 seconds)", e));
-                }
-                fs::mark_dirty();
-                self.save_again = arch::ticks() + sched::ms_to_ticks(5000);
-            }
-        }
-        self.drives[d].volume = Some(volume);
-    }
-
-    /// Save to the USB RDX disk one last time and stop using it (asked for
-    /// through `eject`). Returns the answer for EJECT.
-    fn eject_disk(&mut self) -> u8 {
-        let Some(d) = self.drives.iter().position(|drive| drive.volume.is_some()) else { return 3 };
-        fs::take_dirty();
-        let mut volume = self.drives[d].volume.take().unwrap();
-        if let Err(e) = volume.save(&mut DriveIo { controller: self, drive: d }, &fs::snapshot()) {
-            log(format!("could not save to the USB disk before ejecting it: {}", e));
-            fs::mark_dirty();
-            self.drives[d].volume = Some(volume);
-            return 4;
-        }
-        disk::set_info(None);
-        disk::found_state(&format!("USB port {}", self.drives[d].port + 1), "ejected");
-        log(String::from("the RDX disk was ejected: it is safe to unplug; files are no longer being saved"));
-        2
     }
 
     /// One pass of housekeeping: key reports, auto-repeat, saving files,
     /// plug and unplug.
     fn service(&mut self) {
-        if EJECT.load(Ordering::SeqCst) == 1 && self.drives.iter().any(|drive| drive.volume.is_some()) {
-            let answer = self.eject_disk();
-            EJECT.store(answer, Ordering::SeqCst);
-        }
         while let Some(event) = self.next_event() {
             self.handle_unsolicited(event);
         }
@@ -1372,8 +1345,8 @@ impl Controller {
             } else if !connected && self.port_state[port] != 0 {
                 self.port_state[port] = 0;
                 self.keyboards.retain(|k| k.port != port);
-                if self.drives.iter().any(|drive| drive.port == port && drive.volume.is_some()) {
-                    disk::set_info(None);
+                if self.drives.iter().any(|drive| drive.port == port && drive.in_use) {
+                    fs::lost();
                     log(String::from("the RDX disk was unplugged; files are no longer being saved"));
                 }
                 self.drives.retain(|drive| drive.port != port);
@@ -1411,10 +1384,11 @@ fn task() {
         return;
     }
     loop {
+        let seen = sched::events();
         for c in controllers.iter_mut() {
             c.service();
         }
-        sched::sleep_ms(10);
+        fs::rest(seen, 1);
     }
 }
 

@@ -39,12 +39,14 @@ mod local;
 mod memory;
 mod mouse;
 mod net;
+mod olddisk;
 mod pci;
 mod pipe;
 mod procfs;
 mod procmem;
 mod pty;
 mod random;
+mod rdxfs;
 mod sched;
 mod serial;
 mod shell;
@@ -151,6 +153,7 @@ fn kmain(boot: &uefi::BootInfo) -> ! {
     }
     sound::start();
     sysconf::load(); // the settings kept in /system.cfg (see /proc/settings)
+    fs::start();
     ok("scheduler started, USB driver running in the background (see: usb)");
     println!();
     klog::started();

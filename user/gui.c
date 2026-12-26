@@ -540,6 +540,8 @@ int gui_notify(const char *text) {
     return 0;
 }
 
+void gui_stay(gui_window *w) { tell(MSG_UNSAVED, w->id, 2, NULL); }
+
 void gui_unsaved(gui_window *w, int on) {
     static int told_window = -1, told;
     if (told_window == (int)w->id ? told == !!on : !on) return;

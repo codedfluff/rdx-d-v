@@ -22,7 +22,7 @@ ESP = os.path.join(ROOT, "build", "esp")
 # with its own disks, ports and copy of the boot disk. Without arguments
 # they all run at the same time (about as long as the longest one);
 # `--part NAME` runs one, `--serial` one after the other in this process.
-ALL_PARTS = ["core", "browser", "net", "usb", "desktop"]
+ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk"]
 if "--part" in sys.argv:
     PARTS = [sys.argv[sys.argv.index("--part") + 1]]
     if PARTS[0] not in ALL_PARTS:
@@ -353,11 +353,11 @@ def connect(port):
     raise RuntimeError(f"could not connect to QEMU on port {port}")
 
 
-def start_qemu(machine="q35", extra=(), sata_disk=True):
+def start_qemu(machine="q35", extra=(), sata_disk=True, memory="256M"):
     global serial, mon, proc, cursor
     cursor = len(log)
     proc = subprocess.Popen([
-        qemu, "-machine", machine, "-m", "256M",
+        qemu, "-machine", machine, "-m", memory,
     ] + sum([["-accel", a] for a in os.environ.get("RDX_ACCEL", "whpx,tcg").split(",")], []) + [
         "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}",
         "-drive", f"format=raw,file=fat:rw:{ESP}",
@@ -498,7 +498,7 @@ try:
         check("sh runs a file of commands, and reads commands from a pipe",
               run("echo echo from-sh-file > s.rc", "rdx> ") and run("sh s.rc", "from-sh-file\r\n") and wait_for("rdx> ", 5)
               and run("echo echo piped-into-sh | sh", "piped-into-sh\r\n") and wait_for("rdx> ", 5))
-        filled = run("mkdir full", "rdx> ") and all(run(f"cp browser.exe full/{i}", "rdx> ", 20) for i in range(4))
+        filled = run("mkdir full", "rdx> ") and all(run(f"cp browser.exe full/{i}", "rdx> ", 20) for i in range(6))
         check("a full disk is an error, not a crash, and deleting makes room again",
               filled and run("cp browser.exe full/more", "the disk is full") and wait_for("rdx> ", 5)
               and run("cat full/more", "o such file") and wait_for("rdx> ", 5)
@@ -1001,9 +1001,24 @@ try:
         type_keys("ps > stuck.txt\r")
         type_keys("crashlog --stuck 99999 none\r")  # (the window that offers to end it goes away with the program)
         type_keys("ps > stuck2.txt\r")
+        click_at(800, 560)                  # the editor: work that is not saved
+        type_keys(" never saved")
         click_at(38, 783)
         type_keys("log out\r")
+        time.sleep(1.0)
+        mark = len(log)
+        type_keys("c")                      # it asks; Cancel: then the desktop stays
+        time.sleep(1.5)
+        stayed = "logged out" not in log[mark:]
+        click_at(135, 300)
+        type_keys("echo still-here > still.txt\r")
+        click_at(38, 783)
+        type_keys("log out\r")
+        time.sleep(1.0)
+        type_keys("d")                      # Discard: then it goes on by itself
         check("logging out still works after that", wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5))
+        check("work that is not saved holds up logging out until it is answered",
+              stayed and run("cat still.txt", "still-here\r\n") and wait_for("rdx> ", 5))
         check("the programs that were open went on after the desktop's crash",
               run("cat after.txt", "typed-after") and wait_for("rdx> ", 5)
               and run("cat kept.txt", "written before and after") and wait_for("rdx> ", 5))
@@ -1150,7 +1165,7 @@ try:
               run("ptyrun", "pseudo-terminal", 10) and wait_for("rdx> ", 10)
               and run("tty", "a terminal\r\n") and wait_for("rdx> ", 5))
         check("pipes, directories and screen control work inside it",
-              run("ls /proc | wc -l", "19\r\n") and wait_for("rdx> ", 5)
+              run("ls /proc | wc -l", "20\r\n") and wait_for("rdx> ", 5)
               and run("cd /proc", "rdx/proc> ") and run("cd /", "rdx> ")
               and run("top -n 1", "ptyrun.exe", 15) and wait_for("rdx> ", 5))
         send(b"sleep 100000\r")
@@ -1256,6 +1271,8 @@ try:
               run("rx", "rx> ") and run('let s = "0123456789abcdef"', "rx> ")
               and run("for i in 0..14 { s = s + s }", "rx> ", 30)
               and run('save("big.txt", s)', "1\r\n", 30) and run("exit()", "rdx> "))
+        check("files are read and changed in pieces, and kept while open",
+              run("filetest", "files in pieces: all well", 20) and wait_for("rdx> ", 5))
         check("mv renames, cp copies",
               run("write a.txt rename me", "rdx> ") and run("mv a.txt b.txt", "rdx> ")
               and run("cat a.txt", "no such file") and run("cp b.txt c.txt", "rdx> ")
@@ -1731,6 +1748,202 @@ try:
               and run("cat stick.txt", "kept on a usb stick\r\n") and wait_for("rdx> ", 5)
               and run("wc -l numbers.txt", "500\r\n") and wait_for("rdx> ", 5)
               and run("cat late.txt", "rdx> ") and "too late" not in log[log.rindex("cat late.txt"):])
+        stop_qemu()
+    if "disk" in PARTS:
+        # ================================================================ the disk itself
+        import random
+        import struct
+
+        def make_sparse(path, size):
+            if os.name == "nt":
+                subprocess.run(["fsutil", "sparse", "setflag", path], capture_output=True)
+            with open(path, "r+b") as f:  # (truncate would fill it with zeros on Windows)
+                f.seek(size - 1)
+                f.write(b"\0")
+
+        def room_taken(path):
+            """Bytes the file really takes on this computer."""
+            if os.name != "nt":
+                return os.stat(path).st_blocks * 512
+            import ctypes
+            high = ctypes.c_ulong()
+            size = ctypes.windll.kernel32.GetCompressedFileSizeW
+            size.restype = ctypes.c_ulong
+            low = size(ctypes.c_wchar_p(path), ctypes.byref(high))
+            return (high.value << 32) + low
+
+        def fnv(data):
+            h = 0xCBF29CE484222325
+            for b in data:
+                h = (h ^ b) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+            return h
+
+        def old_disk(path, files, slot, size=16 << 20):
+            """A disk as RDX wrote them before RDXFS, its files in one of the two slots."""
+            data = b"".join(struct.pack("<H", len(n)) + n.encode() + struct.pack("<I", len(d)) + d for n, d in files.items())
+            slot_sectors = (size // 512 - 16) // 2
+            with open(path, "wb") as f:
+                f.write(b"RDXDISK1")
+                f.seek(64)
+                f.write(b"display=1024x768\n")
+                f.seek(512 * (1 + slot))
+                f.write(b"RDXSNAP1" + struct.pack("<QQQ", 41 + slot, len(data), fnv(data)))
+                f.seek(512 * (16 + slot * slot_sectors))
+                f.write(data)
+                f.truncate(size)
+
+        def sector0():
+            with open(DISK, "rb") as f:
+                return f.read(512)
+
+        time_entry = b"".join(struct.pack("<H", len(n)) + n + struct.pack("<Q", 1700000000) for n in (b"old/deep/one.txt", b"two.txt"))
+        for slot in (0, 1):
+            files = {"old/deep/one.txt": b"kept from the old disk\n", "two.txt": b"two\n" * 5000, "old/": b"", "old/deep/": b"", "empty dir/": b"",
+                     "\x01mtimes": time_entry}
+            old_disk(DISK, files, slot)
+            start_qemu()
+            check(f"a disk in the old format is moved over (newest copy in half {slot + 1})",
+                  wait_for("rdx> ", 60) and "2 saved file(s) restored from SATA disk" in log[-6000:]
+                  and run("cat old/deep/one.txt", "kept from the old disk\r\n") and wait_for("rdx> ", 5)
+                  and run("wc -l two.txt", "5000\r\n") and wait_for("rdx> ", 5)
+                  and run("ls -l two.txt", "2023-11-1") and wait_for("rdx> ", 5)
+                  and run("ls", "empty dir/") and wait_for("rdx> ", 5)
+                  and run("dmesg | grep moved", "read back and compared") and wait_for("rdx> ", 5)
+                  and run("fsck", "Everything is in order", 20) and wait_for("rdx> ", 5))
+            first = sector0()
+            check("its note for the boot code is still there", first[:8] == b"RDXDISK2" and first[64:81] == b"display=1024x768\n")
+            stop_qemu()
+
+        # tools/disk.ps1: a full disk in the old format is made bigger, then moved.
+        if os.name == "nt":
+            def disk_tool(*args):
+                return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(ROOT, "tools", "disk.ps1"), *args],
+                                      capture_output=True, text=True)
+            aside = [DISK + ".smaller", DISK[:-4] + "-before-rdxfs.img"]
+            for path in aside:
+                if os.path.exists(path):
+                    os.remove(path)
+            old_disk(DISK, {"old/": b"", "old/full.txt": b"0123456\n" * 990000}, 1)
+            with open(DISK, "rb") as f:
+                was = f.read()
+            kept = disk_tool("keep", DISK).returncode == 0 and open(aside[1], "rb").read() == was
+            grown = disk_tool("bigger", DISK, "8").returncode == 0 and os.path.getsize(DISK) == 8 << 30 and open(aside[0], "rb").read() == was
+            mark = len(log)
+            start_qemu()
+            check("a full disk in the old format is kept, made bigger and moved over",
+                  kept and grown and wait_for("rdx> ", 90) and run("wc old/full.txt", "990000 lines, 990000 words, 7920000 bytes", 30) and wait_for("rdx> ", 5)
+                  and run("disk", "saves so far") and wait_for("rdx> ", 5)
+                  and int((re.findall(r"of (\d+) KiB available", log[mark:]) or [0])[-1]) > 8000000
+                  and run("fsck", "Everything is in order", 60) and wait_for("rdx> ", 5))
+            stop_qemu()
+            for path in aside + [DISK]:
+                os.remove(path)
+            check("a new disk is made with 8 GB, and used",
+                  disk_tool("new", DISK, "8").returncode == 0 and os.path.getsize(DISK) == 8 << 30)
+            start_qemu()
+            check("files survive on it",
+                  wait_for("rdx> ", 60) and run("echo on the new disk > new.txt", "rdx> ") and run("sync", "rdx> ") and run("cat new.txt", "on the new disk\r\n"))
+            stop_qemu()
+            check(f"it takes little room here ({room_taken(DISK) >> 20} MB)", room_taken(DISK) < 64 << 20)
+            old_disk(DISK, files, 1)
+            start_qemu()
+            wait_for("rdx> ", 60)
+            stop_qemu()
+
+        # The same disk, made bigger while RDX was off.
+        make_sparse(DISK, 1 << 30)
+        start_qemu()
+        mark = len(log)
+        check("a disk that was made bigger is used in full, and keeps its files",
+              wait_for("rdx> ", 60) and run("disk", "saves so far") and wait_for("rdx> ", 5)
+              and int((re.findall(r"of (\d+) KiB available", log[mark:]) or [0])[-1]) > 900000
+              and run("cat old/deep/one.txt", "kept from the old disk\r\n") and wait_for("rdx> ", 5))
+        check("a file bigger than what memory has for files is written, copied and read back",
+              run("filetest make big.bin 150", "made 150 MB", 90) and wait_for("rdx> ", 5)
+              and run("cat big.bin > big2.bin", "rdx> ", 90)
+              and run("filetest check big2.bin 150", "150 MB are right", 60) and wait_for("rdx> ", 5))
+        print("     " + "; ".join(re.findall(r"1\d\d MB[^\r\n]*a second", log[mark:])))
+        check("deleting it makes room again",
+              run("rm big.bin", "rdx> ") and run("rm big2.bin", "rdx> ") and run("sync", "rdx> ") and run("sync", "rdx> ")
+              and run("fsck", "Everything is in order", 30) and wait_for("rdx> ", 5))
+        used = re.findall(r"directories in (\d+) MiB", log[mark:])
+        check(f"so little of the disk is in use ({used[-1] if used else '?'} MiB)", bool(used) and int(used[-1]) < 24)
+
+        # PLAN.md's check of the whole wave (RDX_BIG=1; it needs 7 GB here).
+        if os.environ.get("RDX_BIG"):
+            stop_qemu()
+            make_sparse(DISK, 8 << 30)
+            start_qemu(memory="512M")
+            mark = len(log)
+            check("a 3 GB file is written, copied and read back with 512 MB of memory",
+                  wait_for("rdx> ", 60) and run("filetest make huge.bin 3072", "made 3072 MB", 600) and wait_for("rdx> ", 5)
+                  and run("cp huge.bin huge2.bin", "rdx> ", 600) and run("rm huge.bin", "rdx> ", 60) and run("mem", "rdx> ")
+                  and run("filetest check huge2.bin 3072", "3072 MB are right", 600) and wait_for("rdx> ", 5)
+                  and run("fsck", "Everything is in order", 600) and wait_for("rdx> ", 5))
+            print("     " + "; ".join(re.findall(r"3072 MB[^\r\n]*a second", log[mark:])))
+            run("rm huge2.bin", "rdx> ", 60)
+            run("sync", "rdx> ", 60)
+
+        # Power cuts: the machine is stopped dead while it writes.
+        cuts = int(os.environ.get("RDX_CUTS", "4"))
+        whole = 0
+        for cut in range(cuts):
+            send(b"filetest churn\r")
+            if not wait_for("round 20\r", 30):
+                break
+            time.sleep(random.random() * 2)
+            proc.kill()
+            proc.wait()
+            serial.close()
+            mon.close()
+            time.sleep(0.3)
+            start_qemu()
+            if not (wait_for("rdx> ", 60) and run("filetest whole", "all whole", 15) and wait_for("rdx> ", 5)
+                    and run("dmesg | grep properly", "it was checked and is in order") and wait_for("rdx> ", 5)):
+                break
+            whole += 1
+        check(f"after {whole} of {cuts} power cuts in the middle of writing everything is whole", whole == cuts)
+
+        # What is written from scratch becomes a file when the program ends:
+        # shutting down ends it in time for that.
+        send(b"filetest slow unfinished.txt &\r")
+        wait_for("rdx> ", 5)
+        # Damage: in a file's contents it is noticed, in the bitmap it is repaired.
+        run("echo a line with a mark in it: QQXXQQ > marked.txt", "rdx> ")
+        run("seq 3000 >> marked.txt", "rdx> ")
+        run("sync", "rdx> ")
+        send(b"shutdown\r")
+        check("shutting down saves the files first", wait_for("The files are saved.", 20))
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            pass
+        stop_qemu()
+        with open(DISK, "r+b") as f:
+            head = f.read(24 << 20)
+            f.seek(4096)
+            log_len = struct.unpack_from("<Q", head, 4096 + 40 + 24)[0]  # (the first group's bitmap)
+            at = head.rfind(b"QQXXQQ")
+            f.seek(at)
+            f.write(b"QQYXQQ")
+            f.seek(log_len * 4096 + 2000)
+            byte = f.read(1)
+            f.seek(log_len * 4096 + 2000)
+            f.write(bytes([byte[0] ^ 0x10]))
+        mark = len(log)
+        start_qemu()
+        check("damage in a file is an error, not wrong contents",
+              at > 0 and wait_for("rdx> ", 60) and run("cat marked.txt", "the disk is damaged there") and wait_for("rdx> ", 5))
+        check("what a program was writing when the machine was shut down is there",
+              run("head -n 1 unfinished.txt", "until the end\r\n") and wait_for("rdx> ", 5) and run("rm unfinished.txt", "rdx> "))
+        check("a disk that was closed properly is not checked at the start", run("dmesg | grep properly | wc -l", "0\r\n") and wait_for("rdx> ", 5))
+        check("fsck finds the damage",
+              run("fsck", "problem(s):", 20) and wait_for("bitmap 0 is damaged", 5) and wait_for("fsck repair", 5) and wait_for("rdx> ", 5))
+        check("fsck repair puts it in order",
+              run("fsck repair", "Repaired.", 30) and wait_for("rdx> ", 5)
+              and run("cat old/deep/one.txt", "kept from the old disk\r\n") and wait_for("rdx> ", 5)
+              and run("rm marked.txt", "rdx> ") and run("fsck", "Everything is in order", 20) and wait_for("rdx> ", 5)
+              and run("echo after the repair > after.txt", "rdx> ") and run("cat after.txt", "after the repair\r\n") and wait_for("rdx> ", 5))
         stop_qemu()
 except Exception as e:  # noqa: BLE001
     check(f"harness error: {e!r}", False)

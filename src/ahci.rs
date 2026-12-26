@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use crate::{memory, pci};
 
-use crate::disk::{BlockDevice, SECTOR};
+use crate::rdxfs::{BlockDevice, SECTOR};
 
 /// Locate the first AHCI controller (class 01, subclass 06, interface 01)
 /// and return the address of its memory-mapped registers (BAR 5).

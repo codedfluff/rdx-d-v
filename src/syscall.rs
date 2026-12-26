@@ -86,7 +86,7 @@ use crate::{clock, disk, fs, input, net, procmem, shm, smp, sound};
 
 const ERROR: u64 = u64::MAX;
 const MAX_IO: u64 = 1024 * 1024;
-/// A whole file can be written in one go up to this size.
+/// How much of a file can be written in one call of file_write.
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 /// Copy `len` bytes out of the calling process, refusing anything that is
@@ -194,6 +194,10 @@ fn fd_write(fd: u64, data: &[u8]) -> Outcome {
             Transfer::WouldBlock => Outcome::Retry(target.write_channel()),
             Transfer::Closed if matches!(target, Fd::PipeWrite(_)) => Outcome::BrokenPipe,
             Transfer::Closed => Outcome::Value(ERROR),
+            Transfer::Failed(why) => {
+                *process.last_error.lock() = why;
+                Outcome::Value(ERROR)
+            }
         },
     }
 }
@@ -244,6 +248,10 @@ fn fd_read(fd: u64, max: usize, raw: bool) -> Result<Vec<u8>, Outcome> {
                 }
                 Transfer::WouldBlock => Err(Outcome::Retry(source.read_channel())),
                 Transfer::Closed => Ok(Vec::new()),
+                Transfer::Failed(why) => {
+                    *process.last_error.lock() = why;
+                    Err(Outcome::Value(ERROR))
+                }
             }
         }
     }
@@ -350,6 +358,34 @@ fn spawn(cmdline: &str, stdin_fd: i64, stdout_fd: i64, stderr_fd: i64) -> u64 {
     }
 }
 
+/// The machine is about to be switched off: nothing is started any more.
+pub static LEAVING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Switch off (or restart), after the files are safe.
+pub fn power(restart: bool) -> ! {
+    use core::sync::atomic::Ordering;
+    LEAVING.store(true, Ordering::SeqCst);
+    // The other programs are asked to end, and get two seconds for it.
+    let others = || -> Vec<u32> {
+        let me = sched::current_pid();
+        let mut pids: Vec<u32> = sched::list().iter().filter(|t| t.user && t.pid != me && t.state != sched::State::Dead).map(|t| t.pid).collect();
+        pids.dedup();
+        pids
+    };
+    sched::signal_pids(&others(), sched::SIGTERM);
+    let until = arch::ticks() + 2 * TICK_HZ;
+    while arch::ticks() < until && !others().is_empty() {
+        sched::sleep_ms(20);
+    }
+    sched::reap(); // (closes their files)
+    match fs::stop() {
+        Ok(true) => crate::println!("The files are saved."),
+        Ok(false) => {}
+        Err(why) => crate::println!("WARNING: the last changes to files are not saved: {}", why),
+    }
+    if restart { arch::reboot() } else { arch::shutdown() }
+}
+
 /// For testing (kernel_debug(3)): what is below a kernel stack must stop this.
 #[inline(never)]
 pub fn use_all_stack(depth: u64) -> u64 {
@@ -372,6 +408,23 @@ fn install(fd: Fd) -> u64 {
     };
     fds[slot] = Some(fd);
     slot as u64
+}
+
+enum FileOf {
+    Open(Arc<fs::Open>),
+    /// One in memory: its length, and the place in it.
+    Data(u64, u64),
+}
+
+/// The file behind a descriptor of the calling process.
+fn file_of(fd: u64) -> Option<FileOf> {
+    let process = sched::current_process()?;
+    let fds = process.fds.lock();
+    match fds.get(fd as usize)?.as_ref()? {
+        Fd::File(file) => Some(FileOf::Open(file.clone())),
+        Fd::Data { data, position } => Some(FileOf::Data(data.len() as u64, *position as u64)),
+        _ => None,
+    }
 }
 
 /// The network socket behind a descriptor of the calling process.
@@ -465,6 +518,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
     // arriving between the check and going to sleep is never missed.
     let seen = sched::events();
     let resumed = sched::syscall_started();
+    fs::take_waiting();
 
     // Wait for something, then run this same system call again.
     macro_rules! retry {
@@ -528,18 +582,18 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // sbrk
         6 => sbrk(a as i64),
         // file_read: returns the file's full size, copies at most `max` bytes
-        7 => match resolve_user(a).and_then(|key| fs::read(&key)) {
-            Some(data) => {
-                let n = (data.len() as u64).min(c) as usize;
-                if copy_to_user(b, &data[..n]) { data.len() as u64 } else { ERROR }
+        7 => match resolve_user(a).ok_or("bad file name").and_then(|key| fs::read_start(&key, c)) {
+            Ok((size, data)) => {
+                let n = size.min(c) as usize;
+                if copy_to_user(b, &data[..n]) { size } else { ERROR }
             }
-            None => ERROR,
+            Err(reason) => fail(reason),
         },
         // file_write
-        8 if c > MAX_FILE => fail("files can have at most 64 MiB"),
+        8 if c > MAX_FILE => fail("that is too much to be written at once (use open and write)"),
         8 if !memory::heap_has_room(c as usize) => fail("there is not enough memory for that file"),
         8 => match (resolve_user(a), user_bytes_up_to(b, c, MAX_FILE)) {
-            (Some(key), Some(data)) => match fs::write(&key, data) {
+            (Some(key), Some(data)) => match fs::write(&key, &data) {
                 Ok(()) => 0,
                 Err(reason) => fail(reason),
             },
@@ -742,7 +796,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 match pty.slave_read_raw(&mut key) {
                     Transfer::Done(_) => key[0] as u64,
                     Transfer::WouldBlock => retry!(pty.channel()),
-                    Transfer::Closed => ERROR,
+                    Transfer::Closed | Transfer::Failed(_) => ERROR,
                 }
             }
         },
@@ -920,7 +974,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // directory, -1 if there is nothing there.
         50 => match resolve_user(a).and_then(|key| fs::stat(&key)) {
             Some((is_dir, size, modified)) => {
-                let bytes = [(size as u64).to_le_bytes(), modified.to_le_bytes()].concat();
+                let bytes = [size.to_le_bytes(), modified.to_le_bytes()].concat();
                 if copy_to_user(b, &bytes) { is_dir as u64 } else { ERROR }
             }
             None => ERROR,
@@ -938,8 +992,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         }
         // power: 0 shuts the machine down, 1 restarts it
         53 => match a {
-            0 => arch::shutdown(),
-            1 => arch::reboot(),
+            0 | 1 => power(a == 1),
             _ => ERROR,
         },
         // isatty: is this descriptor the console (rather than a pipe, a
@@ -971,19 +1024,16 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             }
             0
         }
-        // open(path, mode): a descriptor for reading a file (0), or for
-        // writing one from scratch (1) or adding to it (2). What is written
-        // becomes the file when the last copy of the descriptor is closed.
+        // open(path, mode): a descriptor for reading a file (0), for writing
+        // one from scratch (1; what is written becomes the file when the
+        // last copy of the descriptor is closed), for adding to it (2), or
+        // for reading and changing it in place (3).
         56 => match resolve_user(a) {
-            Some(key) if b == 0 => match Fd::open_read(&key) {
-                Some(fd) => install(fd),
-                None => fail("no such file"),
-            },
-            Some(key) if b <= 2 => {
-                if fs::is_dir(&key) {
-                    fail("that is a directory")
-                } else {
-                    install(Fd::open_write(&key, b == 2))
+            Some(key) if b <= 3 => {
+                let mode = [fs::Mode::Read, fs::Mode::Replace, fs::Mode::Append, fs::Mode::Change][b as usize];
+                match Fd::open(&key, mode) {
+                    Ok(fd) => install(fd),
+                    Err(reason) => fail(reason),
                 }
             }
             _ => fail("bad file name"),
@@ -1273,7 +1323,43 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             },
             _ => fail("bad file name"),
         },
+        // file_seek(fd, offset, from): 0 from the start, 1 from here, 2 from
+        // the end; returns the new place
+        76 => match file_of(a) {
+            Some(FileOf::Open(file)) => file.seek(b as i64, c).unwrap_or_else(fail),
+            Some(FileOf::Data(length, position)) => {
+                let base = [0, position, length].get(c as usize).copied().unwrap_or(0);
+                match base.checked_add_signed(b as i64) {
+                    Some(at) => {
+                        if let Some(Fd::Data { position, .. }) = sched::current_process().unwrap().fds.lock()[a as usize].as_mut() {
+                            *position = at as usize;
+                        }
+                        at
+                    }
+                    None => fail("that is before the start of the file"),
+                }
+            }
+            None => fail("that is not a file"),
+        },
+        // file_truncate(fd, size); -1: a file being written from scratch is
+        // given up, and the old one stays
+        77 => match file_of(a) {
+            Some(FileOf::Open(file)) if b == u64::MAX => {
+                file.abandon();
+                0
+            }
+            Some(FileOf::Open(file)) => file.truncate(b).map_or_else(fail, |_| 0),
+            _ => fail("that is not a file that can be changed"),
+        },
+        // sync: wait until all changes are on the disk
+        78 => fs::sync().map_or_else(fail, |_| 0),
         _ => ERROR,
     };
+    // Something had to come from the disk first: run the call again when it
+    // is there. (Nothing was changed yet.)
+    if fs::take_waiting() {
+        f.rax = number;
+        retry!(Wait::Disk);
+    }
     frame
 }

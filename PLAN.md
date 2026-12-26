@@ -10,7 +10,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 
 | | Windows / Linux | RDX today | Wave |
 |---|---|---|---|
-| Files on disk | Huge disks, only what is needed is read | Every file lives in memory; each save writes all of them; a 16 MiB disk holds under 8 MiB; 64 MiB a file | 2 |
+| Files on disk | Huge disks, only what is needed is read | Its own filesystem (RDXFS) with a journal, checksums and a page cache; one disk, no other formats yet | 2 |
 | Memory protection | Data cannot run as code, random addresses, kernel kept out of program memory | Programs are apart from each other and the kernel, but none of these three | 1 |
 | Memory | Files mapped, shared pages, swap | A heap that grows, shared memory blocks; no mapping, no swap | 3 |
 | Programs | Priorities, limits, services that restart | Fair turns for all; nothing restarts by itself | 3 |
@@ -71,18 +71,18 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 
 *Goal: big disks, big files, instant saves. The biggest gap of all.*
 
-- [ ] 2.1 RDXFS: blocks, directories as trees, files in extents, checksums; written up in `docs/rdxfs.md` first (L)
-- [ ] 2.2 A journal, so that power loss at any moment leaves a sound disk; tested by cutting power at hundreds of random writes (L)
-- [ ] 2.3 A page cache: only what is used is in memory; written back in the background; `sync` (L)
-- [ ] 2.4 Files opened and read in pieces everywhere (seek, append, cut short), up to terabytes; the 64 MiB limit goes (M)
-- [ ] 2.5 Moving over from the snapshot format, by rule 5, with the old disk kept (M)
-- [ ] 2.6 `build.cmd` makes a larger disk (a sparse 8 GB file) for new set-ups; "Make this disk bigger" for old ones (S)
+- [x] 2.1 RDXFS: blocks, directories as trees, files in extents, checksums; written up in `docs/rdxfs.md` first (L)
+- [x] 2.2 A journal, so that power loss at any moment leaves a sound disk; tested by cutting power at hundreds of random writes (L)
+- [x] 2.3 A page cache: only what is used is in memory; written back in the background; `sync` (L)
+- [x] 2.4 Files opened and read in pieces everywhere (seek, append, cut short), up to terabytes; the 64 MiB limit goes (M)
+- [x] 2.5 Moving over from the snapshot format, by rule 5, with the old disk kept (M)
+- [x] 2.6 `build.cmd` makes a larger disk (a sparse 8 GB file) for new set-ups; "Make this disk bigger" for old ones (S)
 - [ ] 2.7 Owner, group and permissions on each file (used in wave 4); symbolic links (M)
 - [ ] 2.8 Mounting: several disks in one tree, `/disks/NAME`, `mount`, `umount` (M)
 - [ ] 2.9 GPT partitions; FAT32 and exFAT, reading first, then writing on USB sticks only when the user says so (L)
 - [ ] 2.10 ext4 and NTFS, reading only (L each)
 - [ ] 2.11 ISO files opened like folders (S)
-- [ ] 2.12 `fsck`: check and repair, run after an unclean stop (M)
+- [x] 2.12 `fsck`: check and repair, run after an unclean stop (M)
 - [ ] 2.13 Programs are told when a folder changes (file watching); Files updates by itself (M)
 - [ ] 2.14 Restore points: snapshots of the whole tree, cheap because blocks are shared; earlier versions of a file in Files (L)
 - [ ] 2.15 Locks on files, so two programs do not spoil one another's work (S)
@@ -103,7 +103,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 3.10 Services: described in files, started in order, restarted when they die, `service` and a Control panel page (M)
 - [ ] 3.11 Tasks at set times (cron) (S)
 - [ ] 3.12 Shared libraries: one copy of `gui`, `ui` and `tls` for all programs (L)
-- [ ] 3.13 Clean shutdown: programs are asked to save, files are written, then off (S)
+- [x] 3.13 Clean shutdown: programs are asked to save, files are written, then off (S)
 - [ ] 3.14 Faster start: measure each boot step, do the slow ones side by side (M)
 
 **Check:** the browser scrolls smoothly while `primes` keeps every core busy; idle use under 1 % of one core.
@@ -336,3 +336,4 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-26: plan written.
 - 2026-12-26: 1.1, 1.2, 1.3, 1.8, 1.11, 1.15 (part of Solid): full smoke passes with 1 and 4 processors, the network part also with 8; `primes` and `pingpong` as fast as before. Not tried on a real PC.
 - 2026-12-26: **Solid finished** with 1.4, 1.6, 1.7: the desktop is back within a second of a crash, windows and unsaved text as they were, a locked screen still locked; a stuck window is greyed after 5 s; with all 512 MB taken new programs still open. Not tested: a real PC, a crash of the desktop while the browser plays a video.
+- 2026-12-26: **Disk finished** (2.1-2.6, 2.12, 3.13): 3 GB written, copied and read back with 512 MB of memory (98 MB/s written, 260 MB/s read, in QEMU); 1,504 + 1,200 power cuts on a pretended disk that loses and reorders writes (`tools/fstest`), 318 more while moving over from the old format, no damage; a copy of a real old disk moved over with all files, as it was and made 8 GB. Smoke has a sixth part, `disk` (`RDX_CUTS=500`, `RDX_BIG=1` for the long runs). Repairing brings back what can still be read, not everything. Not tested: a real PC, disks over 8 GB, a program that ignores being asked to end.

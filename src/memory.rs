@@ -1089,6 +1089,12 @@ pub fn heap_has_room(len: usize) -> bool {
     h.used.saturating_add(len) < size - size / 16
 }
 
+/// How big the kernel's heap is, and how much of it is in use.
+pub fn heap_state() -> (usize, usize) {
+    let h = HEAP.lock();
+    (h.end - h.start, h.used)
+}
+
 /// An empty Vec with room for `len` bytes, or None.
 pub fn try_room(len: usize) -> Option<alloc::vec::Vec<u8>> {
     let mut out = alloc::vec::Vec::new();

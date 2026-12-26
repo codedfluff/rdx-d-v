@@ -50,7 +50,7 @@ const DEFAULTS: &[(&str, &str)] = &[
 ];
 
 /// Names that are actions rather than settings.
-const ACTIONS: &[&str] = &["net.renew", "clock.set", "disk.eject"];
+const ACTIONS: &[&str] = &["net.renew", "clock.set", "disk.eject", "disk.check", "disk.repair"];
 
 static VALUES: IrqLock<Vec<(String, String)>> = IrqLock::new(Vec::new());
 
@@ -105,7 +105,7 @@ fn check(name: &str, value: &str) -> Result<(), &'static str> {
         }
         "sound.volume" => number(value, 0, 100, "sound.volume is 0 to 100"),
         "sound.muted" => number(value, 0, 1, "sound.muted is 0 or 1"),
-        "disk.eject" => Ok(()),
+        "disk.eject" | "disk.check" | "disk.repair" => Ok(()),
         "display.mode" => {
             let mut parts = value.split('x');
             let w = parts.next().and_then(|p| p.parse::<u32>().ok());
@@ -163,7 +163,7 @@ fn save(values: &[(String, String)]) {
         text.push_str(value);
         text.push('\n');
     }
-    if fs::write(FILE, text.into_bytes()).is_err() {
+    if fs::write_here(FILE, text.as_bytes()).is_err() {
         serial::log("[settings] could not save /system.cfg\n");
     }
 }
@@ -198,6 +198,9 @@ pub fn write(data: &[u8]) -> Result<(), &'static str> {
         if ACTIONS.contains(&name.as_str()) {
             renew |= name == "net.renew";
             eject |= name == "disk.eject";
+            if name == "disk.check" || name == "disk.repair" {
+                fs::ask_check(name == "disk.repair")?;
+            }
             if name == "clock.set" {
                 set_time = value.parse::<u64>().ok();
             }

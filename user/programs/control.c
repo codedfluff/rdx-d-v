@@ -806,7 +806,7 @@ static void draw_storage(canvas *c) {
     }
     if (count == 0) put(c, LEFT, y, "No disks were found.", C_DIM);
     rule(c, H - 136);
-    ui_paragraph(c, LEFT, H - 124, ROOM, "RDX only ever writes to a disk that starts with its own signature (RDXDISK1); every other disk, like one with Windows or Linux on it, is left as it is. run.cmd and build.cmd make RDX disks. Half of an RDX disk holds your files; the other half the copy before the last save.", UI_SIZE, C_DIM);
+    ui_paragraph(c, LEFT, H - 124, ROOM, "RDX only ever writes to a disk that starts with its own signature (RDXDISK); every other disk, like one with Windows or Linux on it, is left as it is. build.cmd makes the disk, \"run.cmd bigger\" makes it bigger. After a power cut it is checked by itself; \"fsck\" in a terminal does so at any time.", UI_SIZE, C_DIM);
     free(text);
 }
 

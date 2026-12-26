@@ -4,7 +4,7 @@
 int main(void) {
     sys_info s;
     sysinfo(&s);
-    printf("%llu file(s) holding %llu KiB in memory\n", s.file_count, (s.file_bytes + 1023) / 1024);
+    printf("%llu file(s) holding %llu KiB\n", s.file_count, (s.file_bytes + 1023) / 1024);
     if (!s.disk_capacity) {
         printf("no RDX disk attached: nothing is being saved\n");
         return 0;

@@ -52,6 +52,27 @@ i64 fd_write(int fd, const void *buf, size_t len) {
 
 i64 write(const char *buf, size_t len) { return fd_write(1, buf, len); }
 i64 read(int fd, void *buf, size_t max) { return __syscall(18, fd, (i64)buf, max); }
+#define OPEN_READ 0
+#define OPEN_WRITE 1
+#define OPEN_APPEND 2
+#define OPEN_CHANGE 3
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+int open(const char *path, int mode) { return (int)__syscall(56, (i64)path, mode, 0); }
+i64 file_seek(int fd, i64 offset, int from) { return __syscall(76, fd, offset, from); }
+int file_truncate(int fd, i64 size) { return size < 0 ? -1 : (int)__syscall(77, fd, size, 0); }
+int file_abandon(int fd) { return (int)__syscall(77, fd, -1, 0); }
+int sync(void) {
+    flush();
+    return (int)__syscall(78, 0, 0, 0);
+}
+char __error_text[200];
+const char *last_error(void) {
+    __error_text[0] = 0;
+    __syscall(57, (i64)__error_text, 200, 0);
+    return __error_text;
+}
 int pipe(int *fds) { return (int)__syscall(19, (i64)fds, 0, 0); }
 int close(int fd) { return (int)__syscall(20, fd, 0, 0); }
 int spawn(const char *cmdline, int stdin_fd, int stdout_fd) { return (int)__syscall(21, (i64)cmdline, stdin_fd, stdout_fd); }

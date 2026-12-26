@@ -46,11 +46,22 @@ int console_key(void);                          /* a key from the keyboard even 
    SPAWN_FAILED if it could not be started (last_error() says why). */
 #define SPAWN_NO_PROGRAM (-1)
 #define SPAWN_FAILED (-2)
-/* Open a file as a descriptor, e.g. to hand to spawn. What is written to
-   one becomes the file when it is closed (by everyone holding a copy). */
+/* Open a file as a descriptor, to read and write it in pieces or to hand it
+   to spawn. What is written with OPEN_WRITE becomes the file when it is
+   closed (by everyone holding a copy); until then the old one stays.
+   OPEN_APPEND adds to the end, OPEN_CHANGE reads and writes anywhere. */
 #define OPEN_READ 0
 #define OPEN_WRITE 1
 #define OPEN_APPEND 2
+#define OPEN_CHANGE 3
+#define SEEK_SET 0 /* from the start */
+#define SEEK_CUR 1 /* from here */
+#define SEEK_END 2 /* from the end */
+i64 file_seek(int fd, i64 offset, int from);    /* go to a place in it; returns the new place, -1 on error */
+int file_truncate(int fd, i64 size);            /* make it shorter, or longer (with zeros) */
+int file_abandon(int fd);                       /* OPEN_WRITE: keep the old file after all (then close it) */
+int file_copy(const char *from, const char *to, void (*progress)(i64 bytes)); /* 0, or -1 (see last_error) */
+int sync(void);                                 /* wait until all changes to files are on the disk */
 int open(const char *path, int mode);           /* descriptor, or -1 */
 /* Say which processes Ctrl+C should go to (count 0: none). A shell names
    the programs it has just started and is waiting for. */

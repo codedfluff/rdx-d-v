@@ -58,7 +58,7 @@ typedef struct {
 #define MSG_DRAG 11    /* the files in gui_drag_files are being dragged: a = how many, b = icon */
 #define MSG_WANT_FILES 12 /* files may be dropped on this window; text = what that does ("Open here") */
 #define MSG_SESSION 13 /* what the program has open, in pieces like MSG_NOTIFY */
-#define MSG_UNSAVED 14 /* a = 1: this window has work that is not saved, 0: no more */
+#define MSG_UNSAVED 14 /* a = 1: this window has work that is not saved, 0: no more; 2: it has, and stays open */
 #define MSG_CREATED 16 /* a = width, b = height, text = shared memory name */
 #define MSG_KEY 17     /* a = key, exactly as getchar() would give it (or KEY_F1...); d = MOD_ bits held;
                           b = 1: the desktop asks to paste (a is Ctrl+V) */
@@ -136,6 +136,7 @@ int gui_dropped_file(char *out, int max);
 /* Say whether the window has work that is not saved: the desktop does not
    log out, restart or shut down over it. Cheap to call often. */
 void gui_unsaved(gui_window *w, int on);
+void gui_stay(gui_window *w); /* asked to close, but the person said no: so do not shut down either */
 /* Say what the program has open: what to start it with after a restart (a
    path or an address; gui_recent_add does this too). */
 void gui_session(const char *what);

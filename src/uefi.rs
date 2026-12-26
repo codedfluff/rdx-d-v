@@ -310,7 +310,7 @@ unsafe fn rdx_first_sector(bs: *mut c_void) -> Option<&'static [u8]> {
         }
         if ((*io).read_blocks)(io, m.media_id, 0, m.block_size as usize, buf) == 0 {
             let sector = core::slice::from_raw_parts(buf, 512);
-            if &sector[..8] == b"RDXDISK1" {
+            if matches!(&sector[..8], b"RDXDISK1" | b"RDXDISK2") {
                 return Some(sector);
             }
         }

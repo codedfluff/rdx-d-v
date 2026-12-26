@@ -62,13 +62,7 @@ int tree_copy(const char *from, const char *to) {
         Move m = {from, to};
         return for_each(from, copy_one, &m);
     }
-    size_t len;
-    char *data = kind == 0 ? read_all(from, &len) : NULL;
-    if (!data) return -1;
-    int result = file_write(to, data, len) == 0 ? 0 : -1;
-    free(data);
-    if (tree_copied && result == 0) tree_copied((i64)len);
-    return result;
+    return kind == 0 ? file_copy(from, to, tree_copied) : -1;
 }
 
 int tree_delete(const char *path) {

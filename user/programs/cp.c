@@ -6,9 +6,7 @@ int main(int argc, char **argv) {
         printf("usage: cp <file> <new name or folder>\n");
         return 1;
     }
-    size_t len;
-    char *data = read_all(argv[1], &len);
-    if (!data) {
+    if (file_stat(argv[1], NULL, NULL) != 0) {
         printf("cp: %s: no such file\n", argv[1]);
         return 1;
     }
@@ -20,7 +18,7 @@ int main(int argc, char **argv) {
         printf("cp: the two names are the same\n");
         return 1;
     }
-    if (file_write(to, data, len) != 0) {
+    if (file_copy(argv[1], to, NULL) != 0) {
         printf("cp: %s: %s\n", to, last_error());
         return 1;
     }

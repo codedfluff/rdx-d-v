@@ -178,6 +178,7 @@ static void remember_notification(const char *title, const char *text, int icon)
 
 /* Text programs get a terminal window of their own (see gui_launch). */
 static void add_toast(const char *text);
+static void leave_not(void);
 static void add_notice(const char *title, const char *text, int icon, const char *open);
 static void hide_tip(void);
 
@@ -696,6 +697,7 @@ static void handle_message(int client, const gui_message *m) {
         break;
     case MSG_UNSAVED:
         if (slot >= 0) windows[slot].unsaved = m->a != 0;
+        if (slot >= 0 && m->a == 2) leave_not();
         break;
     case MSG_SESSION: {
         char *what = clients[client].session;
@@ -2211,6 +2213,8 @@ int main(int argc, char **argv) {
     u64 last_second = time_now();
     input_event batch[64];
     while (!quit || unsaved_work()) {
+        leave_tick();
+        if (quit) continue;
         int moving = motion_tick();
         if (!blanked) {
             redraw();

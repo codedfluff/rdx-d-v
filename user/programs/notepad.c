@@ -703,10 +703,13 @@ static void leave_for(int what) {
 
 static void answer(int button) { /* 0 save, 1 discard, 2 cancel */
     asking = 0;
-    if (button == 2) then = THEN_NOTHING;
-    else if (button == 1) go_on();
-    else if (path[0] ? save(path) : save_as()) go_on();
-    else then = THEN_NOTHING;
+    int closes = then == THEN_CLOSE;
+    if (button != 2 && (button == 1 || (path[0] ? save(path) : save_as()))) {
+        go_on();
+        return;
+    }
+    then = THEN_NOTHING;
+    if (closes) gui_stay(win);
 }
 
 static void field_key(int key) {

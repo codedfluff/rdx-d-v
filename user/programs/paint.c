@@ -468,7 +468,9 @@ static int may_close(void) {
     const gui_menu_item items[] = {{.label = "This drawing is not saved", .off = 1}, {0}, {.label = "Save it"}, {.label = "Close without saving"}, {.label = "Go on drawing"}};
     int chosen = gui_menu(win, win->width / 2 - 100, win->height / 2 - 60, items, 5);
     if (chosen == 2) save(0);
-    return chosen == 3 || (chosen == 2 && !unsaved);
+    if (chosen == 3 || (chosen == 2 && !unsaved)) return 1;
+    gui_stay(win);
+    return 0;
 }
 
 static int run_in_window(const char *path) {

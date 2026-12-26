@@ -51,6 +51,37 @@ i64 fd_write(int fd, const void *buf, size_t len) {
     return (i64)done;
 }
 
+i64 file_seek(int fd, i64 offset, int from) { return syscall(76, fd, offset, from); }
+int file_truncate(int fd, i64 size) { return size < 0 ? -1 : (int)syscall(77, fd, size, 0); }
+int file_abandon(int fd) { return (int)syscall(77, fd, -1, 0); }
+int sync(void) {
+    flush();
+    return (int)syscall(78, 0, 0, 0);
+}
+
+int file_copy(const char *from, const char *to, void (*progress)(i64 bytes)) {
+    static const size_t PIECE = 65536;
+    int in = open(from, OPEN_READ);
+    if (in < 0) return -1;
+    int out = open(to, OPEN_WRITE);
+    char *piece = out >= 0 ? malloc(PIECE) : NULL;
+    i64 n = -1;
+    if (piece) {
+        while ((n = read(in, piece, PIECE)) > 0) {
+            if (fd_write(out, piece, (size_t)n) < 0) {
+                n = -1;
+                break;
+            }
+            if (progress) progress(n);
+        }
+        free(piece);
+    }
+    if (out >= 0 && n < 0) file_abandon(out);
+    if (out >= 0) close(out);
+    close(in);
+    return n < 0 ? -1 : 0;
+}
+
 i64 write(const char *buf, size_t len) { return fd_write(1, buf, len); }
 i64 read(int fd, void *buf, size_t max) { return syscall(18, fd, (i64)buf, (i64)max); }
 i64 recv_nb(int fd, void *buf, size_t max) { return syscall(38, fd, (i64)buf, (i64)max); }
@@ -378,8 +409,29 @@ void *sbrk(i64 increment) {
     return r == -1 ? NULL : (void *)r;
 }
 
-i64 file_read(const char *name, void *buf, size_t max) { return syscall(7, (i64)name, (i64)buf, (i64)max); }
-i64 file_write(const char *name, const void *buf, size_t len) { return syscall(8, (i64)name, (i64)buf, (i64)len); }
+#define AT_ONCE (1 << 20) /* more than this goes in pieces, for the kernel's sake */
+
+i64 file_read(const char *name, void *buf, size_t max) {
+    if (max <= AT_ONCE) return syscall(7, (i64)name, (i64)buf, (i64)max);
+    int fd = open(name, OPEN_READ);
+    if (fd < 0) return -1;
+    size_t done = 0;
+    i64 n;
+    while (done < max && (n = read(fd, (char *)buf + done, max - done)) > 0) done += (size_t)n;
+    i64 size = done < max && n < 0 ? -1 : file_seek(fd, 0, SEEK_END);
+    close(fd);
+    return size;
+}
+
+i64 file_write(const char *name, const void *buf, size_t len) {
+    if (len <= AT_ONCE) return syscall(8, (i64)name, (i64)buf, (i64)len);
+    int fd = open(name, OPEN_WRITE);
+    if (fd < 0) return -1;
+    i64 n = fd_write(fd, buf, len);
+    if (n < 0) file_abandon(fd);
+    close(fd);
+    return n < 0 ? -1 : 0;
+}
 void yield(void) { syscall(9, 0, 0, 0); }
 
 static i64 console(i64 op, i64 a, i64 b) {
@@ -872,7 +924,10 @@ char *read_all(const char *name, size_t *len) {
         size = (size_t)n;
         data = malloc(size + 1);
         if (!data) return NULL;
-        file_read(name, data, size);
+        if (file_read(name, data, size) < 0) {
+            free(data);
+            return NULL;
+        }
     } else {
         /* Standard input: read until it ends, growing the buffer. */
         for (;;) {

@@ -38,7 +38,7 @@ from Settings (`settings` opens it at the Desktop page).
 | **Mouse and keyboard** | Key repeat delay and rate (with a box to try them), pointer speed (PS/2 mice; tablets are absolute), double-click speed, wheel speed | repeat timing for USB and PS/2 keyboards, pointer speed | CP-2 |
 | **Date and time** | Time zone, 12/24-hour clock, set the date and time, Sync with an internet time server (NTP) | zone offset, setting the clock (until the next boot: the hardware clock is left alone, as other systems on the PC may keep it their own way), an NTP client over UDP | CP-2 |
 | **USB** | The devices found on each port: kind, speed, maker; Eject for flash drives | more detail in `/proc/usb`, a safe eject | CP-3 |
-| **Storage** | Each disk: model, size, used and free with a bar; the RDX disk's files; set up a new RDX disk (only disks marked RDXDISK1 are ever written) | `/proc/disk` detail; GPT partition reading | CP-3 |
+| **Storage** | Each disk: model, size, used and free with a bar; the RDX disk's files; set up a new RDX disk (only disks marked RDXDISK1 or RDXDISK2 are ever written) | `/proc/disk` detail; GPT partition reading | CP-3 |
 | **Keyboard layout** | US, UK, German, French, Dvorak (characters outside ASCII wait for a bigger font) | layout tables for PS/2 and USB | CP-3 |
 | **Display** | Current mode, the modes the firmware offers, the mode to use at the next boot; text size | modes recorded at boot; the choice kept where the boot code can read it (the RDX disk's first sector) | CP-4 |
 | **Power** | Shut down, restart, idle lock; battery on laptops | battery needs ACPI's AML interpreter (XL), so later | CP-4 |

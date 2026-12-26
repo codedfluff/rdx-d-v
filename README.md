@@ -123,15 +123,17 @@ build.cmd        builds everything into build\
 run.cmd          builds and boots RDX in QEMU
 run.cmd nobuild  boots the last build
 run.cmd big      gives it 4 GB of memory and 8 cores (instead of 2 GB and 4)
+run.cmd bigger   makes its disk bigger first (8 GB, or: run.cmd bigger 20)
 ```
 
 RDX starts the desktop when it boots. Use **RDX → Log out** for the text
 console; there, type `help` for the commands, or `desktop` to go back.
 To boot to the text console instead, untick the option in Settings, or
 start QEMU with `-fw_cfg name=opt/rdx/boot,string=text`. Files you create
-are saved to `build\disk.img`. RDX only ever
-writes to a disk whose first sector starts with `RDXDISK1`, so it leaves
-other disks alone.
+are saved to `build\disk.img`, in RDX's own filesystem
+([docs/rdxfs.md](docs/rdxfs.md)); `fsck` looks it over. RDX only ever
+writes to a disk whose first sector starts with `RDXDISK1` or `RDXDISK2`,
+so it leaves other disks alone.
 
 ## Tests
 
@@ -142,7 +144,7 @@ python tools/smoke.py
 This boots RDX several times in QEMU and checks around 200 things: the
 shell, the filesystem, processes, networking, TLS, the desktop and the
 browser. Its parts run at the same time, in about a minute and a half;
-`--part browser` (or `core`, `net`, `usb`, `desktop`) runs one, `--serial` runs them one
+`--part browser` (or `core`, `net`, `usb`, `desktop`, `disk`) runs one, `--serial` runs them one
 after the other. To run a few commands in a fresh VM:
 
 ```
@@ -159,6 +161,13 @@ and types through QEMU, and saves screenshots:
 
 ```
 python tools/desktopshot.py shots/run "wait 14" "shot boot" "key t" "wait 3" "shot terminal"
+```
+
+The filesystem is also tested on its own, with random work and power cuts
+on a pretended disk (from `tools/fstest`; the numbers are cuts and a seed):
+
+```
+cargo run --release --target x86_64-pc-windows-msvc -- 300 1
 ```
 
 ## Layout

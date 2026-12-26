@@ -102,20 +102,65 @@ static void session_place(int slot) {
     }
 }
 
-/* Leaving would throw away work: then nothing happens but that the window
-   with it comes to the front. */
+/* Leaving would throw away work: the programs that have some are asked to
+   close, so each asks whether to save it. Once none is left it goes on; if
+   the person would rather stay (gui_stay), or does not answer, it does not. */
+#define LEAVE_WAIT 60000
+
+static int leaving; /* what `quit` is going to be */
+static u64 leaving_until;
+
+static int windows_unsaved(void) {
+    int n = 0;
+    for (int i = 0; i < window_count; i++) n += windows[order[i]].unsaved != 0;
+    return n;
+}
+
 static int unsaved_work(void) {
-    for (int i = window_count - 1; i >= 0; i--) {
+    if (!windows_unsaved()) return 0;
+    const char *what = quit == 1 ? "RDX logs out" : quit == 2 ? "RDX restarts" : "RDX shuts down";
+    leaving = quit;
+    leaving_until = uptime_ms() + LEAVE_WAIT;
+    quit = 0;
+    for (int i = 0; i < window_count; i++) { /* (each comes to the front, so not in this order) */
         int slot = order[i];
-        if (!windows[slot].unsaved) continue;
-        const char *what = quit == 1 ? "log out" : quit == 2 ? "restart" : "shut down";
-        char text[200];
-        snprintf(text, sizeof(text), "Not saved yet\n%s has work that is not saved. Save it or close it, then %s again.", program_label(window_program(&windows[slot])), what);
-        quit = 0;
-        if (windows[slot].desk != desk) show_desk(windows[slot].desk);
-        raise_window(slot);
-        add_toast(text);
-        return 1;
+        if (windows[slot].unsaved) send_to(windows[slot].client, MSG_CLOSE, windows[slot].id, 0, 0, 0, NULL);
     }
-    return 0;
+    int slot = -1;
+    for (int i = window_count - 1; i >= 0 && slot < 0; i--)
+        if (windows[order[i]].unsaved) slot = order[i];
+    if (windows[slot].desk != desk) show_desk(windows[slot].desk);
+    raise_window(slot);
+    char text[200];
+    snprintf(text, sizeof(text), "Not saved yet\n%s has work that is not saved. Once you have answered it, %s.", program_label(window_program(&windows[slot])), what);
+    add_toast(text);
+    return 1;
+}
+
+/* A program's window stays open. */
+static void leave_not(void) {
+    if (!leaving) return;
+    add_toast(leaving == 1 ? "Still here\nLogging out was called off." : leaving == 2 ? "Still here\nThe restart was called off." : "Still here\nShutting down was called off.");
+    leaving = 0;
+}
+
+static void leave_tick(void) {
+    static int left;
+    if (!leaving) return;
+    int now = windows_unsaved();
+    if (!now) {
+        quit = leaving;
+        leaving = 0;
+    } else if (uptime_ms() > leaving_until) {
+        leave_not();
+    } else if (now != left) { /* (the next one) */
+        for (int i = window_count - 1; i >= 0; i--) {
+            if (!windows[order[i]].unsaved) continue;
+            int slot = order[i];
+            if (windows[slot].desk != desk) show_desk(windows[slot].desk);
+            raise_window(slot);
+            break;
+        }
+    }
+    left = now;
 }

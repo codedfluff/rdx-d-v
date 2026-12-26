@@ -71,6 +71,9 @@ pub fn resolve(name: &str, cwd: &str, path: &str) -> Option<(String, Arc<Vec<u8>
             if let Some(image) = fs::read(&candidate) {
                 return Some((candidate, image));
             }
+            if fs::waiting() {
+                return None; // (not "no", but "not yet")
+            }
         }
     }
     None

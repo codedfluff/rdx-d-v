@@ -18,7 +18,7 @@ pub const DIR: &str = "proc";
 
 /// The files in /proc.
 pub const ENTRIES: &[&str] = &[
-    "about", "boot", "cpu", "disk", "disks", "display", "displaymodes", "log", "mem", "memmap", "net", "netinfo", "pci", "settings", "sound", "uptime",
+    "about", "boot", "cpu", "disk", "disks", "display", "displaymodes", "fsck", "log", "mem", "memmap", "net", "netinfo", "pci", "settings", "sound", "uptime",
     "usb", "usbdevices", "version",
 ];
 
@@ -53,6 +53,7 @@ pub fn read(name: &str) -> Option<String> {
                 .map(|d| format!("{}\t{}\t{}\t{}\t{}\t{}", d.kind, d.place, d.model, d.bytes, d.state, d.layout))
                 .collect(),
         ),
+        "fsck" => crate::fs::report(),
         "usbdevices" => lines(xhci::devices()),
         "display" => crate::display::status(),
         "log" => crate::klog::contents(),

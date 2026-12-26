@@ -6,6 +6,8 @@ rem   run.cmd usb        give the virtual machine a USB keyboard instead of
 rem                      relying on the PS/2 one (what most real PCs look like)
 rem   run.cmd big        a stronger virtual machine: 4 GB of memory, 8 cores
 rem                      (otherwise 2 GB and 4 cores)
+rem   run.cmd bigger     make the disk bigger first (8 GB; run.cmd bigger 20: 20 GB)
+rem                      (your files stay)
 rem Options can be combined: run.cmd nobuild usb
 rem For other sizes set RDX_MEM (such as 6G) and RDX_CORES (16 at most) first.
 rem
@@ -19,9 +21,12 @@ set "BUILD=1"
 set "USB="
 set "MEM=2G"
 set "CORES=4"
+set "BIGGER="
 for %%A in (%*) do (
     if /i "%%A"=="nobuild" set "BUILD=0"
     if /i "%%A"=="usb" set "USB=-device usb-kbd,bus=usb.0"
+    if defined BIGGER echo %%A| findstr /r "^[0-9][0-9]*$" >nul && set "BIGGER=%%A"
+    if /i "%%A"=="bigger" set "BIGGER=8"
     if /i "%%A"=="big" set "MEM=4G"
     if /i "%%A"=="big" set "CORES=8"
 )
@@ -41,6 +46,10 @@ if not exist "build\disk.img" (
     echo ERROR: build\disk.img is missing. Run without "nobuild" to create it.
     goto fail
 )
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\disk.ps1 keep build\disk.img
+if errorlevel 1 goto fail
+if defined BIGGER powershell -NoProfile -ExecutionPolicy Bypass -File tools\disk.ps1 bigger build\disk.img %BIGGER%
+if errorlevel 1 goto fail
 
 set "QEMU=C:\Program Files\qemu\qemu-system-x86_64.exe"
 for /f "delims=" %%Q in ('where qemu-system-x86_64 2^>nul') do set "QEMU=%%Q"

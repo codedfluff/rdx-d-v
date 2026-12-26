@@ -149,6 +149,9 @@ pub fn init() {
                     }
                     sched::wait_for(sched::Wait::Exit, seen);
                 }
+                while crate::syscall::LEAVING.load(core::sync::atomic::Ordering::SeqCst) {
+                    sched::sleep_ms(1000);
+                }
                 sched::set_foreground(&[]);
                 console::set_mirror(true);
                 console::reset_fg();
@@ -281,7 +284,7 @@ fn complete(line: &mut String) {
             }
         }
         // Programs are files in the root directory; offer them without ".exe".
-        for entry in fs::list("") {
+        for entry in fs::list("").iter() {
             if let Some(stem) = entry.name.strip_suffix(".exe") {
                 if stem.starts_with(&partial) {
                     candidates.push(String::from(stem));
@@ -289,9 +292,9 @@ fn complete(line: &mut String) {
             }
         }
     } else {
-        for entry in fs::list(&dir) {
+        for entry in fs::list(&dir).iter() {
             if entry.name.starts_with(&partial) {
-                candidates.push(if entry.is_dir { format!("{}/", entry.name) } else { entry.name });
+                candidates.push(if entry.is_dir { format!("{}/", entry.name) } else { entry.name.clone() });
             }
         }
     }
@@ -575,7 +578,7 @@ fn execute(line: &str) {
                         Some(data) => {
                             if fs::exists(&to) || fs::is_dir(&to) {
                                 error("a file with the new name already exists (rm it first)");
-                            } else if let Err(e) = fs::write(&to, data.to_vec()) {
+                            } else if let Err(e) = fs::write(&to, &data) {
                                 error(e);
                             } else if !keep_original {
                                 fs::remove(&from);
@@ -598,8 +601,8 @@ fn execute(line: &str) {
             crate::syscall::use_all_stack(0);
         }
         "panic" => panic!("panic requested from the shell"),
-        "reboot" => arch::reboot(),
-        "shutdown" | "poweroff" => arch::shutdown(),
+        "reboot" => crate::syscall::power(true),
+        "shutdown" | "poweroff" => crate::syscall::power(false),
         // Anything else: maybe it's a program. `hello` runs hello.exe.
         _ => {
             if let Err(message) = run_pipeline(line, false) {
@@ -664,12 +667,14 @@ fn run_pipeline(line: &str, background: bool) -> Result<(), String> {
     for (i, stage) in stages.iter().enumerate() {
         let piped_in = from_previous.take();
         let stdin = match &stage.input {
-            Some(key) => Fd::open_read(key)
-                .ok_or_else(|| format!("{}: no such file", fs::display_path(key))),
+            Some(key) => Fd::open(key, fs::Mode::Read).map_err(|e| format!("{}: {}", fs::display_path(key), e)),
             None => Ok(piped_in.unwrap_or(Fd::Console)),
         };
         let stdout = match &stage.output {
-            Some((name, append)) => Fd::open_write(name, *append),
+            Some((name, append)) => match Fd::open(name, if *append { fs::Mode::Append } else { fs::Mode::Replace }) {
+                Ok(fd) => fd,
+                Err(e) => return Err(format!("{}: {}", fs::display_path(name), e)),
+            },
             None if i < last => {
                 let (read_end, write_end) = Pipe::create();
                 from_previous = Some(read_end);
@@ -884,7 +889,7 @@ fn ls(args: &[&str]) {
     if entries.is_empty() {
         println!("(empty)");
     }
-    for entry in entries {
+    for entry in entries.iter() {
         let when = if entry.modified == 0 { String::from("-") } else { clock::format(entry.modified) };
         if entry.is_dir {
             print!("     <dir>         {:<19}  ", when);
@@ -968,7 +973,7 @@ fn write(args: &[&str], rest: &str) {
     let Some(name) = args.first() else { return error("usage: write <file> <text>") };
     let mut data = rest[name.len()..].trim_start().as_bytes().to_vec();
     data.push(b'\n');
-    if let Err(e) = fs::write(&path_key(name), data) {
+    if let Err(e) = fs::write(&path_key(name), &data) {
         error(e);
     }
 }

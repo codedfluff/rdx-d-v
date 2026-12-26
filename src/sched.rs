@@ -59,6 +59,10 @@ pub enum Wait {
     Exit,
     /// Anything changing in the network stack.
     Net,
+    /// Something coming from the RDX disk, or being saved to it.
+    Disk,
+    /// Work for the thread that owns the disk.
+    DiskWork,
     /// Several things at once (the poll system call): woken by every wake.
     Poll,
 }
@@ -644,7 +648,9 @@ pub fn block_until(on: Wait, seen: u64, until: u64) -> bool {
     if t.idle || t.state == State::Dead {
         return false;
     }
-    t.retrying = true;
+    // (A call that waits for the disk starts anew when a signal comes in
+    // between: the program need not know.)
+    t.retrying = on != Wait::Disk;
     // A signal is waiting: go back to user mode so its handler can run.
     if t.signals != 0 && t.in_handler.is_none() {
         return false;
@@ -778,6 +784,11 @@ pub fn current_is_idle() -> bool {
 }
 
 /// The process the calling task belongs to, if it is a user task.
+/// Is a program's thread running here (rather than one of the kernel's)?
+pub fn is_user() -> bool {
+    SCHED.lock().as_mut().is_some_and(|s| s.current().process.is_some())
+}
+
 pub fn current_process() -> Option<Arc<Process>> {
     let mut guard = SCHED.lock();
     guard.as_mut()?.current().process.clone()

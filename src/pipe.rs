@@ -53,6 +53,8 @@ pub enum Transfer {
     /// Reading: every writer has gone and the pipe is empty.
     /// Writing: every reader has gone, so nobody will ever see the data.
     Closed,
+    /// It cannot be done; why.
+    Failed(&'static str),
 }
 
 impl From<Io> for Transfer {
@@ -177,16 +179,16 @@ impl Pipe {
     }
 }
 
-/// A file being written through a descriptor. The bytes are collected in
-/// memory and stored as the file when the last descriptor is closed.
-pub struct FileSink {
+/// A /proc file being written (see procfs::writable): what is written is
+/// gathered, and given to it when the last descriptor is closed.
+pub struct ProcSink {
     name: String,
     data: IrqLock<Vec<u8>>,
 }
 
-impl Drop for FileSink {
+impl Drop for ProcSink {
     fn drop(&mut self) {
-        if let Err(e) = fs::write(&self.name, core::mem::take(&mut *self.data.lock())) {
+        if let Err(e) = fs::write(&self.name, &self.data.lock()) {
             crate::klog::write_fmt(format_args!("[files] /{} was not written: {}\n", self.name, e));
         }
     }
@@ -196,8 +198,10 @@ pub enum Fd {
     Console,
     PipeRead(Arc<Pipe>),
     PipeWrite(Arc<Pipe>),
-    FileRead { data: Arc<Vec<u8>>, position: usize },
-    FileWrite(Arc<FileSink>),
+    File(Arc<fs::Open>),
+    /// A file that is in memory as a whole: from /proc or the boot disk.
+    Data { data: Arc<Vec<u8>>, position: usize },
+    ProcWrite(Arc<ProcSink>),
     /// A network socket: a TCP connection, a listening port or a UDP port.
     Socket(Arc<SocketHandle>),
     /// The terminal end of a pseudo-terminal (see pty.rs).
@@ -222,15 +226,14 @@ impl Fd {
         Fd::Stream { rx, tx }
     }
 
-    /// Open a file for reading. None if it does not exist.
-    pub fn open_read(name: &str) -> Option<Fd> {
-        Some(Fd::FileRead { data: fs::read(name)?, position: 0 })
-    }
-
-    /// Open a file for writing, replacing it (or, with `append`, adding to it).
-    pub fn open_write(name: &str, append: bool) -> Fd {
-        let existing = if append { fs::read(name).map(|data| data.to_vec()).unwrap_or_default() } else { Vec::new() };
-        Fd::FileWrite(Arc::new(FileSink { name: String::from(name), data: IrqLock::new(existing) }))
+    pub fn open(name: &str, mode: fs::Mode) -> Result<Fd, &'static str> {
+        if mode != fs::Mode::Read && crate::procfs::entry(name).is_some_and(crate::procfs::writable) {
+            return Ok(Fd::ProcWrite(Arc::new(ProcSink { name: String::from(name), data: IrqLock::new(Vec::new()) })));
+        }
+        Ok(match fs::open(name, mode)? {
+            fs::Opened::File(file) => Fd::File(Arc::new(file)),
+            fs::Opened::Data(data) => Fd::Data { data, position: 0 },
+        })
     }
 
     /// The socket behind this descriptor, if it is one.
@@ -256,7 +259,7 @@ impl Fd {
             Fd::Console => (input::available(), true, false),
             Fd::PipeRead(pipe) => pipe.read_ready(),
             Fd::PipeWrite(pipe) => pipe.write_ready(),
-            Fd::FileRead { .. } | Fd::FileWrite(_) => (true, true, false),
+            Fd::File(_) | Fd::Data { .. } | Fd::ProcWrite(_) => (true, true, false),
             Fd::Socket(socket) => net::readiness(socket.id()),
             Fd::PtyMaster(pty) => pty.master_ready(),
             Fd::PtySlave(pty) => pty.slave_ready(),
@@ -294,6 +297,7 @@ impl Fd {
             Fd::PipeRead(pipe) | Fd::PipeWrite(pipe) => pipe.channel(),
             Fd::PtyMaster(pty) | Fd::PtySlave(pty) => pty.channel(),
             Fd::Socket(_) => Wait::Net,
+            Fd::File(_) => Wait::Disk,
             Fd::Display(_) => Wait::Input,
             _ => Wait::Input,
         }
@@ -304,7 +308,14 @@ impl Fd {
     pub fn read(&mut self, out: &mut [u8]) -> Transfer {
         match self {
             Fd::PipeRead(pipe) => pipe.read(out),
-            Fd::FileRead { data, position } => {
+            Fd::File(file) => match file.read(out) {
+                Ok(0) if !out.is_empty() => Transfer::Closed,
+                Ok(n) => Transfer::Done(n),
+                Err(_) if fs::waiting() => Transfer::WouldBlock,
+                Err(why) => Transfer::Failed(why),
+            },
+            Fd::Data { data, position } => {
+                *position = (*position).min(data.len());
                 let n = out.len().min(data.len() - *position);
                 out[..n].copy_from_slice(&data[*position..*position + n]);
                 *position += n;
@@ -331,7 +342,12 @@ impl Fd {
     pub fn write(&mut self, data: &[u8]) -> Transfer {
         match self {
             Fd::PipeWrite(pipe) => pipe.write(data),
-            Fd::FileWrite(sink) => {
+            Fd::File(file) => match file.write(data) {
+                Ok(()) => Transfer::Done(data.len()),
+                Err(_) if fs::waiting() => Transfer::WouldBlock,
+                Err(why) => Transfer::Failed(why),
+            },
+            Fd::ProcWrite(sink) => {
                 let mut held = sink.data.lock();
                 if held.capacity() - held.len() < data.len() {
                     let more = held.len() + data.len(); // (growing it copies it)
@@ -364,8 +380,9 @@ impl Clone for Fd {
                 pipe.state.lock().writers += 1;
                 Fd::PipeWrite(pipe.clone())
             }
-            Fd::FileRead { data, position } => Fd::FileRead { data: data.clone(), position: *position },
-            Fd::FileWrite(sink) => Fd::FileWrite(sink.clone()),
+            Fd::File(file) => Fd::File(file.clone()),
+            Fd::Data { data, position } => Fd::Data { data: data.clone(), position: *position },
+            Fd::ProcWrite(sink) => Fd::ProcWrite(sink.clone()),
             Fd::Socket(socket) => Fd::Socket(socket.clone()),
             Fd::PtyMaster(pty) => {
                 pty.add_end(true);
