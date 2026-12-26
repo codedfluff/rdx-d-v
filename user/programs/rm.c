@@ -28,7 +28,8 @@ int main(int argc, char **argv) {
             status = 1;
             continue;
         }
-        int kind = file_stat(name, NULL, NULL);
+        file_info f; /* (of a link itself: what it leads to stays) */
+        int kind = file_look(name, &f, 0) ? -1 : f.kind == KIND_FOLDER;
         if (kind < 0) {
             if (force) continue;
             eprintf("rm: %s: no such file%s\n", name, recursive ? "" : " (use -r for a directory)");

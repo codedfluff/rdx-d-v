@@ -91,6 +91,28 @@ int rmdir(const char *path);                    /* remove an empty directory */
 /* 0 for a file, 1 for a directory, -1 if there is nothing there. size and
    modified (seconds since 1970; 0 = unknown) may be NULL. */
 int file_stat(const char *path, i64 *size, u64 *modified);
+/* All that is known about a file. Links are files that stand for another
+   path; everything follows them except deleting, renaming and listing (where
+   a link is a file). With `follow` 0, file_look tells about the link itself.
+   0, or -1 (see last_error). */
+#define KIND_FILE 1
+#define KIND_FOLDER 2
+#define KIND_LINK 3
+typedef struct {
+    i64 size;
+    u64 changed, made;                          /* seconds since 1970 */
+    unsigned owner, group;                      /* account numbers: 0 is the system */
+    unsigned mode;                              /* 0644: rw-r--r-- (owner, group, others) */
+    unsigned kind;
+} file_info;
+int file_look(const char *path, file_info *out, int follow);
+int file_set_mode(const char *path, int mode);
+int file_set_owner(const char *path, int owner, int group); /* -1: as it is */
+#define LINK_ROOM 404
+int file_link(const char *target, const char *path);        /* make a link at `path` */
+int file_link_target(const char *path, char *buf, size_t max); /* where it leads; its length, or -1 */
+int account_number(const char *name);           /* of an account, by name or number; -1: there is none */
+const char *account_name(int number, char room[32]);
 /* The whole of a file - or of standard input when name is NULL - in a
    malloc'd, NUL-terminated buffer. NULL if the file does not exist. */
 char *read_all(const char *name, size_t *len);

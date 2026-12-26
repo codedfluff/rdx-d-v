@@ -466,6 +466,7 @@ echo *.none
 x='*.c'; echo $x "$x"
 for f in *; do echo "[$f]"; done
 echo .h*
+> a]; echo [; echo a[b; echo [ab; echo a]; echo [a]*; echo "["a]*; echo ][; rm a]
 cd ..; echo g.tmp/*.c ./g.tmp/a.*
 rm -r g.tmp
 ### files-folders

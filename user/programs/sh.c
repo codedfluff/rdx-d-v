@@ -70,6 +70,8 @@ static int do_help(char **argv, int argc) {
         {"cat, more, head, tail", "read files"},
         {"write <file> <text>", "create a file; edit <file> opens the editor"},
         {"cp, mv, rm, mkdir, rmdir", "copy, rename, delete, make and remove folders"},
+        {"ln -s, readlink", "links: files that stand for another path"},
+        {"chmod, chown, stat", "who may do what with a file, whose it is"},
         {"grep, sort, uniq, wc, rev", "work on text, usually in a pipeline"},
         {"ps, top, kill", "see and stop what is running"},
         {"mem, free, df, disk", "memory and disk space"},

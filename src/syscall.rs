@@ -61,6 +61,7 @@
 //!  78 sync()                        79 time_us()   microseconds since boot
 //!  80 sleep_until_us(time)              81 priority(pid, what, niceness)
 //!  82 word_wait(addr, value, us)       83 word_wake(addr, count)
+//!  84 about files: links, owners, rights (see `about_file`)
 //!
 //! Calls that have to wait (for a key, a pipe, another process) do not block
 //! inside the kernel. They back the instruction pointer up over the 2-byte
@@ -510,6 +511,43 @@ fn system_record() -> [u8; 104] {
 /// Read a 4-byte IPv4 address from the caller.
 fn user_ip(addr: u64) -> Option<net::Ip> {
     user_bytes(addr, 4).map(|b| [b[0], b[1], b[2], b[3]])
+}
+
+/// what=0 info(path, out), 1 the same of a link itself; 2 chmod(path, mode);
+/// 3 chown(path, owner, group), -1: as it is; 4 link(target, path);
+/// 5 readlink(path, buf, max).
+fn about_file(what: u64, a: u64, b: u64, c: u64) -> u64 {
+    let same = |id: u64| if id as i64 == -1 { None } else { Some(id as u32) };
+    let done = |r: Result<(), &'static str>| r.map_or_else(fail, |_| 0);
+    if what == 4 {
+        return match (user_string(a, 1024), resolve_user(b)) {
+            (Some(target), Some(key)) => done(fs::make_link(&target, &key)),
+            _ => fail("bad file name"),
+        };
+    }
+    let Some(key) = resolve_user(a) else { return fail("bad file name") };
+    match what {
+        0 | 1 => match fs::info(&key, what == 0) {
+            Ok(i) => {
+                let mut bytes = Vec::with_capacity(40);
+                for n in [i.size, i.changed, i.made] {
+                    bytes.extend_from_slice(&n.to_le_bytes());
+                }
+                for n in [i.owner, i.group, i.mode as u32, i.kind as u32] {
+                    bytes.extend_from_slice(&n.to_le_bytes());
+                }
+                if copy_to_user(b, &bytes) { 0 } else { ERROR }
+            }
+            Err(reason) => fail(reason),
+        },
+        2 => done(fs::set_rights(&key, Some(b as u16), None, None)),
+        3 => done(fs::set_rights(&key, None, same(b), same(c))),
+        5 => match fs::read_link(&key) {
+            Ok(target) => string_to_user(&target, b, c),
+            Err(reason) => fail(reason),
+        },
+        _ => ERROR,
+    }
 }
 
 pub fn handle(frame: *mut Frame) -> *mut Frame {
@@ -1444,6 +1482,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 None => fail("no such program"),
             }
         }
+        84 => about_file(a, b, c, d),
         _ => ERROR,
     };
     // Something had to come from the disk first: run the call again when it

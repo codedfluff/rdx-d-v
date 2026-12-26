@@ -135,6 +135,9 @@ pub struct Process {
     /// The program's file, and the command line it was started with.
     pub file: String,
     pub command: String,
+    /// Whom it works for: user and group (0: the system itself).
+    pub user: AtomicU32,
+    pub group: AtomicU32,
 }
 
 /// The places for threads' stacks: a finished thread's is used again.
@@ -596,6 +599,7 @@ pub fn spawn_process(
     cwd: String,
     env: Vec<(String, String)>,
 ) -> u32 {
+    let who = who(); // (as whoever starts it)
     let process = Arc::new(Process {
         space,
         layout,
@@ -612,6 +616,8 @@ pub fn spawn_process(
         changed_by: IrqLock::new(String::new()),
         file: String::from(name),
         command: String::from(command),
+        user: AtomicU32::new(who.0),
+        group: AtomicU32::new(who.1),
     });
     create(name, 0, Some(process), None, user_frame(entry, stack, arg, 0))
 }
@@ -1092,6 +1098,11 @@ pub fn kill(pid: u32) -> Result<(), &'static str> {
         },
         Some(false) => Ok(()),
     }
+}
+
+/// Whom the program that is running works for: user and group.
+pub fn who() -> (u32, u32) {
+    current_process().map_or((0, 0), |p| (p.user.load(Ordering::Relaxed), p.group.load(Ordering::Relaxed)))
 }
 
 fn is_kernel_part(pid: u32) -> bool {

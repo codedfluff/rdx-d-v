@@ -1,6 +1,6 @@
 /* cp - copy a file, under a new name or into a folder; several into a folder.
    Usage: cp [-r] [-n] [-u] [-p] [-v] <file>... <new name or folder>
-     -r folders too   -n not over files that are there   -u only what is newer
+     -r folders too (links in them stay links)   -n not over files that are there   -u only what is newer
      -p keep the time it was changed   -v say what is copied */
 #include "tools.h"
 
@@ -31,6 +31,17 @@ static int same_place(const char *a, const char *b) {
 }
 
 static void copy(const char *from, const char *to) {
+    file_info link;
+    if (recursive && file_look(from, &link, 0) == 0 && link.kind == KIND_LINK) {
+        char leads[LINK_ROOM];
+        file_info old;
+        int there = file_look(to, &old, 0) == 0;
+        if (there && no_replace) return;
+        if (there && old.kind != KIND_FOLDER) file_delete(to);
+        if (file_link_target(from, leads, sizeof(leads)) < 0 || file_link(leads, to) != 0) trouble(to, last_error());
+        else if (tell) printf("%s -> %s\n", from, to);
+        return;
+    }
     u64 when = 0, there = 0;
     int kind = file_stat(from, NULL, &when);
     if (kind < 0) {

@@ -21,6 +21,9 @@ static void octal(char *to, int digits, u64 v) {
     for (int i = digits - 1; i >= 0; i--, v >>= 3) to[i] = (char)('0' + (v & 7));
 }
 
+static const char *head_link; /* where the link leads that put_head writes about */
+static unsigned head_mode;
+
 static void put_head(const char *name, char kind, u64 size, u64 when) {
     size_t n = strlen(name);
     char h[512] = {0};
@@ -36,13 +39,14 @@ static void put_head(const char *name, char kind, u64 size, u64 when) {
             memcpy(h, name, 100);
         }
     } else memcpy(h, name, n);
-    octal(h + 100, 7, kind == '5' ? 0755 : 0644);
+    octal(h + 100, 7, head_mode ? head_mode : kind == '5' ? 0755 : 0644);
     octal(h + 108, 7, 0);
     octal(h + 116, 7, 0);
     octal(h + 124, 11, size);
     octal(h + 136, 11, when);
     memset(h + 148, ' ', 8);
     h[156] = kind;
+    if (kind == '2') strncpy(h + 157, head_link, 100);
     memcpy(h + 257, "ustar\00000", 8);
     strcpy(h + 265, "user");
     strcpy(h + 297, "user");
@@ -54,17 +58,31 @@ static void put_head(const char *name, char kind, u64 size, u64 when) {
 }
 
 static void add(const char *path) {
-    i64 size;
-    u64 when = 0;
-    int kind = file_stat(path, &size, &when);
-    if (kind < 0) {
+    file_info f;
+    if (file_look(path, &f, 0) != 0) {
         eprintf("tar: %s: no such file\n", path);
         status = 2;
         return;
     }
+    u64 when = f.changed;
+    head_mode = f.mode;
     const char *name = path;
     while (*name == '/') name++; /* (never with the whole path: it is to be put anywhere) */
-    if (kind == 1) {
+    if (f.kind == KIND_LINK) {
+        char leads[LINK_ROOM] = "";
+        file_link_target(path, leads, sizeof(leads));
+        size_t n = strlen(leads);
+        if (n > 100) { /* (GNU tar: as a file of its own, before) */
+            put_head("././@LongLink", 'K', n + 1, 0);
+            put(leads, n + 1);
+            put(NULL, (512 - (n + 1) % 512) % 512);
+        }
+        head_link = leads;
+        put_head(name, '2', 0, when);
+        if (verbose) eprintf("%s\n", name);
+        return;
+    }
+    if (f.kind == KIND_FOLDER) {
         size_t n = strlen(name);
         char *folder = must(malloc(n + 2));
         strcpy(folder, name);
@@ -135,8 +153,25 @@ static char *safe(char *name) {
     return name;
 }
 
+/* Would this name go through a link? (One from the archive itself could lead
+   anywhere, and what comes after it would be written there.) */
+static int through_link(const char *name) {
+    char *part = must(malloc(strlen(name) + 1));
+    strcpy(part, name);
+    int found = 0;
+    for (char *p = part; *p && !found; p++) {
+        if (*p != '/' || !p[1]) continue;
+        file_info f;
+        *p = 0;
+        found = file_look(part, &f, 0) == 0 && f.kind == KIND_LINK;
+        *p = '/';
+    }
+    free(part);
+    return found;
+}
+
 static int read_archive(const unsigned char *d, size_t len, int extract, char **files, int count) {
-    char *long_name = NULL;
+    char *long_name = NULL, *long_link = NULL;
     size_t at = 0;
     int any = 0;
     while (at + 512 <= len) {
@@ -164,6 +199,12 @@ static int read_archive(const unsigned char *d, size_t len, int extract, char **
             memcpy(long_name, data, size);
             continue;
         }
+        if (kind == 'K') {
+            free(long_link);
+            long_link = must(calloc(1, size + 1));
+            memcpy(long_link, data, size);
+            continue;
+        }
         if (kind == 'x') { /* pax: "27 path=a/b.txt\n" */
             for (size_t i = 0; i < size;) {
                 size_t n = 0, k = i;
@@ -175,11 +216,20 @@ static int read_archive(const unsigned char *d, size_t len, int extract, char **
                     long_name = must(calloc(1, m + 1));
                     memcpy(long_name, data + k + 6, m);
                 }
+                if (k + 10 < i + n && !memcmp(data + k, " linkpath=", 10)) {
+                    size_t m = i + n - 1 - (k + 10);
+                    free(long_link);
+                    long_link = must(calloc(1, m + 1));
+                    memcpy(long_link, data + k + 10, m);
+                }
                 i += n;
             }
             continue;
         }
-        if (kind == 'g' || kind == 'K') continue;
+        if (kind == 'g') continue;
+        char short_link[101] = "";
+        memcpy(short_link, h + 157, 100);
+        const char *leads = long_link ? long_link : short_link;
         char short_name[260] = "";
         if (!long_name) {
             if (!memcmp(h + 257, "ustar", 5) && h[345]) {
@@ -195,12 +245,23 @@ static int read_archive(const unsigned char *d, size_t len, int extract, char **
             if (!extract) {
                 char when[20];
                 format_time(number(h + 136, 12), when);
-                if (verbose) printf("%c %10llu  %.16s  ", folder ? 'd' : '-', size, when);
-                puts(name);
+                if (verbose) printf("%c %10llu  %.16s  ", folder ? 'd' : kind == '2' ? 'l' : '-', size, when);
+                printf("%s%s%s\n", name, kind == '2' && verbose ? " -> " : "", kind == '2' && verbose ? leads : "");
             } else {
                 if (verbose) puts(name);
-                if (kind != '0' && kind && kind != '7' && !folder) {
-                    eprintf("tar: %s: links are left out (RDX has none yet)\n", name);
+                if (*name && !to_output && through_link(name)) {
+                    eprintf("tar: %s: left out, it would go through a link\n", name);
+                    status = 2;
+                } else if (kind == '2' && !to_output) {
+                    make_folders_for(name);
+                    file_info old;
+                    if (file_look(name, &old, 0) == 0 && old.kind != KIND_FOLDER) file_delete(name);
+                    if (file_link(leads, name) != 0) {
+                        eprintf("tar: %s: %s\n", name, last_error());
+                        status = 2;
+                    }
+                } else if (kind != '0' && kind && kind != '7' && !folder) {
+                    eprintf("tar: %s: left out (RDX has no such kind of file)\n", name);
                     status = status ? status : 1;
                 } else if (to_output) {
                     flush();
@@ -211,15 +272,19 @@ static int read_archive(const unsigned char *d, size_t len, int extract, char **
                     if (folder ? file_stat(name, NULL, NULL) != 1 && mkdir(name) != 0 : file_write(name, data, size) != 0) {
                         eprintf("tar: %s: %s\n", name, last_error());
                         status = 2;
-                    } else if (!folder) file_set_time(name, number(h + 136, 12));
+                    } else {
+                        unsigned mode = (unsigned)number(h + 100, 8) & 0777;
+                        if (mode) file_set_mode(name, (int)(folder ? mode | 0700 : mode)); /* (more is to go in there) */
+                        if (!folder) file_set_time(name, number(h + 136, 12));
+                    }
                 }
             }
         } else if (!name) {
             eprintf("tar: %s: left out, it would leave this folder\n", full);
             status = 2;
         }
-        free(long_name);
-        long_name = NULL;
+        free(long_name), free(long_link);
+        long_name = long_link = NULL;
     }
     return status;
 }

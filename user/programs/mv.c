@@ -38,7 +38,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < count - 1; i++) {
         size_t n = strlen(names[i]);
         while (n > 1 && names[i][n - 1] == '/') names[i][--n] = 0;
-        int kind = file_stat(names[i], NULL, NULL);
+        file_info f;
+        int kind = file_look(names[i], &f, 0) ? -1 : f.kind == KIND_FOLDER;
         if (kind < 0) {
             eprintf("mv: %s: no such file\n", names[i]);
             status = 1;

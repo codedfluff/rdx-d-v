@@ -77,7 +77,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 2.4 Files opened and read in pieces everywhere (seek, append, cut short), up to terabytes; the 64 MiB limit goes (M)
 - [x] 2.5 Moving over from the snapshot format, by rule 5, with the old disk kept (M)
 - [x] 2.6 `build.cmd` makes a larger disk (a sparse 8 GB file) for new set-ups; "Make this disk bigger" for old ones (S)
-- [ ] 2.7 Owner, group and permissions on each file (used in wave 4); symbolic links (M)
+- [x] 2.7 Owner, group and permissions on each file (used in wave 4); symbolic links (M)
 - [ ] 2.8 Mounting: several disks in one tree, `/disks/NAME`, `mount`, `umount` (M)
 - [ ] 2.9 GPT partitions; FAT32 and exFAT, reading first, then writing on USB sticks only when the user says so (L)
 - [ ] 2.10 ext4 and NTFS, reading only (L each)
@@ -133,7 +133,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 5.5 History kept across restarts, Ctrl+R search, grey suggestions, colours as you type, Tab for options (M)
 - [x] 5.6 Aliases, `~/.shrc`, a prompt you can change (S)
 - [x] 5.7 `2>`, `2>&1`, `|&` (S)
-- [~] 5.8 (all but `ln` and `chmod`, which need 2.7, and `lsof`) Missing tools: `ln`, `chmod`, `stat`, `file`, `diff`, `patch`, `cut`, `tr`, `sed`, `awk`, `xargs`, `basename`, `dirname`, `test`, `expr`, `bc`, `cal`, `which`, `time`, `watch`, `timeout`, `split`, `cmp`, `sha256sum`, `base64`, `strings`, `mktemp`, `nice`, `pgrep`, `pkill`, `lsof` (L together)
+- [~] 5.8 (all but `lsof`) Missing tools: `ln`, `chmod`, `stat`, `file`, `diff`, `patch`, `cut`, `tr`, `sed`, `awk`, `xargs`, `basename`, `dirname`, `test`, `expr`, `bc`, `cal`, `which`, `time`, `watch`, `timeout`, `split`, `cmp`, `sha256sum`, `base64`, `strings`, `mktemp`, `nice`, `pgrep`, `pkill`, `lsof` (L together)
 - [x] 5.9 `tar`, `zip`, `unzip`, `gzip` (M)
 - [ ] 5.10 A `less` with search, and `man` pages for every program, also as a help app (M)
 - [ ] 5.11 Terminal: tabs, split panes, a long history to scroll and search, links to click, all the usual escape codes (M)
@@ -321,7 +321,7 @@ the waves are mixed, so that each stretch has something to see as well:
 1. **Solid:** 1.1-1.4, 1.6-1.8, 1.11 (done)
 2. **Disk:** 2.1-2.6, 2.12, then 3.13 (done)
 3. **Doom:** 14.1-14.10, 14.12 (with 3.9) (done)
-4. **Handy:** 5.1-5.3, 5.6-5.9, 9.4, 9.20, 11.5 (done but for `ln`, `chmod`, `lsof` of 5.8)
+4. **Handy:** 5.1-5.3, 5.6-5.9, 9.4, 9.20, 11.5 (done but for `lsof` of 5.8)
 5. **Quick:** 3.1, 3.5, 3.7-3.9, 11.1, 11.3, 11.4
 6. **Safe:** 1.9, 1.10, 1.12, 2.7, 4.1-4.4
 7. **World:** 6.1, 6.2, 6.4, 6.6, 7.1, 7.2
@@ -350,3 +350,4 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-26: 1.9 and 1.10 (part of Safe): the processor stops the kernel when it reads or runs a program's memory other than through the checked copies (SMEP, SMAP, UMIP; QEMU has them with `-cpu max`, which `run.cmd` uses now); `panic read` and `panic run` try it: only that program ends. Every program, its heap, its stacks and its shared memory are somewhere else at each start (`where`; about 20 bits for the program, more for the stack); programs made by `c-comp` in RDX stay at their address, only the rest moves. A program that edits another asks with `proc_base` where it is. Starting programs and system calls take as long as before. Not tried on a real processor.
 - 2026-12-26: found by a check that failed once with 8 processors: the browser worked out addresses in buffers its download threads shared. Of 150 requests that were sent on to another address while the page worked out its own, 6 to 16 went to a wrong one (`sentonto.html`; none now). It had been there since pictures and scripts are fetched by several threads. The same buffers were written past their end by an address with more than 1,023 characters after the `?`. GIF pictures decoded at the same time shared a table, and `document.cookie` did not take the lock the downloads take: both fixed, both found by reading, without a test of their own.
 - 2026-12-26: 1.12 (part of Safe): random input for what reads things from outside. `tools/fuzz/run.py` (on the PC, with libFuzzer) for pictures, inflate, brotli, certificates, MP4, H.264, AAC, shell patterns, HTML, CSS, scripts (read only, and run), regular expressions, SVG and fonts; `callstorm` (in RDX) for system calls and, as `callstorm programs`, for damaged program files. Found and fixed: a kernel panic when `pty_open` failed in a program that was being ended on another processor; a fault in the kernel when a program asked for a thread of its own at an impossible address; `kill` could end the kernel's own disk, network and USB threads for good; the browser crashed on a lone `\\` in a script, `minmax(100px)`, numbers like 1e400, `<:`, SVG text that is not UTF-8, page addresses longer than its buffers (all are 2,048 now), and stopped on `<use>`s that contain themselves, some fonts and boxes with giant borders; a JPEG table was read past its end; the page about an address that cannot be opened showed the address as HTML. About 6 million system calls and 440,000 damaged programs at the end without harm. The inputs that broke something are kept in `tools/fuzz/found` and tried by the smoke test (part `inputs`). Not tried: random network packets, damaged disks beyond `tools/fstest`, USB devices that lie.
+- 2026-12-26: 2.7 (part of Safe): symbolic links, and an owner, a group and rights for each file, kept on the disk (nothing enforces the rights yet: that is 4.3). `ln -s`, `readlink`, `chmod`, `chown`; `ls -l`, `stat`, `find -type l`, `test -L`, `cp -r`, `tar`, `tree` and Files know links (Files makes them, too). 400 pretended power cuts with links on the disk, no damage; 2 million random system calls on 4 processors. `tar` does not unpack through a link. The shell took the command `[` for a file pattern and read the folder each time: 20,000 tests take 0.03 s, it was 5.1. Random input found a pattern with `\1` that took grep 7 s; the limit is for the whole line now (47 ms). There are no hard links: a file has one name.

@@ -55,6 +55,10 @@ const PLACE: u64 = (1 << 56) - 1;
 pub const ROOT: u64 = 1;
 pub const FILE: u8 = 1;
 pub const DIR: u8 = 2;
+/// A symbolic link: its contents are the path it stands for.
+pub const LINK: u8 = 3;
+/// The longest path a link can have (it is kept in the tree).
+pub const LINK_MOST: usize = 400;
 
 pub type Bytes = Arc<Vec<u8>>;
 type Key = (u64, u64);
@@ -334,8 +338,8 @@ pub struct Inode {
 }
 
 impl Inode {
-    fn new(kind: u8, now: u64) -> Inode {
-        Inode { kind, mode: if kind == DIR { 0o755 } else { 0o644 }, owner: 0, group: 0, links: 1, size: 0, changed: now, made: now }
+    fn new(kind: u8, now: u64, who: (u32, u32)) -> Inode {
+        Inode { kind, mode: [0o644, 0o755, 0o777][kind as usize - 1], owner: who.0, group: who.1, links: 1, size: 0, changed: now, made: now }
     }
     fn encode(&self) -> Vec<u8> {
         let mut b = vec![0u8; 64];
@@ -350,7 +354,7 @@ impl Inode {
         b
     }
     fn decode(b: &[u8]) -> Option<Inode> {
-        (b.len() >= 40 && (b[0] == FILE || b[0] == DIR)).then(|| Inode {
+        (b.len() >= 40 && (FILE..=LINK).contains(&b[0])).then(|| Inode {
             kind: b[0],
             mode: u16_at(b, 2) as u16,
             owner: u32_at(b, 4),
@@ -438,6 +442,8 @@ pub struct Volume {
     /// File contents have been written since the last flush.
     unflushed: bool,
     counters: Counters,
+    /// Whose files are new ones: user and group.
+    pub who: (u32, u32),
     nodes: BTreeMap<u64, Slot>,
     dirty_nodes: BTreeSet<u64>,
     pages: BTreeMap<Key, Slot>,
@@ -481,6 +487,7 @@ impl Volume {
             clean: true,
             unflushed: false,
             counters: Counters { free: 0, next: ROOT + 1, files: 0, bytes: 0 },
+            who: (0, 0),
             nodes: BTreeMap::new(),
             dirty_nodes: BTreeSet::new(),
             pages: BTreeMap::new(),
@@ -568,7 +575,7 @@ impl Volume {
             out.push((self.map_block(g), b));
         }
         let mut root = fresh(NODE, self.root);
-        node_fill(&mut root, &[((ROOT, K_INODE), Inode::new(DIR, 0).encode())]);
+        node_fill(&mut root, &[((ROOT, K_INODE), Inode::new(DIR, 0, (0, 0)).encode())]);
         out.push((self.root, root));
         if !bare {
             out.push((1, self.super_block(1, true)));
@@ -1211,9 +1218,44 @@ impl Volume {
             if v.find(dir, name)?.is_some() {
                 return Err(Error::Exists);
             }
-            let file = v.new_inode(Inode::new(kind, now))?;
+            let file = v.new_inode(Inode::new(kind, now, v.who))?;
             v.name_set(dir, name, Some((file, kind)))?;
             Ok(file)
+        })
+    }
+
+    /// Make a symbolic link to `target`. Nothing may have the name yet.
+    pub fn link(&mut self, dir: u64, name: &str, target: &str, now: u64) -> Result<u64, Error> {
+        if !good_name(name) || target.is_empty() || target.len() > LINK_MOST {
+            return Err(Error::BadName);
+        }
+        self.check_room(1)?;
+        self.act(|v| {
+            v.touch(dir, now)?;
+            if v.find(dir, name)?.is_some() {
+                return Err(Error::Exists);
+            }
+            let file = v.new_inode(Inode { size: target.len() as u64, ..Inode::new(LINK, now, v.who) })?;
+            v.put((file, K_SMALL), target.as_bytes())?;
+            v.name_set(dir, name, Some((file, LINK)))?;
+            Ok(file)
+        })
+    }
+
+    /// The path a link stands for.
+    pub fn target(&mut self, file: u64) -> Result<String, Error> {
+        let b = self.get((file, K_SMALL))?.ok_or(Error::Damaged)?;
+        String::from_utf8(b).map_err(|_| Error::Damaged)
+    }
+
+    /// Say who may do what with a file, and whose it is.
+    pub fn set_rights(&mut self, file: u64, mode: Option<u16>, owner: Option<u32>, group: Option<u32>) -> Result<(), Error> {
+        self.act(|v| {
+            let mut inode = v.inode(file)?;
+            inode.mode = mode.map_or(inode.mode, |m| m & 0o7777);
+            inode.owner = owner.unwrap_or(inode.owner);
+            inode.group = group.unwrap_or(inode.group);
+            v.set_inode(file, &inode)
         })
     }
 
@@ -1223,7 +1265,7 @@ impl Volume {
         self.check_room(1)?;
         self.leftovers = true;
         self.act(|v| {
-            let file = v.new_inode(Inode::new(FILE, now))?;
+            let file = v.new_inode(Inode::new(FILE, now, v.who))?;
             v.put((0, K_LEFTOVER | file), &[])?;
             Ok(file)
         })
@@ -1280,7 +1322,7 @@ impl Volume {
         self.check_room((data.len() as u64).div_ceil(BLOCK as u64).max(1))?;
         let (file, was) = self.act(|v| {
             v.touch(dir, now)?;
-            let file = v.new_inode(Inode { size: data.len() as u64, ..Inode::new(FILE, now) })?;
+            let file = v.new_inode(Inode { size: data.len() as u64, ..Inode::new(FILE, now, v.who) })?;
             Ok((file, v.take_name(dir, name, file)?))
         })?;
         self.forgotten(was);
@@ -2181,6 +2223,7 @@ pub struct Report {
     pub count: u64,
     pub files: u64,
     pub dirs: u64,
+    pub links: u64,
     pub used: u64,
     /// Every item that could be read.
     items: Vec<(Key, Vec<u8>)>,
@@ -2336,8 +2379,10 @@ pub fn check(device: &mut dyn BlockDevice, contents: bool, keep: bool) -> Report
         if inode.kind == FILE {
             r.files += 1;
             bytes += inode.size;
-        } else {
+        } else if inode.kind == DIR {
             r.dirs += 1;
+        } else {
+            r.links += 1;
         }
         if seen.names == 0 && !seen.leftover && *file != ROOT {
             // (What was in a deleted directory is noted when that is freed.)
@@ -2395,7 +2440,7 @@ pub fn repair(device: &mut dyn BlockDevice) -> Result<Volume, &'static str> {
     }
     // Which files there are, and which names mean one of them.
     let mut kinds: BTreeMap<u64, Inode> = items.iter().filter(|(k, _)| k.1 == K_INODE).filter_map(|(k, b)| Some((k.0, Inode::decode(b)?))).collect();
-    kinds.insert(ROOT, kinds.get(&ROOT).copied().filter(|i| i.kind == DIR).unwrap_or(Inode::new(DIR, 0)));
+    kinds.insert(ROOT, kinds.get(&ROOT).copied().filter(|i| i.kind == DIR).unwrap_or(Inode::new(DIR, 0, (0, 0))));
     let leftover: BTreeSet<u64> = items.iter().filter(|(k, _)| k.0 == 0).map(|(k, _)| k.1 & PLACE).collect();
     let mut named: BTreeSet<u64> = BTreeSet::new();
     let mut pages: BTreeMap<u64, u64> = BTreeMap::new();
@@ -2451,7 +2496,7 @@ pub fn repair(device: &mut dyn BlockDevice) -> Result<Volume, &'static str> {
             place = match v.find(ROOT, "lost+found")? {
                 Some((dir, DIR)) => dir,
                 _ => {
-                    let dir = v.new_inode(Inode::new(DIR, 0))?;
+                    let dir = v.new_inode(Inode::new(DIR, 0, (0, 0)))?;
                     v.name_set(ROOT, "lost+found", Some((dir, DIR)))?;
                     dir
                 }

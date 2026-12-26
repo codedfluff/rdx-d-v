@@ -53,7 +53,15 @@ static int copy_one(const char *path, int is_folder, void *arg) {
 
 void (*tree_copied)(i64 bytes);
 
+/* 1: a folder, 0: a file or a link (that is not followed), -1: nothing. */
+static int kind_of(const char *path) {
+    file_info f;
+    return file_look(path, &f, 0) ? -1 : f.kind == KIND_FOLDER;
+}
+
 int tree_copy(const char *from, const char *to) {
+    char leads[LINK_ROOM];
+    if (file_link_target(from, leads, sizeof(leads)) >= 0) return file_link(leads, to);
     int kind = file_stat(from, NULL, NULL);
     if (kind == 1) {
         size_t n = strlen(from);
@@ -79,7 +87,9 @@ static int count_one(const char *path, int is_folder, void *arg) {
     Total *t = arg;
     i64 size = 0;
     if (is_folder) return for_each(path, count_one, arg);
-    if (file_stat(path, &size, NULL) == 0) {
+    file_info f;
+    if (file_look(path, &f, 0) == 0) {
+        size = f.size;
         t->bytes += size;
         t->files++;
     }
@@ -88,13 +98,13 @@ static int count_one(const char *path, int is_folder, void *arg) {
 
 i64 tree_size(const char *path, int *files) {
     Total t = {0, 0};
-    count_one(path, file_stat(path, NULL, NULL) == 1, &t);
+    count_one(path, kind_of(path) == 1, &t);
     if (files) *files = t.files;
     return t.bytes;
 }
 
 void path_make_free(char *path) {
-    if (file_stat(path, NULL, NULL) < 0) return;
+    if (kind_of(path) < 0) return;
     char start[PATH_ROOM], ending[64] = "";
     snprintf(start, sizeof(start), "%s", path);
     char *dot = strrchr(path_name(start), '.');
@@ -115,7 +125,7 @@ void path_make_free(char *path) {
     }
     for (int i = 0; i < 10000; i++) {
         snprintf(path, PATH_ROOM, "%s (%d)%s", start, number + i, ending);
-        if (file_stat(path, NULL, NULL) < 0) return;
+        if (kind_of(path) < 0) return;
     }
 }
 

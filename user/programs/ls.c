@@ -1,6 +1,7 @@
 /* ls - what is in a folder: ls, ls Documents, ls *.txt
    Usage: ls [-l] [-a] [-1] [-R] [-t] [-S] [-r] [-d] [files and folders]
-     -l  sizes and when each was last changed   -h  sizes as 1.5M
+     -l  who may do what (owner, group, others: read, write, run), whose each is,
+         sizes and when each was last changed   -h  sizes as 1.5M
      -a  hidden ones too (.names)   -R  what is in the folders too
      -t  the newest first   -S  the largest first   -r  the other way round
      -1  one on each line   -d  folders themselves, not what is in them
@@ -10,12 +11,15 @@
 
 #define FOLDER 0x57C7FF
 #define PROGRAM 0x5AF78E
+#define LINK 0x4FD6BE
 #define DIM 0x6C7380
 
 typedef struct {
     char *name;
     i64 size;                 /* -2: a folder */
     u64 changed;
+    file_info info;           /* (-l) */
+    char *leads;              /* a link: where to */
 } Entry;
 
 static int details, hidden, single, deep, by_time, by_size, backwards, themselves, human, marks, on_screen, columns = 80, status, shown_any;
@@ -40,9 +44,10 @@ static size_t cells(const char *s) {
 static void name(const Entry *e, size_t width) {
     size_t n = strlen(e->name);
     int program = n > 4 && !strcmp(e->name + n - 4, ".exe");
-    if (on_screen && (e->size == -2 || program)) screen_color(e->size == -2 ? FOLDER : PROGRAM);
+    if (on_screen && (e->size == -2 || program || e->leads)) screen_color(e->leads ? LINK : e->size == -2 ? FOLDER : PROGRAM);
     printf("%s%s", e->name, e->size == -2 && marks ? "/" : "");
     if (on_screen) screen_color(COLOR_DEFAULT);
+    if (e->leads) printf(" -> %s", e->leads);
     for (size_t k = cells(e->name) + (e->size == -2); k < width; k++) putchar(' ');
 }
 
@@ -65,7 +70,12 @@ static void show(Entry *all, int count) {
                 }
                 total += s;
             } else folders++;
-            printf("%10s  %19s  ", size, when);
+            char rights[11] = "?rwxrwxrwx", room[32];
+            const file_info *f = &all[i].info;
+            rights[0] = "?-dl"[f->kind & 3];
+            for (int k = 0; k < 9; k++)
+                if (!(f->mode >> (8 - k) & 1)) rights[1 + k] = '-';
+            printf("%s %-8s %10s  %19s  ", rights, account_name((int)f->owner, room), size, when);
             name(&all[i], 0);
             putchar('\n');
         }
@@ -89,10 +99,21 @@ static void show(Entry *all, int count) {
     }
 }
 
+static int know(const char *path, Entry *e) {
+    file_info *f = &e->info;
+    e->leads = NULL;
+    if (file_look(path, f, 0) != 0) return -1;
+    e->size = f->kind == KIND_FOLDER ? -2 : f->size;
+    e->changed = f->changed;
+    if (f->kind == KIND_LINK && details) {
+        e->leads = must(malloc(LINK_ROOM));
+        if (file_link_target(path, e->leads, LINK_ROOM) < 0) strcpy(e->leads, "?");
+    }
+    return 0;
+}
+
 static int look_at(const char *path, const char *shown, Entry *e) {
-    int kind = file_stat(path, &e->size, &e->changed);
-    if (kind < 0) return -1;
-    if (kind == 1) e->size = -2;
+    if (know(path, e) != 0) return -1;
     e->name = must(malloc(strlen(shown) + 1));
     strcpy(e->name, shown);
     return 0;
@@ -118,9 +139,7 @@ static void folder(const char *path, const char *part, int with_title) {
         all[n].size = is_folder ? -2 : 0;
         if (details || by_time || by_size) {
             char *full = path_join(path, names[i]);
-            i64 size = 0;
-            file_stat(full, &size, &all[n].changed);
-            if (!is_folder) all[n].size = size;
+            know(full, &all[n]);
             free(full);
         }
         n++;
@@ -177,8 +196,10 @@ int main(int argc, char **argv) {
     Entry *files = must(calloc((size_t)count, sizeof(Entry)));
     int file_count = 0;
     for (i = 0; i < count; i++) {
+        file_info f;
         int kind = file_stat(given[i], NULL, NULL);
         if (kind == 1 && !themselves) continue;
+        if (kind < 0 && file_look(given[i], &f, 0) == 0) kind = 0; /* (a link that leads nowhere) */
         if (kind >= 0) look_at(given[i], given[i], &files[file_count++]);
         else if (count == 1 && !strchr(given[i], '/') && !strchr(given[i], '*')) {
             folder(".", given[i], 0); /* a part of names */

@@ -556,7 +556,7 @@ static void sort_names(char **a, int n) {
 static int has_pattern(const char *s) {
     for (; *s; s++) {
         if (*s == '\\' && s[1]) s++;
-        else if (*s == '*' || *s == '?' || *s == '[') return 1;
+        else if (*s == '*' || *s == '?' || (*s == '[' && strchr(s + 1, ']'))) return 1;
     }
     return 0;
 }
@@ -599,8 +599,9 @@ static void find_names(Names *out, const char *so_far, const char *pattern) {
     i64 size;
     for (int i = 0; (size = file_list(i, name, sizeof(name))) != -1; i++) {
         if (name[0] == '.' && part[0] != '.') continue;
-        if (*rest && size != -2) continue;
-        if (matches(part, name)) add_name(&found, name);
+        if (!matches(part, name)) continue;
+        if (*rest && size != -2 && file_stat(name, NULL, NULL) != 1) continue; /* (a link to a folder will do) */
+        add_name(&found, name);
     }
     chdir(here);
     for (int i = 0; i < found.count; i++) {
@@ -633,14 +634,17 @@ static void add_field(Words *w, char *word) {
 
 /* One argument is done: letters from..to. */
 static void finish_field(Words *w, const Letters *l, size_t from, size_t to) {
-    int pattern = 0;
+    int pattern = 0, open = 0; /* (a [ without its ] is none: the command [ is not looked for in the folder) */
     char *word = take(&temp, to - from + 1);
     size_t n = 0;
     for (size_t i = from; i < to; i++) {
         char m = l->mark.s[i];
         if (m == EMPTY) continue;
         word[n++] = l->text.s[i];
-        pattern |= m != QUOTED && strchr("*?[", l->text.s[i]) != NULL;
+        if (m == QUOTED) continue;
+        char c = word[n - 1];
+        if (c == '[') open = 1;
+        pattern |= c == '*' || c == '?' || (c == ']' && open);
     }
     if (pattern && !option.noglob) {
         Names found = {0};

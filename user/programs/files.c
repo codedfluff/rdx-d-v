@@ -37,8 +37,9 @@ typedef struct {
     char name[128]; /* (in a search: the path from the folder searched) */
     i64 size;
     u64 modified;
-    int folder, chosen;
+    int folder, chosen, link;
 } Entry;
+enum { TO_FILE = 1, TO_FOLDER, TO_NOTHING }; /* Entry.link: what a link leads to */
 
 static gui_window *win;
 static canvas *c;
@@ -91,6 +92,7 @@ static const char *kind_of(const Entry *e) {
         {".rc", "Shell script"}, {".wav", "Sound"}, {".mp4", "Video"}, {".ttf", "Font"}, {".wad", "Doom game or levels"}, {".wad.gz", "Doom game or levels"}, {".cfg", "Settings"}, {".theme", "Theme"}, {".pem", "Certificates"},
     };
     if (e->folder) return "Folder";
+    if (e->link) return e->link == TO_FOLDER ? "Link to a folder" : e->link == TO_FILE ? "Link" : "Link to nothing";
     for (int i = 0; i < (int)(sizeof(KINDS) / sizeof(KINDS[0])); i++)
         if (has_ending(e->name, KINDS[i][0])) return KINDS[i][1];
     return "File";
@@ -199,7 +201,12 @@ static void load(void) {
     for (int i = 0; i < count; i++) {
         char path[PATH_ROOM];
         path_of(&entries[i], path);
-        file_stat(path, NULL, &entries[i].modified);
+        file_info f;
+        if (file_look(path, &f, 0) != 0) continue;
+        entries[i].modified = f.changed;
+        if (f.kind != KIND_LINK) continue;
+        int leads = file_stat(path, NULL, NULL);
+        entries[i].link = leads == 1 ? TO_FOLDER : leads == 0 ? TO_FILE : TO_NOTHING;
     }
     sort_entries();
     cursor = -1;
@@ -574,9 +581,13 @@ static void about(void) {
     } else {
         snprintf(box_lines[box_line_count++], 72, "%s", path);
         snprintf(box_lines[box_line_count++], 72, "Kind:     %s", n ? kind_of(&entries[one]) : "Folder");
+        char leads[LINK_ROOM];
+        if (n && entries[one].link && file_link_target(path, leads, sizeof(leads)) >= 0) snprintf(box_lines[box_line_count++], 72, "Leads to: %s", leads);
         if (!n || entries[one].folder) snprintf(box_lines[box_line_count++], 72, "Contains: %d files", files);
         u64 modified = 0;
-        if (file_stat(path, NULL, &modified) >= 0 && modified) {
+        file_info f = {0};
+        if (file_look(path, &f, 0) == 0) modified = f.changed;
+        if (modified) {
             format_time(modified + (u64)(time_zone_minutes() * 60), when);
             snprintf(box_lines[box_line_count++], 72, "Modified: %s", when);
         }
@@ -628,10 +639,26 @@ static void finish_box(void) {
     choose_name(box_text);
 }
 
+/* A link to the chosen file or folder, beside it. */
+static void make_link(void) {
+    char path[PATH_ROOM], place[PATH_ROOM];
+    if (cursor < 0 || cursor >= count) return;
+    path_of(&entries[cursor], path);
+    if (snprintf(place, sizeof(place) - 16, "%s", path) >= (int)sizeof(place) - 16) return;
+    path_make_free(place);
+    if (file_link(path, place) != 0) {
+        snprintf(status, sizeof(status), "No link was made: %s", last_error());
+        return;
+    }
+    load();
+    choose_name(path_name(place));
+    snprintf(status, sizeof(status), "%s leads to it", path_name(place));
+}
+
 /* ---- the right-click menu ---- */
 
 enum { DO_NOTHING, DO_OPEN, DO_EDIT, DO_WITH, DO_CUT, DO_COPY, DO_PASTE, DO_RENAME, DO_DESKTOP, DO_TRASH, DO_RESTORE, DO_DELETE, DO_EMPTY,
-       DO_NEW_FOLDER, DO_NEW_FILE, DO_ALL, DO_TERMINAL, DO_HIDDEN, DO_ABOUT };
+       DO_NEW_FOLDER, DO_NEW_FILE, DO_ALL, DO_LINK, DO_TERMINAL, DO_HIDDEN, DO_ABOUT };
 
 static int menu_open, menu_x, menu_y, menu_count, menu_hover = -1;
 static struct { const char *label; int what; } menu[14];
@@ -659,6 +686,7 @@ static void open_menu(int x, int y) {
         item("Copy", DO_COPY);
         if (n == 1) {
             item("Rename...", DO_RENAME);
+            item("Make a link", DO_LINK);
             item("Put on the desktop", DO_DESKTOP);
         }
         item("Move to the Trash", DO_TRASH);
@@ -746,6 +774,7 @@ static void act(int what) {
         break;
     case DO_CUT: clip(1); break;
     case DO_COPY: clip(0); break;
+    case DO_LINK: make_link(); break;
     case DO_PASTE: paste(); break;
     case DO_RENAME: open_box(BOX_RENAME); break;
     case DO_DESKTOP:
@@ -902,7 +931,23 @@ static int text_w(const char *text) { return ui_text_width(text, UI_SIZE, 0); }
 static int icon_of(const Entry *e) {
     char path[PATH_ROOM];
     path_of(e, path);
-    return ui_icon_for_file(path, e->folder);
+    return ui_icon_for_file(path, e->folder || e->link == TO_FOLDER);
+}
+
+/* With a small arrow in the corner if it is a link. */
+static void draw_icon(int x, int y, int size, const Entry *e) {
+    ui_icon(c, x, y, size, icon_of(e));
+    if (!e->link) return;
+    int s = size >= 32 ? 14 : 9, m = s / 2;
+    y += size - s;
+    fill_rect(c, x, y, s, s, 0x8496AA);
+    fill_rect(c, x + 1, y + 1, s - 2, s - 2, 0xFFFFFF);
+    unsigned ink = e->link == TO_NOTHING ? 0xC03828 : 0x2468B4;
+    for (int i = 0; i < m; i++) { /* up and to the right */
+        fill_rect(c, x + 2 + i, y + s - 3 - i, size >= 32 ? 2 : 1, 1, ink);
+        fill_rect(c, x + s - 2 - m + i, y + 2, 1, 1, ink);
+        fill_rect(c, x + s - 3, y + 2 + i, 1, 1, ink);
+    }
 }
 
 static void time_text(u64 modified, char *out) { /* (no seconds) */
@@ -1026,7 +1071,7 @@ static void draw_details(void) {
         const Entry *e = &entries[one];
         char when[24] = "";
         if (e->modified) time_text(e->modified, when);
-        ui_icon(c, 12, y + 9, 32, icon_of(e));
+        draw_icon(12, y + 9, 32, e);
         ui_text_fit(c, 56, y + 8, room, path_name(e->name), UI_SIZE, 1, UI_INK);
         snprintf(text, sizeof(text), "%s%s%s%s%s", kind_of(e), e->folder ? "" : "     ", e->folder ? "" : size, when[0] ? "     Changed " : "", when);
     } else {
@@ -1090,14 +1135,14 @@ static void draw(void) {
                 fill_rect(c, sx - 3, sy - 3, s.width + 6, s.height + 6, 0xFFFFFF);
                 blit(c, sx, sy, &s, 0, 0, s.width, s.height);
             } else {
-                ui_icon(c, x + (w - 56) / 2, y + 12, 56, icon_of(e));
+                draw_icon(x + (w - 56) / 2, y + 12, 56, e);
             }
             const char *name = path_name(e->name);
             int n = text_w(name);
             text_in(n < w - 12 ? x + (w - n) / 2 : x + 6, y + 76, name, w - 12, UI_INK);
             continue;
         }
-        ui_icon(c, x + 11, y + 2, 20, icon_of(e));
+        draw_icon(x + 11, y + 2, 20, e);
         text_in(x + 38, y + 4, e->name, col_size() - x - 54, UI_INK);
         if (!e->folder) {
             size_text(text, sizeof(text), e->size);

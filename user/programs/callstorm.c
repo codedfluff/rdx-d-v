@@ -117,6 +117,12 @@ static void one_call(int talk) {
     case 81: a = me_or_nobody(); b = (i64)below(4); if (b == 2) return; break;
     case 82: a = buffer() & (below(8) ? -4 : -1); b = below(2) ? *(int *)room : number(); c = below(3) ? (i64)below(9999) : number(); break;
     case 83: a = buffer() & -4; break;
+    case 84:
+        a = below(12) ? (i64)below(6) : number();
+        b = (a >= 2 && a <= 4) || below(3) ? TEXT(FILES) : TEXT(READABLE); /* (nothing outside the folder is changed, and no link leads out of it) */
+        c = a == 4 ? TEXT(FILES) : a == 2 ? (i64)below(010000) : a == 3 ? number() : buffer();
+        d = a == 3 ? number() : size();
+        break;
     }
     if ((n == 2 || n == 22 || n == 27 || n == 28 || n == 30 || n == 32 || n == 35 || n == 68 || n == 14 || n == 18) && below(12)) return; /* (these wait) */
     if (talk) {

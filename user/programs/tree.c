@@ -20,7 +20,9 @@ static void walk(const char *prefix) {
 
     for (int i = 0; i < count; i++) {
         int last = i == count - 1;
-        printf("%s%s%s%s\n", prefix, last ? "`-- " : "|-- ", names[i], is_dir[i] ? "/" : "");
+        char leads[LINK_ROOM];
+        int link = file_link_target(names[i], leads, sizeof(leads)) >= 0;
+        printf("%s%s%s%s%s\n", prefix, last ? "`-- " : "|-- ", names[i], is_dir[i] ? "/" : link ? " -> " : "", link ? leads : "");
         if (is_dir[i]) {
             dirs_seen++;
             if (chdir(names[i]) == 0) {

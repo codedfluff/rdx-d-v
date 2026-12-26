@@ -59,11 +59,14 @@ The top byte of *what* is the kind of item, the rest its place:
 
 | Kind | Place | Value |
 |---|---|---|
-| 1 inode | 0 | type (1 file, 2 directory), permissions, owner, group, links, size, changed, made |
+| 1 inode | 0 | type (1 file, 2 directory, 3 symbolic link), permissions, owner, group, links, size, changed, made |
 | 2 name | hash of the name | one or more of: file number, type, length, name |
 | 3 extent | first page | first block, count (up to 192), then the CRC-32C of each block |
-| 4 small | 0 | the contents themselves, for files up to 400 bytes |
+| 4 small | 0 | the contents themselves, for files up to 400 bytes; for a link the path it stands for |
 | 5 leftover | file number (under file 0) | nothing: the file has no name any more, its blocks are to be freed |
+
+Permissions are nine bits as in Unix (owner, group, others: read, write, run);
+owner and group are numbers of accounts, 0 being the system.
 
 File 1 is the root directory. File numbers are not used twice. A page with no
 extent reads as zeros.

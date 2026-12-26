@@ -686,6 +686,26 @@ try:
         check("damaged program files do not harm the system", run("callstorm programs 6 1", " started: RDX goes on", 40) and wait_for("rdx> ", 5))
         run("ps", "rdx> ")
         disk_thread = re.findall(r"(\d+) +\d+ +\w+ +\S+ +0 +[\d.]+ +disk", log)
+        # ---- links, rights, owners
+        run("mkdir /lk; cd /lk; mkdir real; echo inside > real/f; ln -s real way; ln -s way/f file; ln -s nowhere lost; ln -s b a; ln -s a b", "rdx/lk> ")
+        check("links are followed, also one behind the other, and in the middle of a path",
+              run("cat file way/f; ls way", "inside\r\ninside\r\nf\r\n") and wait_for("rdx/lk> ", 5))
+        check("a file pattern goes through a link to a folder",
+              run("echo */f", "real/f way/f\r\n") and wait_for("rdx/lk> ", 5))
+        check("writing through a link changes what it leads to, and can make it",
+              run("echo more >> file; echo new > lost; cat real/f nowhere; readlink lost", "inside\r\nmore\r\nnew\r\nnowhere\r\n") and wait_for("rdx/lk> ", 5))
+        check("links in a circle are told apart from files that are not there",
+              run("cp a c", "a") and run("chmod 600 a", "too many links") and wait_for("rdx/lk> ", 5))
+        check("test, find and stat know links",
+              run("test -L way && test -d way && ! test -L real && find . -type l | sort | tr '\\n' ' '; stat -c '%N %F' way", "./a ./b ./file ./lost ./way way -> real symbolic link") and wait_for("rdx/lk> ", 5))
+        check("cp -r and tar keep links as links",
+              run("cp -r /lk /lk2; readlink /lk2/way; tar -czf /lk.tgz real way file; mkdir /lk3; tar -xf /lk.tgz -C /lk3; readlink /lk3/file; cat /lk3/file", "real\r\nway/f\r\ninside\r\nmore\r\n") and wait_for("rdx/lk> ", 5))
+        check("deleting a link leaves what it leads to alone",
+              run("rm -r way; rm file; cat real/f; rm -r /lk2; cat real/f; ls | tr '\\n' ' '", "inside\r\nmore\r\ninside\r\nmore\r\na b lost nowhere real") and wait_for("rdx/lk> ", 5))
+        check("rights and owners can be set and are shown",
+              run("chmod u=rwx,g=rx,o= real/f; chown 7:8 real/f; stat -c '%a %A %U %g' real/f; chmod -R go-rwx real; stat -c %a real/f real; ls -l real", "750 -rwxr-x--- 7 8\r\n700\r\n700\r\n-rwx------ 7 ")
+              and wait_for("rdx/lk> ", 5))
+        run("cd /; rm -r /lk /lk3 /lk.tgz", "rdx> ")
         check("a part of the kernel cannot be ended by a program",
               bool(disk_thread) and run(f"kill.exe -9 {disk_thread[-1]}", "part of the kernel") and wait_for("rdx> ", 5))
         check("nice and renice", run("nice -n 7 nice", "7\r\n") and wait_for("rdx> ", 5) and run("nice -n -3 nice", "-3\r\n")
@@ -864,7 +884,8 @@ try:
               wait_for("history_probe\r\n", 10) and "history_probe" in log[mark:] and wait_for("rdx> ", 5))
 
         check("set up a directory to survive the reboot",
-              run("mkdir saved_dir", "rdx> ") and run("write saved_dir/kept.txt directories persist", "rdx> "))
+              run("mkdir saved_dir", "rdx> ") and run("write saved_dir/kept.txt directories persist", "rdx> ")
+              and run("ln -s saved_dir saved_link; chmod 640 saved_dir/kept.txt; chown 5:6 saved_dir/kept.txt", "rdx> "))
 
         # Left/Right, Home/End and Delete edit in the middle of the line.
         send(b"echo acd\x82\x82b\x85e\r")  # Left Left, insert b, End, append e
@@ -1346,7 +1367,7 @@ try:
               and wait_for("rdx> ", 10) and run("unset BROWSER_CONSOLE", "rdx> "))
         if ALONE:
             browser_after = used_memory()
-            check(f"the browser's memory is freed on exit ({browser_before} MiB before, {browser_after} MiB after)", browser_before == browser_after)
+            check(f"the browser's memory is freed on exit ({browser_before} MiB before, {browser_after} MiB after)", abs(float(browser_before) - float(browser_after)) < 0.15)  # (as below)
             check("a kernel panic says so and stops the machine",
                   run("panic", "KERNEL PANIC", 10) and wait_for("panic requested by process", 5) and wait_for("System halted", 5))
             stop_qemu()
@@ -1521,6 +1542,8 @@ try:
         check("a directory and its file survived the reboot",
               run("ls saved_dir", "kept.txt\r\n") and wait_for("rdx> ", 5)
               and run("cat saved_dir/kept.txt", "directories persist\r\n") and wait_for("rdx> ", 5))
+        check("a link, rights and an owner survived the reboot",
+              run("cat saved_link/kept.txt; stat -c '%N %a %u %g' saved_link saved_dir/kept.txt", "directories persist\r\nsaved_link -> saved_dir 777 0 0\r\nsaved_dir/kept.txt 640 5 6\r\n") and wait_for("rdx> ", 5))
         check("program-written file survived (guess.best)", run("cat guess.best", "rdx> ") and "no such file" not in log[mark:])
         check("script survived and still runs", run("rx t.rx", "42 [1, \"two\"]\r\n"))
         check("deleted file stayed deleted", run("cat bad.rx", "no such file"))

@@ -16,6 +16,7 @@
 //! first, a kernel thread sleeps until it is there; a program's system call
 //! returns with `take_waiting` set, and syscall.rs runs it again later.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
@@ -26,7 +27,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::disk::{self, Prepared};
-use crate::rdxfs::{self, BlockDevice, Bytes, Error, Inode, Volume, BLOCK, DIR, FILE, ROOT};
+use crate::rdxfs::{self, BlockDevice, Bytes, Error, Inode, Volume, BLOCK, DIR, FILE, LINK, ROOT};
 use crate::sched::{self, Wait};
 use crate::sync::IrqLock;
 use crate::uefi::BootInfo;
@@ -140,6 +141,7 @@ fn run<T>(f: impl FnMut(&mut State) -> Result<T, Error>) -> Result<T, &'static s
 /// wait right here for the disk instead of having the call run again (for
 /// what cannot be done twice).
 fn run_as<T>(here: bool, mut f: impl FnMut(&mut State) -> Result<T, Error>) -> Result<T, &'static str> {
+    let who = sched::who();
     loop {
         let seen = sched::events();
         let mut kick = false;
@@ -147,6 +149,7 @@ fn run_as<T>(here: bool, mut f: impl FnMut(&mut State) -> Result<T, Error>) -> R
             let mut guard = STATE.lock();
             let Some(s) = guard.as_mut() else { return Err("there are no files yet") };
             s.why = None;
+            s.v.who = who;
             let result = if s.frozen { Err(Error::Busy) } else { s.finish().and_then(|_| f(s)) };
             match result {
                 Ok(value) => {
@@ -240,6 +243,20 @@ fn in_proc(key: &str) -> bool {
 
 const PROC_READ_ONLY: &str = "/proc is maintained by the kernel and cannot be changed";
 
+/// The key a path really leads to: links on the way are followed (`..` was
+/// taken out before that: it means the folder a path was written through,
+/// not the one a link led to). With `last` also one at its end.
+fn follow(key: &str, last: bool) -> Result<Cow<'_, str>, &'static str> {
+    follow_as(false, key, last)
+}
+
+fn follow_as(here: bool, key: &str, last: bool) -> Result<Cow<'_, str>, &'static str> {
+    if key.is_empty() || in_proc(key) {
+        return Ok(Cow::Borrowed(key));
+    }
+    Ok(run_as(here, |s| s.real(key, last))?.map_or(Cow::Borrowed(key), Cow::Owned))
+}
+
 // ---------------------------------------------------------------- the state
 
 /// What a key names.
@@ -248,6 +265,8 @@ enum Found {
     Boot(Bytes),
     File(u64),
     Dir(u64),
+    /// (Only where links are not followed.)
+    Link(u64),
 }
 
 impl State {
@@ -288,9 +307,38 @@ impl State {
 
     fn find(&mut self, key: &str) -> Result<Found, Error> {
         if let Some((file, kind)) = self.v.walk(key)? {
-            return Ok(if kind == DIR { Found::Dir(file) } else { Found::File(file) });
+            return Ok(match kind {
+                DIR => Found::Dir(file),
+                LINK => Found::Link(file),
+                _ => Found::File(file),
+            });
         }
         Ok(self.boot.get(key).map_or(Found::Nothing, |data| Found::Boot(data.clone())))
+    }
+
+    /// The key without the links in it, if there are any.
+    fn real(&mut self, key: &str, last: bool) -> Result<Option<String>, Error> {
+        let mut now: Option<String> = None;
+        'again: for _ in 0..40 {
+            let path = now.as_deref().unwrap_or(key);
+            let (mut dir, mut at) = (ROOT, 0);
+            while at < path.len() {
+                let end = path[at..].find('/').map_or(path.len(), |n| at + n);
+                match self.v.find(dir, &path[at..end])? {
+                    Some((next, DIR)) => dir = next,
+                    Some((link, LINK)) if last || end < path.len() => {
+                        let target = self.v.target(link)?;
+                        let next = resolve(&path[..at], &target);
+                        now = Some(if end < path.len() { resolve(&next, &path[end + 1..]) } else { next });
+                        continue 'again;
+                    }
+                    _ => return Ok(now),
+                }
+                at = end + 1;
+            }
+            return Ok(now);
+        }
+        self.fail("there are too many links on the way (or they lead in a circle)")
     }
 
     /// The directory at this key, made if it is not there.
@@ -449,6 +497,7 @@ impl State {
 
 /// The first `most` bytes of a file (or more), and its size.
 pub fn read_start(key: &str, most: u64) -> Result<(u64, Bytes), &'static str> {
+    let key = &*follow(key, true)?;
     // Files in /proc are made up on the spot (and before taking the lock:
     // some of them report on the filesystem itself).
     if let Some(name) = procfs::entry(key) {
@@ -478,6 +527,8 @@ pub fn read(key: &str) -> Option<Bytes> {
 }
 
 pub fn exists(key: &str) -> bool {
+    let Ok(key) = follow(key, true) else { return false };
+    let key = &*key;
     if let Some(name) = procfs::entry(key) {
         return procfs::ENTRIES.contains(&name);
     }
@@ -485,6 +536,8 @@ pub fn exists(key: &str) -> bool {
 }
 
 pub fn is_dir(key: &str) -> bool {
+    let Ok(key) = follow(key, true) else { return false };
+    let key = &*key;
     key == procfs::DIR || run(|s| Ok(matches!(s.find(key)?, Found::Dir(_)))).unwrap_or(false)
 }
 
@@ -501,6 +554,7 @@ pub fn write_here(key: &str, data: &[u8]) -> Result<(), &'static str> {
 }
 
 fn write_as(here: bool, key: &str, data: &[u8]) -> Result<(), &'static str> {
+    let key = &*follow_as(here, key, true)?;
     if !valid_key(key) {
         return Err("that is not a usable file name");
     }
@@ -524,10 +578,13 @@ fn write_as(here: bool, key: &str, data: &[u8]) -> Result<(), &'static str> {
     })
 }
 
+/// (A link goes itself, not what it leads to.)
 pub fn remove(key: &str) -> bool {
+    let Ok(key) = follow(key, false) else { return false };
+    let key = &*key;
     !in_proc(key)
         && run(|s| match s.find(key)? {
-            Found::File(_) => {
+            Found::File(_) | Found::Link(_) => {
                 let (parent, name) = split_parent(key);
                 let dir = s.existing_folder(parent, "no such directory")?;
                 s.v.remove(dir, name, false, clock::now())
@@ -545,6 +602,7 @@ pub fn remove(key: &str) -> bool {
 /// Nothing may be at the new path yet.
 /// With `replace` a file that is there already is replaced, in one step.
 pub fn rename(from: &str, to: &str, replace: bool) -> Result<(), &'static str> {
+    let (from, to) = (&*follow(from, false)?, &*follow(to, false)?);
     if in_proc(from) || in_proc(to) {
         return Err(PROC_READ_ONLY);
     }
@@ -557,7 +615,7 @@ pub fn rename(from: &str, to: &str, replace: bool) -> Result<(), &'static str> {
         }
         match s.find(to)? {
             Found::Nothing => {}
-            Found::File(_) | Found::Boot(_) if replace => {}
+            Found::File(_) | Found::Link(_) | Found::Boot(_) if replace => {}
             _ => return s.fail("something with the new name already exists"),
         }
         if to.strip_prefix(from).is_some_and(|rest| rest.starts_with('/')) {
@@ -588,18 +646,20 @@ pub fn rename(from: &str, to: &str, replace: bool) -> Result<(), &'static str> {
 
 /// Say when a file or directory was last changed.
 pub fn set_time(key: &str, when: u64) -> Result<(), &'static str> {
+    let key = &*follow(key, true)?;
     if in_proc(key) {
         return Err(PROC_READ_ONLY);
     }
     run(|s| match s.find(key)? {
         Found::Nothing => s.fail("no such file or directory"),
         Found::Boot(_) => Ok(()), // (it has the time of the boot disk)
-        Found::File(file) | Found::Dir(file) => s.v.set_time(file, when),
+        Found::File(file) | Found::Dir(file) | Found::Link(file) => s.v.set_time(file, when),
     })
 }
 
 /// Make an empty directory. Fails if something already exists at the path.
 pub fn make_dir(key: &str) -> Result<(), &'static str> {
+    let key = &*follow(key, false)?;
     if key.is_empty() {
         return Err("the root directory already exists");
     }
@@ -611,7 +671,7 @@ pub fn make_dir(key: &str) -> Result<(), &'static str> {
     }
     run(|s| {
         match s.find(key)? {
-            Found::File(_) | Found::Boot(_) => return s.fail("a file with that name already exists"),
+            Found::File(_) | Found::Link(_) | Found::Boot(_) => return s.fail("a file with that name already exists"),
             Found::Dir(_) => return s.fail("that directory already exists"),
             Found::Nothing => {}
         }
@@ -623,6 +683,7 @@ pub fn make_dir(key: &str) -> Result<(), &'static str> {
 
 /// Remove a directory. Without `recursive` it must be empty.
 pub fn remove_dir(key: &str, recursive: bool) -> Result<(), &'static str> {
+    let key = &*follow(key, false)?;
     if key.is_empty() {
         return Err("the root directory cannot be removed");
     }
@@ -630,7 +691,11 @@ pub fn remove_dir(key: &str, recursive: bool) -> Result<(), &'static str> {
         return Err(PROC_READ_ONLY);
     }
     run(|s| {
-        let Found::Dir(_) = s.find(key)? else { return s.fail("no such directory") };
+        match s.find(key)? {
+            Found::Dir(_) => {}
+            Found::Link(_) => return s.fail("that is a link, not a directory"),
+            _ => return s.fail("no such directory"),
+        }
         let (parent, name) = split_parent(key);
         let dir = s.existing_folder(parent, "no such directory")?;
         s.v.remove(dir, name, !recursive, clock::now())
@@ -650,6 +715,7 @@ pub struct Entry {
 
 /// What is at a key: (is it a directory, size in bytes, last modified).
 pub fn stat(key: &str) -> Option<(bool, u64, u64)> {
+    let key = &*follow(key, true).ok()?;
     if key == procfs::DIR {
         return Some((true, 0, clock::now()));
     }
@@ -659,11 +725,96 @@ pub fn stat(key: &str) -> Option<(bool, u64, u64)> {
     run(|s| match s.find(key)? {
         Found::Nothing => Ok(None),
         Found::Boot(data) => Ok(Some((false, data.len() as u64, s.boot_time))),
-        Found::File(file) => s.v.inode(file).map(|i| Some((false, i.size, i.changed))),
+        Found::File(file) | Found::Link(file) => s.v.inode(file).map(|i| Some((false, i.size, i.changed))),
         Found::Dir(file) => s.v.inode(file).map(|i| Some((true, 0, i.changed))),
     })
     .ok()
     .flatten()
+}
+
+/// Everything there is to know about a file.
+pub struct Info {
+    /// 1 file, 2 directory, 3 symbolic link.
+    pub kind: u8,
+    pub mode: u16,
+    pub owner: u32,
+    pub group: u32,
+    pub size: u64,
+    pub changed: u64,
+    pub made: u64,
+}
+
+/// What is at a key; with `through`, a link is followed.
+pub fn info(key: &str, through: bool) -> Result<Info, &'static str> {
+    let key = &*follow(key, through)?;
+    if in_proc(key) {
+        let name = procfs::entry(key);
+        let size = match name {
+            Some(name) => procfs::read(name).ok_or("no such file")?.len() as u64,
+            None => 0,
+        };
+        let mode = if name.is_none() { 0o555 } else if name.is_some_and(procfs::writable) { 0o644 } else { 0o444 };
+        let now = clock::now();
+        return Ok(Info { kind: if name.is_none() { DIR } else { FILE }, mode, owner: 0, group: 0, size, changed: now, made: now });
+    }
+    run(|s| match s.find(key)? {
+        Found::Nothing => s.fail("no such file or directory"),
+        Found::Boot(data) => {
+            let mode = if key.ends_with(".exe") || key.ends_with(".sh") { 0o755 } else { 0o644 };
+            Ok(Info { kind: FILE, mode, owner: 0, group: 0, size: data.len() as u64, changed: s.boot_time, made: s.boot_time })
+        }
+        Found::File(file) | Found::Dir(file) | Found::Link(file) => {
+            let i = s.v.inode(file)?;
+            Ok(Info { kind: i.kind, mode: i.mode, owner: i.owner, group: i.group, size: if i.kind == DIR { 0 } else { i.size }, changed: i.changed, made: i.made })
+        }
+    })
+}
+
+/// Say who may do what with a file, and whose it is.
+pub fn set_rights(key: &str, mode: Option<u16>, owner: Option<u32>, group: Option<u32>) -> Result<(), &'static str> {
+    let key = &*follow(key, true)?;
+    if in_proc(key) {
+        return Err(PROC_READ_ONLY);
+    }
+    run(|s| match s.find(key)? {
+        Found::Nothing => s.fail("no such file or directory"),
+        Found::Boot(_) => s.fail("it is on the boot disk, where files have no owners"),
+        Found::File(file) | Found::Dir(file) | Found::Link(file) => s.v.set_rights(file, mode, owner, group),
+    })
+}
+
+/// Make a symbolic link at `key` that stands for the path `target` (which
+/// need not exist, and is counted from the link's folder if it does not
+/// begin with a slash).
+pub fn make_link(target: &str, key: &str) -> Result<(), &'static str> {
+    let key = &*follow(key, false)?;
+    if !valid_key(key) {
+        return Err("that is not a usable name");
+    }
+    if in_proc(key) {
+        return Err(PROC_READ_ONLY);
+    }
+    if target.is_empty() || target.len() > rdxfs::LINK_MOST {
+        return Err("a link can lead to a path of 1 to 400 characters");
+    }
+    run(|s| {
+        if !matches!(s.find(key)?, Found::Nothing) {
+            return s.fail("something with that name already exists");
+        }
+        let (parent, name) = split_parent(key);
+        let dir = s.existing_folder(parent, "the parent directory does not exist")?;
+        s.v.link(dir, name, target, clock::now()).map(|_| ())
+    })
+}
+
+/// The path a link stands for.
+pub fn read_link(key: &str) -> Result<String, &'static str> {
+    let key = &*follow(key, false)?;
+    run(|s| match s.find(key)? {
+        Found::Link(file) => s.v.target(file),
+        Found::Nothing => s.fail("no such file or directory"),
+        _ => s.fail("that is not a link"),
+    })
 }
 
 /// Bytes in files, and how many files there are.
@@ -676,6 +827,8 @@ pub fn usage() -> (u64, u64) {
 
 /// The immediate children of a directory, sorted by name.
 pub fn list(dir: &str) -> Arc<Vec<Entry>> {
+    let Ok(dir) = follow(dir, true) else { return Arc::default() };
+    let dir = &*dir;
     if dir == procfs::DIR {
         let now = clock::now();
         return Arc::new(
@@ -726,6 +879,7 @@ pub enum Opened {
 }
 
 pub fn open(key: &str, mode: Mode) -> Result<Opened, &'static str> {
+    let key = &*follow(key, true)?;
     if mode == Mode::Read {
         if let Some(name) = procfs::entry(key) {
             return procfs::read(name).map(|text| Opened::Data(Arc::new(text.into_bytes()))).ok_or("no such file");
@@ -744,7 +898,7 @@ pub fn open(key: &str, mode: Mode) -> Result<Opened, &'static str> {
             (Found::Nothing, Mode::Read) => return s.fail("no such file"),
             (Found::Boot(data), Mode::Read) => return Ok(Opened::Data(data)),
             (_, Mode::Replace) => (s.v.create_unnamed(now)?, true),
-            (Found::File(file), _) => (file, false),
+            (Found::File(file) | Found::Link(file), _) => (file, false),
             (Found::Nothing, _) => {
                 let dir = s.folder(parent)?;
                 (s.v.create(dir, name, FILE, now)?, false)
@@ -1007,8 +1161,9 @@ fn check(device: &mut dyn BlockDevice, repair: bool) -> String {
     }
     let r = rdxfs::check(&mut Polite(device), true, false);
     let mut text = format!(
-        "{} files and {} directories in {} MiB, looked through in {} s.\n",
+        "{} files, {} links and {} directories in {} MiB, looked through in {} s.\n",
         r.files,
+        r.links,
         r.dirs,
         r.used * BLOCK as u64 >> 20,
         (arch::ticks() - started) / arch::TICK_HZ
@@ -1122,7 +1277,7 @@ pub enum Attached {
 /// Use this disk from now on. Files made while there was none move onto it
 /// (and win over what has the same name there).
 pub fn attach(device: &mut dyn BlockDevice, mut v: Volume, kind: &'static str, model: &str) -> Result<Attached, &'static str> {
-    type Moving = (Option<String>, u64, Inode, Vec<(u64, Bytes)>);
+    type Moving = (Option<String>, u64, Inode, Vec<(u64, Bytes)>, Option<String>);
     let disk = Disk { kind, model: String::from(model), bytes: device.sectors() * rdxfs::SECTOR as u64, lost: false };
     let mut things: Vec<Moving> = Vec::new();
     {
@@ -1154,7 +1309,8 @@ pub fn attach(device: &mut dyn BlockDevice, mut v: Volume, kind: &'static str, m
                 let Ok(inode) = s.v.inode(n.file) else { continue };
                 let full = if path.is_empty() { n.name } else { format!("{}/{}", path, n.name) };
                 named.insert(n.file);
-                things.push((Some(full.clone()), n.file, inode, s.v.pages_of(n.file)));
+                let target = if n.kind == LINK { s.v.target(n.file).ok() } else { None };
+                things.push((Some(full.clone()), n.file, inode, s.v.pages_of(n.file), target));
                 if n.kind == DIR {
                     todo.push((full, n.file));
                 }
@@ -1164,7 +1320,7 @@ pub fn attach(device: &mut dyn BlockDevice, mut v: Volume, kind: &'static str, m
         for (file, _) in opened {
             if !named.contains(&file) {
                 if let Ok(inode) = s.v.inode(file) {
-                    things.push((None, file, inode, s.v.pages_of(file)));
+                    things.push((None, file, inode, s.v.pages_of(file), None));
                 }
             }
         }
@@ -1172,7 +1328,7 @@ pub fn attach(device: &mut dyn BlockDevice, mut v: Volume, kind: &'static str, m
     let mut count = v.usage().1;
     let mut numbers = BTreeMap::new();
     let result = (|| -> Result<(), Error> {
-        for (path, old, inode, pages) in things {
+        for (path, old, inode, pages, target) in things {
             let file = match &path {
                 None => rdxfs::insist(device, &mut v, |v| v.create_unnamed(inode.changed))?,
                 Some(path) => {
@@ -1185,7 +1341,10 @@ pub fn attach(device: &mut dyn BlockDevice, mut v: Volume, kind: &'static str, m
                                 rdxfs::insist(device, &mut v, |v| v.remove(dir, name, false, inode.changed))?;
                                 count = count.saturating_sub(1);
                             }
-                            rdxfs::insist(device, &mut v, |v| v.create(dir, name, inode.kind, inode.changed))?
+                            match &target {
+                                Some(target) => rdxfs::insist(device, &mut v, |v| v.link(dir, name, target, inode.changed))?,
+                                None => rdxfs::insist(device, &mut v, |v| v.create(dir, name, inode.kind, inode.changed))?,
+                            }
                         }
                     }
                 }
@@ -1198,6 +1357,9 @@ pub fn attach(device: &mut dyn BlockDevice, mut v: Volume, kind: &'static str, m
                     rdxfs::insist(device, &mut v, |v| v.write_at(file, at, &data[..n], inode.changed))?;
                 }
                 while rdxfs::insist(device, &mut v, |v| v.truncate(file, inode.size, inode.changed))? {}
+            }
+            if file != ROOT {
+                rdxfs::insist(device, &mut v, |v| v.set_rights(file, Some(inode.mode), Some(inode.owner), Some(inode.group)))?;
             }
             numbers.insert(old, file);
         }

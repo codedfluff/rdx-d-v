@@ -451,14 +451,14 @@ typedef struct {
     i64 pos;
 } Later;
 
-static int run_each_way(pattern *p, const char *s, size_t len, size_t from, i64 *best) {
+static int run_each_way(pattern *p, const char *s, size_t len, size_t from, i64 *best, i64 *left) {
     size_t room = 256, n = 0;
     Later *stack = malloc(room * sizeof(Later));
     i64 *saved = malloc((size_t)(SAVED + p->marks) * sizeof(i64));
     for (int i = 0; i < SAVED + p->marks; i++) saved[i] = -1;
     int found = 0, at = 0;
     size_t pos = from;
-    for (i64 steps = 0; steps < 3000000; steps++) {
+    for (; *left > 0; --*left) {
         if (n + 4 > room) stack = realloc(stack, (room *= 2) * sizeof(Later));
         Step step = p->steps[at];
         int ok = 1;
@@ -506,20 +506,20 @@ static int run_each_way(pattern *p, const char *s, size_t len, size_t from, i64 
 }
 
 int pattern_find(pattern *p, const char *s, size_t len, size_t from, pattern_span spans[PATTERN_GROUPS]) {
-    i64 best[SAVED];
+    i64 best[SAVED], left = 3000000 + 64 * (i64)(len - from); /* steps, for all places to begin at together */
     for (; from <= len; from++) {
         if (p->first_known) {
             while (from < len && !set_has(p->first, s[from])) from++;
             if (from >= len) return 0;
         }
-        if (p->uses_same ? run_each_way(p, s, len, from, best) : run_all_ways(p, s, len, from, best)) {
+        if (p->uses_same ? run_each_way(p, s, len, from, best, &left) : run_all_ways(p, s, len, from, best)) {
             for (int i = 0; spans && i < PATTERN_GROUPS; i++) {
                 spans[i] = (pattern_span){best[2 * i], best[2 * i + 1]};
                 if (spans[i].from < 0 || spans[i].to < 0) spans[i] = (pattern_span){-1, -1};
             }
             return 1;
         }
-        if (p->steps[1].op == BEGIN) return 0; /* (it can only fit at the start) */
+        if (left <= 0 || p->steps[1].op == BEGIN) return 0; /* (it can only fit at the start) */
     }
     return 0;
 }

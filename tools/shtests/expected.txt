@@ -371,6 +371,13 @@ a.c b.c *.c
 [b.c]
 [x y]
 .hidden
+[
+a[b
+[ab
+a]
+a.c a.h a]
+[a]*
+][
 g.tmp/a.c g.tmp/b.c ./g.tmp/a.c ./g.tmp/a.h
 ### files-folders
 one/a two/a

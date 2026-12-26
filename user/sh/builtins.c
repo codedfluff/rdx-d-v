@@ -259,12 +259,15 @@ static int test_or(Test *t);
 static int test_file(char kind, const char *name) {
     i64 size = 0;
     int what = *name ? file_stat(name, &size, NULL) : -1;
+    file_info f = {0};
+    int known = *name && file_look(name, &f, kind != 'h' && kind != 'L') == 0;
     switch (kind) {
     case 'f': return what == 0;
     case 'd': return what == 1;
     case 's': return what == 1 || (what == 0 && size > 0);
-    case 'x': return what == 1 || (what == 0 && (ends_with(name, ".exe") || ends_with(name, ".sh")));
-    case 'h': case 'L': case 'p': case 'S': case 'b': return 0;
+    case 'x': return what == 1 || (what == 0 && ((known && f.mode & 0111) || ends_with(name, ".exe") || ends_with(name, ".sh")));
+    case 'h': case 'L': return known && f.kind == KIND_LINK;
+    case 'p': case 'S': case 'b': return 0;
     case 'c': return !strcmp(name, "/dev/null");
     default: return what >= 0 || !strcmp(name, "/dev/null"); /* -e -r -w */
     }

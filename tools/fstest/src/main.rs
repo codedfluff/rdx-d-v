@@ -149,6 +149,7 @@ fn ask<T>(d: &mut Disk, v: &mut Volume, mut f: impl FnMut(&mut Volume) -> Result
 enum Thing {
     Dir,
     File(Vec<u8>),
+    Link(String),
 }
 type Model = BTreeMap<String, Thing>;
 
@@ -171,6 +172,9 @@ fn read_all(d: &mut Disk, v: &mut Volume) -> Result<Model, Error> {
             if n.kind == DIR {
                 out.insert(full.clone(), Thing::Dir);
                 todo.push((full, n.file));
+            } else if n.kind == LINK {
+                assert_eq!(ask(d, v, |v| v.inode(n.file))?.kind, LINK);
+                out.insert(full, Thing::Link(ask(d, v, |v| v.target(n.file))?));
             } else {
                 let size = ask(d, v, |v| v.inode(n.file))?.size as usize;
                 let mut data = vec![0u8; size];
@@ -205,24 +209,39 @@ fn some_size(rng: &mut Rng, large: u64) -> usize {
 /// One random thing, done to the volume and to the model alike.
 fn work(d: &mut Disk, v: &mut Volume, m: &mut Model, rng: &mut Rng, large: u64, clock: u64) -> Result<(), Error> {
     let dirs: Vec<String> = std::iter::once(String::new()).chain(m.iter().filter(|(_, t)| **t == Thing::Dir).map(|(p, _)| p.clone())).collect();
-    let files: Vec<String> = m.iter().filter(|(_, t)| **t != Thing::Dir).map(|(p, _)| p.clone()).collect();
+    let files: Vec<String> = m.iter().filter(|(_, t)| matches!(t, Thing::File(_))).map(|(p, _)| p.clone()).collect();
     let dir = dirs[rng.below(dirs.len() as u64) as usize].clone();
     let long = if rng.below(20) == 0 { "x".repeat(rng.below(200) as usize) } else { String::new() };
     let name = format!("n{}{}", rng.below(60), long);
     let path = if dir.is_empty() { name.clone() } else { format!("{}/{}", dir, name) };
     let known = if files.is_empty() { None } else { Some(files[rng.below(files.len() as u64) as usize].clone()) };
     let full = |r: Result<(), Error>| if r == Err(Error::Full) { Ok(()) } else { r };
-    match rng.below(20) {
+    match rng.below(22) {
+        20 | 21 => {
+            // A link; and whose something is.
+            let at = dir_of(d, v, &path)?;
+            let to = "t".repeat(1 + rng.below(LINK_MOST as u64) as usize);
+            match ask(d, v, |v| v.link(at, &name, &to, clock)) {
+                Ok(file) => {
+                    assert_eq!(m.insert(path, Thing::Link(to)), None);
+                    ask(d, v, |v| v.set_rights(file, Some(0o640), Some(7), None))?;
+                    let i = ask(d, v, |v| v.inode(file))?;
+                    assert_eq!((i.mode, i.owner, i.group), (0o640, 7, 0));
+                }
+                Err(Error::Exists) => assert!(m.contains_key(&path)),
+                other => return full(other.map(|_| ())),
+            }
+        }
         0..=5 => {
             let size = some_size(rng, large);
             let data = some_bytes(rng, size);
             let at = dir_of(d, v, &path)?;
             match ask(d, v, |v| v.write_whole(at, &name, &data, clock)) {
                 Ok(_) => {
-                    assert!(m.get(&path) != Some(&Thing::Dir));
+                    assert!(!matches!(m.get(&path), Some(Thing::Dir | Thing::Link(_))));
                     m.insert(path, Thing::File(data));
                 }
-                Err(Error::Exists) => assert_eq!(m.get(&path), Some(&Thing::Dir)),
+                Err(Error::Exists) => assert!(matches!(m.get(&path), Some(Thing::Dir | Thing::Link(_)))),
                 Err(Error::Full) => {}
                 Err(e) => return Err(e),
             }
@@ -304,7 +323,7 @@ fn work(d: &mut Disk, v: &mut Volume, m: &mut Model, rng: &mut Rng, large: u64, 
             // A new file written in pieces, then put in place of another.
             let size = some_size(rng, large);
             let data = some_bytes(rng, size);
-            if m.get(&path) == Some(&Thing::Dir) {
+            if matches!(m.get(&path), Some(Thing::Dir | Thing::Link(_))) {
                 return Ok(());
             }
             let at = dir_of(d, v, &path)?;
@@ -349,6 +368,7 @@ fn differ(a: &Model, b: &Model) -> String {
                 let at = x.iter().zip(y).position(|(a, b)| a != b);
                 return format!("{} differs ({} and {} bytes, at {:?})", p, x.len(), y.len(), at);
             }
+            (Thing::Link(x), Some(Thing::Link(y))) if x != y => return format!("{} leads elsewhere", p),
             (x, Some(y)) if std::mem::discriminant(x) != std::mem::discriminant(y) => return format!("{} is another kind", p),
             _ => {}
         }

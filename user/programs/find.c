@@ -1,14 +1,14 @@
 /* find - look for files, in this folder and all below it.
      find name '*.txt'...    find . -name '*.txt' -size +1M
      find somewords          files that have these words in them
-   Tests: -name -iname -path PATTERN, -type f|d, -size [+-]N[c|k|M|G], -empty, -mtime [+-]DAYS,
+   Tests: -name -iname -path PATTERN, -type f|d|l, -size [+-]N[c|k|M|G], -empty, -mtime [+-]DAYS,
      -mmin [+-]MINUTES, -newer FILE, -maxdepth N, -mindepth N, ! and -not, -a, -o, ( )
    What to do: -print, -print0, -delete, -prune, -exec PROGRAM {} ; (or {} + for many at once) */
 #include "tools.h"
 
 typedef struct {
     const char *path, *name;
-    int is_folder, depth, prune;
+    int is_folder, is_link, depth, prune;
     i64 size;
     u64 changed;
 } Item;
@@ -161,7 +161,7 @@ static int one(Item *f, int go) { /* go 0: only read over it */
     if (!strcmp(w, "-name")) return w = next_word(w), !go || fits(w, f->name, 0);
     if (!strcmp(w, "-iname")) return w = next_word(w), !go || fits(w, f->name, 1);
     if (!strcmp(w, "-path")) return w = next_word(w), !go || fits(w, f->path, 0);
-    if (!strcmp(w, "-type")) return w = next_word(w), !go || (*w == 'd') == f->is_folder;
+    if (!strcmp(w, "-type")) return w = next_word(w), !go || *w == (f->is_folder ? 'd' : f->is_link ? 'l' : 'f');
     if (!strcmp(w, "-size")) return w = next_word(w), !go || fits_number(w, f->size, 1);
     if (!strcmp(w, "-mtime")) return w = next_word(w), !go || fits_number(w, (i64)(now - f->changed) / 86400, 0);
     if (!strcmp(w, "-mmin")) return w = next_word(w), !go || fits_number(w, (i64)(now - f->changed) / 60, 0);
@@ -234,12 +234,15 @@ static void test(Item *f) {
 
 static void walk(const char *path, int depth) {
     Item f = {0};
-    int kind = file_stat(path, &f.size, &f.changed);
-    if (kind < 0) return;
+    file_info about; /* (links are not gone into, unless they are where to begin) */
+    if (file_look(path, &about, !depth) != 0 && file_look(path, &about, 0) != 0) return;
+    f.size = about.kind == KIND_FOLDER ? 0 : about.size;
+    f.changed = about.changed;
+    f.is_link = about.kind == KIND_LINK;
     const char *slash = strrchr(path, '/');
     f.path = path;
     f.name = slash && slash[1] ? slash + 1 : path;
-    f.is_folder = kind == 1;
+    f.is_folder = about.kind == KIND_FOLDER;
     f.depth = depth;
     if (!folders_last) test(&f);
     if (f.is_folder && !f.prune && depth < most_depth) {

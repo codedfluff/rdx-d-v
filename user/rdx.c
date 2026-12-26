@@ -1192,6 +1192,26 @@ int file_stat(const char *path, i64 *size, u64 *modified) {
     return kind;
 }
 
+int file_look(const char *path, file_info *out, int follow) { return (int)syscall(84, follow ? 0 : 1, (i64)path, (i64)out); }
+int file_set_mode(const char *path, int mode) { return (int)syscall(84, 2, (i64)path, mode); }
+int file_set_owner(const char *path, int owner, int group) { return (int)syscall5(84, 3, (i64)path, owner, group, 0); }
+int file_link(const char *target, const char *path) { return (int)syscall(84, 4, (i64)target, (i64)path); }
+int file_link_target(const char *path, char *buf, size_t max) { return (int)syscall5(84, 5, (i64)path, (i64)buf, (i64)max, 0); }
+
+int account_number(const char *name) {
+    if (!strcmp(name, "system")) return 0;
+    if (!*name) return -1;
+    for (const char *p = name; *p; p++)
+        if (*p < '0' || *p > '9') return -1;
+    return atoi(name);
+}
+
+const char *account_name(int number, char room[32]) {
+    if (!number) return "system";
+    snprintf(room, 32, "%d", number);
+    return room;
+}
+
 i64 proc_memory(int pid) { return syscall(74, pid, 0, 0); }
 int proc_list(int index, proc_info *out) { return (int)syscall(51, index, (i64)out, 0); }
 int sysinfo(sys_info *out) { return (int)syscall(52, (i64)out, 0, 0); }
