@@ -659,6 +659,8 @@ try:
               run("schedtest", "the processors are shared well", 40) and wait_for("rdx> ", 5))
         check("threads and programs sleep while they wait: locks, conditions, poll for a process",
               run("waittest", "all waiting checks passed", 30) and wait_for("rdx> ", 5))
+        check("programs and threads start with clean floating point registers",
+              run("fputest", "200 programs and 200 threads started with clean registers", 30) and wait_for("rdx> ", 5))
         check("nice and renice", run("nice -n 7 nice", "7\r\n") and wait_for("rdx> ", 5) and run("nice -n -3 nice", "-3\r\n")
               and wait_for("rdx> ", 5) and run("sleep 9 & renice 5 $!", "0 before, 5 now") and wait_for("rdx> ", 5))
         ok = run("memtest", "memtest: ", 20) and wait_for("rdx> ", 10)
@@ -1646,6 +1648,8 @@ try:
         check("custom elements, shadow trees, templates, MutationObserver", page_says("elements.html", "all element checks passed"))
         check("layers: z-index, fixed and sticky, scrolling boxes, flex columns, what is under a point",
               page_says("layers.html", "all layer checks passed"))
+        check("style sheets that come, change and go: only what they apply to is worked out again, and right",
+              page_says("sheets.html", "all sheet checks passed", "CSS_CHECK=1") and not re.search(r"\[css-check\].* [1-9]\d* wrong", log[-60000:]))
         check("array holes as in the standard; bound constructors", page_says("holes.html", "holes ok") and page_says("bind.html", "bind ok"))
         check("fetch and XMLHttpRequest in the background: CORS, preflights, credentials, abort, streams, script order",
               page_says(f"net.html?{NET_PORT}", "all network checks passed", "BROWSER_WAIT=30000"))

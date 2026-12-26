@@ -1473,32 +1473,63 @@ typedef struct Rule {
     Compound parts[MAX_PARTS]; /* (last: a stored rule keeps only part_count of them) */
 } Rule;
 
-/* The page's rules: each stored at its own size, in big chunks freed with the page. */
+/* The page's rules, in the order of its style sheets. */
 static Rule **rules;
-static int rule_count, rule_cap, rule_order;
+static int rule_count, rule_cap;
 
+/* What rules are made of is stored in chunks, each at its own size: every
+   style sheet has its own, and so have the selectors scripts ask for. */
 typedef struct RuleChunk {
     struct RuleChunk *next;
-    size_t used;
-    char data[256 * 1024 - 64];
+    size_t used, room; /* (the room is right behind) */
 } RuleChunk;
-static RuleChunk *rule_chunks;
+static RuleChunk *query_chunks, **chunk_list = &query_chunks;
+
+/* A style sheet that was read. It stays for as long as the page has it:
+   when scripts add another, only that one is read. */
+typedef struct {
+    unsigned long long sum; /* of its text (or its address) */
+    int len, origin;
+    RuleChunk *chunks;
+    Rule **rules;
+    int count, cap;
+    char **texts; /* what the rules point into */
+    int text_count, text_cap;
+    char open;    /* it ends in the middle of something: what follows cannot just be added */
+    char faces;   /* it declares fonts */
+    int fresh;    /* rules from here on are not in use yet */
+    char kept;    /* it is in the new list too */
+} Sheet;
+static Sheet **sheets, *sheet_now; /* sheet_now: the one being read */
+static int sheet_count, css_open;
 
 static int styles_all; /* the rules changed: every style is worked out again */
 
 static void *rule_alloc(size_t size) {
     size = (size + 15) & ~(size_t)15;
-    if (!rule_chunks || rule_chunks->used + size > sizeof(rule_chunks->data)) {
-        if (size > sizeof(rule_chunks->data)) return NULL;
-        RuleChunk *c = malloc(sizeof(RuleChunk));
-        if (!c) return NULL;
-        c->next = rule_chunks;
-        c->used = 0;
-        rule_chunks = c;
+    RuleChunk *c = *chunk_list;
+    if (!c || c->used + size > c->room) {
+        size_t room = c ? c->room * 2 : 4096 - sizeof(RuleChunk);
+        if (room > 256 * 1024) room = 256 * 1024;
+        if (room < size) room = size;
+        RuleChunk *more = malloc(sizeof(RuleChunk) + room);
+        if (!more) return NULL;
+        more->next = c;
+        more->used = 0;
+        more->room = room;
+        *chunk_list = c = more;
     }
-    void *out = rule_chunks->data + rule_chunks->used;
-    rule_chunks->used += size;
+    void *out = (char *)(c + 1) + c->used;
+    c->used += size;
     return out;
+}
+
+static void chunks_free(RuleChunk **list) {
+    while (*list) {
+        RuleChunk *next = (*list)->next;
+        free(*list);
+        *list = next;
+    }
 }
 
 static const char *rule_text(const char *s, int n) {
@@ -1518,17 +1549,23 @@ static Rule *rule_store(const Rule *r) {
 
 static void query_cache_clear(void);
 
+static void sheet_free(Sheet *s) {
+    chunks_free(&s->chunks);
+    for (int i = 0; i < s->text_count; i++) free(s->texts[i]);
+    free(s->texts);
+    free(s->rules);
+    free(s);
+}
+
 static void free_rules(void) {
     query_cache_clear();
-    while (rule_chunks) {
-        RuleChunk *next = rule_chunks->next;
-        free(rule_chunks);
-        rule_chunks = next;
-    }
+    for (int i = 0; i < sheet_count; i++) sheet_free(sheets[i]);
+    free(sheets);
+    sheets = NULL;
+    sheet_count = 0;
     free(rules);
     rules = NULL;
-    rule_cap = 0;
-    rule_count = rule_order = 0;
+    rule_cap = rule_count = 0;
     styles_all = 1;
 }
 
@@ -1869,11 +1906,11 @@ static void add_rule(const char *selector, int n, const char *decls, int origin)
     r.sel = selector;
     r.sel_len = n;
     r.origin = origin;
-    r.order = rule_order++;
+    r.order = 0; /* (sheets_use says) */
     r.decls = decls;
-    if (!grow((void **)&rules, &rule_cap, rule_count + 1, sizeof(Rule *))) return;
+    if (!grow((void **)&sheet_now->rules, &sheet_now->cap, sheet_now->count + 1, sizeof(Rule *))) return;
     Rule *stored = rule_store(&r);
-    if (stored) rules[rule_count++] = stored;
+    if (stored) sheet_now->rules[sheet_now->count++] = stored;
 }
 
 static Node *prev_element(const Node *n) {
@@ -2099,7 +2136,10 @@ typedef struct Query {
 } Query;
 static Query *query_table[256];
 
-static void query_cache_clear(void) { memset(query_table, 0, sizeof(query_table)); }
+static void query_cache_clear(void) {
+    memset(query_table, 0, sizeof(query_table));
+    chunks_free(&query_chunks);
+}
 
 static Query *query_for(const char *s, int len) {
     unsigned h = 2166136261u;
@@ -2392,6 +2432,7 @@ static int block_end(const char *css, int len, int open) {
             return i;
         }
     }
+    css_open = 1;
     return len;
 }
 
@@ -2402,6 +2443,7 @@ static void parse_css(char *css, int len, int origin) {
         if (css[i] == '/' && css[i + 1] == '*') {
             int j = i + 2;
             while (j + 1 < len && !(css[j] == '*' && css[j + 1] == '/')) j++;
+            if (j + 1 >= len) css_open = 1;
             for (int k = i; k < j + 2 && k < len; k++) css[k] = ' ';
             i = j + 1;
         }
@@ -2413,6 +2455,7 @@ static void parse_css(char *css, int len, int origin) {
         if (css[i] == '@') {
             int j = i;
             while (j < len && css[j] != '{' && css[j] != ';') j++;
+            if (j >= len) css_open = 1;
             if (j >= len || css[j] == ';') {
                 i = j + 1;
                 continue;
@@ -2420,6 +2463,7 @@ static void parse_css(char *css, int len, int origin) {
             int end = block_end(css, len, j);
             if (!strncasecmp(css + i, "@font-face", 10)) {
                 font_face_rule(css + j + 1, end - j - 1);
+                sheet_now->faces = 1;
                 i = end + 1;
                 continue;
             }
@@ -2435,7 +2479,10 @@ static void parse_css(char *css, int len, int origin) {
         }
         int open = i;
         while (open < len && css[open] != '{') open++;
-        if (open >= len) break;
+        if (open >= len) {
+            css_open = 1;
+            break;
+        }
         int end = block_end(css, len, open);
         if (end < len) css[end] = 0;
         const char *decls = css + open + 1;
@@ -2450,6 +2497,23 @@ static void parse_css(char *css, int len, int origin) {
         }
         i = end + 1;
     }
+}
+
+/* Read more into a sheet; the text (malloc'd, with a 0 after it) is the
+   sheet's from now on. */
+static void sheet_read(Sheet *s, char *text, int len) {
+    if (!grow((void **)&s->texts, &s->text_cap, s->text_count + 1, sizeof(char *))) {
+        free(text);
+        return;
+    }
+    s->texts[s->text_count++] = text;
+    sheet_now = s;
+    chunk_list = &s->chunks;
+    css_open = 0;
+    parse_css(text, len, s->origin);
+    s->open = (char)css_open;
+    chunk_list = &query_chunks;
+    sheet_now = NULL;
 }
 
 static const char DEFAULT_CSS[] =
@@ -2752,7 +2816,6 @@ static void style_kids_changed(Node *parent, const Node *child) {
 
 static void index_rules(void) {
     if (indexed_count == rule_count) return;
-    styles_all = 1;
     free(name_uses);
     name_uses = NULL;
     name_uses_size = name_uses_n = name_uses_lost = any_has = 0;
@@ -2769,6 +2832,105 @@ static void index_rules(void) {
         *head = i;
     }
     indexed_count = rule_count;
+}
+
+/* The keys rules that may match this element are filed under. */
+static int element_keys(Node *subject, unsigned keys[66]) {
+    int key_count = 0;
+    keys[key_count++] = subject->tag_key;
+    if (subject->id_key) keys[key_count++] = subject->id_key;
+    for (int i = 0; i < subject->class_count; i++) keys[key_count++] = subject->class_keys[i];
+    if (subject->class_count == 8) { /* more than 8 classes: rules are filed under any of them */
+        static char text[4096];
+        attr(subject, "class", text, sizeof(text));
+        int seen = 0;
+        for (char *c = text; *c && key_count < 66;) {
+            while (is_space(*c)) c++;
+            char *start = c;
+            while (*c && !is_space(*c)) c++;
+            char save = *c;
+            *c = 0;
+            if (*start && ++seen > 8) keys[key_count++] = fingerprint('.', start);
+            *c = save;
+        }
+    }
+    return key_count;
+}
+
+static void style_ancestors(Node *n);
+
+/* From now on the page's style sheets are these (a malloc'd list; the ones
+   it had and has no more are freed). Unless that is most of them, or fonts
+   are declared, only the elements that a rule applies to which came or went
+   are marked to be worked out again. */
+#define RULES_FEW 4000
+static void sheets_use(Sheet **list, int count, int whole) {
+    int total = 0, changed = 0;
+    for (int i = 0; i < count; i++) {
+        total += list[i]->count;
+        changed += list[i]->count - list[i]->fresh;
+        if (list[i]->faces == 1) { /* (2: they are known) */
+            whole = 1;
+            list[i]->faces = 2;
+        }
+    }
+    for (int i = 0; i < sheet_count; i++)
+        if (!sheets[i]->kept) changed += sheets[i]->count;
+    if (changed > RULES_FEW || !rule_count) whole = 1;
+    Rule **some = whole ? NULL : malloc(((size_t)changed + 1) * sizeof(Rule *));
+    int *next = whole ? NULL : malloc(((size_t)changed + 1) * sizeof(int)), head[256], keyless = -1, n = 0;
+    if (!some || !next) whole = 1;
+    if (!whole) {
+        for (int i = 0; i < count; i++)
+            for (int k = list[i]->fresh; k < list[i]->count; k++) some[n++] = list[i]->rules[k];
+        for (int i = 0; i < sheet_count; i++)
+            for (int k = 0; !sheets[i]->kept && k < sheets[i]->count; k++) some[n++] = sheets[i]->rules[k];
+        for (int i = 0; i < 256; i++) head[i] = -1;
+        for (int i = 0; i < n; i++) {
+            int *at = some[i]->key ? &head[some[i]->key & 255] : &keyless;
+            next[i] = *at;
+            *at = i;
+        }
+    }
+
+    rule_count = 0;
+    if (grow((void **)&rules, &rule_cap, total + 1, sizeof(Rule *)))
+        for (int i = 0; i < count; i++)
+            for (int k = 0; k < list[i]->count; k++) {
+                list[i]->rules[k]->order = rule_count;
+                rules[rule_count++] = list[i]->rules[k];
+            }
+    indexed_count = -1;
+    index_rules();
+
+    if (whole) styles_all = 1;
+    for (Node *e = document; e && !styles_all && n; e = next_in_tree(e, document)) {
+        if (e->type != NODE_ELEMENT || e->tag[0] == ':') continue;
+        style_ancestors(e); /* (a name no rule had was not told to those below) */
+        if (!e->styled || e->restyle & RS_SELF) continue;
+        unsigned keys[66];
+        int key_count = element_keys(e, keys), found = 0;
+        style_subject = e; /* (what it depends on is noted, also where a rule does not apply yet) */
+        for (int k = 0; k < key_count && !found; k++)
+            for (int i = head[keys[k] & 255]; i >= 0 && !found; i = next[i])
+                found = some[i]->key == keys[k] && ancestors_possible(some[i], e) && matches_from(some[i], some[i]->part_count - 1, e);
+        for (int i = keyless; i >= 0 && !found; i = next[i])
+            found = ancestors_possible(some[i], e) && matches_from(some[i], some[i]->part_count - 1, e);
+        style_subject = NULL;
+        if (found) e->restyle |= RS_SELF;
+    }
+    free(some);
+    free(next);
+
+    for (int i = 0; i < sheet_count; i++)
+        if (!sheets[i]->kept) sheet_free(sheets[i]);
+    free(sheets);
+    sheets = list;
+    sheet_count = count;
+    for (int i = 0; i < count; i++) {
+        list[i]->fresh = list[i]->count;
+        list[i]->kept = 0;
+    }
 }
 
 static char css_debug_tag[TAG_MAX];
@@ -2825,23 +2987,7 @@ static void compute_style(Node *e) {
         subject = e->parent;
         want = e->tag[2] == 'b' ? 1 : 2;
     } else e->pseudo_flags = 0;
-    keys[key_count++] = subject->tag_key;
-    if (subject->id_key) keys[key_count++] = subject->id_key;
-    for (int i = 0; i < subject->class_count; i++) keys[key_count++] = subject->class_keys[i];
-    if (subject->class_count == 8) { /* more than 8 classes: rules are filed under any of them */
-        static char text[4096];
-        attr(subject, "class", text, sizeof(text));
-        int seen = 0;
-        for (char *c = text; *c && key_count < 66;) {
-            while (is_space(*c)) c++;
-            char *start = c;
-            while (*c && !is_space(*c)) c++;
-            char save = *c;
-            *c = 0;
-            if (*start && ++seen > 8) keys[key_count++] = fingerprint('.', start);
-            *c = save;
-        }
-    }
+    key_count = element_keys(subject, keys);
     style_subject = subject;
     /* Only the rules filed under one of this element's keys (or under no
        key) can match it. */

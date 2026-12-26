@@ -102,8 +102,6 @@ static int marks_h; /* the bar of bookmarks: MARKS_H, or 0 (for all tabs) */
 static char page_title[128];
 static char status_text[200];
 static char page_security[256];
-static char **css_buffers;
-static int css_buffer_count, css_buffer_cap;
 static int scroll; /* (each frame scrolls on its own) */
 
 /* ================================================================ loading a page */
@@ -374,8 +372,6 @@ static void free_page(void) {
     document = html_element = body_element = head_element = NULL;
     focused_node = NULL;
     refresh_due = 0;
-    for (int i = 0; i < css_buffer_count; i++) free(css_buffers[i]);
-    css_buffer_count = 0;
     free_rules();
     generated_clear();
     bg_cache_clear();
@@ -439,6 +435,7 @@ static struct {
 } sheet_cache[SHEETS_MAX];
 static int sheet_cache_count;
 static unsigned sheets_seen; /* what the style elements were when the rules were made */
+static int sheets_again;     /* read all of them again */
 
 static void sheet_cache_clear(void) {
     for (int i = 0; i < sheet_cache_count; i++) {
@@ -463,107 +460,189 @@ static unsigned sheets_signature(void) {
             h = (h ^ (unsigned)(unsigned long long)n) * 16777619u;
             if (attr(n, "href", href, sizeof(href)))
                 for (int i = 0; href[i]; i++) h = (h ^ (unsigned char)href[i]) * 16777619u;
+            if (attr(n, "media", href, sizeof(href))) /* (media="print", and once it is loaded "all") */
+                for (int i = 0; href[i]; i++) h = (h ^ (unsigned char)href[i]) * 16777619u;
+            if (has_attr(n, "disabled")) h = (h ^ 1) * 16777619u;
         }
     }
     return h;
 }
 
-static void keep_css(char *text) {
-    if (grow((void **)&css_buffers, &css_buffer_cap, css_buffer_count + 1, sizeof(char *))) css_buffers[css_buffer_count++] = text;
-    /* (no memory for the list: it stays, as the rules point into it) */
+static unsigned long long text_sum(unsigned long long h, const char *s, int n) {
+    for (int i = 0; i < n; i++) h = (h ^ (unsigned char)s[i]) * 1099511628211ull;
+    return h;
+}
+#define SUM_START 14695981039346656037ull
+
+/* The list being put together: the page's sheets as they are now. */
+static struct {
+    Sheet **list;
+    int count, cap, old; /* old: the ones of before are used up to here */
+    int whole;           /* read all again */
+} fresh_sheets;
+
+/* The sheet of before with this sum, if there is one after those used. */
+static Sheet *sheet_before(unsigned long long sum, int len, int origin) {
+    for (int i = fresh_sheets.old; i < sheet_count && !fresh_sheets.whole; i++) {
+        Sheet *s = sheets[i];
+        if (s->sum != sum || s->len != len || s->origin != origin) continue;
+        fresh_sheets.old = i + 1;
+        return s;
+    }
+    return NULL;
+}
+
+static void sheet_put(Sheet *s) {
+    if (!grow((void **)&fresh_sheets.list, &fresh_sheets.cap, fresh_sheets.count + 1, sizeof(Sheet *))) return; /* (it stays where it was, or is lost: no memory) */
+    s->kept = 1;
+    fresh_sheets.list[fresh_sheets.count++] = s;
+}
+
+static void sheet_new(unsigned long long sum, int len, int origin, char *text, int text_len) {
+    Sheet *s = calloc(1, sizeof(Sheet));
+    if (!s) {
+        free(text);
+        return;
+    }
+    s->sum = sum;
+    s->len = len;
+    s->origin = origin;
+    sheet_read(s, text, text_len);
+    sheet_put(s);
+}
+
+/* A sheet whose text is in the page (or in the browser): `text` is used up. */
+static void sheet_of_text(char *text, int len, int origin) {
+    Sheet *last = !fresh_sheets.whole && fresh_sheets.old < sheet_count ? sheets[fresh_sheets.old] : NULL;
+    int grown = 0;
+    unsigned long long sum = SUM_START;
+    if (last && last->len < len && last->origin == origin && !last->open && last->len > 0) {
+        sum = text_sum(sum, text, last->len);
+        grown = sum == last->sum;
+        sum = text_sum(sum, text + last->len, len - last->len);
+    } else sum = text_sum(sum, text, len);
+    Sheet *s = sheet_before(sum, len, origin);
+    if (s) {
+        free(text);
+        sheet_put(s);
+    } else if (grown) { /* something was added at its end: only that is read */
+        char *more = copy_of(text + last->len, len - last->len);
+        free(text);
+        if (!more) return;
+        int had_faces = last->faces;
+        last->faces = 0;
+        sheet_read(last, more, len - last->len);
+        if (!last->faces) last->faces = (char)had_faces;
+        last->sum = sum;
+        last->len = len;
+        fresh_sheets.old++;
+        sheet_put(last);
+    } else sheet_new(sum, len, origin, text, len);
+}
+
+/* Is this <link> a style sheet that counts now? Its address. */
+static int linked_sheet(Node *n, char url[1024]) {
+    char value[1024], media[128] = "";
+    if (!is(n->tag, "link") || !attr(n, "rel", value, sizeof(value)) || !strstr(value, "stylesheet") || strstr(value, "alternate") || has_attr(n, "disabled")) return 0;
+    attr(n, "media", media, sizeof(media));
+    if (!media_applies(media, (int)strlen(media)) || !attr(n, "href", value, sizeof(value)) || !value[0]) return 0;
+    resolve_url(base_url, value, url, 1024);
+    return 1;
+}
+
+static int sheet_cached(const char *url) {
+    for (int i = 0; i < sheet_cache_count; i++)
+        if (!strcmp(sheet_cache[i].url, url)) return i;
+    return -1;
 }
 
 /* The built-in stylesheet, then <style> blocks and linked stylesheets in
-   document order. */
-static void load_stylesheets(void) {
+   document order. Those there were already are not read again (whole: they are). */
+static void load_stylesheets(int whole) {
+    int font = root_font64;
     root_font64 = 16 * 64; /* (in @media, rem is the browser's own font size) */
-    char *defaults = copy_of(DEFAULT_CSS, (int)sizeof(DEFAULT_CSS) - 1);
-    if (defaults) {
-        parse_css(defaults, (int)sizeof(DEFAULT_CSS) - 1, 0);
-        keep_css(defaults);
-    }
+    query_cache_clear();
+    memset(&fresh_sheets, 0, sizeof(fresh_sheets));
+    fresh_sheets.whole = whole;
+    char *text = copy_of(DEFAULT_CSS, (int)sizeof(DEFAULT_CSS) - 1);
+    if (text) sheet_of_text(text, (int)sizeof(DEFAULT_CSS) - 1, 0);
     if (!js_enabled) { /* without scripts, <noscript> content shows */
         static const char show[] = "noscript{display:block}";
-        char *css = copy_of(show, (int)sizeof(show) - 1);
-        if (css) {
-            parse_css(css, (int)sizeof(show) - 1, 0);
-            keep_css(css);
-        }
+        text = copy_of(show, (int)sizeof(show) - 1);
+        if (text) sheet_of_text(text, (int)sizeof(show) - 1, 0);
     }
     int fetched = 0;
-    char value[1024], media[128];
+    char url[1024];
     /* the linked ones, fetched all at once */
-    PrefetchSet *sheets = prefetch_begin(SHEETS_MAX);
-    for (Node *n = document; n && sheets; n = next_in_tree(n, document)) {
-        if (n->type != NODE_ELEMENT || !is(n->tag, "link")) continue;
-        media[0] = 0;
-        attr(n, "media", media, sizeof(media));
-        if (attr(n, "rel", value, sizeof(value)) && strstr(value, "stylesheet") && !strstr(value, "alternate") &&
-            media_applies(media, (int)strlen(media)) && attr(n, "href", value, sizeof(value)) && value[0]) {
-            char url[1024];
-            resolve_url(base_url, value, url, sizeof(url));
-            int cached = 0;
-            for (int i = 0; i < sheet_cache_count; i++) cached |= !strcmp(sheet_cache[i].url, url);
-            if (!cached) prefetch_add(sheets, url);
-        }
-    }
-    prefetch_go(sheets);
+    PrefetchSet *coming = prefetch_begin(SHEETS_MAX);
+    for (Node *n = document; n && coming; n = next_in_tree(n, document))
+        if (n->type == NODE_ELEMENT && linked_sheet(n, url) && sheet_cached(url) < 0) prefetch_add(coming, url);
+    prefetch_go(coming);
     for (Node *n = document; n; n = next_in_tree(n, document)) {
         if (n->type != NODE_ELEMENT) continue;
-        media[0] = 0;
-        attr(n, "media", media, sizeof(media));
-        if (is(n->tag, "style") && n->first && n->first->type == NODE_TEXT && media_applies(media, (int)strlen(media))) {
-            char *css = copy_of(n->first->text, n->first->text_len);
-            if (css) {
-                parse_css(css, n->first->text_len, 1);
-                keep_css(css);
+        char media[128] = "", value[1024];
+        if (is(n->tag, "style")) {
+            attr(n, "media", media, sizeof(media));
+            int len = 0;
+            for (Node *t = n->first; t; t = t->next) len += t->type == NODE_TEXT ? t->text_len : 0;
+            if (!len || !media_applies(media, (int)strlen(media)) || !(text = malloc((size_t)len + 1))) continue;
+            len = 0;
+            for (Node *t = n->first; t; t = t->next) {
+                if (t->type != NODE_TEXT) continue;
+                memcpy(text + len, t->text, (size_t)t->text_len);
+                len += t->text_len;
             }
-        } else if (is(n->tag, "link") && attr(n, "rel", value, sizeof(value)) && strstr(value, "stylesheet") &&
-                   !strstr(value, "alternate") && media_applies(media, (int)strlen(media)) && fetched < SHEETS_MAX &&
-                   attr(n, "href", value, sizeof(value)) && value[0]) {
-            char url[1024], error[400];
-            resolve_url(base_url, value, url, sizeof(url));
-            Fetched f;
+            text[len] = 0;
+            sheet_of_text(text, len, 1);
+        } else if (fetched < SHEETS_MAX && linked_sheet(n, url)) {
             fetched++;
-            int cached = -1;
-            for (int i = 0; i < sheet_cache_count; i++)
-                if (!strcmp(sheet_cache[i].url, url)) cached = i;
-            int taken = cached >= 0 ? 0 : prefetch_take(sheets, url, &f);
-            if (cached >= 0) { /* (read again: a copy, as parsing changes it) */
-                f.body = malloc(sheet_cache[cached].len + 1);
-                f.len = sheet_cache[cached].len;
-                if (f.body) {
-                    memcpy(f.body, sheet_cache[cached].text, f.len + 1);
-                    taken = 1;
-                }
-            } else if (taken == 1 || (taken == 0 && fetch_url(url, NULL, &f, error) == 0)) {
-                taken = 1;
-                if (sheet_cache_count < SHEETS_MAX && (sheet_cache[sheet_cache_count].text = malloc(f.len + 1)) != NULL) {
-                    memcpy(sheet_cache[sheet_cache_count].text, f.body, f.len);
-                    sheet_cache[sheet_cache_count].text[f.len] = 0;
-                    sheet_cache[sheet_cache_count].len = f.len;
-                    sheet_cache[sheet_cache_count++].url = copy_of(url, (int)strlen(url));
-                }
-            } else taken = 0;
-            if (taken == 1) {
-                if (f.len > SHEET_BYTES) f.len = SHEET_BYTES;
-                size_t abs_len;
-                char *abs = css_absolute_urls(f.body, f.len, url, &abs_len);
-                if (abs) {
+            int cached = sheet_cached(url);
+            if (cached < 0) {
+                char error[400];
+                Fetched f;
+                int taken = prefetch_take(coming, url, &f);
+                int ok = taken == 1 || (taken == 0 && fetch_url(url, NULL, &f, error) == 0);
+                if (ok && f.status >= 400) { /* (what came is a page about the error) */
                     free(f.body);
-                    f.body = abs;
-                    f.len = abs_len;
+                    ok = 0;
                 }
-                parse_css(f.body, (int)f.len, 1);
-                keep_css(f.body);
+                /* (one that failed is not asked for again with every change) */
+                if (!ok && !(f.body = copy_of("", 0))) continue;
+                if (!ok) f.len = 0;
+                if (f.len > SHEET_BYTES) f.len = SHEET_BYTES;
+                f.body[f.len] = 0;
+                if (sheet_cache_count >= SHEETS_MAX) {
+                    free(f.body);
+                    continue;
+                }
+                cached = sheet_cache_count++;
+                sheet_cache[cached].text = f.body;
+                sheet_cache[cached].len = f.len;
+                sheet_cache[cached].url = copy_of(url, (int)strlen(url));
             }
+            size_t len = sheet_cache[cached].len;
+            unsigned long long sum = text_sum(SUM_START, url, (int)strlen(url));
+            Sheet *s = sheet_before(sum, (int)len, 1);
+            if (s) {
+                sheet_put(s);
+                continue;
+            }
+            size_t abs_len = len;
+            text = css_absolute_urls(sheet_cache[cached].text, len, url, &abs_len);
+            if (!text) { /* (nothing to change: a copy, as reading changes it) */
+                text = copy_of(sheet_cache[cached].text, (int)len);
+                abs_len = len;
+            }
+            if (text) sheet_new(sum, (int)len, 1, text, (int)abs_len);
         } else if (is(n->tag, "base") && attr(n, "href", value, sizeof(value)) && value[0]) {
             char full[1024];
             resolve_url(base_url, value, full, sizeof(full));
             strcpy(base_url, full);
         }
     }
-    prefetch_end(sheets);
+    prefetch_end(coming);
+    sheets_use(fresh_sheets.list, fresh_sheets.count, whole);
+    root_font64 = font; /* (compute_styles starts it anew if it has to) */
     sheets_seen = sheets_signature();
 }
 
@@ -607,12 +686,9 @@ static void relayout(void) {
     render_due = 1; /* (the page's observers look again) */
     u64 t0 = uptime_ms();
     generated_clear(); /* (the last layout's ::before / ::after boxes) */
-    if (document && sheets_signature() != sheets_seen) { /* scripts added or changed style sheets: read them all again */
-        free_rules();
-        for (int i = 0; i < css_buffer_count; i++) free(css_buffers[i]);
-        css_buffer_count = 0;
-        indexed_count = -1;
-        load_stylesheets();
+    if (document && (sheets_again || sheets_signature() != sheets_seen)) { /* scripts added or changed style sheets */
+        load_stylesheets(sheets_again);
+        sheets_again = 0;
     }
     media_look();
     compute_styles();
@@ -753,7 +829,7 @@ static void load(const char *address, const char *post) {
     update_page_title();
     if (getenv("BROWSER_TIMING")) printf("[heap] parsed: %d KiB\n", (int)(((char *)sbrk(0) - (char *)0x10040000000ull) / 1024));
     find_meta_refresh();
-    load_stylesheets();
+    load_stylesheets(1);
     init_controls();
     u64 t2 = uptime_ms();
     if (js_enabled && document) {
@@ -2597,7 +2673,7 @@ static void fit_page(void) {
     window_size();
     page_dark = css_dark;
     if (document) {
-        sheets_seen ^= 1; /* (the style sheets' @media rules: read them again) */
+        sheets_again = 1; /* (the style sheets' @media rules: read them again) */
         relayout();
         if (js_enabled && global_obj) {
             js_fire(NULL, "resize", 0, 0);

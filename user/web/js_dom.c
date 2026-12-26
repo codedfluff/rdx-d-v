@@ -1279,6 +1279,174 @@ static void color_text(unsigned c, char *out) {
     strcat(out, ")");
 }
 
+static void px_text(int v, char *out) { snprintf(out, 32, "%dpx", v); }
+
+/* A length as it is written: what is not known in px stays a percentage. */
+static void len_text(Len l, const char *none, char *out) {
+    if (l.unit == 'p') px_text(l.value, out);
+    else if (l.unit == '%') {
+        if (l.value % 100) snprintf(out, 32, "%d.%02d%%", l.value / 100, l.value % 100);
+        else snprintf(out, 32, "%d%%", l.value / 100);
+    } else if (l.unit == 'c') snprintf(out, 64, "calc(%d%% %c %dpx)", l.value / 100, l.px < 0 ? '-' : '+', l.px < 0 ? -l.px : l.px);
+    else strcpy(out, l.unit == 'x' ? "max-content" : l.unit == 'm' ? "min-content" : l.unit == 'f' ? "fit-content" : none);
+}
+
+/* Which of the four sides "...-top" and so on names; -1 none. */
+static int side_named(const char *s) { return !strcmp(s, "top") ? 0 : !strcmp(s, "right") ? 1 : !strcmp(s, "bottom") ? 2 : !strcmp(s, "left") ? 3 : -1; }
+
+/* Four sides in as few words as say it. */
+static void four_text(char t[4][40], char *out) {
+    int n = strcmp(t[1], t[3]) ? 4 : strcmp(t[0], t[2]) ? 3 : strcmp(t[0], t[1]) ? 2 : 1;
+    out[0] = 0;
+    for (int i = 0; i < n; i++) strcat(strcat(out, i ? " " : ""), t[i]);
+}
+
+/* The width inside the box this one is laid out in. */
+static int around_width(const Node *n) {
+    const Node *p = n->parent;
+    if (!p || p->type != NODE_ELEMENT) return VIEW_W;
+    const Style *s = &p->style;
+    int base = p->parent && p->parent->type == NODE_ELEMENT ? p->parent->w : VIEW_W; /* (near enough for a percentage of a percentage) */
+    int w = p->w - s->border[1] - s->border[3] - resolve(s->padding[1], base, 0) - resolve(s->padding[3], base, 0);
+    return w > 0 ? w : 0;
+}
+
+/* What the boxes, their sides and their content say; 0: not known here. */
+static int computed_box(Node *n, const char *prop, char *out) {
+    const Style *s = &n->style;
+    char t[4][40];
+    int shown = s->display != D_NONE, side;
+    if (!strncmp(prop, "--", 2)) {
+        const char *v = lookup_var(n, prop, (int)strlen(prop));
+        while (v && is_space(*v)) v++;
+        if (v) snprintf(out, 512, "%s", v);
+        return 1;
+    }
+    if (!strncmp(prop, "padding", 7) || !strncmp(prop, "margin", 6)) {
+        int pad = prop[0] == 'p', base = shown ? around_width(n) : 0;
+        const char *rest = prop + (pad ? 7 : 6);
+        side = rest[0] == '-' ? side_named(rest + 1) : -1;
+        if (rest[0] && side < 0) return 0;
+        for (int i = 0; i < 4; i++) {
+            Len l = pad ? s->padding[i] : s->margin_len[i];
+            if (!shown) len_text(l, pad ? "0px" : "auto", t[i]);
+            else if (l.unit == 'a' && i & 1 && s->display != D_INLINE) { /* (what is left over) */
+                int both = s->margin_len[4 - i].unit == 'a', room = base - n->w - (both ? 0 : resolve(s->margin_len[4 - i], base, 0));
+                px_text(room > 0 ? both ? room / 2 : room : 0, t[i]);
+            } else px_text(resolve(l, base, 0), t[i]);
+        }
+        if (side >= 0) strcpy(out, t[side]);
+        else four_text(t, out);
+        return 1;
+    }
+    if (!strncmp(prop, "border-", 7)) {
+        const char *rest = prop + 7, *what = strchr(rest, '-');
+        if (!strcmp(rest, "collapse")) {
+            strcpy(out, s->border_collapse ? "collapse" : "separate");
+            return 1;
+        }
+        if (!strcmp(rest, "spacing")) {
+            px_text(s->border_spacing ? s->border_spacing - 1 : 0, out);
+            return 1;
+        }
+        size_t len = strlen(rest);
+        if (len >= 6 && !strcmp(rest + len - 6, "radius")) {
+            static const char *const corners[] = {"top-left-radius", "top-right-radius", "bottom-right-radius", "bottom-left-radius"};
+            side = -1;
+            for (int i = 0; i < 4; i++) {
+                if (!strcmp(rest, corners[i])) side = i;
+                if (s->radius[i] < 0) snprintf(t[i], 40, "%d%%", -s->radius[i]);
+                else px_text(s->radius[i], t[i]);
+            }
+            if (side >= 0) strcpy(out, t[side]);
+            else if (len == 6) {
+                int k = strcmp(t[1], t[3]) ? 4 : strcmp(t[0], t[2]) ? 3 : strcmp(t[0], t[1]) ? 2 : 1;
+                for (int i = 0; i < k; i++) strcat(strcat(out, i ? " " : ""), t[i]);
+            } else return 0;
+            return 1;
+        }
+        side = -1;
+        if (what) {
+            char name[16] = "";
+            if (what - rest < 15) memcpy(name, rest, (size_t)(what - rest));
+            side = side_named(name);
+            if (side < 0) return 0;
+            what++;
+        } else what = rest;
+        for (int i = 0; i < 4; i++) {
+            if (!strcmp(what, "width")) px_text(s->border[i], t[i]);
+            else if (!strcmp(what, "style")) strcpy(t[i], s->border[i] ? "solid" : "none");
+            else if (!strcmp(what, "color")) color_text(s->border_color[i], t[i]);
+            else return 0;
+        }
+        if (side >= 0) strcpy(out, t[side]);
+        else four_text(t, out);
+        return 1;
+    }
+    if ((side = side_named(prop)) >= 0) {
+        int down = !(side & 1), base = down ? 0 : around_width(n);
+        Len l = s->offset[side];
+        if (l.unit == 'p' || (!down && l.unit != 'a' && s->position != P_STATIC && shown)) px_text(resolve(l, base, 0), out);
+        else len_text(l, "auto", out);
+        return 1;
+    }
+    if (!strncmp(prop, "min-", 4) || !strncmp(prop, "max-", 4)) {
+        int max = prop[1] == 'a', w = !strcmp(prop + 4, "width");
+        if (!w && strcmp(prop + 4, "height")) return 0;
+        len_text(max ? w ? s->max_width : s->max_height : w ? s->min_width : s->min_height, max ? "none" : "0px", out);
+        return 1;
+    }
+    static const char *const sides[] = {"none", "left", "right", "both"};
+    static const char *const packs[] = {"normal", "center", "flex-end", "space-between", "space-around", "space-evenly"};
+    static const char *const aligns[] = {"normal", "flex-start", "center", "flex-end"};
+    static const char *const valigns[] = {"baseline", "middle", "top", "bottom", "text-top", "text-bottom", "sub", "super"};
+    static const char *const repeats[] = {"repeat", "no-repeat", "repeat-x", "repeat-y"};
+    const char *v = NULL;
+    if (!strcmp(prop, "box-sizing")) v = s->box_sizing ? "border-box" : "content-box";
+    else if (!strcmp(prop, "float") || !strcmp(prop, "css-float")) v = sides[s->floating & 3];
+    else if (!strcmp(prop, "clear")) v = sides[s->clear & 3];
+    else if (!strcmp(prop, "cursor")) v = s->cursor_pointer ? "pointer" : "auto";
+    else if (!strcmp(prop, "pointer-events")) v = s->no_pointer ? "none" : "auto";
+    else if (!strcmp(prop, "font-style")) v = s->italic ? "italic" : "normal";
+    else if (!strcmp(prop, "font-family")) v = s->face == FACE_SERIF ? "serif" : s->face == FACE_MONO ? "monospace" : "sans-serif";
+    else if (!strcmp(prop, "white-space")) v = s->pre ? "pre" : s->nowrap ? "nowrap" : "normal";
+    else if (!strcmp(prop, "text-transform")) v = s->upper ? "uppercase" : "none";
+    else if (!strcmp(prop, "text-decoration-line") || !strcmp(prop, "text-decoration")) v = s->underline ? s->strike ? "underline line-through" : "underline" : s->strike ? "line-through" : "none";
+    else if (!strcmp(prop, "flex-direction")) v = s->flex_dir ? s->flex_reverse ? "column-reverse" : "column" : s->flex_reverse ? "row-reverse" : "row";
+    else if (!strcmp(prop, "flex-wrap")) v = s->flex_wrap ? "wrap" : "nowrap";
+    else if (!strcmp(prop, "justify-content")) v = packs[s->justify <= J_EVENLY ? s->justify : 0];
+    else if (!strcmp(prop, "align-items")) v = aligns[s->align_items <= AL_END ? s->align_items : 0];
+    else if (!strcmp(prop, "align-self")) v = s->align_self <= AL_END && s->align_self ? aligns[s->align_self] : s->align_self ? "auto" : "stretch";
+    else if (!strcmp(prop, "vertical-align") && s->valign < VA_LENGTH) v = valigns[s->valign];
+    else if (!strcmp(prop, "background-image")) v = s->bg_image ? s->bg_image : "none";
+    else if (!strcmp(prop, "background-repeat")) v = repeats[s->bg_repeat & 3];
+    else if (!strcmp(prop, "isolation")) v = s->isolate ? "isolate" : "auto";
+    if (v) {
+        snprintf(out, 512, "%s", v);
+        return 1;
+    }
+    if (!strcmp(prop, "z-index")) {
+        if (s->z_set) snprintf(out, 32, "%d", s->z_index);
+        else strcpy(out, "auto");
+    } else if (!strcmp(prop, "order")) snprintf(out, 32, "%d", s->order);
+    else if (!strcmp(prop, "flex-grow") || !strcmp(prop, "flex-shrink")) {
+        int q = prop[5] == 'g' ? s->grow : s->shrink;
+        if (q % 100) snprintf(out, 32, "%d.%02d", q / 100, q % 100);
+        else snprintf(out, 32, "%d", q / 100);
+    } else if (!strcmp(prop, "flex-basis")) len_text(s->basis, "auto", out);
+    else if (!strcmp(prop, "row-gap")) px_text(s->gap_row, out);
+    else if (!strcmp(prop, "column-gap")) px_text(s->gap_col, out);
+    else if (!strcmp(prop, "text-indent")) px_text(s->indent, out);
+    else if (!strcmp(prop, "line-height")) {
+        if (!s->line_height) strcpy(out, "normal");
+        else px_text(s->line_height > 0 ? s->line_height : (-s->line_height * s->size + 50) / 100, out);
+    } else if (!strcmp(prop, "transform")) {
+        if (!s->translated) strcpy(out, "none");
+        else snprintf(out, 80, "matrix(1, 0, 0, 1, %d, %d)", resolve(s->tx, n->w, 0), resolve(s->ty, n->h, 0));
+    } else return 0;
+    return 1;
+}
+
 /* A computed style property (magic 1 on the style object: getComputedStyle). */
 static int computed_value(Node *n, const char *prop, char *out) {
     ensure_layout();
@@ -1289,9 +1457,15 @@ static int computed_value(Node *n, const char *prop, char *out) {
     else if (!strcmp(prop, "visibility")) strcpy(out, s->hidden ? "hidden" : "visible");
     else if (!strcmp(prop, "position")) strcpy(out, s->position == P_ABSOLUTE ? "absolute" : s->position == P_FIXED ? "fixed" : s->sticky ? "sticky" : s->position == P_RELATIVE ? "relative" : "static");
     else if (!strcmp(prop, "width") || !strcmp(prop, "height")) {
-        number_to_text(prop[0] == 'w' ? n->w : n->h, t);
-        strcpy(out, t);
-        strcat(out, "px");
+        int across = prop[0] == 'w', v = across ? n->w : n->h;
+        if (s->display == D_NONE || (s->display == D_INLINE && n->first && !is_replaced_tag(n->tag))) len_text(across ? s->width : s->height, "auto", out);
+        else {
+            if (!s->box_sizing) { /* (the box is measured with its padding and border) */
+                int base = around_width(n);
+                for (int i = across; i < 4; i += 2) v -= s->border[i] + resolve(s->padding[i], base, 0);
+            }
+            px_text(v > 0 ? v : 0, out);
+        }
     } else if (!strcmp(prop, "color")) color_text(s->color, out);
     else if (!strcmp(prop, "background-color")) {
         if (s->has_background) color_text(s->background, out);
@@ -1325,8 +1499,7 @@ static int computed_value(Node *n, const char *prop, char *out) {
             strcat(out, ways[b]);
         }
     }
-    else if (!strncmp(prop, "margin-", 7) || !strncmp(prop, "padding-", 8)) strcpy(out, "0px");
-    else return 0;
+    else return computed_box(n, prop, out);
     return 1;
 }
 

@@ -1,0 +1,37 @@
+<!DOCTYPE html><html><head><title>sheets</title><style id=a>p{color:rgb(1,1,1)}.x{color:rgb(2,2,2)}:root{--v:rgb(9,9,9)}</style>
+<link rel=stylesheet id=l media=print href="sheets.css"></head><body><p id=p class="x late">text<span id=s>in</span></p><div id=d class=y>div<b id=b>b</b></div><p id=o>running</p><script>
+var out=[],$=function(i){return document.getElementById(i)},c=function(i,k){return getComputedStyle($(i))[k||"color"]};
+var T=function(n,got,want){got=String(got);if(got!==String(want))out.push(n+" ("+got+", not "+want+")")};
+var rgb=function(n){return "rgb("+n+", "+n+", "+n+")"},css=function(t,at){var s=document.createElement("style");s.textContent=t;(at||document.head).appendChild(s);return s};
+T("start",c("p"),rgb(2));T("below",c("s"),rgb(2));
+var s1=css(".x{color:rgb(3,3,3)}#b{color:rgb(4,4,4)}");T("a new sheet",c("p")+c("s")+c("b"),rgb(3)+rgb(3)+rgb(4));
+var s2=css(".x{color:rgb(5,5,5)}");T("a later one wins",c("p"),rgb(5));
+document.head.insertBefore(s2,$("a"));T("moved to the front",c("p"),rgb(3));
+s1.remove();T("one gone",c("p")+c("b"),rgb(2)+rgb(0));
+s2.textContent=".x{color:rgb(6,6,6)!important}";T("other text",c("p"),rgb(6));s2.remove();T("and gone",c("p"),rgb(2));
+$("a").appendChild(document.createTextNode(".x{color:rgb(7,7,7)}"));T("a second text in it",c("p"),rgb(7));
+$("a").textContent+="#s{color:rgb(8,8,8)}";T("text added at its end",c("s")+c("p"),rgb(8)+rgb(7));
+$("a").textContent+=" /* open";var t="x";$("a").textContent+=" */ #s{color:rgb(9,8,7)}";T("added inside a comment",c("s"),"rgb(9, 8, 7)");
+$("d").classList.add("fresh");c("d");var s3=css(".fresh b{color:rgb(11,11,11)}.fresh{--v:rgb(12,12,12)}b i{color:var(--v)}");T("a class no rule had before",c("b"),rgb(11));
+$("b").innerHTML="<i id=i>i</i>";T("variables",c("i"),rgb(12));s3.textContent+=":root{--v:rgb(13,13,13)}";s3.textContent=s3.textContent.replace(".fresh{--v:rgb(12,12,12)}","");T("variables from another place",c("i"),rgb(13));
+var s4=css("html{font-size:20px}#d{width:2rem}");T("rem",c("d","width"),"40px");s4.remove();T("rem again",$("d").offsetWidth>100,true);
+var s5=css("#d:has(i){color:rgb(14,14,14)}#p:empty{color:rgb(15,15,15)}#d::before{content:'Z'}");T(":has",c("d"),rgb(14));$("b").innerHTML="";T(":has no more",c("d"),rgb(0));
+$("p").textContent="";T(":empty",c("p"),rgb(15));$("p").innerHTML="text<span id=s>in</span>";T(":empty no more",c("p"),rgb(7));
+var r=css("").sheet;T("rules",r.cssRules.length,0);r.insertRule("#p{color:rgb(16,16,16)}",0);r.insertRule("#p{color:rgb(17,17,17)}",r.cssRules.length);T("insertRule",c("p")+r.cssRules.length,rgb(17)+2);
+r.insertRule("#p{color:rgb(18,18,18)}",0);T("in front",c("p"),rgb(17));r.deleteRule(2);T("deleteRule",c("p")+r.cssRules[0].selectorText,rgb(16)+"#p");
+try{r.insertRule("nothing",0);T("no rule",0,1)}catch(e){T("no rule",e.name,"SyntaxError")}r.deleteRule(0);r.deleteRule(0);T("empty",c("p"),rgb(7));
+$("l").media="all";T("print, then all",c("d","paddingLeft"),"21px");$("l").setAttribute("disabled","");T("disabled",c("d","paddingLeft"),"0px");
+/* what getComputedStyle says of boxes */
+var q=document.createElement("div");q.style.cssText="width:200px";q.innerHTML="<div id=m style='padding:1px 10% 3px 4px;border:solid 2px red;border-left-width:5px;margin:0 auto;width:100px;--w: a b;z-index:7;line-height:1.5;font-size:20px;border-radius:3px 4px;top:9px'>x</div><div id=n style='box-sizing:border-box;width:50%;padding:5px;display:flex;flex-direction:column;transform:translate(3px,4px)'>y</div><u id=z style='display:none;width:40%'></u>";document.body.appendChild(q);
+T("padding",c("m","padding"),"1px 20px 3px 4px");T("border",c("m","borderWidth")+c("m","borderTopStyle"),"2px 2px 2px 5pxsolid");T("width inside",c("m","width")+c("n","width"),"100px100px");
+T("margin auto",c("m","marginLeft"),"34px");T("others",[c("m","zIndex"),c("m","lineHeight"),c("m","borderRadius"),c("m","top"),c("n","flexDirection"),c("n","transform"),c("n","zIndex"),c("z","width")].join(),"7,30px,3px 4px,9px,column,matrix(1, 0, 0, 1, 3, 4),auto,40%");
+T("a variable",getComputedStyle($("m")).getPropertyValue("--w"),"a b");
+/* many, one at a time, each looked at */
+for(var h="",i=0;i<1500;i++)h+="<div class='k"+i%50+"'><span class=q>"+i+"</span></div>";var box=document.createElement("div");box.innerHTML=h;document.body.appendChild(box);
+for(h="",i=0;i<3000;i++)h+=".big"+i+" .q"+i+"{color:rgb(1,2,3);margin:0 1px}";css(h);c("p");
+var t0=performance.now();for(i=0;i<100;i++){css(".k"+i+"{margin-left:"+i+"px}");c("p")}var t1=performance.now();
+var g=css("").sheet;for(i=0;i<1000;i++)g.insertRule(".n"+i+"{color:rgb(1,2,3)}",g.cssRules.length);c("p");var t2=performance.now();
+for(i=0;i<100;i++){g.insertRule(".m"+i+"{color:rgb(1,2,3)}",g.cssRules.length);c("p")}var t3=performance.now();
+T("the last one counts",getComputedStyle(box.children[49]).marginLeft,"49px");
+$("o").textContent=(out.length?"FAIL "+out.join(" ; "):"all sheet checks passed")+" [100 sheets "+Math.round(t1-t0)+" ms, 1000 rules "+Math.round(t2-t1)+" ms, 100 rules looked at "+Math.round(t3-t2)+" ms]";
+</script></body></html>

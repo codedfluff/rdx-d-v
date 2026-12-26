@@ -239,7 +239,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 
 - [ ] 11.1 The last long pauses on heavy pages: scripts parsed in the background and only when needed; no turn over 100 ms (L)
 - [ ] 11.2 A bytecode engine for JavaScript, then a compiler for hot functions (XL)
-- [ ] 11.3 New style sheets add to the rules instead of reading all again (M)
+- [x] 11.3 New style sheets add to the rules instead of reading all again (M)
 - [x] 11.4 A cache on disk for pages, pictures and scripts (M)
 - [x] 11.5 Bookmarks, history, address suggestions, tabs back after a restart (M)
 - [ ] 11.6 Find in page, zoom, reader view, print, save page (M)
@@ -344,3 +344,5 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-26: 3.1 and 3.5 (part of Quick): memory comes when it is first touched (64 MiB asked for: 20 us, was 10 ms; a program from start to end 25 us, was 44, with one processor). With 24 busy programs, one that waits gets its turn within 0.2 ms, was up to 105 ms. Measured in QEMU only. With several processors, waking one that has nothing to do costs about 50 us there (`pingpong`), before and after; not improved yet.
 - 2026-12-26: 3.7 and 3.8 (part of Quick): the network card interrupts now (by message, or by its old line) where it was asked every 10 ms: a small page from the PC takes 1.8 ms, was 12 to 17; a big file 64 to 147 MB/s, was 16. `poll` wakes only those it concerns and can wait for a process; locks between threads sleep (`word_wait`, `cond_wait`). Measured in QEMU with its two Intel cards, against a server on the same PC: over a real line the line decides. Not tried on a real card.
 - 2026-12-26: 11.4 (part of Quick): the browser keeps pages, style sheets, scripts and pictures on the disk by the rules of HTTP (max-age, ETag, no-store, Vary), 192 MB at most, for each site its own. A page with 40 scripts from a server that takes 40 ms to answer: 0.36 s the first time (as without the cache), 0.06 s after that. Reloading asks the servers; forgetting the history empties it. Not tried: a cache that is full for real, two browsers at once, permanent redirects (they are not kept).
+- 2026-12-26: 11.3 (part of Quick): each style sheet keeps its rules; one that comes, changes or goes is read alone, and only elements its rules apply to are worked out again (held against working out all: 231 times, 0 wrong). 100 new sheets one by one on a page with 3000 rules and 3000 elements: 172 ms, was 443; 1000 times insertRule 53 ms, was 4106. getComputedStyle knows margins, paddings, borders, variables and more (it said 0px).
+- 2026-12-26: found by a check that failed once: since the first commit new programs started with the floating point registers of whoever had used the memory before, so sin, exp and the like could be wrong right after a start. They start clean now, signal handlers too (fputest).
