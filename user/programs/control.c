@@ -27,6 +27,7 @@
    keeps them in /system.cfg; the desktop's in /desktop.cfg. Tab moves
    between boxes, Enter applies, Esc (or Ctrl+Q) closes. */
 #include "accounts.h"
+#include "package.h"
 #include "gui.h"
 #include "ntp.h"
 #include "tools.h"
@@ -50,17 +51,24 @@ static gui_window *win;
 static char note[120];       /* a message at the bottom, until the next click or key */
 static unsigned note_color;
 
-enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_USB, PAGE_STORAGE, PAGE_DISPLAY, PAGE_POWER, PAGE_INPUT, PAGE_SOUND, PAGE_TIME, PAGE_DESKTOP, PAGE_THEMES, PAGE_SEEING, PAGE_ACCOUNTS, PAGES };
-static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "USB", "Storage", "Display", "Power", "Mouse and keyboard", "Sound", "Date and time", "Desktop", "Themes", "Easier to see", "Accounts"};
-static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "usb", "storage", "display", "power", "input", "sound", "time", "desktop", "themes", "seeing", "accounts"};
-static const int PAGE_ICONS[PAGES] = {ICON_COMPUTER, ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_POWER, ICON_MOUSE, ICON_SPEAKER, ICON_CLOCK, ICON_PICTURE, ICON_PAINT, ICON_SEARCH, ICON_USER};
+enum { PAGE_SYSTEM, PAGE_NETWORK, PAGE_DEVICES, PAGE_USB, PAGE_STORAGE, PAGE_DISPLAY, PAGE_POWER, PAGE_INPUT, PAGE_SOUND, PAGE_TIME, PAGE_DESKTOP, PAGE_THEMES, PAGE_SEEING, PAGE_ACCOUNTS, PAGE_PROGRAMS, PAGE_SERVICES, PAGES };
+static const char *PAGE_NAMES[PAGES] = {"System", "Network", "Devices", "USB", "Storage", "Display", "Power", "Mouse and keyboard", "Sound", "Date and time", "Desktop", "Themes", "Easier to see", "Accounts", "Programs", "Services"};
+static const char *PAGE_ARGS[PAGES] = {"system", "network", "devices", "usb", "storage", "display", "power", "input", "sound", "time", "desktop", "themes", "seeing", "accounts", "programs", "services"};
+static const int PAGE_ICONS[PAGES] = {ICON_COMPUTER, ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_POWER, ICON_MOUSE, ICON_SPEAKER, ICON_CLOCK, ICON_PICTURE, ICON_PAINT, ICON_SEARCH, ICON_USER, ICON_PROGRAM, ICON_LOG};
 static const char *PAGE_ABOUT[PAGES] = {
     "The version, processors, memory and disk", "The adapter, its address, and whether the internet can be reached",
     "The hardware in this computer and its drivers", "What is plugged in, and safe removal", "Disks, and how full the RDX disk is",
     "How many pixels the screen shows", "Shut down, restart, and the screen going black", "Layout, key repeat, pointer and wheel",
     "How loud RDX is, and a test sound", "The time zone, the clock, and time from the internet", "Background, start-up, your name and the lock screen",
     "Colours, light or dark, and the glass of the windows",
-    "Larger text, icons and pointer, and a magnifier", "Who may use this computer, with a home, a password and a picture each"};
+    "Larger text, icons and pointer, and a magnifier", "Who may use this computer, with a home, a password and a picture each",
+    "What was installed, how much room it takes, and removing it", "What works in the background, without a window"};
+#define ID_SEEING 5000 /* + 10 * row + choice */
+#define ID_SERVICE 6000 /* + 100: start or stop it */
+#define ID_PACKAGE 7000
+#define ID_PACKAGE_OPEN 8000
+#define ID_PACKAGE_REMOVE 8001
+#define ID_PACKAGE_KEEP 8002
 static int page;
 
 /* What the search box finds: settings, by what people call them. */
@@ -84,6 +92,7 @@ static const struct { const char *name, *words; int page; } SETTINGS[] = {
     {"Start the desktop at boot", "startup console autostart", PAGE_DESKTOP}, {"Windows open again after a restart", "session restore reopen startup", PAGE_DESKTOP}, {"Lock screen password", "security lock", PAGE_DESKTOP},
     {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP}, {"Accounts", "users login password people family guest administrator", PAGE_ACCOUNTS},
     {"Change your password", "account login security", PAGE_ACCOUNTS},
+    {"Uninstall a program", "remove delete apps installed package size", PAGE_PROGRAMS}, {"Services", "background start boot daemon server", PAGE_SERVICES},
 };
 #define SETTING_COUNT (int)(sizeof(SETTINGS) / sizeof(SETTINGS[0]))
 #define FOUND_ROWS 12
@@ -1707,10 +1716,171 @@ static void account_click(int id) {
     }
 }
 
+/* ---------------------------------------------------------------- Programs */
+
+#define PACKAGE_ROWS 7
+static package *packages;
+static int package_count, package_pick, package_top, package_sure; /* sure: asked once whether to remove it */
+
+static void load_packages(void) {
+    free(packages);
+    package_count = packages_installed(&packages);
+    if (package_pick >= package_count) package_pick = 0;
+    if (package_top > package_count - PACKAGE_ROWS) package_top = package_count - PACKAGE_ROWS;
+    if (package_top < 0) package_top = 0;
+    package_sure = 0;
+}
+
+static void draw_programs(canvas *c) {
+    char text[200], bytes[32];
+    if (!package_count) {
+        heading(c, 22, "Nothing was installed yet");
+        ui_paragraph(c, LEFT, 56, ROOM, "Programs come as files that end in .rdxapp: open one, and RDX says who made it, what it uses and how large it is before anything is installed. In a terminal, pkg finds them by name in places you choose (pkg source add). What came with RDX is not listed here.", UI_SIZE, C_TEXT);
+        return;
+    }
+    i64 total = 0;
+    for (int i = 0; i < package_count; i++) total += packages[i].size;
+    size_words(total, bytes, sizeof(bytes));
+    snprintf(text, sizeof(text), "%d installed, %s", package_count, bytes);
+    heading(c, 22, text);
+    for (int i = package_top; i < package_count && i < package_top + PACKAGE_ROWS; i++) {
+        const package *p = &packages[i];
+        int y = 52 + (i - package_top) * 54;
+        if (i == package_pick || lit(ID_PACKAGE + i)) ui_pick(c, LEFT, y, ROOM, 50, i == package_pick);
+        ui_icon(c, LEFT + 8, y + 9, 32, ui_icon_for_command(p->name));
+        snprintf(text, sizeof(text), "%s %s", p->title, p->version);
+        ui_text_fit(c, LEFT + 52, y + 8, ROOM - 170, text, 14, 1, C_TEXT);
+        snprintf(text, sizeof(text), "%s%s%s", p->about, p->about[0] && p->publisher[0] ? " - " : "", p->publisher);
+        ui_text_fit(c, LEFT + 52, y + 27, ROOM - 170, text, UI_SIZE, 0, C_DIM);
+        size_words(p->size, bytes, sizeof(bytes));
+        ui_text(c, LEFT + ROOM - 10 - ui_text_width(bytes, UI_SIZE, 0), y + 8, bytes, UI_SIZE, 0, C_TEXT);
+        if (user_id() && p->all) ui_text(c, LEFT + ROOM - 10 - ui_text_width("for everybody", 12, 0), y + 28, "for everybody", 12, 0, C_DIM);
+        hit(LEFT, y, ROOM, 50, ID_PACKAGE + i);
+    }
+    const package *p = &packages[package_pick];
+    int y = 62 + (package_count < PACKAGE_ROWS ? package_count : PACKAGE_ROWS) * 54;
+    button(c, LEFT, y, 110, "Open", ID_PACKAGE_OPEN, p->program[0]);
+    button(c, LEFT + 118, y, package_sure ? 190 : 110, package_sure ? "Yes, uninstall it" : "Uninstall", ID_PACKAGE_REMOVE, 1);
+    if (package_sure) button(c, LEFT + 316, y, 110, "No, keep it", ID_PACKAGE_KEEP, 1);
+    if (p->asks[0]) {
+        snprintf(text, sizeof(text), "It says it uses: %s", p->asks);
+        ui_text_fit(c, LEFT, y + 38, ROOM, text, UI_SIZE, 0, C_DIM);
+    }
+}
+
+static void package_click(int id) {
+    int sure = package_sure;
+    package_sure = 0;
+    if (id < ID_PACKAGE + package_count) package_pick = id - ID_PACKAGE;
+    else if (id == ID_PACKAGE_OPEN && package_count) gui_launch(packages[package_pick].name);
+    else if (id == ID_PACKAGE_REMOVE && package_count) {
+        const package *p = &packages[package_pick];
+        if (!sure) {
+            package_sure = 1;
+            return;
+        }
+        for (int i = 0; i < package_count; i++) { /* (said here, where it can be read) */
+            const char *list = packages[i].needs;
+            char name[33], version[24], text[200];
+            while (package_need(&list, name, version))
+                if (!strcmp(name, p->name)) {
+                    snprintf(text, sizeof(text), "%.60s needs it: uninstall that first", packages[i].title);
+                    say(C_BAD, text);
+                    return;
+                }
+        }
+        char title[64], text[100], *args[] = {"/sudo.exe", "pkg", "remove", "-y", (char *)p->name, NULL};
+        int as_system = user_id() && p->all;
+        strcpy(title, p->title);
+        if (!as_system) args[1] = "/pkg.exe";
+        int bad = run_program(args + !as_system);
+        load_packages();
+        snprintf(text, sizeof(text), bad ? "%.60s is still here" : "%.60s is gone; what you made with it is not", title);
+        say(bad ? C_BAD : C_GOOD, text);
+    }
+}
+
+/* ---------------------------------------------------------------- Services */
+
+#define SERVICE_ROWS 8
+static struct {
+    char name[40], state[12], about[160];
+    int on, pid;
+    i64 seconds;
+} services[48];
+static int service_count, service_top;
+
+static void load_services(void) {
+    int fd = local_connect("services");
+    service_count = 0;
+    if (fd < 0) return;
+    char *text = malloc(32768);
+    size_t len = 0;
+    i64 n;
+    fd_write(fd, "table\n", 6);
+    while (text && len < 32767 && (n = read(fd, text + len, 32767 - len)) > 0) len += (size_t)n;
+    close(fd);
+    if (text && len > 1 && text[0] == '+') {
+        int count;
+        text[len] = 0;
+        char **lines = split_lines(text + 1, &count);
+        for (int i = 0; i < count && service_count < 48; i++) {
+            char *part[6] = {lines[i], "", "", "", "", ""};
+            for (int k = 1; k < 6; k++) {
+                char *tab = strchr(part[k - 1], '\t');
+                if (!tab) break;
+                *tab = 0;
+                part[k] = tab + 1;
+            }
+            snprintf(services[service_count].name, sizeof(services[0].name), "%s", part[0]);
+            snprintf(services[service_count].state, sizeof(services[0].state), "%s", part[1]);
+            services[service_count].on = !strcmp(part[2], "on");
+            services[service_count].pid = atoi(part[3]);
+            services[service_count].seconds = atoi(part[4]);
+            snprintf(services[service_count++].about, sizeof(services[0].about), "%s", part[5]);
+        }
+        free(lines);
+    }
+    free(text);
+}
+
+static void draw_services(canvas *c) {
+    if (!service_count) {
+        heading(c, 22, "There are none");
+        ui_paragraph(c, LEFT, 56, ROOM, "The program that looks after them (services.exe) does not run, or knows of none.", UI_SIZE, C_TEXT);
+        return;
+    }
+    heading(c, 22, "On: starts with RDX, and again if it fails");
+    for (int i = service_top; i < service_count && i < service_top + SERVICE_ROWS; i++) {
+        int y = 52 + (i - service_top) * 58, runs = services[i].pid > 0;
+        char state[80];
+        ui_box(c, LEFT, y, ROOM, 52, 4, ui_theme(0xFBFCFE), ui_theme(0xF3F7FB));
+        ui_frame(c, LEFT, y, ROOM, 52, 4, ui_theme(0xD5DEE9));
+        tick(c, LEFT + 12, y + 8, services[i].name, services[i].on, 0, ID_SERVICE + i);
+        ui_text_fit(c, LEFT + 36, y + 29, ROOM - 50, services[i].about, 12, 0, C_DIM);
+        if (runs && services[i].seconds >= 60) snprintf(state, sizeof(state), "%s for %lld min", services[i].state, services[i].seconds / 60);
+        else snprintf(state, sizeof(state), "%s", services[i].state);
+        ui_text(c, LEFT + ROOM - 110 - ui_text_width(state, UI_SIZE, 0), y + 9, state, UI_SIZE, 0, !strcmp(services[i].state, "failed") ? C_BAD : runs ? C_GOOD : C_DIM);
+        button(c, LEFT + ROOM - 98, y + 6, 86, runs ? "Stop" : "Start", ID_SERVICE + 100 + i, 1);
+    }
+    put(c, LEFT, 60 + (service_count < SERVICE_ROWS ? service_count : SERVICE_ROWS) * 58, "What they print: sudo service log and the name, in a terminal.", C_DIM);
+}
+
+static void service_click(int id) {
+    int i = (id - ID_SERVICE) % 100, now = id >= ID_SERVICE + 100;
+    if (i >= service_count) return;
+    char text[80], *args[] = {"/sudo.exe", "service", now ? (services[i].pid ? "stop" : "start") : services[i].on ? "off" : "on", services[i].name, NULL};
+    if (!user_id()) args[1] = "/service.exe";
+    if (run_program(args + !user_id())) {
+        snprintf(text, sizeof(text), "%s stays as it was", services[i].name);
+        say(C_BAD, text);
+    }
+    load_services();
+}
+
 /* ---------------------------------------------------------------- Easier to see */
 
 /* Each a row of choices for one setting. */
-#define ID_SEEING 5000 /* + 10 * row + choice */
 static const struct { const char *name, *setting, *names[5]; int values[5], count, usual; } SEEING[] = {
     {"Text", "textsize", {"Usual", "Larger", "Largest"}, {0, 1, 2}, 3, 0},
     {"Desktop icons", "icons", {"Small", "Usual", "Large"}, {32, 48, 64}, 3, 48},
@@ -1929,11 +2099,11 @@ static void draw_side(canvas *c) {
         return;
     }
     for (int i = 0; i < PAGES; i++) {
-        int y = HEAD + i * 40;
-        if (i == page || lit(ID_PAGE + i)) ui_pick(c, 8, y, SIDE - 17, 36, i == page);
-        ui_icon(c, 14, y + 6, 24, PAGE_ICONS[i]);
-        ui_text(c, 46, y + 10, PAGE_NAMES[i], UI_SIZE, 0, i == page ? UI_BLUE : C_TEXT);
-        hit(8, y, SIDE - 17, 38, ID_PAGE + i);
+        int y = HEAD - 4 + i * 36;
+        if (i == page || lit(ID_PAGE + i)) ui_pick(c, 8, y, SIDE - 17, 34, i == page);
+        ui_icon(c, 14, y + 5, 24, PAGE_ICONS[i]);
+        ui_text(c, 46, y + 9, PAGE_NAMES[i], UI_SIZE, 0, i == page ? UI_BLUE : C_TEXT);
+        hit(8, y, SIDE - 17, 36, ID_PAGE + i);
     }
 }
 
@@ -1951,7 +2121,7 @@ static void draw(void) {
     page_top = HEAD;
     canvas below = {all->pixels + (size_t)HEAD * (size_t)all->stride, all->width, all->height - HEAD, all->stride}, *c = &below;
     static void (*const DRAW[PAGES])(canvas *) = {draw_system, draw_network, draw_devices, draw_usb, draw_storage, draw_display,
-                                                  draw_power, draw_input, draw_sound, draw_time, draw_desktop, draw_themes, draw_seeing, draw_accounts};
+                                                  draw_power, draw_input, draw_sound, draw_time, draw_desktop, draw_themes, draw_seeing, draw_accounts, draw_programs, draw_services};
     DRAW[page](c);
     if (note[0]) {
         ui_surface(c, SIDE, H - 34, W - SIDE, 34, 0, 0xF8FBFE, 0xE4EDF6);
@@ -1989,6 +2159,10 @@ static void show_page(int p) {
         load_sound();
     } else if (p == PAGE_ACCOUNTS) {
         load_accounts();
+    } else if (p == PAGE_PROGRAMS) {
+        load_packages();
+    } else if (p == PAGE_SERVICES) {
+        load_services();
     } else if (p == PAGE_TIME) {
         load_time();
     }
@@ -2019,9 +2193,12 @@ static void click(int x, int y) {
     } else if (id == ID_CLEAR) {
         clear_dragging = 1;
         clear_to(x);
-    } else if (id >= ID_LAYOUT) {
+    } else if (id >= ID_SERVICE) {
+        focus = -1;
+        id < ID_PACKAGE ? service_click(id) : package_click(id);
+    } else if (id >= ID_LAYOUT && id < ID_SEEING) {
         input_click(id);
-    } else if (id >= ID_ACCOUNT) {
+    } else if (id >= ID_ACCOUNT && id < ID_SEEING) {
         focus = -1;
         account_click(id);
     } else if (id >= ID_THEME) {
@@ -2234,6 +2411,12 @@ int main(int argc, char **argv) {
                         draw();
                     }
                 }
+            } else if (m.type == MSG_WHEEL && (page == PAGE_PROGRAMS || page == PAGE_SERVICES)) {
+                int *top = page == PAGE_PROGRAMS ? &package_top : &service_top, most = page == PAGE_PROGRAMS ? package_count - PACKAGE_ROWS : service_count - SERVICE_ROWS;
+                *top += m.c;
+                if (*top > most) *top = most;
+                if (*top < 0) *top = 0;
+                draw();
             } else if (m.type == MSG_WHEEL && page == PAGE_DEVICES) {
                 device_scroll += m.c;
                 if (device_scroll > device_count - DEVICE_ROWS) device_scroll = device_count - DEVICE_ROWS;
@@ -2245,11 +2428,12 @@ int main(int argc, char **argv) {
             last = uptime_ms();
             sample();
             if (page == PAGE_SOUND) load_sound();
+            if (page == PAGE_SERVICES) load_services();
             if (page == PAGE_NETWORK) {
                 read_netinfo();
                 if (net_choice == 0) fill_net_values(); /* (what DHCP gave, once it has) */
             }
-            if (page == PAGE_SYSTEM || page == PAGE_NETWORK || page == PAGE_TIME || page == PAGE_SOUND || page == PAGE_USB || page == PAGE_STORAGE) draw();
+            if (page == PAGE_SYSTEM || page == PAGE_NETWORK || page == PAGE_TIME || page == PAGE_SOUND || page == PAGE_USB || page == PAGE_STORAGE || page == PAGE_SERVICES) draw();
         }
     }
     gui_window_close(win);

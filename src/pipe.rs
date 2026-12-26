@@ -212,8 +212,8 @@ pub enum Fd {
     /// and mouse events. Closing the last copy gives the display back.
     Display(Arc<crate::display::Handle>),
     /// A two-way connection (see local.rs): reads come from one pipe,
-    /// writes go into another.
-    Stream { rx: Arc<Pipe>, tx: Arc<Pipe> },
+    /// writes go into another. peer: the user at the other end.
+    Stream { rx: Arc<Pipe>, tx: Arc<Pipe>, peer: u32 },
     /// A name a server is listening on; reading is done with local_accept.
     Listener(Arc<crate::local::Listener>),
     /// /dev/null: takes everything, has nothing.
@@ -222,10 +222,10 @@ pub enum Fd {
 
 impl Fd {
     /// One end of a two-way connection: reading from `rx`, writing to `tx`.
-    pub fn stream(rx: Arc<Pipe>, tx: Arc<Pipe>) -> Fd {
+    pub fn stream(rx: Arc<Pipe>, tx: Arc<Pipe>, peer: u32) -> Fd {
         rx.state.lock().readers += 1;
         tx.state.lock().writers += 1;
-        Fd::Stream { rx, tx }
+        Fd::Stream { rx, tx, peer }
     }
 
     pub fn open(name: &str, mode: fs::Mode) -> Result<Fd, &'static str> {
@@ -269,7 +269,7 @@ impl Fd {
             Fd::PtyMaster(pty) => pty.master_ready(),
             Fd::PtySlave(pty) => pty.slave_ready(),
             Fd::Display(screen) => (screen.has_events(), false, false),
-            Fd::Stream { rx, tx } => {
+            Fd::Stream { rx, tx, .. } => {
                 let (readable, _, closed) = rx.read_ready();
                 let (_, writable, gone) = tx.write_ready();
                 (readable, writable, closed || gone)
@@ -399,7 +399,7 @@ impl Clone for Fd {
                 Fd::PtySlave(pty.clone())
             }
             Fd::Display(handle) => Fd::Display(handle.clone()),
-            Fd::Stream { rx, tx } => Fd::stream(rx.clone(), tx.clone()),
+            Fd::Stream { rx, tx, peer } => Fd::stream(rx.clone(), tx.clone(), *peer),
             Fd::Listener(listener) => Fd::Listener(listener.clone()),
             Fd::Null => Fd::Null,
         }
@@ -420,7 +420,7 @@ impl Drop for Fd {
             }
             Fd::PtyMaster(pty) => pty.drop_end(true),
             Fd::PtySlave(pty) => pty.drop_end(false),
-            Fd::Stream { rx, tx } => {
+            Fd::Stream { rx, tx, .. } => {
                 rx.state.lock().readers -= 1;
                 sched::wake(rx.channel());
                 tx.state.lock().writers -= 1;

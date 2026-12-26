@@ -4,8 +4,10 @@
    to a program is caught.) TARGET is the one that is built. */
 #include "rdx.h"
 #include "brotli.h"
+#include "deflate.h"
 #include "image.h"
 #include "inflate.h"
+#include "package.h"
 #include "pattern.h"
 #include "webp.h"
 #include "x509.h"
@@ -53,6 +55,33 @@ static void fuzz_brotli(const unsigned char *d, size_t n) {
         look(out, len);
         free(out);
     }
+}
+
+/* What is in a package, as if its signature were right: a tar archive, which is packed here. */
+static void fuzz_package(const unsigned char *d, size_t n) {
+    char why[200];
+    size_t len;
+    package_open_t p;
+    unsigned char *copy = malloc(n + 1024), *packed;
+    memcpy(copy, d, n);
+    memset(copy + n, 0, 1024);
+    for (size_t at = 0; at + 512 <= n; at += 512) { /* (sums made right, or nothing would get past them) */
+        unsigned sum = 0;
+        if (memcmp(copy + at + 257, "ustar", 5)) continue;
+        for (int i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? ' ' : copy[at + i];
+        for (int k = 5; k >= 0; k--, sum >>= 3) copy[at + 148 + k] = (unsigned char)('0' + (sum & 7));
+        copy[at + 154] = 0, copy[at + 155] = ' ';
+    }
+    packed = gzip_compress(copy, n + 1024, 1, &len);
+    if (package_unpack(packed, len, &p, why) == 0) {
+        for (int i = 0; i < p.count; i++) {
+            look(p.files[i].data, p.files[i].len);
+            if (strstr(p.files[i].name, "..") == p.files[i].name || p.files[i].name[0] == '/' || strstr(p.files[i].name, "/../")) __builtin_trap();
+        }
+        package_close(&p);
+    }
+    free(packed);
+    free(copy);
 }
 
 /* Certificates: two bytes of length before each. The first is the site's. */
@@ -194,6 +223,6 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
     guard_try(data, size);
     TARGET(data, size);
     guard_done();
-    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern;
+    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package;
     return 0;
 }

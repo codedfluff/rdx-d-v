@@ -13,7 +13,15 @@ int main(int argc, char **argv) {
     /* From / only, whatever is in the folder this was typed in. */
     char program[300], line[400] = "";
     if (strchr(argv[1], '/')) snprintf(program, sizeof(program), "%s", argv[1]);
-    else snprintf(program, sizeof(program), "/%s", argv[1]);
+    else {
+        static const char *const PLACES[] = {"/%s", "/%s.exe", "/Apps/bin/%s", "/Apps/bin/%s.exe"}; /* (the last two: installed for everybody) */
+        int found = 0;
+        for (int i = 0; i < 4 && !found; i++) {
+            snprintf(program, sizeof(program), PLACES[i], argv[1]);
+            found = file_stat(program, NULL, NULL) == 0;
+        }
+        if (!found) snprintf(program, sizeof(program), "/%s", argv[1]);
+    }
     size_t n = 0;
     for (int i = 1; i < argc && n < sizeof(line); i++) {
         n += (size_t)snprintf(line + n, sizeof(line) - n, "%s%s", i > 1 ? " " : "", argv[i]);

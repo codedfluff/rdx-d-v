@@ -1,0 +1,5 @@
+run=/httpd.exe 8080
+about=Shows the files in /www to the network (port 8080)
+after=network
+folder=/www
+user=nobody

@@ -2,6 +2,7 @@
    (from the standards that define each algorithm), so that https is
    built on parts known to be right. Prints one line per check and
    "CRYPTO OK" if they all pass. */
+#include "ed25519.h"
 #include "tls.h"
 
 static int failures;
@@ -123,6 +124,31 @@ int main(void) {
     int gcm_open = aead_open(1, key, nonce, aad4, 20, msg, 60, tag) == 0 && memcmp(msg, plain4, 60) == 0;
     printf("%s  AES-128-GCM decrypts and checks its tag\n", gcm_open ? "ok  " : "FAIL");
     if (!gcm_open) failures++;
+
+    /* Ed25519: RFC 8032, 7.1, tests 1 and 3. */
+    unhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", key);
+    ed25519_public(out, key);
+    check("Ed25519 test 1, public key", out, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+    ed25519_sign(out, "", 0, key);
+    check("Ed25519 test 1, signature", out,
+          "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b");
+    unhex("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7", key);
+    unhex("af82", msg);
+    ed25519_sign(out, msg, 2, key);
+    check("Ed25519 test 3, signature", out,
+          "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a");
+    unsigned char who[32];
+    ed25519_public(who, key);
+    int signs = ed25519_verify(out, msg, 2, who) == 0;
+    for (int i = 0; i < 64 && signs; i++) {
+        out[i] ^= 1;
+        signs = ed25519_verify(out, msg, 2, who) != 0;
+        out[i] ^= 1;
+    }
+    msg[0] ^= 1;
+    signs = signs && ed25519_verify(out, msg, 2, who) != 0;
+    printf("%s  Ed25519 takes the right signature, and no other\n", signs ? "ok  " : "FAIL");
+    if (!signs) failures++;
 
     /* Random bytes: two draws should not be the same. */
     unsigned char r1[32], r2[32];

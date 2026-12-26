@@ -52,6 +52,9 @@ static const struct { const char *label, *words, *command; } PAGES[] = {
 static char (*file_index)[120];
 static signed char index_folder[INDEX_MAX];
 static int index_count, index_ready;
+/* What was installed (pkg.c) has names for people, and pictures. */
+static package *packs;
+static int pack_count;
 
 static void index_from(const char *dir, int depth) {
     if (chdir(dir) != 0) return;
@@ -72,6 +75,8 @@ static void index_from(const char *dir, int depth) {
 static void index_files(void) {
     if (index_ready) return;
     index_ready = 1;
+    free(packs);
+    pack_count = packages_installed(&packs);
     index_count = 0;
     if (!file_index) file_index = malloc(INDEX_MAX * sizeof(file_index[0]));
     if (!file_index) return;
@@ -105,6 +110,16 @@ static void add_found(int kind, const char *label, const char *detail, const cha
     f->icon = icon;
 }
 
+static int in_apps(const char *path) { return !strncmp(path, "/Apps/", 6) || !strncmp(path, home_path("Apps/"), strlen(home_path("Apps/"))); }
+
+static void add_pack(const package *p) {
+    char what[120];
+    snprintf(what, sizeof(what), "%s/%s", p->folder, p->program);
+    size_t n = strlen(what);
+    if (n > 3 && !strcmp(what + n - 3, ".sh")) snprintf(what, sizeof(what), "terminal sh %s/%s", p->folder, p->program);
+    add_found(FOUND_RUN, p->title, "Installed", what, ui_icon_for_command(p->name));
+}
+
 /* A program file's name without its ending; 0 if it is one of APPS (which
    are listed by their proper names). */
 static int plain_name(const char *path, char *out, int max) {
@@ -118,10 +133,12 @@ static int plain_name(const char *path, char *out, int max) {
 static void list_all_programs(void) {
     index_files();
     for (int i = 0; i < APP_COUNT; i++) add_found(FOUND_RUN, APPS[i].label, "", APPS[i].command, APPS[i].icon);
+    for (int i = 0; i < pack_count; i++)
+        if (packs[i].program[0]) add_pack(&packs[i]);
     int first = found_count;
     for (int i = 0; i < index_count; i++) {
         char plain[100];
-        if (index_folder[i] || !ends_with_any_case(file_index[i], ".exe") || !plain_name(file_index[i], plain, sizeof(plain))) continue;
+        if (index_folder[i] || in_apps(file_index[i]) || !ends_with_any_case(file_index[i], ".exe") || !plain_name(file_index[i], plain, sizeof(plain))) continue;
         add_found(FOUND_RUN, plain, "", file_index[i], ui_icon_for_command(plain));
         for (int k = found_count - 1; k > first && strcmp(found[k].label, found[k - 1].label) < 0; k--) { /* (in order) */
             Found swap = found[k];
@@ -189,6 +206,10 @@ static void menu_search(void) {
             int a = matches(APPS[i].label, q), b = matches(APPS[i].command, q);
             if ((a > b ? a : b) == want) add_found(FOUND_RUN, APPS[i].label, "Program", APPS[i].command, APPS[i].icon);
         }
+        for (int i = 0; i < pack_count; i++) {
+            int a = matches(packs[i].title, q), b = matches(packs[i].name, q);
+            if (packs[i].program[0] && (a > b ? a : b) == want) add_pack(&packs[i]);
+        }
         for (int i = 0; i < PAGE_COUNT; i++) {
             int a = matches(PAGES[i].label, q), b = matches(PAGES[i].words, q);
             if ((a > b ? a : b) == want) add_found(FOUND_RUN, PAGES[i].label, "Settings", PAGES[i].command, ICON_CONTROL);
@@ -198,7 +219,7 @@ static void menu_search(void) {
         for (int i = 0; i < index_count; i++) {
             const char *path = file_index[i];
             char plain[100];
-            if (index_folder[i] || !ends_with_any_case(path, ".exe") || matches(strrchr(path, '/') + 1, q) != want) continue;
+            if (index_folder[i] || in_apps(path) || !ends_with_any_case(path, ".exe") || matches(strrchr(path, '/') + 1, q) != want) continue;
             if (plain_name(path, plain, sizeof(plain))) add_found(FOUND_RUN, plain, "Program", path, ui_icon_for_command(plain));
         }
         for (int i = 0; i < index_count; i++) {

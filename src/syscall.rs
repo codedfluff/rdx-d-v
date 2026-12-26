@@ -1136,7 +1136,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             const POLLNVAL: u16 = 32;
             const POLLPROC: u16 = 64; // (fd is a process: has it ended?)
             let mut on: Vec<Wait> = Vec::new();
-            let count = b.min(64);
+            let count = b.min(256);
             let Some(mut entries) = user_bytes(a, count * 8) else { return { f.rax = ERROR; frame } };
             let deadline = if (c as i64) < 0 {
                 u64::MAX
@@ -1156,11 +1156,11 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                     let wanted = u16::from_le_bytes([entry[4], entry[5]]);
                     let found = if fd < 0 { None } else { fds.get(fd as usize).and_then(|slot| slot.as_ref()) };
                     let events = match found {
+                        _ if fd < 0 => 0, // a slot the caller is not using
                         _ if wanted & POLLPROC != 0 => {
                             on.push(Wait::Exit);
                             if sched::alive(fd as u32) { 0 } else { POLLPROC }
                         }
-                        None if fd < 0 => 0, // a slot the caller is not using
                         None => POLLNVAL,
                         Some(descriptor) => {
                             for channel in [descriptor.read_channel(), descriptor.write_channel()] {
@@ -1518,6 +1518,11 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 }
                 0
             }
+            // Who is at the other end of a local connection.
+            5 => sched::current_process().map_or(ERROR, |p| match p.fds.lock().get(b as usize) {
+                Some(Some(Fd::Stream { peer, .. })) => *peer as u64,
+                _ => ERROR,
+            }),
             _ => ERROR,
         },
         _ => ERROR,

@@ -1,5 +1,6 @@
 /* ui.c - smooth text, icons, rounded boxes and shadows (see ui.h). */
 #include "ui.h"
+#include "package.h"
 #include "image.h"
 #include "inflate.h"
 
@@ -452,9 +453,18 @@ static int own_icon(const char *name) {
     size_t len = 0;
     unsigned char *data = (unsigned char *)read_all(path, &len);
     image *made = &own_icons[own_count++].picture;
+    if (!data) data = (unsigned char *)read_all(package_path(name, "icon.png"), &len); /* (an installed program's own) */
     if (!data || image_decode(data, len, made, error) != 0) made->pixels = NULL;
     free(data);
     return made->pixels ? ICON_BUILT_IN + own_count - 1 : 0;
+}
+
+int ui_icon_add(const char *name, const void *png, size_t len) {
+    char error[100];
+    if (own_count == ICON_FILES_MAX) return 0;
+    snprintf(own_icons[own_count].name, sizeof(own_icons[0].name), "%s", name);
+    if (image_decode(png, len, &own_icons[own_count].picture, error) != 0) return 0;
+    return ICON_BUILT_IN + own_count++;
 }
 
 /* A picture made to fit size x size, each pixel the average of what it covers. */
@@ -548,7 +558,7 @@ int ui_icon_for_command(const char *command) {
         {"calc", ICON_CALCULATOR}, {"mines", ICON_MINES}, {"monitor", ICON_MONITOR}, {"control", ICON_CONTROL}, {"settings", ICON_CONTROL},
         {"imgview", ICON_PICTURE}, {"logview", ICON_LOG}, {"desktop", ICON_RDX}, {"about", ICON_RDX}, {"play", ICON_SOUND}, {"volume", ICON_SOUND},
         {"media", ICON_VIDEO}, {"clock", ICON_CLOCK}, {"solitaire", ICON_CARDS}, {"blocks", ICON_BLOCKS}, {"doom", ICON_DOOM},
-        {"help", ICON_HELP}, {"tour", ICON_RDX}, {"run", ICON_TERMINAL}, {"crashlog", ICON_WARNING},
+        {"help", ICON_HELP}, {"tour", ICON_RDX}, {"run", ICON_TERMINAL}, {"crashlog", ICON_WARNING}, {"setup", ICON_PROGRAM},
     };
     char name[60];
     int n = 0;
@@ -574,7 +584,7 @@ int ui_icon_for_file(const char *path, int folder) {
         {".txt", ICON_TEXT}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
         {".png", ICON_PICTURE}, {".jpg", ICON_PICTURE}, {".jpeg", ICON_PICTURE}, {".gif", ICON_PICTURE}, {".bmp", ICON_PICTURE}, {".ppm", ICON_PICTURE}, {".webp", ICON_PICTURE},
         {".html", ICON_WEB}, {".htm", ICON_WEB}, {".wav", ICON_SOUND}, {".mp3", ICON_SOUND}, {".m4a", ICON_SOUND}, {".mov", ICON_VIDEO}, {".m4v", ICON_VIDEO}, {".mp4", ICON_VIDEO}, {".webm", ICON_VIDEO},
-        {".ttf", ICON_FONT}, {".wad", ICON_DOOM}, {".wad.gz", ICON_DOOM}, {".cfg", ICON_SETTINGS_FILE}, {".theme", ICON_PAINT}, {".pem", ICON_CERTIFICATE}, {".log", ICON_LOG},
+        {".ttf", ICON_FONT}, {".wad", ICON_DOOM}, {".wad.gz", ICON_DOOM}, {".cfg", ICON_SETTINGS_FILE}, {".theme", ICON_PAINT}, {".pem", ICON_CERTIFICATE}, {".log", ICON_LOG}, {".rdxapp", ICON_PROGRAM},
     };
     if (folder) {
         for (int i = 0; i < (int)(sizeof(PLACES) / sizeof(PLACES[0])); i++)

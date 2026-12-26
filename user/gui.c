@@ -809,6 +809,8 @@ int gui_open(const char *path) {
         program = "doom";
     else if (has_ending(path, ".theme"))
         program = "control";
+    else if (has_ending(path, ".rdxapp"))
+        program = "setup";
     return gui_open_with(program, path);
 }
 

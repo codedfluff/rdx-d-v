@@ -90,6 +90,8 @@ fn u64_at(data: &[u8], off: usize) -> Result<u64, &'static str> {
 /// The search path used when the environment has no PATH: the root
 /// directory, where the shipped programs live.
 pub const DEFAULT_PATH: &str = "/";
+/// What people get to begin with: also the programs installed for everybody (see user/package.h).
+pub const PEOPLE_PATH: &str = "/:/Apps/bin";
 
 /// Environment variables as (name, value) pairs.
 pub type Env = Vec<(String, String)>;

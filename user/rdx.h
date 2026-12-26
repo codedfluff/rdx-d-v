@@ -350,6 +350,7 @@ int shm_close(void *address);                   /* unmap it from this program */
 int local_listen(const char *name);             /* descriptor to accept on, or -1 */
 int local_accept(int listen_fd);                /* waits for a client; its descriptor */
 int local_connect(const char *name);            /* -1 if nothing is listening */
+int local_peer(int fd);                         /* whom the program at the other end works for (see user_id), or -1 */
 
 /* ---- threads: several flows of control in one program, sharing its memory.
         On a multi-core machine they really do run at the same time. ---- */

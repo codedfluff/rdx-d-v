@@ -229,7 +229,9 @@ static int session(const char *name, int text) {
     if (user_become(a.user, a.group) != 0) return 1;
     setenv("HOME", home);
     setenv("USER", a.name);
-    setenv("PATH", "/");
+    char path[128];
+    snprintf(path, sizeof(path), "/:/Apps/bin:%s/Apps/bin", home);
+    setenv("PATH", path);
     setenv("SHELL", "sh.exe");
     if (chdir(home) != 0) {
         eprintf("login: %s: %s\n", home, last_error());

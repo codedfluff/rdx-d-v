@@ -31,7 +31,7 @@ FOUND = os.path.join(HERE, "found")
 LLVM = os.environ.get("LLVM", r"C:\Program Files\LLVM\bin")
 CLANG = os.path.join(LLVM, "clang.exe")
 # target: longest input
-TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200,
+TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000,
            "html": 3000, "css": 2000, "js": 1500, "svg": 2000, "font": 60000, "jsparse": 5000, "regex": 150}
 BROWSER = ("html", "css", "js", "svg", "font", "jsparse", "regex")  # (browser.c here; the others are in targets.c)
 WORDY = ("html", "css", "js", "svg", "jsparse", "regex")
@@ -363,6 +363,19 @@ def words_for(name):
         for w in sorted(set(words)):
             f.write('"' + w.replace("\\", "\\\\").replace('"', '\\"') + '"\n')
     return path
+
+
+def seeds_package():
+    import tarfile
+    for files in ({"app.cfg": b"name=a\nversion=1.0\nneeds=b>=1.2, c\nservice=x.service\n", "a.exe": b"MZ", "x.service": b"run=a"},
+                  {"app.cfg": b"name=worm\nversion=2\nprogram=bin/x.sh\ntitle=T\nabout=A\n", "bin/x.sh": b"echo"}, {"../evil": b"x"}, {"/evil": b"x"}, {"a/../b": b"", ".hidden": b""}):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+            for name, data in files.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        yield out.getvalue()[:4608]
 
 
 def seeds_pattern():

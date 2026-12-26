@@ -36,6 +36,7 @@
 #include "image.h"
 #include "worldtime.h"
 #include "fileops.h"
+#include "package.h"
 #include "tools.h"
 
 #define MAX_WINDOWS 32

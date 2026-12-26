@@ -130,7 +130,7 @@ fn start_shell() -> Result<u32, &'static str> {
     let program = if fs::exists("etc/accounts") { LOGIN_PROGRAM } else { SHELL_PROGRAM };
     let (file, image) = exec::resolve(program, "", exec::DEFAULT_PATH).ok_or("it is not on the boot disk")?;
     let env = vec![
-        (String::from("PATH"), String::from(exec::DEFAULT_PATH)),
+        (String::from("PATH"), String::from(exec::PEOPLE_PATH)),
         (String::from("HOME"), String::from("/")),
         (String::from("SHELL"), String::from(SHELL_PROGRAM)),
     ];
@@ -138,9 +138,36 @@ fn start_shell() -> Result<u32, &'static str> {
     exec::spawn(&file, &image, program, fds, String::new(), env)
 }
 
-/// The kernel's first thread: keep a shell running on the console.
+/// Runs what works in the background (see user/programs/services.c).
+const SERVICES_PROGRAM: &str = "services.exe";
+
+struct Services {
+    pid: Option<u32>,
+    started: u64,
+    quick_exits: u32,
+}
+
+impl Services {
+    /// Start it, or start it again if it has ended; not if it keeps ending at once.
+    fn look_after(&mut self) {
+        if self.pid.is_some_and(sched::exists) || self.quick_exits >= 5 || crate::syscall::LEAVING.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.pid.take().is_some() {
+            self.quick_exits = if arch::ticks() < self.started + 5 * TICK_HZ { self.quick_exits + 1 } else { 0 };
+        }
+        self.started = arch::ticks();
+        let Some((file, image)) = exec::resolve(SERVICES_PROGRAM, "", exec::DEFAULT_PATH) else { return };
+        let env = vec![(String::from("PATH"), String::from(exec::PEOPLE_PATH)), (String::from("HOME"), String::from("/"))];
+        self.pid = exec::spawn(&file, &image, SERVICES_PROGRAM, vec![Some(Fd::Null), Some(Fd::Null), Some(Fd::Null)], String::new(), env).ok();
+    }
+}
+
+/// The kernel's first thread: keep a shell running on the console, and what
+/// runs the services.
 pub fn init() {
     let mut quick_exits = 0;
+    let mut services = Services { pid: None, started: 0, quick_exits: 0 };
     // The accounts may be on a USB drive: nobody gets in before it was seen.
     if !crate::disk::is_mounted() {
         crate::xhci::wait_settled();
@@ -155,6 +182,7 @@ pub fn init() {
                     if !sched::exists(pid) {
                         break;
                     }
+                    services.look_after();
                     sched::wait_for(sched::Wait::Exit, seen);
                 }
                 while crate::syscall::LEAVING.load(core::sync::atomic::Ordering::SeqCst) {

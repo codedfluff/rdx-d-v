@@ -83,8 +83,8 @@ pub fn connect(name: &str) -> Result<Fd, &'static str> {
     // other way round.
     let upstream = Pipe::bare();
     let downstream = Pipe::bare();
-    let server_end = Fd::stream(upstream.clone(), downstream.clone());
-    let client_end = Fd::stream(downstream, upstream);
+    let server_end = Fd::stream(upstream.clone(), downstream.clone(), me);
+    let client_end = Fd::stream(downstream, upstream, listener.user);
     {
         let mut pending = listener.pending.lock();
         if pending.len() >= BACKLOG {

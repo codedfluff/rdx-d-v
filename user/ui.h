@@ -56,6 +56,7 @@ enum {
 
 /* Draw an icon size x size pixels. */
 void ui_icon(canvas *c, int x, int y, int size, int icon);
+int ui_icon_add(const char *name, const void *png, size_t len); /* one's own; its number, 0 if it is no picture */
 
 /* The icon of a program, by the command that starts it ("files /Pictures")
    or its file. A picture /Icons/NAME.png (NAME: the program's, without

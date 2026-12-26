@@ -1,0 +1,4 @@
+run=/timesync.exe -q
+about=Sets the clock from the internet, every six hours
+after=network
+every=6h

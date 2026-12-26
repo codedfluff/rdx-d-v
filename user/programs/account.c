@@ -74,7 +74,7 @@ static int good_full(const char *full) {
 
 /* What is in / and not the system's goes to the first account. */
 static void take_files(const account *a) {
-    static const char *const STAY[] = {"proc", "etc", "home", "tmp", "crashes", "Icons", "Fonts", "bin", "system.cfg", "startup.rc", "lost+found"};
+    static const char *const STAY[] = {"proc", "etc", "home", "tmp", "crashes", "Icons", "Fonts", "Apps", "bin", "system.cfg", "startup.rc", "lost+found"};
     int n, moved = 0;
     char home[64];
     account_home(a, home);

@@ -114,6 +114,12 @@ What's in it:
   `/proc/log`, or the Kernel log window) shows what the kernel reported
   since it started, including programs that crashed. See [ROADMAP.md](ROADMAP.md)
   for what is planned next.
+- **Packages and services:** a program can be put into one signed file
+  (`.rdxapp`) and installed by opening it, or by name from a folder or a web
+  address with `pkg`; nothing is installed from a file that was changed, or
+  over one that somebody else signed. `python tools/mkpkg.py` makes such
+  files on the PC. `service` runs programs in the background and starts them
+  again when they die (`user/programs/services.c` says how they are described).
 - **Languages:** a small scripting language (`rx`) and a C compiler that runs
   inside RDX (`c-comp`).
 - **Web browser** (`user/programs/browser.c` and `user/web/`):

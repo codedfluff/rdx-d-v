@@ -7,6 +7,7 @@ Exit code 0 = all checks passed.
 """
 import codecs
 import filecmp
+import hashlib
 import os
 import re
 import shutil
@@ -17,6 +18,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import doomlevel  # noqa: E402
+import mkpkg  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "shtests"))
 import make as shtests  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fuzz"))
@@ -73,7 +75,7 @@ if not ALONE and "--serial" not in sys.argv:
 # in-OS compiler can be tried on the same programs clang builds.
 TEST_ESP = os.path.join(ROOT, "build", "test-esp" + TAG)
 shutil.rmtree(TEST_ESP, ignore_errors=True)
-shutil.copytree(ESP, TEST_ESP)
+shutil.copytree(ESP, TEST_ESP, ignore=lambda at, names: [] if "doom" in PARTS else [n for n in names if n.startswith("freedoom")])  # (21 MB of memory)
 shtests.write_scripts(os.path.join(TEST_ESP, "bin"))
 with open(os.path.join(TEST_ESP, "bin", "desktop.cfg"), "w", newline="\n") as f:
     f.write("toured=1\n")  # (no welcome window over what is tested)
@@ -101,6 +103,24 @@ ul.plain { list-style: none }
 <ul><li>with a bullet</li></ul>
 </body></html>
 """
+CUTS = [int(x) for x in os.environ.get("RDX_CUTS", "130 710 1290").split()]  # when the power goes during upgrades: ms after the first
+KEY_ONE, KEY_TWO = bytes(range(32)), bytes(range(1, 33))  # (for packages; everybody can know them)
+
+
+def test_packages():
+    """name -> bytes: good ones, and some nobody should install."""
+    def made(name, version, seed=KEY_ONE, more="", files=None):
+        cfg = f"name={name}\nversion={version}\ntitle={name.title()}\nabout=For tests\npublisher=Tester\n{more}"
+        return mkpkg.package({"app.cfg": cfg.encode(), f"{name}.sh": f"echo {name} {version}\n".encode(), **(files or {})}, seed)
+    return {"parrot-1.0.rdxapp": made("parrot", "1.0"), "parrot-2.0.rdxapp": made("parrot", "2.0", more="needs=seeds>=1.5\n"),
+            "seeds-1.5.rdxapp": made("seeds", "1.5"), "stranger.rdxapp": made("parrot", "9.0", KEY_TWO), "escape.rdxapp": made("escape", "1.0", files={"../../evil.txt": b"x"}),
+            "ls.rdxapp": made("ls", "1.0"),
+            **{f"big-{v}.rdxapp": made("big", v, files={f"part{i}.bin": hashlib.shake_128(f"{i} {v}".encode()).digest(9000) for i in range(40)}) for v in "12"}, "ticker.rdxapp": made("ticker", "1.0", more="service=t.service\n", files={"t.service": b"run=/sh.exe ticker.sh\nabout=Ticks\nrestart=always\n"})}
+
+
+for name, data in test_packages().items():
+    with open(os.path.join(TEST_ESP, "bin", name), "wb") as f:
+        f.write(data)
 for name in os.listdir(os.path.join(ROOT, "tools", "webtests")):  # pages for the browser's layout and scripts
     if not os.path.isfile(os.path.join(ROOT, "tools", "webtests", name)):
         continue
@@ -217,6 +237,23 @@ WEB_PORT = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), WebHandler))
 
 
 ASKED_AT = {}  # when each address was asked for first
+
+
+SHOP = {}  # path -> bytes: packages and their list
+
+
+class ShopHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        data = SHOP.get(self.path)
+        self.send_response(302 if self.path.startswith("/moved") else 200 if data else 404)
+        if self.path.startswith("/moved"):
+            self.send_header("Location", self.path[6:])
+        self.send_header("Content-Length", str(len(data or b"")))
+        self.end_headers()
+        self.wfile.write(data or b"")
+
+    def log_message(self, *args):
+        pass
 
 
 class PagesHandler(http.server.SimpleHTTPRequestHandler):
@@ -581,6 +618,38 @@ try:
               and run("echo \u017elu\u0165\xe1 | sed 's/^./<&>/; s/[\u0160-\u0170]/T/'", "<\u017e>luT\xe1\r\n") and wait_for("rdx> ", 5)
               and run("echo \u017elu\u0165\xe1 | awk '{print length($0), toupper($0), substr($0, 4, 2)}'", "5 \u017dLU\u0164\xc1 \u0165\xe1\r\n") and wait_for("rdx> ", 5)
               and run("X=\u017elu\u0165\xe1_\u65e5\u672c; echo ${#X} ${X:3:2} ${X^^}", "8 \u0165\xe1 \u017dLU\u0164\xc1_\u65e5\u672c\r\n") and wait_for("rdx> ", 5))
+
+        # ---- packages and services ----
+        packages = test_packages()
+        key = packages["parrot-1.0.rdxapp"][8:40].hex()
+        check("a package made on the PC says who signed it", run("pkg info parrot-1.0.rdxapp", "Parrot 1.0 (parrot)") and wait_for("(not known here)", 5) and wait_for("rdx> ", 5))
+        check("it is not installed as long as nobody trusts the key", run("pkg install -y parrot-1.0.rdxapp", "say that the key is all right") and wait_for("rdx> ", 5) and run("parrot", "unknown command") and wait_for("rdx> ", 5))
+        check("with the key it is, and is a command", run(f"pkg install -y --trust {key} parrot-1.0.rdxapp", "parrot 1.0 is installed") and wait_for("rdx> ", 5) and run("parrot", "parrot 1.0\r\n") and wait_for("rdx> ", 5))
+        check("a changed package, one that leaves its folder, one called ls, and one by somebody else are refused",
+              run("cp parrot-2.0.rdxapp changed.rdxapp; echo x >> changed.rdxapp; pkg install -y changed.rdxapp", "the signature is wrong") and wait_for("rdx> ", 5)
+              and run("pkg install -y escape.rdxapp", "a name or kind that is not allowed") and wait_for("rdx> ", 5) and run("ls /evil.txt", "no such") and wait_for("rdx> ", 5)
+              and run("pkg install -y ls.rdxapp", "there is a program of that name already") and wait_for("rdx> ", 5)
+              and run(f"pkg install -y --trust {packages['stranger.rdxapp'][8:40].hex()} stranger.rdxapp", "signed by somebody else") and wait_for("rdx> ", 5) and run("parrot", "parrot 1.0\r\n") and wait_for("rdx> ", 5))
+        check("what a package needs comes from a source, or it is refused",
+              run("pkg install -y parrot-2.0.rdxapp", "needs seeds from version 1.5, which no source has") and wait_for("rdx> ", 5)
+              and run("mkdir shop; cp seeds-1.5.rdxapp parrot-2.0.rdxapp shop; pkg index shop; pkg source add shop; pkg search seed", "Seeds: For tests") and wait_for("rdx> ", 5)
+              and run("pkg upgrade -y", "parrot 2.0 is installed") and wait_for("rdx> ", 5) and run("parrot; seeds", "parrot 2.0\r\nseeds 1.5\r\n") and wait_for("rdx> ", 5))
+        check("a source whose list or files were changed is not believed",
+              run("pkg remove -y parrot seeds; echo x >> shop/seeds-1.5.rdxapp; pkg install -y seeds", "is not the file its source tells of") and wait_for("rdx> ", 5)
+              and run("echo x >> shop/index.rdxidx; pkg search parrot", "its list is not signed as it should be") and wait_for("rdx> ", 5))
+        check("an installation that was cut off is put right by the next one",
+              run("pkg install -y parrot-1.0.rdxapp", "is installed") and wait_for("rdx> ", 5) and run("mv /Apps/parrot /Apps/.old-parrot; mkdir /Apps/.new-parrot; pkg install -y parrot-1.0.rdxapp", "is installed already") and wait_for("rdx> ", 5)
+              and run("ls -a /Apps", "parrot/\r\n") and "-parrot" not in log[log.rindex("ls -a /Apps"):] and wait_for("rdx> ", 5) and run("pkg check", "all 2 files are as they were") and wait_for("rdx> ", 5)
+              and run("echo x >> /Apps/parrot/parrot.sh; pkg check", "parrot.sh was changed") and wait_for("rdx> ", 5))
+        check("a package's service is off at first, runs when asked to, and is started again when it dies",
+              run("pkg install -y ticker.rdxapp; service", "service on ticker") and wait_for("rdx> ", 5) and re.search(r"ticker +stopped +off +Ticks", log[-600:]) is not None
+              and run("service on ticker; sleep 4; service log ticker", "ticker 1.0\r\n") and wait_for("it ended with code 0", 5) and wait_for("ticker 1.0\r\n", 5) and wait_for("rdx> ", 5))
+        check("what runs the services is started again when it dies, and stops them with it",
+              run("mkdir /etc; mkdir /etc/services; echo run=/sleep.exe 5000 > /etc/services/long.service; service reload; service on long", "long: running, on") and wait_for("rdx> ", 5)
+              and run("pkill -9 services; sleep 2; ps | grep -c sleep.exe", "1\r\n") and wait_for("rdx> ", 5) and run("service status long", "long: running, on") and wait_for("rdx> ", 5))
+        check("removing a package removes its service", run("pkg remove -y ticker parrot; service", "was removed") and wait_for("rdx> ", 5) and "Ticks" not in log[log.rindex("was removed"):]
+              and run("service off long; sleep 1; rm -r /etc/services /etc/services.cfg /Apps shop; rm changed.rdxapp; service reload", "services are known") and wait_for("rdx> ", 5))
+
         check("exit leaves the shell and init starts a new one",
               run("set GONE=yes", "rdx> ") and run("exit", "Type 'help'", 10) and wait_for("rdx> ", 5)
               and run("echo [$GONE]", "[]\r\n") and wait_for("rdx> ", 5))
@@ -1445,7 +1514,7 @@ try:
               and wait_for("rdx> ", 5))
         check("programs inherit the environment",
               run("env GREETING", "hello there\r\n") and wait_for("rdx> ", 5)
-              and run("env | grep PATH", "PATH=/\r\n") and wait_for("rdx> ", 5))
+              and run("env | grep PATH", "PATH=/:/Apps/bin\r\n") and wait_for("rdx> ", 5))
         check("$? holds the last exit code",
               run("env NO_SUCH_VARIABLE", "exited with code 1") and wait_for("rdx> ", 5)
               and run("echo status=$?", "status=1\r\n") and wait_for("rdx> ", 5))
@@ -1678,6 +1747,18 @@ try:
               run(f"echo ping pong | nc 10.0.2.2 {ECHO_PORT}", "you said: ping pong", 20) and wait_for("rdx> ", 10))
         check("TCP: a refused connection is reported, not hung",
               run("wget http://10.0.2.2:1/x", "could not connect", 30) and wait_for("rdx> ", 10))
+        shop = test_packages()
+        shop = {n: shop[n] for n in ("parrot-2.0.rdxapp", "seeds-1.5.rdxapp", "ticker.rdxapp")}
+        SHOP["/index.rdxidx"] = mkpkg.index(shop, KEY_ONE, "The shop")
+        SHOP.update({"/" + n: d for n, d in shop.items()})
+        port = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), ShopHandler))
+        check("a package is installed by its address, also one that sends elsewhere",
+              run(f"pkg install -y --trust {shop['ticker.rdxapp'][8:40].hex()} http://10.0.2.2:{port}/moved/ticker.rdxapp", "ticker 1.0 is installed", 20) and wait_for("rdx> ", 5))
+        check("one is found by name in a source on the network, with what it needs",
+              run(f"pkg source add http://10.0.2.2:{port}/; pkg install -y parrot", "parrot 2.0 is installed", 20) and wait_for("rdx> ", 5) and run("parrot; seeds", "parrot 2.0\r\nseeds 1.5\r\n") and wait_for("rdx> ", 5))
+        SHOP["/index.rdxidx"] = mkpkg.index({}, KEY_ONE, "The shop", 1)
+        check("an older list is not taken for the newest", run("pkg search parrot", "older than", 20) and wait_for("rdx> ", 5))
+        run("pkg remove -y parrot seeds ticker; rm -r /Apps", "rdx> ")
         check("UDP: send a packet and get the reply",
               run(f"udpsend 10.0.2.2 {UDP_PORT} hello there", "replied (17 bytes): echo: hello there", 20)
               and wait_for("rdx> ", 10))
@@ -2443,10 +2524,18 @@ try:
         check("the system's files cannot be changed", run("write /etc/accounts x", "not allowed") and wait_for("> ", 5) and run("rm /startup.rc", "not allowed") and wait_for("> ", 5)
               and run("cat /etc/passwords", "not allowed") and wait_for("> ", 5) and run("write /new.txt x", "not allowed") and wait_for("> ", 5)
               and run("setting net.mode=dhcp", "not allowed") and wait_for("> ", 5) and run("account guest off", "only the system") and wait_for("> ", 5))
+        check("a program can be installed for oneself alone, without asking anybody",
+              run("mkdir w; cp /true.exe w/mine.exe; echo name=mine > w/app.cfg; echo version=1 >> w/app.cfg; pkg build w; pkg install -y mine-1.rdxapp", "mine 1 is installed", 20) and wait_for("> ", 5)
+              and run("which mine; ls -l .pkgkey", "/home/anna/Apps/bin/mine.exe") and wait_for("-rw-------", 5) and wait_for("> ", 5))
+        check("services can be looked at, but only the system changes them", run("service on httpd", "only the system can do that") and wait_for("> ", 5) and run("service", "timesync") and wait_for("> ", 5))
         check("sudo asks for the password, and refuses a wrong one", typed("sudo whoami", "nonsense", "\x03", expect="was terminated"))
         wait_for("> ", 5)
         check("with the right one, the program runs as the system", typed("sudo whoami", "first-word", expect="system\r\n") and wait_for("> ", 5))
         check("a copy of sudo is no sudo", run("cp /sudo.exe mine.exe", "> ") and run("./mine.exe whoami", "not the sudo that came with RDX") and wait_for("> ", 5))
+
+        check("installed for everybody with sudo, it is everybody's",
+              typed(f"sudo pkg install -y --trust {test_packages()['parrot-1.0.rdxapp'][8:40].hex()} /parrot-1.0.rdxapp", "first-word", expect="parrot 1.0 is installed") and wait_for("> ", 5)
+              and run("parrot", "parrot 1.0\r\n") and wait_for("> ", 5) and run("pkg list; rm /Apps/parrot/parrot.sh", "not allowed") and wait_for("> ", 5))
 
         # Everything a guest could try against Anna's files and programs.
         run("write secret.txt the-owl-flies", "> ")
@@ -2486,6 +2575,7 @@ try:
         check("another account cannot look into the first one's home", enter("ben", "ben-word") and run("ls /home/anna", "not allowed") and wait_for("> ", 5)
               and run("cat /home/anna/secret.txt", "not allowed") and wait_for("> ", 5) and run("cd /home/anna", "not allowed") and wait_for("> ", 5)
               and run("rm /tmp/annas.txt", "not allowed") and wait_for("> ", 5))
+        check("programs installed for everybody are there, those of others are not", run("parrot", "parrot 1.0\r\n") and wait_for("> ", 5) and run("mine", "unknown command") and wait_for("> ", 5))
         check("and has none of its programs left over", not run("ps", "sleep.exe", 2))
         check("without being an administrator, sudo asks for one's password", typed("sudo whoami", "second-word", expect="system\r\n") and "Password of Anna Berg" in log[-300:] and wait_for("> ", 5))
         leave()
@@ -2498,6 +2588,34 @@ try:
         check("the changed password holds after a restart", wait_for("Name: ", 60) and enter("anna", "second-word") and run("cat secret.txt", "the-owl-flies") and wait_for("> ", 5))
         check("accounts can be removed again", typed("sudo account remove ben --files", "second-word", expect="has no account any more") and wait_for("> ", 5)
               and typed("sudo account remove anna", "second-word", expect="only administrator") and wait_for("> ", 5))
+        stop_qemu()
+
+        # The power goes in the middle of upgrades: one version or the other is there, whole.
+        make_disk()
+        start_qemu()
+        wait_for("rdx> ", 60)
+        key = test_packages()["parrot-1.0.rdxapp"][8:40].hex()
+        run(f"pkg install -y --trust {key} big-1.rdxapp", "is installed")
+        whole, seen = wait_for("rdx> ", 5), []
+        for ms in CUTS:
+            send(b"while true; do pkg install -y big-2.rdxapp; pkg install -y --force big-1.rdxapp; done\r")
+            wait_for("in place of 2", 10)  # (the upgrades are going on)
+            time.sleep(ms / 1000)
+            proc.kill()
+            proc.wait()
+            serial.close()
+            mon.close()
+            time.sleep(0.5)
+            start_qemu()
+            whole = whole and wait_for("rdx> ", 60)
+            run("sleep 500ms; big", "big ")
+            wait_for("rdx> ", 5)
+            now = re.findall(r"big ([12])\r\n", log[log.rindex("; big"):])
+            seen.append(now[0] if now else "?")
+            whole = whole and len(now) == 1 and run("pkg check", "all 42 files are as they were") and wait_for("rdx> ", 5)
+            whole = whole and run("ls -a /Apps", "bin/") and "-big" not in log[log.rindex("ls -a /Apps"):] and wait_for("rdx> ", 5)
+        print("versions after the cuts:", *seen)
+        check("the power failing during an upgrade leaves one whole version, which starts", whole)
         stop_qemu()
 
     if "line" in PARTS and not shutil.which("cargo"):

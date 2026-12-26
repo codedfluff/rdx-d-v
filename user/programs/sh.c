@@ -73,6 +73,8 @@ static int do_help(char **argv, int argc) {
         {"ln -s, readlink", "links: files that stand for another path"},
         {"chmod, chown, stat", "who may do what with a file, whose it is"},
         {"account, passwd", "who may use this computer, and with what password"},
+        {"pkg", "install, remove, list, upgrade, search: programs from .rdxapp files"},
+        {"service", "what works in the background: on, off, start, stop, log"},
         {"sudo, whoami, id", "do something as the system, and who this is"},
         {"grep, sort, uniq, wc, rev", "work on text, usually in a pipeline"},
         {"ps, top, kill", "see and stop what is running"},

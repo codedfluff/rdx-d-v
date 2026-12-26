@@ -1253,6 +1253,7 @@ int user_id(void) { return (int)(unsigned)syscall(85, 0, 0, 0); }
 int user_group(void) { return (int)(syscall(85, 0, 0, 0) >> 32); }
 int user_origin(void) { return (int)syscall(85, 1, 0, 0); }
 int user_of(int pid) { return (int)syscall(85, 2, pid, 0); }
+int local_peer(int fd) { return (int)syscall(85, 5, fd, 0); }
 int user_become(int user, int group) { return (int)syscall(85, 3, user, group); }
 int user_end_programs(int user) { return (int)syscall(85, 4, user, 0); }
 

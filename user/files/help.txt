@@ -34,6 +34,12 @@ Control panel, Mouse and keyboard has forty keyboard layouts. Tick those you typ
 Super+. opens a list of emoji and symbols: type a word such as heart, or look through it. Enter puts one into the window in front.
 For letters shown as boxes with numbers, copy a font that has them into the folder /Fonts and start the program again.
 
+## Getting programs
+Programs come as files that end in .rdxapp. Open one, and RDX shows what it is, who signed it and what it says it uses; Install puts it into the start menu. Control panel, Programs shows what is there and removes it.
+What matters is the key, not the name: anybody can write any name. If RDX does not know the key yet, compare it with the one its maker gives. Later versions with another key are refused.
+In a terminal: pkg install, remove, list, upgrade and search. pkg source add and an address or a folder gives a place where names are looked up. To make a package of your own, put app.cfg (name=, version=, title=, about=) and the program into a folder and say pkg build and the folder.
+Services are programs that work without a window, such as the clock being set from the internet. Control panel, Services turns them on and off.
+
 ## Opening things
 = Super | Start menu, then type to search
 = Super + R | Run: a program, file, folder or address by its name
