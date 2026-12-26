@@ -62,10 +62,8 @@ pub fn give(pid: u64, len: u64, rights: u64) -> Answer {
         return Err("there is not enough memory free");
     }
     let address = place(&target, len)?;
-    for at in (0..len).step_by(PAGE as usize) {
-        if memory::map_user_page(target.space, address + at, true).is_none() {
-            return Err("out of memory");
-        }
+    if !memory::promise_user(target.space, address, address + len, true) {
+        return Err("out of memory");
     }
     memory::protect_user(target.space, address, len, rights & WRITE != 0, rights & RUN != 0);
     Ok(address)

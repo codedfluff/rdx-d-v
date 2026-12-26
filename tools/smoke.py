@@ -643,6 +643,14 @@ try:
         check("a crash in a thread is reported", in_order(crash_report("thread"), "third_function", "first_function", "thread_start"))
         check("dividing by zero is reported", "divided by zero" in crash_report("divide"))
 
+        run("free", "rdx> ", 5)
+        free_before = re.findall(r"memory +\d+ K +(\d+) K", log)[-1]
+        check("memory comes when it is first touched, once, and all that was promised is there",
+              run("lazytest", "all memory checks passed", 60) and wait_for("rdx> ", 5))
+        run("sleep 1; free", "kernel ", 8)
+        wait_for("rdx> ", 5)
+        free_after = re.findall(r"memory +\d+ K +(\d+) K", log)[-1]
+        check("and all of it is given back", abs(int(free_after) - int(free_before)) < 1024)
         ok = run("memtest", "memtest: ", 20) and wait_for("rdx> ", 10)
         check("programs can read, change, map and run code in each other", ok and "memtest: all good" in log)
         for _ in range(20):

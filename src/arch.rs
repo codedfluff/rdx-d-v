@@ -624,6 +624,15 @@ fn handle_exception(frame: *mut Frame) -> *mut Frame {
         return frame;
     }
 
+    // Memory the program was promised comes when it is first touched.
+    if f.vector == 14 && f.cs & 3 == 3 && f.error & 1 == 0 {
+        let space = crate::memory::current_address_space();
+        crate::memory::settle(space, read_cr2());
+        if crate::memory::allows(space, read_cr2(), f.error) {
+            return frame;
+        }
+    }
+
     // A program's main stack grows on demand: a user-mode fault on a page
     // not mapped yet, just below what is, within its limit, gets a page.
     if f.vector == 14 && f.cs & 3 == 3 && f.error & 1 == 0 {

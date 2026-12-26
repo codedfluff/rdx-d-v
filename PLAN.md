@@ -91,7 +91,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 
 ## Wave 3: processes and memory like the big ones
 
-- [ ] 3.1 Pages given when first touched, for heaps and stacks (M)
+- [x] 3.1 Pages given when first touched, for heaps and stacks (M)
 - [ ] 3.2 `mmap`: files and plain memory; programs loaded this way and shared between copies (L)
 - [ ] 3.3 Copy on write; `fork` for programs carried over from Unix (L)
 - [ ] 3.4 Swap: compressed in memory first, then on the RDX disk (L)

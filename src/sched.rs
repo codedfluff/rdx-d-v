@@ -34,7 +34,7 @@ use crate::sync::IrqLock;
 /// Thread stacks sit below this address, 1 MiB apart, 256 KiB each.
 const THREAD_STACK_TOP: u64 = USER_BASE + 0x3000_0000;
 const THREAD_STACK_SPACING: u64 = 0x10_0000;
-const THREAD_STACK_PAGES: u64 = 64;
+const THREAD_STACK_PAGES: u64 = 240; // (promised: see memory.rs)
 const MAX_THREADS: usize = 256; // at the same time, in one process
 
 #[derive(Clone, Copy, PartialEq)]
@@ -512,10 +512,11 @@ pub fn spawn_thread_in(process: Arc<Process>, pid: u32, entry: u64, arg1: u64, a
     let top = THREAD_STACK_TOP - place as u64 * THREAD_STACK_SPACING;
     let mut top_page = known;
     if known == 0 {
-        for i in 0..THREAD_STACK_PAGES {
-            // (Out of memory half way: the place stays taken.)
-            top_page = memory::map_user_page(process.space, top - (THREAD_STACK_PAGES - i) * PAGE, true)?;
+        // (Out of memory half way: the place stays taken.)
+        if !memory::promise_user(process.space, top - THREAD_STACK_PAGES * PAGE, top, false) {
+            return None;
         }
+        top_page = memory::map_user_page(process.space, top - PAGE, true)?;
         let mut stacks = process.threads.lock();
         if stacks.top_page.len() <= place {
             stacks.top_page.resize(place + 1, 0);

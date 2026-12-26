@@ -552,6 +552,153 @@ fn indices(virt: u64) -> [usize; 4] {
     ]
 }
 
+// ---------------------------------------------------------------- promised pages
+//
+// Memory a program asks for is only written down at first: an entry in the
+// page tables that is not present, with PTE_PROMISED and the rights it will
+// have (and PTE_HUGE for 2 MiB at once). The page itself comes when it is
+// first touched, by the program (arch::handle_exception) or by the kernel
+// for it (`settle`). What a program was told it has is counted, and is there
+// when it is touched: `room_for` goes by what is in use and what is
+// promised. Only stacks are not counted, as few use more than a page or two.
+
+const PTE_PROMISED: u64 = 1 << 11;
+const PTE_COUNTED: u64 = 1 << 52;
+/// Pages promised, and not there yet.
+static PROMISED: AtomicU64 = AtomicU64::new(0);
+/// So many pages come at once, where they are promised: what is next to a
+/// page is mostly wanted soon.
+const AROUND: u64 = 16;
+
+fn uncount(entry: u64, pages: u64) {
+    if entry & PTE_COUNTED != 0 {
+        PROMISED.fetch_sub(pages, Ordering::Relaxed);
+    }
+}
+
+/// Promise `first..end` (whole pages), leaving alone what is there already.
+/// Writable, not code. False: no memory for the tables.
+pub fn promise_user(pml4: u64, first: u64, end: u64, counted: bool) -> bool {
+    if first < USER_BASE || end > USER_END {
+        return false;
+    }
+    let bits = PTE_PROMISED | PTE_WRITE | PTE_USER | no_run() | if counted { PTE_COUNTED } else { 0 };
+    let mut page = first;
+    while page < end {
+        let _guard = VM_LOCK.lock(); // (let go now and then: this may be long)
+        let idx = indices(page);
+        unsafe {
+            let mut table = pml4 as *mut u64;
+            let mut size = 0;
+            for (level, &i) in idx[..3].iter().enumerate() {
+                let entry = table.add(i);
+                if level == 2 && *entry == 0 && page % BIG_SIZE == 0 && page + BIG_SIZE <= end {
+                    *entry = bits | PTE_HUGE;
+                    if counted {
+                        PROMISED.fetch_add(BIG_FRAMES, Ordering::Relaxed);
+                    }
+                    size = BIG_SIZE;
+                    break;
+                }
+                if *entry & PTE_HUGE != 0 {
+                    size = BIG_SIZE - page % BIG_SIZE; // (there or promised)
+                    break;
+                }
+                if *entry & PTE_PRESENT == 0 {
+                    let Some(fresh) = try_alloc_zeroed_frame() else { return false };
+                    *entry = fresh | PTE_PRESENT | PTE_WRITE | PTE_USER;
+                }
+                table = (*entry & PTE_ADDR) as *mut u64;
+            }
+            if size == 0 {
+                for i in idx[3]..512 {
+                    if page + size >= end {
+                        break;
+                    }
+                    if *table.add(i) == 0 {
+                        *table.add(i) = bits;
+                        if counted {
+                            PROMISED.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    size += PAGE;
+                }
+            }
+            page += size;
+        }
+    }
+    true
+}
+
+/// An entry for 2 MiB (there or promised) becomes a table of 512.
+unsafe fn split(entry: *mut u64) -> bool {
+    let Some(table) = try_alloc_zeroed_frame() else { return false };
+    let (piece, bits) = (*entry & PTE_ADDR & !(BIG_SIZE - 1), *entry & !(PTE_ADDR | PTE_HUGE) | *entry & PTE_PROMISED);
+    let there = *entry & PTE_PRESENT != 0;
+    for i in 0..512 {
+        (table as *mut u64).add(i).write(bits | if there { piece + i as u64 * PAGE } else { 0 });
+    }
+    *entry = table | PTE_PRESENT | PTE_WRITE | PTE_USER;
+    true
+}
+
+/// If the page at `virt` is only promised, have it there. Not to be called
+/// with VM_LOCK held.
+pub fn settle(pml4: u64, virt: u64) {
+    let mut piece: Option<u64> = None;
+    let mut no_big = false;
+    loop {
+        {
+            let _guard = VM_LOCK.lock();
+            let Some((entry, big)) = (unsafe { entry_of(pml4, virt) }) else { break };
+            unsafe {
+                let was = *entry;
+                if was & PTE_PROMISED == 0 {
+                    break; // (another thread was first)
+                }
+                if !big {
+                    settle_around(entry, virt);
+                    break;
+                }
+                if let Some(ready) = piece.take() {
+                    uncount(was, BIG_FRAMES);
+                    *entry = ready | PTE_PRESENT | was & !(PTE_PROMISED | PTE_COUNTED);
+                    return;
+                }
+                if no_big {
+                    if !split(entry) {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        }
+        // (2 MiB may have to be cleared: not with the lock held.)
+        piece = alloc_big();
+        no_big = piece.is_none();
+    }
+    if let Some(unused) = piece {
+        free_big(unused, true);
+    }
+}
+
+/// The page of this entry, and those around it that are promised as well.
+unsafe fn settle_around(entry: *mut u64, virt: u64) {
+    let table = (entry as u64 & !(PAGE - 1)) as *mut u64;
+    let mine = virt / PAGE % 512;
+    let first = mine & !(AROUND - 1);
+    for i in core::iter::once(mine).chain((first..first + AROUND).filter(|&i| i != mine)) {
+        let at = table.add(i as usize);
+        let was = *at;
+        if was & PTE_PROMISED == 0 {
+            continue;
+        }
+        let Some(frame) = try_alloc_zeroed_frame() else { return };
+        uncount(was, 1);
+        *at = frame | PTE_PRESENT | was & !(PTE_PROMISED | PTE_COUNTED);
+    }
+}
+
 /// Map a fresh zeroed page at `virt` in the given address space and return
 /// its physical address. If the page is already mapped, returns the existing
 /// frame. None means out of memory or an address outside the user range.
@@ -568,6 +715,7 @@ fn map_user(pml4: u64, virt: u64, rights: u64) -> Option<u64> {
     if !(USER_BASE..USER_END).contains(&virt) {
         return None;
     }
+    settle(pml4, virt);
     // Threads of one process share its page tables and may grow them at the
     // same moment on different CPUs.
     let _guard = VM_LOCK.lock();
@@ -576,6 +724,9 @@ fn map_user(pml4: u64, virt: u64, rights: u64) -> Option<u64> {
         let mut table = pml4 as *mut u64;
         for &i in &idx[..3] {
             let entry = table.add(i);
+            if *entry & PTE_PROMISED != 0 {
+                return None; // (and there is no memory)
+            }
             if *entry & PTE_PRESENT == 0 {
                 *entry = try_alloc_zeroed_frame()? | PTE_PRESENT | PTE_WRITE | PTE_USER;
             }
@@ -588,43 +739,13 @@ fn map_user(pml4: u64, virt: u64, rights: u64) -> Option<u64> {
         if *entry & PTE_PRESENT != 0 {
             return Some(*entry & PTE_ADDR);
         }
+        if *entry != 0 {
+            return None; // (promised, and there is no memory)
+        }
         let frame = try_alloc_zeroed_frame()?;
         *entry = frame | PTE_PRESENT | PTE_USER | rights;
         Some(frame)
     }
-}
-
-/// Map 2 MiB of zeros at `virt` (a multiple of that), for reading and
-/// writing. Returns false if something is there already or there is no such
-/// piece: then it goes page by page.
-pub fn map_user_big(pml4: u64, virt: u64) -> bool {
-    if virt % BIG_SIZE != 0 || !(USER_BASE..USER_END).contains(&virt) {
-        return false;
-    }
-    let Some(piece) = alloc_big() else { return false };
-    let mapped = (|| unsafe {
-        let _guard = VM_LOCK.lock();
-        let idx = indices(virt);
-        let mut table = pml4 as *mut u64;
-        for &i in &idx[..2] {
-            let entry = table.add(i);
-            if *entry & PTE_PRESENT == 0 {
-                let Some(fresh) = try_alloc_zeroed_frame() else { return false };
-                *entry = fresh | PTE_PRESENT | PTE_WRITE | PTE_USER;
-            }
-            table = (*entry & PTE_ADDR) as *mut u64;
-        }
-        let entry = table.add(idx[2]);
-        if *entry & PTE_PRESENT != 0 {
-            return false;
-        }
-        *entry = piece | PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_HUGE | no_run();
-        true
-    })();
-    if !mapped {
-        free_big(piece, true);
-    }
-    mapped
 }
 
 /// Marks a page that belongs to a shared memory object rather than to the
@@ -634,7 +755,7 @@ const PTE_SHARED: u64 = 1 << 9;
 /// And this one: it is another program's page (see procmem.rs).
 const PTE_VIEW: u64 = 1 << 10;
 
-/// The table entry for a page in use, and whether it is for 2 MiB.
+/// The table entry for a page in use or promised, and whether it is for 2 MiB.
 unsafe fn entry_of(pml4: u64, virt: u64) -> Option<(*mut u64, bool)> {
     if !(USER_BASE..USER_END).contains(&virt) {
         return None;
@@ -643,7 +764,7 @@ unsafe fn entry_of(pml4: u64, virt: u64) -> Option<(*mut u64, bool)> {
     let mut table = pml4 as *mut u64;
     for (level, &i) in idx.iter().enumerate() {
         let entry = table.add(i);
-        if *entry & PTE_PRESENT == 0 {
+        if *entry & (PTE_PRESENT | PTE_PROMISED) == 0 {
             return None;
         }
         if level == 3 || *entry & PTE_HUGE != 0 {
@@ -657,6 +778,7 @@ unsafe fn entry_of(pml4: u64, virt: u64) -> Option<(*mut u64, bool)> {
 /// Where in physical memory a program's address is, whatever its rights: only pages
 /// that are another program's are out of reach.
 pub fn reach(pml4: u64, virt: u64) -> Option<u64> {
+    settle(pml4, virt);
     let _guard = VM_LOCK.lock();
     reach_locked(pml4, virt)
 }
@@ -667,6 +789,8 @@ pub fn reach(pml4: u64, virt: u64) -> Option<u64> {
 /// read-only and to be written).
 pub fn copy_across(their_space: u64, theirs: u64, our_space: u64, ours: u64, len: u64, write: bool) -> Option<u64> {
     let n = (PAGE - theirs % PAGE).min(PAGE - ours % PAGE).min(len);
+    settle(their_space, theirs);
+    settle(our_space, ours);
     // Held for the copy: neither side can give the page back meanwhile.
     let _guard = VM_LOCK.lock();
     let there = reach_locked(their_space, theirs)?;
@@ -696,6 +820,7 @@ pub fn copy_from(pml4: u64, addr: u64, out: &mut [u8]) -> bool {
     while done < out.len() {
         let Some(at) = addr.checked_add(done as u64) else { return false };
         let n = ((PAGE - at % PAGE) as usize).min(out.len() - done);
+        settle_if_promised(pml4, at);
         let _guard = VM_LOCK.lock(); // (or another thread could unmap it halfway)
         let Some(from) = translate_user(pml4, at, false) else { return false };
         unsafe { core::ptr::copy_nonoverlapping(from as *const u8, out.as_mut_ptr().add(done), n) };
@@ -738,13 +863,10 @@ pub fn protect_user(pml4: u64, addr: u64, len: u64, writable: bool, code: bool) 
             let Some((mut entry, big)) = entry_of(pml4, page) else { return false };
             if big {
                 // Its pages get different rights now: an entry for each.
-                let Some(table) = try_alloc_zeroed_frame() else { return false };
-                let (piece, bits) = (*entry & PTE_ADDR, *entry & !PTE_ADDR & !PTE_HUGE);
-                for i in 0..512 {
-                    (table as *mut u64).add(i).write((piece + i as u64 * PAGE) | bits);
+                if !split(entry) {
+                    return false;
                 }
-                *entry = table | PTE_PRESENT | PTE_WRITE | PTE_USER;
-                entry = (table as *mut u64).add(indices(page)[3]);
+                entry = ((*entry & PTE_ADDR) as *mut u64).add(indices(page)[3]);
             }
             let rights = if writable { PTE_WRITE } else { 0 } | if code { 0 } else { no_run() };
             *entry = (*entry & !(PTE_WRITE | 1 << 63)) | rights;
@@ -760,7 +882,7 @@ pub fn allows(pml4: u64, virt: u64, error: u64) -> bool {
     let _guard = VM_LOCK.lock();
     let Some((entry, _)) = (unsafe { entry_of(pml4, virt) }) else { return false };
     let entry = unsafe { *entry };
-    entry & PTE_USER != 0 && (error & 2 == 0 || entry & PTE_WRITE != 0) && (error & 16 == 0 || entry >> 63 == 0)
+    entry & PTE_PRESENT != 0 && entry & PTE_USER != 0 && (error & 2 == 0 || entry & PTE_WRITE != 0) && (error & 16 == 0 || entry >> 63 == 0)
 }
 
 /// The first piece of memory in use at or after `from`, all with the same
@@ -783,7 +905,7 @@ pub fn next_region(pml4: u64, from: u64) -> Option<(u64, u64, bool, bool)> {
                 }
                 table = (entry & PTE_ADDR) as *const u64;
             }
-            let used = entry & PTE_PRESENT != 0;
+            let used = entry & (PTE_PRESENT | PTE_PROMISED) != 0;
             let rights = entry & (PTE_WRITE | 1 << 63);
             match found {
                 Some((start, was)) if !used || rights != was => return Some((start, at - start, was & PTE_WRITE != 0, was >> 63 == 0)),
@@ -823,17 +945,17 @@ fn map_foreign_page(pml4: u64, virt: u64, frame: u64, kind: u64) -> bool {
         let mut table = pml4 as *mut u64;
         for &i in &idx[..3] {
             let entry = table.add(i);
+            if *entry & PTE_HUGE != 0 {
+                return false; // (there, or promised)
+            }
             if *entry & PTE_PRESENT == 0 {
                 let Some(fresh) = try_alloc_zeroed_frame() else { return false };
                 *entry = fresh | PTE_PRESENT | PTE_WRITE | PTE_USER;
             }
-            if *entry & PTE_HUGE != 0 {
-                return false;
-            }
             table = (*entry & PTE_ADDR) as *mut u64;
         }
         let entry = table.add(idx[3]);
-        if *entry & PTE_PRESENT != 0 {
+        if *entry != 0 {
             return false; // something is already mapped there
         }
         *entry = frame | PTE_PRESENT | PTE_WRITE | PTE_USER | kind | no_run();
@@ -900,6 +1022,13 @@ fn translate_user(pml4: u64, virt: u64, write: bool) -> Option<u64> {
     None
 }
 
+/// `settle`, with a look first that needs no lock: most pages are there.
+fn settle_if_promised(pml4: u64, virt: u64) {
+    if translate_user(pml4, virt, false).is_none() {
+        settle(pml4, virt);
+    }
+}
+
 /// True if user mode can read (or write) every byte of `addr..addr+len`.
 /// System calls use this before touching memory a process handed them.
 pub fn user_range_ok(pml4: u64, addr: u64, len: u64, write: bool) -> bool {
@@ -907,7 +1036,10 @@ pub fn user_range_ok(pml4: u64, addr: u64, len: u64, write: bool) -> bool {
     let mut page = addr & !(PAGE - 1);
     while page < end {
         if translate_user(pml4, page, write).is_none() {
-            return false;
+            settle(pml4, page);
+            if translate_user(pml4, page, write).is_none() {
+                return false;
+            }
         }
         page += PAGE;
     }
@@ -957,6 +1089,8 @@ unsafe fn free_table(table: u64, level: u32) {
             } else if entry & PTE_SHARED == 0 {
                 free_frame(entry & PTE_ADDR);
             }
+        } else if entry & PTE_PROMISED != 0 {
+            uncount(entry, if level > 1 { BIG_FRAMES } else { 1 });
         }
     }
     free_frame(table);
@@ -1230,7 +1364,8 @@ pub fn reserve() -> u64 {
 pub fn room_for(bytes: u64, small: bool) -> bool {
     let s = stats();
     let kept = if small { reserve() / 3 } else { reserve() };
-    s.total_bytes.saturating_sub(s.used_bytes) >= bytes.saturating_add(kept)
+    let promised = PROMISED.load(Ordering::Relaxed) * PAGE;
+    s.total_bytes.saturating_sub(s.used_bytes + promised) >= bytes.saturating_add(kept)
 }
 
 pub fn stats() -> Stats {

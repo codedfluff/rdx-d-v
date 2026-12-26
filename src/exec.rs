@@ -18,7 +18,7 @@ const IMAGE_MAX: u64 = 64 * 1024 * 1024;
 pub const HEAP_BASE: u64 = USER_BASE + 0x4000_0000;
 pub const HEAP_MAX: u64 = 1200 * 1024 * 1024; // address space (up to the shared memory, shm.rs); pages are mapped as the heap grows
 pub const STACK_TOP: u64 = USER_BASE + 0x3F00_0000; // (the other threads' stacks are below it: sched.rs)
-const STACK_PAGES: u64 = 256; // 1 MiB, mapped at the start
+const STACK_PAGES: u64 = 256; // 1 MiB, promised at the start (memory.rs)
 /// How far the main stack may grow: pages below the first 1 MiB are mapped
 /// when first touched (see arch::handle_exception), so deep recursion works
 /// without every program paying for a big stack.
@@ -168,8 +168,14 @@ fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64, u64), &'st
             .get(raw_off as usize..(raw_off + file_size) as usize)
             .ok_or("executable section runs past the end of the file")?;
 
+        // What the file has no bytes for (zeros, to be written) can wait.
+        let there = if writable { file_size.next_multiple_of(PAGE).min(mem_size) } else { mem_size };
+        let rest = base + rva + there;
+        if there < mem_size && !memory::promise_user(space, rest, (base + rva + mem_size).next_multiple_of(PAGE), true) {
+            return Err("out of memory");
+        }
         let mut off = 0;
-        while off < mem_size {
+        while off < there {
             let page = base + rva + off;
             let frame = if code { memory::map_user_code(space, page) } else { memory::map_user_page(space, page, writable) };
             let frame = frame.ok_or("out of memory")?;
@@ -192,8 +198,8 @@ fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64, u64), &'st
     }
 
     // Stack, with the command line at its top.
-    for i in 0..STACK_PAGES {
-        memory::map_user_page(space, STACK_TOP - (STACK_PAGES - i) * PAGE, true).ok_or("out of memory")?;
+    if !memory::promise_user(space, STACK_TOP - STACK_PAGES * PAGE, STACK_TOP, false) {
+        return Err("out of memory");
     }
     // (The pages are zeroed, so the string is already NUL-terminated.)
     let args = STACK_TOP - (cmdline.len() as u64 + 1).next_multiple_of(16).max(256);
