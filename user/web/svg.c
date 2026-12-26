@@ -31,7 +31,16 @@ typedef struct {
     int nsub, subcap;
 } Outline;
 
+/* Numbers in pictures can overflow on the way here: a point that is not a
+   number is left out, and one very far away is kept where its place still
+   fits an int (and differences between points stay finite). */
+#define OUTLINE_FAR 1e9
+static double outline_clamp(double v) { return v > OUTLINE_FAR ? OUTLINE_FAR : v < -OUTLINE_FAR ? -OUTLINE_FAR : v; }
+
 static void outline_point(Outline *o, double x, double y) {
+    if (is_nan(x) || is_nan(y)) return;
+    x = outline_clamp(x);
+    y = outline_clamp(y);
     if (o->n == o->cap) {
         int cap = o->cap ? o->cap * 2 : 64;
         Pt *p = realloc(o->p, sizeof(Pt) * (size_t)cap);
@@ -145,7 +154,7 @@ static void fill_outline(Raster *R, const Outline *o, unsigned color, double alp
                 double xa = cross[i].x, xb = cross[i + 1].x;
                 if (xa < 0) xa = 0;
                 if (xb > R->w) xb = R->w;
-                if (xb <= xa) continue;
+                if (!(xb > xa)) continue; /* (also when one is not a number) */
                 int ia = (int)xa, ib = (int)xb;
                 if (ia == ib) {
                     R->cov[ia] += (float)((xb - xa) / S);

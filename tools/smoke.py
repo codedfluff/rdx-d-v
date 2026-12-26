@@ -521,7 +521,7 @@ try:
         check("primes.exe (heap + preemption) gets the right answer",
               run("primes 1000000", "78498 primes below 1000000", 30) and wait_for("rdx> ", 5))
         check("evil.exe cannot touch kernel memory",
-              run("evil", "crashed in user mode: page fault") and "protection is broken" not in log
+              run("evil", "(evil.exe) crashed in user mode: page fault") and "protection is broken" not in log
               and run("echo kernel-ok", "kernel-ok\r\n"))
 
         # Play guess.exe to the end with a binary search (keyboard input syscall).

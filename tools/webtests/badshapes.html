@@ -1,0 +1,9 @@
+<!DOCTYPE html><html><head><title>Shapes with impossible numbers</title></head><body>
+<p>Shapes whose numbers overflow must not stop the browser. Each row ends with a green square.</p>
+<p><svg width="60" height="40"><path d="M5 5 A1e-200 1e-200 0 0 1 50 30 L5 30 Z"/><rect x="40" y="10" width="20" height="20" fill="green"/></svg> tiny arc radii</p>
+<p><svg width="60" height="40"><path d="M0 0 L1e308 10 L-1e308 30 Z" fill="red"/><rect x="40" y="10" width="20" height="20" fill="green"/></svg> huge points</p>
+<p><svg width="60" height="40"><g transform="scale(1e200) scale(1e200)"><path d="M0 0 L10 10 L0 30 Z" fill="red"/></g><rect x="40" y="10" width="20" height="20" fill="green"/></svg> overflowing transform</p>
+<p><svg width="60" height="40"><path d="M2 2 L30 20 L2 38" stroke="blue" stroke-width="1e308" fill="none" transform="scale(1e10)"/><rect x="40" y="10" width="20" height="20" fill="green"/></svg> endless stroke</p>
+<p><svg width="60" height="40"><path d="M5 5 L-e5 20 L30 30 Z" fill="red"/><rect x="40" y="10" width="20" height="20" fill="green"/></svg> a number that is none</p>
+<p><svg width="60" height="40"><rect x="-1e12" y="-1e12" width="2e12" height="2e12" fill="silver"/><rect x="40" y="10" width="20" height="20" fill="green"/></svg> a very big rectangle (silver all over)</p>
+</body></html>

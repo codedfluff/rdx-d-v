@@ -755,7 +755,10 @@ pub fn process(pid: u32) -> Option<Arc<Process>> {
 /// user task, just the thread for a kernel one. Returns its process ID and
 /// the frame to resume instead, or None if an idle task (the kernel proper)
 /// was at fault.
-pub fn kill_current(frame: *mut Frame) -> Option<(u32, *mut Frame)> {
+/// (The name comes back as copied bytes: a crash may have happened while the
+/// heap was locked, so nothing is allocated here.)
+pub fn kill_current(frame: *mut Frame) -> Option<(u32, [u8; 32], *mut Frame)> {
+    let mut name = [0u8; 32];
     let pid = {
         let mut guard = SCHED.lock();
         let s = guard.as_mut()?;
@@ -764,6 +767,9 @@ pub fn kill_current(frame: *mut Frame) -> Option<(u32, *mut Frame)> {
             return None;
         }
         let pid = t.pid;
+        for (to, from) in name.iter_mut().zip(t.name.bytes().filter(|b| b.is_ascii_graphic())) {
+            *to = from;
+        }
         if t.process.is_some() {
             s.kill_process(pid);
         } else {
@@ -772,7 +778,7 @@ pub fn kill_current(frame: *mut Frame) -> Option<(u32, *mut Frame)> {
         }
         pid
     };
-    Some((pid, schedule(frame, false)))
+    Some((pid, name, schedule(frame, false)))
 }
 
 /// Kill a process (all its threads). Safe from interrupt context: a victim

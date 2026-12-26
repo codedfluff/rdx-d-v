@@ -624,11 +624,13 @@ fn handle_exception(frame: *mut Frame) -> *mut Frame {
 
     // A fault inside an ordinary task kills that task, not the kernel.
     if f.vector != 8 && f.vector != 18 {
-        if let Some((id, next)) = sched::kill_current(frame) {
+        if let Some((id, program, next)) = sched::kill_current(frame) {
+            let end = program.iter().position(|&b| b == 0).unwrap_or(program.len());
+            let program = core::str::from_utf8(&program[..end]).unwrap_or("?");
             crate::console::set_fg(crate::console::RED);
             let ring = if f.cs & 3 == 3 { "user" } else { "kernel" };
-            crate::print!("task {} crashed in {} mode: {} (error {:#x}) at rip {:#x}", id, ring, name, f.error, f.rip);
-            crate::klog::write_fmt(format_args!("[crash] task {} crashed in {} mode: {} (error {:#x}) at rip {:#x}", id, ring, name, f.error, f.rip));
+            crate::print!("task {} ({}) crashed in {} mode: {} (error {:#x}) at rip {:#x}", id, program, ring, name, f.error, f.rip);
+            crate::klog::write_fmt(format_args!("[crash] task {} ({}) crashed in {} mode: {} (error {:#x}) at rip {:#x}", id, program, ring, name, f.error, f.rip));
             if f.vector == 14 {
                 crate::print!(", address {:#x}", read_cr2());
                 crate::klog::write_fmt(format_args!(", address {:#x}", read_cr2()));
