@@ -227,6 +227,7 @@
     return { type: type, buffer: new Uint8Array(out).buffer };
   };
   var modes = { cors: 0, "no-cors": 1, "same-origin": 2 };
+  var copies = ["default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"];
 
   define(win, "fetch", function fetch(input, init) {
     return new Promise(function (done, fail) {
@@ -235,7 +236,7 @@
       var data = /^data:/i.test(q.url) && fromData(q.url);
       if (data) return done(made("basic", 200, q.url, new Headers({ "content-type": data.type }), data.buffer));
       var go = function (text) {
-        id = net(q.url, q.method, flat(q.headers), text, modes[q.mode] || 0, q.credentials === "include" || q.mode === "no-cors", function (r) {
+        id = net(q.url, q.method, flat(q.headers), text, (modes[q.mode] || 0) + 16 * Math.min(4, Math.max(0, copies.indexOf(q.cache))), q.credentials === "include" || q.mode === "no-cors", function (r) {
           signal.removeEventListener("abort", onabort);
           if (typeof r === "string") return fail(new TypeError("Failed to fetch"));
           if (r[4] && q.mode === "no-cors") return done(made("opaque", 0, "", new Headers(), null));

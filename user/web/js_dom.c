@@ -1989,6 +1989,15 @@ static int iframe_content(Node *n, int document_too, Value *out); /* (js_frames.
 static void frames_js_init(JsObj *w);
 static void frames_js_mark(void);
 
+static Value attribute_handler(JsObj *target, Node *n, JsStr *type);
+
+/* element.onclick where only the attribute onclick="..." says it. */
+static int attribute_on(JsObj *o, JsStr *key, Value *out) {
+    if (!o->node || o->node->type != NODE_ELEMENT || own_prop(o, key)) return 0;
+    *out = attribute_handler(o, o->node, intern_c(key->s + 2));
+    return is_callable(*out);
+}
+
 static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
     if ((key == K_contentWindow || key == K_contentDocument) && n->type == NODE_ELEMENT && is(n->tag, "iframe"))
         return iframe_content(n, key == K_contentDocument, out);
@@ -2341,6 +2350,18 @@ NATIVE(window_open) {
     char full[2048];
     resolve_url(base_url, s->s, full, sizeof(full));
     if (!strncasecmp(full, "http", 4)) tab_ask(TAB_OPEN, 0, full);
+    return C_NORMAL;
+}
+
+/* Put a text on the clipboard, within some seconds of a click or a key: is it there? */
+NATIVE(window_copy) {
+    (void)this_v;
+    (void)self;
+    *ret = v_bool(0);
+    if (!user_clicked || uptime_ms() - user_clicked > 5000 || argc < 1) return C_NORMAL;
+    JsStr *s;
+    TRY(to_string(args[0], &s));
+    *ret = v_bool(gui_clipboard_set(s->s, (int)strlen(s->s)) == 0);
     return C_NORMAL;
 }
 
@@ -2996,6 +3017,43 @@ static int call_handler(Value fn, Value this_v, JsObj *event, int old_style) {
     return 0;
 }
 
+/* In such a handler the element's own properties can be named alone:
+   oninput="total.textContent = value". (There is no `with` here: a name
+   that is one of the element's is written as element.name.) */
+static void handler_names(Buf *out, const char *code, JsObj *element) {
+    int member = 0; /* after a dot */
+    for (const char *p = code; *p;) {
+        if (*p == '"' || *p == '\'' || *p == '`') {
+            const char *q = p + 1;
+            while (*q && *q != *p) q += *q == '\\' && q[1] ? 2 : 1;
+            if (*q) q++;
+            buf_add(out, p, (int)(q - p));
+            p = q;
+            member = 0;
+            continue;
+        }
+        if ((*p >= '0' && *p <= '9') || *p == '_' || *p == '$' || (unsigned)((*p | 32) - 'a') < 26u) {
+            const char *q = p;
+            while ((*q >= '0' && *q <= '9') || *q == '_' || *q == '$' || (unsigned)((*q | 32) - 'a') < 26u) q++;
+            const char *after = q;
+            while (*after == ' ') after++;
+            int has = 0;
+            if (!member && !(*p >= '0' && *p <= '9') && *after != ':' && q - p < 40) {
+                JsStr *name = intern(p, (int)(q - p));
+                if (strcmp(name->s, "event") && has_prop(element, name, &has) != C_NORMAL) has = 0;
+            }
+            if (has) buf_c(out, "__element.");
+            buf_add(out, p, (int)(q - p));
+            p = q;
+            member = 0;
+            continue;
+        }
+        if (*p == '.') member = 1;
+        else if (*p != ' ' && *p != '\n') member = 0;
+        buf_add(out, p++, 1);
+    }
+}
+
 /* The handler from an attribute such as onclick="...", compiled once. */
 static Value attribute_handler(JsObj *target, Node *n, JsStr *type) {
     if (!n || n->type != NODE_ELEMENT) return v_undef();
@@ -3009,10 +3067,17 @@ static Value attribute_handler(JsObj *target, Node *n, JsStr *type) {
     Prop *cached = own_prop(target, ck);
     if (cached) return cached->v;
     Buf src = {0};
-    buf_c(&src, "(function(event){");
-    buf_c(&src, code);
+    buf_c(&src, "(function(event){var __element=this;");
+    handler_names(&src, code, target);
     buf_c(&src, "\n})");
     Ast *program = parse_script(src.p, src.len);
+    if (!program) { /* (a variable of its own is named so) */
+        src.len = 0;
+        buf_c(&src, "(function(event){");
+        buf_c(&src, code);
+        buf_c(&src, "\n})");
+        program = parse_script(src.p, src.len);
+    }
     free(src.p);
     Value fn = v_undef();
     if (program && program->list && program->list->type == N_EXPR) {
@@ -4874,6 +4939,7 @@ static void js_page_start(void) {
     define_method(w, "focus", noop, 0, 0);
     define_method(w, "blur", noop, 0, 0);
     define_method(w, "open", window_open, 1, 0);
+    define_method(w, "__copy", window_copy, 1, 0);
     define_method(w, "close", noop, 0, 0);
     define_method(w, "print", noop, 0, 0);
     frames_js_init(w);

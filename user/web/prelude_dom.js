@@ -3,7 +3,8 @@
 // Goes after prelude.js in web/js_prelude.c (tools/genprelude.py).
 (function () {
   "use strict";
-  var win = window, doc = document;
+  var win = window, doc = document, copy = window.__copy;
+  delete window.__copy;
   var has = Object.prototype.hasOwnProperty;
   var define = function (o, name, value) {
     if (o && !has.call(o, name)) Object.defineProperty(o, name, { value: value, writable: true, configurable: true, enumerable: false });
@@ -536,7 +537,13 @@
     createAttribute: function createAttribute(n) { return { name: String(n), value: "", nodeType: 2 }; },
     createProcessingInstruction: function () { return doc.createComment(""); },
     createCDATASection: function (s) { return doc.createTextNode(s); },
-    execCommand: function () { return false; }, queryCommandSupported: function () { return false; }, queryCommandEnabled: function () { return false; },
+    execCommand: function execCommand(what) { // (only "copy": of the selection, or of what is chosen in the field)
+      if (String(what).toLowerCase() !== "copy") return false;
+      var e = doc.activeElement, t = selection.toString();
+      if (!t && e && typeof e.value === "string") t = e.selectionEnd > e.selectionStart ? e.value.slice(e.selectionStart, e.selectionEnd) : e.value;
+      return !!t && copy(t);
+    },
+    queryCommandSupported: function (what) { return String(what).toLowerCase() === "copy"; }, queryCommandEnabled: function (what) { return String(what).toLowerCase() === "copy"; },
     exitFullscreen: function () { return Promise.reject(new TypeError("Document not active")); },
     getAnimations: function () { return []; }, open: function () { return this; }, close: function () {},
     elementsFromPoint: function (x, y) { var e = this.elementFromPoint(x, y), out = []; for (; e; e = e.parentElement) out.push(e); return out; },
@@ -675,7 +682,7 @@
     } },
     permissions: { query: function (d) { return Promise.resolve({ name: d && d.name, state: "denied", onchange: null, addEventListener: function () {}, removeEventListener: function () {} }); } },
     storage: { estimate: function () { return Promise.resolve({ quota: 1e8, usage: 0 }); }, persist: function () { return Promise.resolve(false); }, persisted: function () { return Promise.resolve(false); } },
-    clipboard: { writeText: no("NotAllowedError", "Write permission denied."), readText: no("NotAllowedError", "Read permission denied.") }
+    clipboard: { writeText: function writeText(t) { return copy(String(t)) ? Promise.resolve() : Promise.reject(new DOMException("Write permission denied.", "NotAllowedError")); }, readText: no("NotAllowedError", "Read permission denied.") }
   });
   methods(screen, { availLeft: 0, availTop: 0, pixelDepth: 24,
     orientation: Object.assign(new EventTarget(), { type: "landscape-primary", angle: 0, lock: no("NotSupportedError", "not supported"), unlock: function () {} }) });

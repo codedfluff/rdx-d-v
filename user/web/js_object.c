@@ -144,11 +144,13 @@ static int set_proto(JsObj *o, JsObj *proto, int *ok) {
 
 /* An element by its id, as a property of the window (js_dom.c). */
 static int named_element(JsStr *key, Value *out);
+static int attribute_on(JsObj *o, JsStr *key, Value *out);
 
 /* (hint: see own_prop_at) */
 static int get_from_at(JsObj *o, JsStr *key, Value receiver, Value *out, int *hint) {
     /* the names some objects have without there being a property */
     int special = key->index >= 0 || key == S_length || key == S_name || key == S_prototype;
+    if (o->cls == CL_NODE && key->len > 2 && key->s[0] == 'o' && key->s[1] == 'n' && attribute_on(o, key, out)) return C_NORMAL;
     for (JsObj *p = o; p; p = p->proto) {
         if (p->proxy) return proxy_get(p, key, receiver, out);
         if (p->cls > CL_NODE) {

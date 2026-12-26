@@ -25,6 +25,7 @@
 #include "fileops.h"
 #include "gui.h"
 #include "image.h"
+#include "png.h"
 #include "ui.h"
 
 #define BAR 42 /* the top bar */
@@ -964,7 +965,17 @@ static void paste(void) {
         bring(text + strlen(cut ? CLIP_CUT : CLIP_COPY), here, !cut);
         if (cut) gui_clipboard_set("", 0);
     } else {
-        strcpy(status, "There are no files on the clipboard");
+        canvas c;
+        char to[PATH_ROOM];
+        if (gui_clipboard_picture(&c)) { /* a picture: a file of it */
+            snprintf(to, sizeof(to), "%s/Picture.png", strcmp(here, "/") ? here : "");
+            path_make_free(to);
+            if (png_save(to, &c, 0, 0, c.width, c.height) == 0) did_one("The new picture", "", to), load();
+            else snprintf(status, sizeof(status), "Could not save the picture: %s", last_error());
+            free(c.pixels);
+        } else {
+            strcpy(status, "There are no files on the clipboard");
+        }
     }
     free(text);
 }

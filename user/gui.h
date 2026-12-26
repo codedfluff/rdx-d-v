@@ -233,6 +233,16 @@ int gui_notify(const char *text);
 #define GUI_CLIPBOARD_MAX (256 * 1024 - 16)
 int gui_clipboard_set(const char *text, int len);
 int gui_clipboard_get(char *buf, int max);
+/* More than plain text: with the same text as simple HTML (NULL: none) for
+   programs that know letters in bold, links and lists; */
+int gui_clipboard_set_formatted(const char *text, int len, const char *html);
+char *gui_clipboard_html(void); /* to be freed; NULL if there is none */
+/* or a picture instead of a text. (get: 1, and a new canvas of its own.) */
+int gui_clipboard_set_picture(const canvas *c, int x, int y, int w, int h);
+int gui_clipboard_picture(canvas *out);
+int gui_clipboard_has_picture(void);
+/* Another number each time something is copied. */
+unsigned gui_clipboard_serial(void);
 /* Ask which file to open, or (saving) where to save: a window with the
    folders and files, as in every program. `path` (max bytes) holds the file
    there is now, or "" (then it starts where the last one was, or in

@@ -568,6 +568,8 @@ def used_memory():
 
 try:
     if "inputs" in PARTS:
+        check("the browser's built-in script is what its sources give",
+              subprocess.run([sys.executable, os.path.join(ROOT, "tools", "genprelude.py"), "--check"], capture_output=True).returncode == 0)
         # The parsers, here on this PC, with every input that broke one once (see tools/fuzz).
         if os.path.exists(fuzz.CLANG):
             replay = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "fuzz", "run.py"), "--found"], capture_output=True, text=True, errors="replace")
@@ -1306,6 +1308,29 @@ try:
         check("text editor: what was not saved is there again after it was killed, and the copy is gone",
               run("cat /ed/back.txt; ls -a /.recover | wc -l", "precious") and wait_for("rdx> ", 5))
 
+        # Choosing text on a page, pasting and editing in a form, and the clipboard's looks and pictures.
+        run("echo '<h1>Big</h1><p>one <b>two</b></p><p id=o>three</p><form><input oninput=\"o.textContent=value+1\"></form>' > /sel.html", "rdx> ")
+        run('desktop "browser /sel.html"', "desktop: running on a", 15)
+        time.sleep(3.0)
+        type_keys("\x01")
+        type_keys("\x03")
+        type_keys("\t")                     # into the field: what was copied, and then in front of it
+        type_keys("\x16")
+        tap("home")
+        type_keys("<\x1b")
+        type_keys("\x01")
+        type_keys("\x03")
+        tap("ctrl-esc")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("browser: text is chosen and copied, plain and with its looks, pasted into a form and edited there",
+              run("clip", "Big\r\none two\r\n<Big one two three1") and wait_for("rdx> ", 5)
+              and run("clip --html", "<p>&lt;Big one two three1</p>") and "<h1>Big</h1>" in log[-300:] and "<p>one <b>two</b></p>" in log[-300:] and wait_for("rdx> ", 5))
+        check("clip: a picture goes on the clipboard and comes back the same",
+              run("echo iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAGElEQVR4nGP4z8DAAMGMTMy/fv9hYGAAADvIBfWrBuDPAAAAAElFTkSuQmCC | base64 -d > /p.png; clip /p.png; clip; clip -o /back.png; clip /back.png; clip -o /again.png; cmp /back.png /again.png && echo sa''me", "same\r\n")
+              and "(a picture, 3 x 2:" in log[-400:] and wait_for("rdx> ", 5))
         # The keys that open things, and menus used from the keyboard.
         run("desktop terminal", "desktop: running on a", 15)
         time.sleep(2.0)
@@ -1490,6 +1515,8 @@ try:
         check("scripts change the page: added list items, innerHTML, hidden elements, no <noscript>",
               "three (added by a script)" in page and "Written by JavaScript" in page and "THIS SHOULD BE HIDDEN" not in page
               and "NOSCRIPT CONTENT" not in page and "PASS event loop order" in page)
+        check("handlers in attributes name the element's own properties alone, and can be called",
+              run("browser --dump inline.html", "inline handlers: fine", 20) and wait_for("rdx> ", 10))
         check("frames and workers: an <iframe> runs its own page, postMessage both ways, a Worker from a blob: address",
               run("browser --dump frametest.html", "--- frame", 40) and wait_for("rdx> ", 10)
               and "FRAME REPLIED: hi parent 3" in log[log.rindex("browser --dump frametest.html"):]

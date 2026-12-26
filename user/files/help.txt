@@ -68,7 +68,7 @@ Services are programs that work without a window, such as the clock being set fr
 = Super + L | Lock the screen
 = Super + A | Quick settings
 = Super + N | Calendar and notifications
-= Super + V | What was copied lately
+= Super + V | What was copied lately, pictures too (Space pins one: it stays)
 = Super + P | Display settings
 = Super + U | Larger text, pointer and magnifier
 = Super + plus, minus, 0 | Magnify the screen

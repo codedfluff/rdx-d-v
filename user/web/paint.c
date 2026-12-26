@@ -2,6 +2,11 @@
    pointer. Part of the browser. */
 
 static Node *focused_control(void) { return focused_node; }
+static int field_at;
+static void field_look(const Node *n); /* (select.c) */
+static int field_chosen(int *a, int *b);
+static int field_first(const Node *n, const char *t, int len, int width, int *end);
+static int area_first_row(const Node *n, int width, int rows);
 static int frame_paint(Node *n, canvas *v, int x, int y); /* (realm.c) */
 
 static int is_text_control(Node *n) {
@@ -95,43 +100,63 @@ static void draw_control(canvas *v, Item *it, int x, int y) {
     }
     if (is_text_control(n)) {
         const char *text = n->value ? n->value : "";
-        int password = is(n->tag, "input") && !strcasecmp_word(type, "password");
-        char shown[256];
-        int len = (int)strlen(text);
-        if (len > 255) len = 255;
-        for (int i = 0; i < len; i++) shown[i] = password ? '*' : text[i];
-        unsigned text_color = color;
-        if (!len) { /* the placeholder, dimmed */
-            if (attr(n, "placeholder", shown, sizeof(shown))) {
-                len = (int)strlen(shown);
-                text_color = 0x8A8F9C;
-            }
-        }
+        int password = is(n->tag, "input") && !strcasecmp_word(type, "password"), mine = n == focused_control();
+        int len = (int)strlen(text), chosen = 0, ca = 0, cb = 0;
         int a, d, g, lh = line_metrics(&n->style, NULL);
         font_metrics(FONT_OF(&n->style), &a, &d, &g);
-        if (is(n->tag, "textarea")) {
-            /* Lines, wrapped to the box. */
-            int col = 0, row = 0, rows = it->h / (lh > 0 ? lh : 1);
-            for (int i = 0; i < len && row < rows; i++) {
-                int cw = text_w(&n->style, shown + i, 1);
-                if (shown[i] == '\n' || col + cw > it->w) {
-                    row++;
-                    col = 0;
-                    if (shown[i] == '\n') continue;
-                }
-                if (row < rows) font_draw(v, x + col, y + row * lh + a, shown + i, 1, FONT_OF(&n->style), text_color);
-                col += cw;
+        if (mine) {
+            field_look(n);
+            chosen = field_chosen(&ca, &cb);
+        }
+        int caret = mine ? field_at : -1;
+        if (!len) { /* the placeholder, dimmed */
+            char hint[256];
+            if (attr(n, "placeholder", hint, sizeof(hint))) {
+                int top = is(n->tag, "textarea") ? a + d : it->h;
+                control_text(v, n, x, y, top, hint, (int)strlen(hint), 0x8A8F9C);
             }
-            if (n == focused_control()) fill_rect(v, x + col, y + row * lh, 1, a + d, 0x000000);
+        }
+        if (is(n->tag, "textarea")) {
+            /* Lines, wrapped to the box; the one with the caret is in it. */
+            int col = 0, rows = it->h / (lh > 0 ? lh : 1), row = -area_first_row(n, it->w, rows);
+            for (int i = 0; i <= len && row < rows; ) {
+                int next = i < len ? (int)utf8_next(text, len, i) : i + 1, cw = i < len && text[i] != '\n' ? text_w(&n->style, text + i, next - i) : 0;
+                if (cw && col && col + cw > it->w) row++, col = 0;
+                if (row >= 0 && row < rows) {
+                    if (chosen && i >= ca && i < cb) fill_rect(v, x + col, y + row * lh, cw ? cw : 5, a + d, 0xB5D5FF);
+                    if (cw) font_draw(v, x + col, y + row * lh + a, text + i, next - i, FONT_OF(&n->style), color);
+                    if (i == caret) fill_rect(v, x + col, y + row * lh, 1, a + d, 0x000000);
+                }
+                if (i < len && text[i] == '\n') row++, col = 0;
+                else col += cw;
+                i = next;
+            }
             return;
         }
-        int start = 0;
-        while (start < len && text_w(&n->style, shown + start, len - start) > it->w - 2) start++;
-        int w = control_text(v, n, x, y, it->h, shown + start, len - start, text_color);
-        if (n == focused_control()) {
-            int caret = n->value && n->value[0] ? w : 0;
-            fill_rect(v, x + caret, y + (it->h - a - d) / 2, 1, a + d, 0x000000);
+        char stars[256];
+        if (password) { /* (a star for each letter) */
+            int k = 0, at = 0, sa = 0, sb = 0;
+            for (int i = 0; i <= len && k < 255; i = (int)utf8_next(text, len, i)) {
+                if (i == caret) at = k;
+                if (i == ca) sa = k;
+                if (i == cb) sb = k;
+                if (i == len) break;
+                stars[k++] = '*';
+            }
+            stars[len = k] = 0;
+            text = stars;
+            if (caret >= 0) caret = at;
+            ca = sa, cb = sb;
         }
+        int end = len, start = 0;
+        if (!password) start = field_first(n, text, len, it->w, &end);
+        else while (start < len && text_w(&n->style, text + start, len - start) > it->w - 2) start++;
+        if (chosen) {
+            int from = ca < start ? start : ca, to = cb > end ? end : cb;
+            if (to > from) fill_rect(v, x + text_w(&n->style, text + start, from - start), y + (it->h - a - d) / 2, text_w(&n->style, text + from, to - from), a + d, 0xB5D5FF);
+        }
+        control_text(v, n, x, y, it->h, text + start, end - start, color);
+        if (caret >= start) fill_rect(v, x + text_w(&n->style, text + start, caret - start), y + (it->h - a - d) / 2, 1, a + d, 0x000000);
         return;
     }
     /* svg: its drawing, once made; video, canvas, iframe, object: a labelled box */
@@ -975,7 +1000,11 @@ static void paint_fitted(canvas *v, const Node *n, int x, int y, int w, int h) {
     paint_image(&part, img, fx - l, fy - t, fw, fh);
 }
 
+#include "select.c"
+
 static void paint_page(canvas *v, int scroll, int top, int left) {
+    SelEnd sel_from, sel_to;
+    int sel = sel_ends(&sel_from, &sel_to);
     fill_rect(v, 0, 0, v->width, v->height, page_bg & 0xFFFFFF);
     canvas whole = *v;
     for (int k = 0; k < paint_count; k++) {
@@ -1045,6 +1074,7 @@ static void paint_page(canvas *v, int scroll, int top, int left) {
             break;
         case IT_TEXT:
         case IT_MARKER: {
+            if (sel && it->kind == IT_TEXT) sel_paint(v, &sel_from, &sel_to, i, x, y);
             unsigned color = (it->color & 0xFFFFFF) | (255 - color_alpha(it->color)) << 24;
             font_draw(v, x, y + it->base, pool + it->text, it->len, it->face, it->bold, it->italic, it->size, color);
             int thick = it->size >= 24 * 64 ? 2 : 1;

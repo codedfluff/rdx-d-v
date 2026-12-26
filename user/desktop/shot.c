@@ -11,6 +11,7 @@ static void save_shot(int x, int y, int w, int h) {
     now[10] = '-';
     mkdir(SHOTS_FOLDER);
     snprintf(path, sizeof(path), "%s/Screenshot-%s.png", SHOTS_FOLDER, now);
+    gui_clipboard_set_picture(&frame, x, y, w, h);
     if (png_save(path, &frame, x, y, w, h) == 0) {
         add_notice("Screenshot saved", path, ICON_PICTURE, path);
         return;

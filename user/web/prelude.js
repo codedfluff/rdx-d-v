@@ -224,51 +224,35 @@
   File.prototype.constructor = File;
   define(win, "File", File);
 
+  var newDocument = win.__rdxDocument;
+  delete win.__rdxDocument;
+  function emptyDocument(type) {
+    var doc = newDocument();
+    Object.defineProperty(doc, "contentType", { value: type, configurable: true, enumerable: true });
+    Object.defineProperty(doc, "implementation", { value: documentImplementation, configurable: true, enumerable: true });
+    return doc;
+  }
   // A document of its own (DOMParser, document.implementation): its
   // elements are made by the page's document but never put in it.
   function detachedDocument(title) {
-    var root = document.createElement("html"), head = document.createElement("head"), body = document.createElement("body");
-    root.appendChild(head);
-    root.appendChild(body);
+    var doc = emptyDocument("text/html"), root = document.createElement("html"), head = document.createElement("head");
     if (title !== undefined) {
       var t = document.createElement("title");
       t.textContent = String(title);
       head.appendChild(t);
     }
-    var make = function (name) { return function () { return document[name].apply(document, arguments); }; };
-    var doc = {
-      nodeType: 9, nodeName: "#document", documentElement: root, head: head, body: body,
-      defaultView: null, location: null, readyState: "complete", compatMode: "CSS1Compat", characterSet: "UTF-8",
-      createElement: make("createElement"), createElementNS: make("createElementNS"), createTextNode: make("createTextNode"),
-      createComment: make("createComment"), createDocumentFragment: make("createDocumentFragment"),
-      createRange: make("createRange"),
-      importNode: function (n, deep) { return document.importNode ? document.importNode(n, deep) : n.cloneNode(!!deep); },
-      adoptNode: function (n) { if (n.parentNode) n.parentNode.removeChild(n); return n; },
-      querySelector: function (s) { return root.querySelector(s); },
-      querySelectorAll: function (s) { return root.querySelectorAll(s); },
-      getElementsByTagName: function (t) { return root.getElementsByTagName(t); },
-      getElementsByClassName: function (c) { return root.getElementsByClassName(c); },
-      getElementById: function (id) {
-        var all = root.getElementsByTagName("*");
-        for (var i = 0; i < all.length; i++) if (all[i].id === String(id)) return all[i];
-        return null;
-      },
-      addEventListener: function () {}, removeEventListener: function () {},
-      hasFocus: function () { return false; }
-    };
-    var titleText = title === undefined ? "" : String(title);
-    Object.defineProperty(doc, "title", {
-      get: function () { return titleText; },
-      set: function (v) { titleText = String(v); }
-    });
-    Object.defineProperty(doc, "childNodes", { get: function () { return [root]; } });
-    Object.defineProperty(doc, "firstChild", { get: function () { return root; } });
-    doc.implementation = documentImplementation;
+    root.appendChild(head);
+    root.appendChild(document.createElement("body"));
+    doc.appendChild(root);
     return doc;
   }
   var documentImplementation = {
     createHTMLDocument: function (title) { return detachedDocument(title); },
-    createDocument: function () { return detachedDocument(); },
+    createDocument: function (ns, name) {
+      var doc = emptyDocument(ns === "http://www.w3.org/1999/xhtml" ? "application/xhtml+xml" : ns === "http://www.w3.org/2000/svg" ? "image/svg+xml" : "application/xml");
+      if (name) doc.appendChild(document.createElementNS(ns, name));
+      return doc;
+    },
     createDocumentType: function (name, publicId, systemId) {
       return { nodeType: 10, nodeName: String(name), name: String(name), publicId: String(publicId || ""), systemId: String(systemId || "") };
     },
@@ -279,10 +263,31 @@
   }
 
   define(win, "DOMParser", function DOMParser() {
-    this.parseFromString = function (text) {
-      var doc = detachedDocument(), s = String(text), m = /<title[^>]*>([^<]*)<\/title>/i.exec(s);
-      if (m) doc.title = m[1];
-      doc.body.innerHTML = s.replace(/^[\s\S]*?<body[^>]*>/i, "").replace(/<\/body>[\s\S]*$/i, "");
+    this.parseFromString = function (text, type) {
+      var s = String(text), doc, m;
+      if (type !== undefined && String(type) !== "text/html") { // XML: its root element
+        doc = emptyDocument(String(type));
+        var box = document.createElement("template");
+        box.innerHTML = s.replace(/^\s*<\?xml[^>]*>/i, "").replace(/^\s*<!doctype[^>]*>/i, "");
+        if (box.content.firstElementChild) doc.appendChild(box.content.firstElementChild);
+        return doc;
+      }
+      doc = detachedDocument();
+      if ((m = /<head(?:\s[^>]*)?>([\s\S]*?)<\/head\s*>/i.exec(s))) {
+        doc.head.innerHTML = m[1];
+        s = s.slice(0, m.index) + s.slice(m.index + m[0].length);
+      }
+      if ((m = /<body(\s[^>]*)?>/i.exec(s))) {
+        if (m[1]) {
+          var from = document.createElement("template");
+          from.innerHTML = "<div" + m[1] + "></div>";
+          var made = from.content.firstElementChild;
+          if (made) made.getAttributeNames().forEach(function (n) { doc.body.setAttribute(n, made.getAttribute(n)); });
+        }
+        s = s.slice(m.index + m[0].length).replace(/<\/body\s*>[\s\S]*$/i, "");
+      } else s = s.replace(/^\s*<!doctype[^>]*>/i, "").replace(/^\s*<html(?:\s[^>]*)?>/i, "").replace(/<\/html\s*>\s*$/i, "");
+      doc.body.innerHTML = s;
+      if (!doc.head.firstChild && (m = doc.body.firstElementChild) && m.tagName === "TITLE") doc.head.appendChild(m);
       return doc;
     };
   });
@@ -591,11 +596,26 @@
     }
     return out;
   };
+  var ruleOf = function (t, sheet) {
+    var brace = t.indexOf("{");
+    return { cssText: t, selectorText: t.slice(0, brace).trim(), type: t.charAt(0) === "@" ? 4 : 1, parentStyleSheet: sheet };
+  };
+  /* The rules of a sheet: taken apart once, for as long as its text is the same. */
   var ruleList = function (sheet) {
-    return ruleTexts(sheet._text()).map(function (t) {
-      var brace = t.indexOf("{");
-      return { cssText: t, selectorText: t.slice(0, brace).trim(), type: t.charAt(0) === "@" ? 4 : 1, parentStyleSheet: sheet };
-    });
+    var text = sheet._text();
+    if (sheet._seen !== text) {
+      sheet._list = ruleTexts(text).map(function (t) { return ruleOf(t, sheet); });
+      sheet._seen = text;
+      sheet._plain = false;
+    }
+    return sheet._list;
+  };
+  /* The text again after the list has changed (added: only this came, at its end). */
+  var ruleWrite = function (sheet, added) {
+    var css = sheet._plain && added ? sheet._seen + "\n" + added : sheet._list.map(function (r) { return r.cssText; }).join("\n");
+    sheet._set(css);
+    sheet._seen = css;
+    sheet._plain = sheet._list.length > 0;
   };
   function CSSStyleSheet(opts) {
     this._css = "";
@@ -615,19 +635,23 @@
   Object.defineProperty(CSSStyleSheet.prototype, "cssRules", { get: function () { return ruleList(this); }, configurable: true });
   Object.defineProperty(CSSStyleSheet.prototype, "rules", { get: function () { return ruleList(this); }, configurable: true });
   CSSStyleSheet.prototype.insertRule = function (rule, index) {
-    var list = ruleTexts(this._text());
+    var list = ruleList(this), one = ruleTexts(rule);
     index = index === undefined ? 0 : index >>> 0;
     if (index > list.length) throw new RangeError("Failed to execute 'insertRule' on 'CSSStyleSheet': The index provided is larger than the number of rules.");
-    list.splice(index, 0, String(rule));
-    this._set(list.join("\n"));
+    if (one.length !== 1) throw new DOMException("Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to parse the rule '" + rule + "'.", "SyntaxError");
+    var last = index === list.length;
+    list.splice(index, 0, ruleOf(one[0], this));
+    ruleWrite(this, last ? one[0] : "");
     return index;
   };
   CSSStyleSheet.prototype.deleteRule = function (index) {
-    var list = ruleTexts(this._text());
-    list.splice(index >>> 0, 1);
-    this._set(list.join("\n"));
+    var list = ruleList(this);
+    index = index >>> 0;
+    if (index >= list.length) throw new DOMException("Failed to execute 'deleteRule' on 'CSSStyleSheet': The index provided (" + index + ") is larger than the maximum index (" + (list.length - 1) + ").", "IndexSizeError");
+    list.splice(index, 1);
+    ruleWrite(this, "");
   };
-  CSSStyleSheet.prototype.addRule = function (sel, body, index) { return this.insertRule(sel + "{" + body + "}", index === undefined ? ruleTexts(this._text()).length : index); };
+  CSSStyleSheet.prototype.addRule = function (sel, body, index) { return this.insertRule(sel + "{" + body + "}", index === undefined ? ruleList(this).length : index); };
   CSSStyleSheet.prototype.removeRule = CSSStyleSheet.prototype.deleteRule;
   CSSStyleSheet.prototype.replaceSync = function (css) { this._set(String(css)); };
   CSSStyleSheet.prototype.replace = function (css) { this._set(String(css)); return Promise.resolve(this); };

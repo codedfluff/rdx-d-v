@@ -456,7 +456,106 @@ static unsigned char *clipboard_map(void) {
     return clipboard;
 }
 
+/* What there is besides the text: its own block, made anew each time. */
+typedef struct {
+    unsigned serial;
+    int kind; /* 0 nothing, 1 HTML, 2 a picture (w x h pixels) */
+    int w, h;
+    u64 size;
+    char name[48];
+} Besides;
+
+static Besides *besides(void) {
+    static Besides *b;
+    if (!b) b = shm_open("gui-clipboard-more", sizeof(Besides));
+    return b;
+}
+
+/* A new block of this size, in place of the one there was (size 0: none). */
+static void *besides_new(int kind, u64 size, int w, int h) {
+    Besides *b = besides();
+    if (!b) return NULL;
+    b->kind = 0;
+    if (b->name[0]) shm_unlink(b->name);
+    b->name[0] = 0;
+    b->serial++;
+    if (!size) return NULL;
+    char name[sizeof(b->name)];
+    snprintf(name, sizeof(name), "gui-clip-%d-%u", getpid(), b->serial);
+    void *block = shm_open(name, size);
+    if (!block) return NULL;
+    strcpy(b->name, name);
+    b->size = size;
+    b->w = w;
+    b->h = h;
+    (void)kind; /* (said when it is filled) */
+    return block;
+}
+
+unsigned gui_clipboard_serial(void) { return besides() ? besides()->serial : 0; }
+int gui_clipboard_has_picture(void) { return besides() && besides()->kind == 2; }
+
+static int clipboard_put(const char *text, int len);
+
 int gui_clipboard_set(const char *text, int len) {
+    besides_new(0, 0, 0, 0);
+    return clipboard_put(text, len);
+}
+
+int gui_clipboard_set_formatted(const char *text, int len, const char *html) {
+    size_t n = html ? strlen(html) + 1 : 0;
+    char *block = besides_new(1, n < 8 << 20 ? n : 0, 0, 0);
+    int result = clipboard_put(text, len);
+    if (block) {
+        memcpy(block, html, n);
+        besides()->kind = 1;
+        shm_close(block);
+    }
+    return result;
+}
+
+char *gui_clipboard_html(void) {
+    Besides *b = besides(), now;
+    if (!b || b->kind != 1) return NULL;
+    now = *b;
+    char *block = shm_open(now.name, now.size), *out = block ? malloc(now.size + 1) : NULL;
+    if (out) memcpy(out, block, now.size), out[now.size] = 0;
+    if (block) shm_close(block);
+    return out;
+}
+
+int gui_clipboard_set_picture(const canvas *c, int x, int y, int w, int h) {
+    if (x < 0) w += x, x = 0;
+    if (y < 0) h += y, y = 0;
+    if (w > c->width - x) w = c->width - x;
+    if (h > c->height - y) h = c->height - y;
+    if (w <= 0 || h <= 0) return -1;
+    unsigned *block = besides_new(2, (u64)w * (u64)h * 4, w, h);
+    if (!block) return -1;
+    clipboard_put("", 0);
+    for (int row = 0; row < h; row++) {
+        const unsigned *from = c->pixels + (size_t)(y + row) * (size_t)c->stride + x;
+        for (int col = 0; col < w; col++) block[(size_t)row * (size_t)w + (size_t)col] = from[col] | 0xFF000000;
+    }
+    besides()->kind = 2;
+    shm_close(block);
+    return 0;
+}
+
+int gui_clipboard_picture(canvas *out) {
+    Besides *b = besides(), now;
+    if (!b || b->kind != 2) return 0;
+    now = *b;
+    if (now.w <= 0 || now.h <= 0 || (u64)now.w * (u64)now.h * 4 != now.size) return 0;
+    unsigned *block = shm_open(now.name, now.size);
+    if (!block) return 0;
+    *out = canvas_new(now.w, now.h);
+    for (int y = 0; out->pixels && y < now.h; y++) memcpy(out->pixels + (size_t)y * (size_t)out->stride, block + (size_t)y * (size_t)now.w, (size_t)now.w * 4);
+    shm_close(block);
+    return out->pixels != NULL;
+}
+
+static int clipboard_put(const char *text, int len) {
     unsigned char *c = clipboard_map();
     if (!c || len < 0) return -1;
     if (len > GUI_CLIPBOARD_MAX) len = GUI_CLIPBOARD_MAX;

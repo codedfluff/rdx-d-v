@@ -1,0 +1,4 @@
+<form id=f><input id=i value=5 oninput="o.textContent=value+1" onclick="o.textContent=form.id+id"></form><p id=o>nothing</p><p id=p></p>
+<script>
+i.oninput(); var a = o.textContent; i.onclick(); p.textContent = a === "51" && o.textContent === "fi" ? "inline handlers: fine" : "inline handlers: BAD " + a + " " + o.textContent;
+</script>

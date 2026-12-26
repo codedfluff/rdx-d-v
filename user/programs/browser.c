@@ -53,6 +53,7 @@ char **folder_names(const char *path, int *count); /* (tools.c) */
 enum { TAB_OPEN = 1, TAB_OPEN_BEHIND, TAB_SHOW, TAB_CLOSE, TAB_REOPEN };
 static void tab_ask(int what, int tab, const char *url);
 static int user_clicking; /* scripts running now do so because of a click */
+static u64 user_clicked;  /* when that was */
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 #include "web/js_core.c"
 #include "web/js_regex.c"
@@ -2308,22 +2309,16 @@ static void focus_next(int backwards) {
     draw();
 }
 
-static void type_into(Node *n, int k) {
-    size_t len = n->value ? strlen(n->value) : 0;
-    if (k == 8) {
-        if (len) n->value[utf8_prev(n->value, (i64)len)] = 0;
-    } else if (key_types(k) || (k == '\n' && is(n->tag, "textarea"))) {
-        char typed[5] = "\n";
-        if (k != '\n') key_text(k, typed);
-        char *bigger = realloc(n->value, len + strlen(typed) + 1);
-        if (!bigger) return;
-        strcpy(bigger + len, typed);
-        n->value = bigger;
-    } else if (k == CTRL('U')) {
-        if (n->value) n->value[0] = 0;
-    }
-    js_fire(n, "input", 1, 0);
-    draw();
+static const char *page_base(void) { return base_url; }
+
+static int page_mods; /* Shift, Ctrl... held with the last key or click */
+
+/* 0: not a key for a field. */
+static int type_into(Node *n, int k) {
+    int did = field_key(n, k, page_mods);
+    if (did == 2) js_fire(n, "input", 1, 0);
+    if (did) draw();
+    return did;
 }
 
 /* A key for scripts: keydown at the focused element (or the page).
@@ -2459,10 +2454,7 @@ static void key(int k) {
             draw();
             return;
         }
-        if (k != KEY_UP && k != KEY_DOWN && k != KEY_PAGE_UP && k != KEY_PAGE_DOWN) {
-            type_into(f, k);
-            return;
-        }
+        if (type_into(f, k)) return;
     } else if (f && (k == '\n' || k == ' ')) {
         if (activate(f) && !navigate_requested) {
             relayout();
@@ -2484,6 +2476,11 @@ static void key(int k) {
         draw();
         break;
     case CTRL('R'): load_again(); break;
+    case CTRL('C'): sel_copy(); break;
+    case CTRL('A'):
+        sel_all();
+        draw();
+        break;
     }
 }
 
@@ -2662,7 +2659,14 @@ static void click(int x, int y) {
         drag_bar(vy);
         return;
     }
+    static char leads[2048];
+    leads[0] = 0;
+    link_at(x, vy, leads, sizeof(leads));
+    field_drag = 0;
+    if (!leads[0] && sel_press(x, vy + scroll, scroll, page_mods & MOD_SHIFT)) draw();
+    if (leads[0]) sel_drag = 0;
     user_clicking = 1;
+    user_clicked = uptime_ms();
     click_page(x, vy);
     user_clicking = 0;
     if (frames_changed) {
@@ -2748,8 +2752,13 @@ static int click_page(int x, int vy) {
             return 1;
         }
         if (is(n->tag, "input") || is(n->tag, "select") || is(n->tag, "textarea") || is(n->tag, "button")) {
+            int again = focused_node == n;
             focused_node = n;
-            if (!is_text_control(n) && activate(n)) {
+            if (is_text_control(n)) {
+                field_click(n, x, vy + scroll - seen_moved(n, scroll), again && (page_mods & MOD_SHIFT));
+                field_drag = 1;
+                sel_drag = sel_on = 0;
+            } else if (activate(n)) {
                 if (navigate_requested) return 1;
                 relayout();
             }
@@ -3137,11 +3146,13 @@ static int tab_key(int k, int mods) {
 /* The right click's menu: what can be done with what is there. */
 static void page_menu(int x, int y) {
     char link[2048] = "", picture[2048] = "";
+    const image *shown = NULL;
     link_at(x, y - BAR, link, sizeof(link));
     for (Node *n = node_at(x, y - BAR + scroll, scroll); n && n != document; n = n->parent)
         if (n->type == NODE_ELEMENT && is(n->tag, "img")) {
             char src[2048];
             if (image_address(n, src, sizeof(src))) resolve_url(base_url, src, picture, sizeof(picture));
+            if (n->img_state == 1) shown = n->img;
             break;
         }
     if (js_enabled && global_obj) { /* (a page may have a menu of its own) */
@@ -3151,10 +3162,29 @@ static void page_menu(int x, int y) {
         if (own) return;
     }
     int web_link = !strncasecmp(link, "http", 4), web_picture = !strncasecmp(picture, "http", 4);
-    enum { M_TAB, M_SAVE, M_COPY, M_PICTURE, M_COPY_PICTURE, M_BACK, M_FORWARD, M_AGAIN, M_COPY_PAGE };
-    gui_menu_item items[12];
-    int what[12], n = 0;
+    enum { M_TAB, M_SAVE, M_COPY, M_PICTURE, M_COPY_PICTURE, M_BACK, M_FORWARD, M_AGAIN, M_COPY_PAGE, M_COPY_TEXT, M_ALL, M_CUT, M_PASTE, M_COPY_IMAGE };
+    gui_menu_item items[18];
+    int what[18], n = 0;
+    SelEnd sel_from, sel_to;
+    char some[2];
+    Node *field = node_at(x, y - BAR + scroll, scroll);
+    if (field && is_text_control(field)) {
+        int a, b;
+        focused_node = field;
+        field_look(field);
+        draw();
+        int chosen = field_chosen(&a, &b);
+        const gui_menu_item in_field[] = {{"Cut", "Ctrl+X", 0, !chosen}, {"Copy", "Ctrl+C", 0, !chosen}, {"Paste", "Ctrl+V", 0, !gui_clipboard_get(some, 2)}, {NULL, NULL, 0, 0}, {"Select all", "Ctrl+A", 0, 0}};
+        static const int KEYS[] = {CTRL('X'), CTRL('C'), CTRL('V'), 0, CTRL('A')};
+        int pick = gui_menu(win, x, y, in_field, 5);
+        if (pick >= 0) type_into(field, KEYS[pick]);
+        return;
+    }
 #define ADD(text, key, picture_of, is_off, action) (items[n] = (gui_menu_item){text, key, picture_of, is_off}, what[n++] = action)
+    if (sel_ends(&sel_from, &sel_to)) {
+        ADD("Copy", "Ctrl+C", 0, 0, M_COPY_TEXT);
+        ADD(NULL, NULL, 0, 0, -1);
+    }
     if (link[0] && (web_link || link[0] == '/')) {
         ADD("Open in a new tab", "Ctrl+click", ICON_BROWSER, 0, M_TAB);
         if (web_link) ADD("Save what it leads to", NULL, ICON_DOWNLOADS, 0, M_SAVE);
@@ -3163,6 +3193,7 @@ static void page_menu(int x, int y) {
     }
     if (web_picture) {
         ADD("Save the picture", NULL, ICON_PICTURE, 0, M_PICTURE);
+        if (shown) ADD("Copy the picture", NULL, 0, 0, M_COPY_IMAGE);
         ADD("Copy the picture's address", NULL, 0, 0, M_COPY_PICTURE);
         ADD(NULL, NULL, 0, 0, -1);
     }
@@ -3170,6 +3201,7 @@ static void page_menu(int x, int y) {
     ADD("Forward", NULL, 0, !ahead_count, M_FORWARD);
     ADD("Load again", "Ctrl+R", 0, 0, M_AGAIN);
     ADD("Copy this page's address", NULL, 0, 0, M_COPY_PAGE);
+    ADD("Select all", "Ctrl+A", 0, 0, M_ALL);
 #undef ADD
     int chosen = gui_menu(win, x, y, items, n);
     if (chosen < 0) return;
@@ -3177,6 +3209,20 @@ static void page_menu(int x, int y) {
     case M_TAB: tab_ask(TAB_OPEN_BEHIND, 0, link); break;
     case M_SAVE: download_start(link, NULL); break;
     case M_PICTURE: download_start(picture, NULL); break;
+    case M_COPY_TEXT: sel_copy(); break;
+    case M_ALL:
+        sel_all();
+        draw();
+        break;
+    case M_COPY_IMAGE: {
+        canvas c = canvas_new(shown->width, shown->height);
+        if (!c.pixels) break;
+        fill_rect(&c, 0, 0, c.width, c.height, 0xFFFFFF);
+        image_draw(&c, shown, 0, 0, c.width, c.height);
+        gui_clipboard_set_picture(&c, 0, 0, c.width, c.height);
+        free(c.pixels);
+        break;
+    }
     case M_COPY: gui_clipboard_set(link, (int)strlen(link)); break;
     case M_COPY_PICTURE: gui_clipboard_set(picture, (int)strlen(picture)); break;
     case M_COPY_PAGE: gui_clipboard_set(current_url, (int)strlen(current_url)); break;
@@ -3195,6 +3241,8 @@ static void handle(gui_message *m) {
         fit_page();
         draw();
     }
+    if (m->type == MSG_KEY || m->type == MSG_MOUSE) page_mods = m->d;
+    if (m->type == MSG_KEY) user_clicked = uptime_ms();
     if (m->type == MSG_KEY && !tab_key(m->a, m->d)) key(m->a);
     char given[256];
     if (m->type == MSG_DROP && gui_dropped_file(given, sizeof(given)) == 0) tab_ask(TAB_OPEN, 0, given);
@@ -3223,6 +3271,14 @@ static void handle(gui_message *m) {
             if (chosen == 1) mark_toggle(marks[which].url, ""), marks_changed();
             draw();
         } else if (bar_grab >= 0) drag_bar(m->b - BAR);
+        else if ((m->c & MOUSE_LEFT) && field_drag && focused_node && is_text_control(focused_node)) {
+            field_click(focused_node, m->a, m->b - BAR + scroll - seen_moved(focused_node, scroll), 1);
+            draw();
+        } else if ((m->c & MOUSE_LEFT) && sel_drag) { /* choosing text; at the edges the page goes on */
+            int vy = m->b - BAR;
+            if (sel_on && (vy < 0 || vy > view_height())) scroll_by(vy < 0 ? vy : vy - view_height());
+            if (sel_move(m->a, vy + scroll, scroll)) draw();
+        }
         else if (!m->c) hover(m->a, m->b);
     }
 }

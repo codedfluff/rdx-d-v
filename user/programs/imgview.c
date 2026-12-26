@@ -32,7 +32,7 @@ static int hot = -1;
 static int is_picture(const char *n) {
     static const char *TAILS[] = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ppm", ".webp"};
     size_t len = strlen(n);
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         size_t k = strlen(TAILS[i]), at = 0;
         if (len <= k) continue;
         while (at < k && tolower((unsigned char)n[len - k + at]) == TAILS[i][at]) at++;
@@ -183,16 +183,34 @@ static void as_background(void) {
     else gui_notify("Could not make it the background");
 }
 
+static void copy_it(void) {
+    canvas c = canvas_new(img.width, img.height);
+    if (!c.pixels) return;
+    fill_rect(&c, 0, 0, c.width, c.height, 0xFFFFFF); /* (behind what can be seen through) */
+    image_draw(&c, &img, 0, 0, c.width, c.height);
+    gui_clipboard_set_picture(&c, 0, 0, c.width, c.height);
+    free(c.pixels);
+}
+
+static void draw_on_it(void) {
+    char path[260], line[300];
+    if (getcwd(path, 128) < 0) return;
+    snprintf(line, sizeof(line), "paint \"%s%s%s\"", path, path[1] ? "/" : "", name);
+    gui_launch(line);
+}
+
 static void menu(int x, int y) {
     int none = !img.pixels;
     const gui_menu_item items[] = {
-        {"Use as the background", "b", ICON_PICTURE, none}, {"Turn", "r", 0, none}, {NULL, NULL, 0, 0},
+        {"Use as the background", "b", ICON_PICTURE, none}, {"Turn", "r", 0, none}, {"Copy", "Ctrl+C", 0, none}, {"Draw on it", "d", 0, none}, {NULL, NULL, 0, 0},
         {"All of it", "0", 0, none}, {"Actual size", "1", 0, none}, {NULL, NULL, 0, 0},
         {"Next picture", NULL, 0, name_count < 2}, {"The one before", NULL, 0, name_count < 2}, {"Open", "o", ICON_FOLDER, 0},
     };
-    static const int ACTS[] = {-1, TURN, -1, FIT, ACTUAL, -1, NEXT, BACK, OPEN};
-    int choice = gui_menu(win, x, y, items, 9);
+    static const int ACTS[] = {-1, TURN, -2, -3, -1, FIT, ACTUAL, -1, NEXT, BACK, OPEN};
+    int choice = gui_menu(win, x, y, items, 11);
     if (choice == 0) as_background();
+    else if (choice == 2) copy_it();
+    else if (choice == 3) draw_on_it();
     else if (choice > 0) act(ACTS[choice]);
 }
 
@@ -351,6 +369,8 @@ int main(int argc, char **argv) {
             if (m.a == 'q' || m.a == KEY_ESCAPE || m.a == CTRL('Q')) break;
             if (m.a == '+' || m.a == '=') zoom(1);
             if (m.a == '-') zoom(0);
+            if (m.a == CTRL('C') && img.pixels) copy_it();
+            if (m.a == 'd' && img.pixels) draw_on_it();
             if (m.a == '0') act(FIT);
             if (m.a == '1') act(ACTUAL);
             if (m.a == 'r') turn();
