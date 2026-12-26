@@ -751,6 +751,8 @@ typedef struct {
     int nvars;
     int uses_arguments;
     int strict;      /* its body starts with "use strict" */
+    int hoists;      /* its body declares functions */
+    int room;        /* how many variables its scope had, at the most */
     Ast *body;       /* (while collecting, in sloppy mode) */
 } FnInfo;
 
@@ -855,7 +857,11 @@ static FnInfo *function_info(Ast *fn) {
     if (!(fn->flags & F_EXPR_BODY)) {
         info->body = fn->a;
         collect_vars(fn->a, info);
+        for (Ast *s = fn->a ? fn->a->list : NULL; s && !info->hoists; s = s->next) info->hoists = s->type == N_FUNCDECL;
     }
+    info->room = info->nvars + 1;
+    for (Ast *p = fn->list; p; p = p->next) info->room++;
+    if (info->room > 64) info->room = 64;
     if (!(fn->flags & F_EXPR_BODY) && fn->a && fn->a->list && fn->a->list->type == N_EXPR && fn->a->list->a->type == N_STR &&
         fn->a->list->a->str->len == 10 && !memcmp(fn->a->list->a->str->s, "use strict", 10))
         info->strict = 1;
@@ -867,7 +873,10 @@ static FnInfo *function_info(Ast *fn) {
     return info;
 }
 
+static unsigned closures_made; /* (a loop's variables need a fresh scope each turn only if something may have kept the last) */
+
 static JsObj *make_closure(Ast *fn, Frame *f) {
+    closures_made++;
     JsObj *o = obj_new_raw(CL_FUNCTION, !(fn->flags & (F_GENERATOR | F_ASYNC)) ? FunctionProto
                                         : !(fn->flags & F_GENERATOR)           ? AsyncFunctionProto
                                         : fn->flags & F_ASYNC                  ? AsyncGeneratorFunctionProto : GeneratorFunctionProto);
@@ -888,6 +897,8 @@ static JsObj *make_closure(Ast *fn, Frame *f) {
 static int eval(Ast *n, Frame *f, Value *out);
 static int exec(Ast *n, Frame *f, Value *out);
 static int exec_list(Ast *first, Frame *f, Value *out);
+static int exec_statements(Ast *first, Frame *f, Value *out);
+static void hoist_functions(Ast *first, Frame *f);
 static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value *out);
 
 /* What custom elements have to be told about changes a built-in made to
@@ -919,14 +930,15 @@ static void trace_throw(const char *msg) {
     trace_stack();
 }
 
-static int check_limits(void) {
+/* (once in 1024 steps, or when something is wrong) */
+__attribute__((noinline)) static int check_limits_now(void) {
     if (js_abort) return C_THROW;
     if (js_oom) {
         js_abort = 1;
         js_exception = v_str(str_c("the script ran out of memory"));
         return C_THROW;
     }
-    if (++js_steps > js_step_limit || ((js_steps & 1023) == 0 && js_deadline && uptime_ms() > js_deadline)) {
+    if (js_steps > js_step_limit || (js_deadline && uptime_ms() > js_deadline)) {
         js_abort = 1;
         char text[140] = "the script ran too long and was stopped (at line ";
         char t[16];
@@ -941,6 +953,10 @@ static int check_limits(void) {
         return C_THROW;
     }
     return C_NORMAL;
+}
+
+static inline int check_limits(void) {
+    return (((++js_steps & 1023) != 0) & !js_abort & !js_oom) ? C_NORMAL : check_limits_now();
 }
 
 static int bind_pattern(Ast *t, Value v, Frame *f, int mode);
@@ -968,7 +984,7 @@ static int run_function_body(JsObj *fo, Value this_v, Value *args, int argc, JsO
         return throw_error(SyntaxErrorProto, parse_error);
     }
     FnInfo *info = function_info(fn);
-    Env *env = env_new(fo->scope);
+    Env *env = env_new_for(fo->scope, info->room);
     Frame fr;
     fr.env = env;
     fr.var_env = env;
@@ -1003,7 +1019,11 @@ static int run_function_body(JsObj *fo, Value this_v, Value *args, int argc, JsO
         if (!fo->strict) prop_set_raw(a, S_callee, v_obj(fo), P_HIDDEN);
         env_define(env, S_arguments, v_obj(a), 0);
     }
-    for (int i = 0; i < info->nvars; i++) env_define(env, info->vars[i], v_undef(), 0);
+    if (env->n) {
+        for (int i = 0; i < info->nvars; i++) env_define(env, info->vars[i], v_undef(), 0);
+    } else {
+        for (int i = 0; i < info->nvars; i++) env_add(env, info->vars[i], v_undef(), 0); /* (each is in the list once) */
+    }
     int i = 0;
     for (Ast *p = fn->list; p; p = p->next, i++) {
         if (p->type == N_SPREAD) {
@@ -1012,11 +1032,15 @@ static int run_function_body(JsObj *fo, Value this_v, Value *args, int argc, JsO
             TRY(bind_pattern(p->a, v_obj(rest), &fr, 'l'));
             break;
         }
-        TRY(bind_pattern(p, i < argc ? args[i] : v_undef(), &fr, 'l'));
+        if (p->type == N_IDENT) env_define(env, p->str, i < argc ? args[i] : v_undef(), 0);
+        else TRY(bind_pattern(p, i < argc ? args[i] : v_undef(), &fr, 'l'));
     }
     if (fn->flags & F_EXPR_BODY) return eval(fn->a, &fr, ret);
     Value v = v_undef();
-    int r = exec_list(fn->a ? fn->a->list : NULL, &fr, &v);
+    Ast *body = fn->a ? fn->a->list : NULL;
+    if (info->hoists) hoist_functions(body, &fr);
+    int r = exec_statements(body, &fr, &v);
+    if (env->n > info->room && info->room < 64) info->room = env->n < 64 ? env->n : 64;
     if (r == C_THROW) return r;
     *ret = r == C_RETURN ? v : v_undef();
     if (fr.derived && new_target && ret->t != V_OBJ) { /* what is made is `this`, which super() must have made */
@@ -1081,23 +1105,36 @@ static int call_function(JsObj *fo, Value this_v, Value *args, int argc, Value *
 
 /* ---------------------------------------------------------------- variables */
 
-static Value *lookup(Env *e, JsStr *name, Env **where) {
+/* hint: where this bit of the program found the name the last time. (It is
+   only believed if the name is there; and a scope's filter tells at once,
+   nearly always, that a nearer one does not have it.) */
+static inline Value *lookup_at(Env *e, JsStr *name, Env **where, int *hint) {
+    unsigned long long bit = name_bit(name);
     for (; e; e = e->parent) {
         if (e->object) {
-            Prop *p = own_prop(e->object, name);
+            Prop *p = own_prop_at(e->object, name, hint);
             if (p) {
-                if (where) *where = e;
+                *where = e;
                 return &p->v;
             }
-        } else {
-            Value *slot = env_slot(e, name);
+        } else if (e->filter & bit) {
+            unsigned h = (unsigned)*hint;
+            Value *slot;
+            if (h < (unsigned)e->n && e->names[h] == name) slot = &e->vals[h];
+            else if ((slot = env_search(e, name)) != NULL) *hint = (int)(slot - e->vals);
             if (slot) {
-                if (where) *where = e;
+                *where = e;
                 return slot;
             }
         }
     }
     return NULL;
+}
+
+static Value *lookup(Env *e, JsStr *name, Env **where) {
+    Env *found;
+    int hint = 0;
+    return lookup_at(e, name, where ? where : &found, &hint);
 }
 
 static int not_defined(JsStr *name) {
@@ -1109,9 +1146,9 @@ static int not_defined(JsStr *name) {
     return r;
 }
 
-static int read_variable(JsStr *name, Frame *f, Value *out) {
+static int read_variable(JsStr *name, Frame *f, Value *out, int *hint) {
     Env *where;
-    Value *slot = lookup(f->env, name, &where);
+    Value *slot = lookup_at(f->env, name, &where, hint);
     if (!slot) {
         if (name == S_undefined) {
             *out = v_undef();
@@ -1127,17 +1164,17 @@ static int read_variable(JsStr *name, Frame *f, Value *out) {
     }
     if (where->object) {
         /* the global object: its properties may be accessors */
-        Prop *p = own_prop(where->object, name);
-        if (p && (p->flags & P_ACCESSOR)) return get_from(where->object, name, v_obj(where->object), out);
+        Prop *p = (Prop *)((char *)slot - __builtin_offsetof(Prop, v));
+        if (p->flags & P_ACCESSOR) return get_from(where->object, name, v_obj(where->object), out);
     }
     str_shared(*slot);
     *out = *slot;
     return C_NORMAL;
 }
 
-static int write_variable(JsStr *name, Value v, Frame *f) {
+static int write_variable(JsStr *name, Value v, Frame *f, int *hint) {
     Env *where;
-    Value *slot = lookup(f->env, name, &where);
+    Value *slot = lookup_at(f->env, name, &where, hint);
     if (!slot) {
         int has = 0;
         if (f->strict) TRY(has_prop(global_obj, name, &has));
@@ -1260,11 +1297,11 @@ static int ref_make(Ast *t, Frame *f, Ref *r) {
 
 static int ref_get(Ref *r, Frame *f, Value *out) {
     Ast *t = r->t;
-    if (t->type == N_IDENT) return read_variable(t->str, f, out);
+    if (t->type == N_IDENT) return read_variable(t->str, f, out, &t->cache_len);
     if (t->type != N_MEMBER && t->type != N_INDEX) return throw_error(ReferenceErrorProto, "Invalid left-hand side in assignment");
     if (t->flags & F_PRIVATE) return private_get(r->base, t->str, f, out);
     if (!r->super) {
-        if (t->type == N_MEMBER) return get_value(r->base, t->str, out);
+        if (t->type == N_MEMBER) return get_value_at(r->base, t->str, out, &t->cache_len);
         if (r->key.t == V_OBJ && !is_nullish(r->base)) { /* (the key is converted once, for reading and writing) */
             JsStr *k;
             TRY(to_key(r->key, &k));
@@ -1279,9 +1316,16 @@ static int ref_get(Ref *r, Frame *f, Value *out) {
 
 static int ref_put(Ref *r, Value v, Frame *f) {
     Ast *t = r->t;
-    if (t->type == N_IDENT) return write_variable(t->str, v, f);
+    if (t->type == N_IDENT) return write_variable(t->str, v, f, &t->cache_len);
     if (t->type != N_MEMBER && t->type != N_INDEX) return throw_error(ReferenceErrorProto, "Invalid left-hand side in assignment");
     if (t->flags & F_PRIVATE) return private_put(r->base, t->str, v, f);
+    if (t->type == N_MEMBER && !r->super && r->base.t == V_OBJ && r->base.u.o->cls == CL_OBJECT && !r->base.u.o->proxy) {
+        Prop *p = own_prop_at(r->base.u.o, t->str, &t->cache_len);
+        if (p && !(p->flags & (P_ACCESSOR | P_READONLY))) {
+            p->v = v;
+            return C_NORMAL;
+        }
+    }
     if (!r->super) return t->type == N_MEMBER ? set_prop(r->base, t->str, v, f->strict) : set_index(r->base, r->key, v, f->strict);
     JsStr *k = t->str;
     int ok;
@@ -1323,7 +1367,7 @@ static int bind_pattern(Ast *t, Value v, Frame *f, int mode) {
                 return C_NORMAL;
             }
         }
-        return write_variable(t->str, v, f);
+        return write_variable(t->str, v, f, &t->cache_len);
     case N_MEMBER: case N_INDEX: {
         Ref r;
         TRY(ref_make(t, f, &r));
@@ -1436,6 +1480,7 @@ static int init_fields(JsObj *cls, Value this_v) {
 static int private_count;
 
 static int eval_class(Ast *c, Frame *f, JsStr *name, Value *out) {
+    closures_made++;
     Env *scope = env_new(f->env);
     Frame cf = *f;
     cf.env = scope;
@@ -1759,6 +1804,9 @@ static int arith(int op, Value a, Value b, Value *out) {
         case '+': *out = v_num(x + y); return C_NORMAL;
         case '-': *out = v_num(x - y); return C_NORMAL;
         case '*': *out = v_num(x * y); return C_NORMAL;
+        case '/': *out = v_num(x / y); return C_NORMAL;
+        case '&': *out = v_num(to_int32(x) & to_int32(y)); return C_NORMAL;
+        case '|': *out = v_num(to_int32(x) | to_int32(y)); return C_NORMAL;
         }
     }
     if (op == '+') {
@@ -2006,7 +2054,7 @@ static int eval_call(Ast *n, Frame *f, Value *out) {
             }
             if (callee->type == N_MEMBER) {
                 if (callee->flags & F_PRIVATE) TRY(private_get(this_v, callee->str, f, &fn));
-                else TRY(get_value(this_v, callee->str, &fn));
+                else TRY(get_value_at(this_v, callee->str, &fn, &callee->cache_len));
             } else {
                 Value k;
                 TRY(eval(callee->b, f, &k));
@@ -2104,7 +2152,7 @@ __attribute__((noinline)) static int eval_seq(Ast *n, Frame *f, Value *out, int 
 __attribute__((noinline)) static int append_to_variable(Ast *n, Frame *f, Value *out) {
     Env *where;
     JsStr *name = n->a->str, *piece;
-    Value *slot = lookup(f->env, name, &where);
+    Value *slot = lookup_at(f->env, name, &where, &n->a->cache_len);
     if (!slot || where->object || slot->t != V_STR || slot->u.s->len < 128 || where->consts[slot - where->vals]) return -1;
     JsStr *old = slot->u.s;
     int len = old->len;
@@ -2113,7 +2161,7 @@ __attribute__((noinline)) static int append_to_variable(Ast *n, Frame *f, Value 
     TRY(to_primitive(b, 'd', &b));
     TRY(to_string(b, &piece));
     slot = env_slot(where, name); /* (the scope may have moved) */
-    if (!slot) return write_variable(name, v_str(str_concat(old, piece)), f);
+    if (!slot) return write_variable(name, v_str(str_concat(old, piece)), f, &n->a->cache_len);
     *slot = *out = v_str(str_grow(old, len, piece));
     return C_NORMAL;
 }
@@ -2218,7 +2266,57 @@ static int eval_delete(Ast *t, Frame *f, Value *out) {
     return C_NORMAL;
 }
 
-static int eval(Ast *n, Frame *f, Value *out) {
+/* a.b and a[b], a being worked out */
+__attribute__((noinline)) static int eval_member(Ast *n, Frame *f, Value obj, Value *out) {
+    if (optional_short) {
+        if (n->flags & F_CHAIN) {
+            *out = v_undef();
+            return C_NORMAL;
+        }
+        optional_short = 0;
+    }
+    if ((n->flags & F_OPTIONAL) && is_nullish(obj)) {
+        optional_short = 1;
+        *out = v_undef();
+        return C_NORMAL;
+    }
+    if (n->type == N_MEMBER) {
+        if (is_nullish(obj)) { /* "Cannot read properties of undefined (reading 'x' of a.b)" */
+            Buf m = {0};
+            buf_c(&m, obj.t == V_NULL ? "null (reading '" : "undefined (reading '");
+            buf_add(&m, n->str->s, n->str->len < 60 ? n->str->len : 60);
+            buf_c(&m, "' of ");
+            describe_callee(n->a, &m, 0);
+            buf_ch(&m, ')');
+            add_line(&m, n->line);
+            int r = throw_type("Cannot read properties of ", m.p, NULL);
+            free(m.p);
+            return r;
+        }
+        if (n->flags & F_PRIVATE) return private_get(obj, n->str, f, out);
+        return get_value_at(obj, n->str, out, &n->cache_len);
+    }
+    Value key;
+    TRY(eval(n->b, f, &key));
+    if (is_nullish(obj)) { /* "Cannot read properties of undefined (reading 'x' of a.b)" */
+        JsStr *k;
+        if (key.t == V_SYM) k = key.u.s;
+        else if (to_string(key, &k) != C_NORMAL) k = S_empty;
+        Buf m = {0};
+        buf_c(&m, obj.t == V_NULL ? "null (reading '" : "undefined (reading '");
+        buf_add(&m, k->s, k->len < 60 ? k->len : 60);
+        buf_c(&m, "' of ");
+        describe_callee(n->a, &m, 0);
+        buf_ch(&m, ')');
+        add_line(&m, n->line);
+        int r = throw_type("Cannot read properties of ", m.p, NULL);
+        free(m.p);
+        return r;
+    }
+    return get_index(obj, key, out);
+}
+
+__attribute__((noinline)) static int eval_any(Ast *n, Frame *f, Value *out) {
     char here;
     if (js_stack_base - &here > js_stack_room + 300000) return throw_error(RangeErrorProto, "Maximum call stack size exceeded (expression too deeply nested)");
     switch (n->type) {
@@ -2229,7 +2327,7 @@ static int eval(Ast *n, Frame *f, Value *out) {
             *out = n->str == S_null ? v_null() : v_bool(n->str == S_true);
             return C_NORMAL;
         }
-        return read_variable(n->str, f, out);
+        return read_variable(n->str, f, out, &n->cache_len);
     case N_THIS: return read_this(f, out);
     case N_NEWTARGET: *out = f->new_target ? v_obj(f->new_target) : v_undef(); return C_NORMAL;
     case N_YIELD: return coro_yield(n, f, out);
@@ -2303,52 +2401,7 @@ static int eval(Ast *n, Frame *f, Value *out) {
             return ref_get(&r, f, out);
         }
         TRY(eval(n->a, f, &obj));
-        if (optional_short) {
-            if (n->flags & F_CHAIN) {
-                *out = v_undef();
-                return C_NORMAL;
-            }
-            optional_short = 0;
-        }
-        if ((n->flags & F_OPTIONAL) && is_nullish(obj)) {
-            optional_short = 1;
-            *out = v_undef();
-            return C_NORMAL;
-        }
-        if (n->type == N_MEMBER) {
-            if (is_nullish(obj)) { /* "Cannot read properties of undefined (reading 'x' of a.b)" */
-                Buf m = {0};
-                buf_c(&m, obj.t == V_NULL ? "null (reading '" : "undefined (reading '");
-                buf_add(&m, n->str->s, n->str->len < 60 ? n->str->len : 60);
-                buf_c(&m, "' of ");
-                describe_callee(n->a, &m, 0);
-                buf_ch(&m, ')');
-                add_line(&m, n->line);
-                int r = throw_type("Cannot read properties of ", m.p, NULL);
-                free(m.p);
-                return r;
-            }
-            if (n->flags & F_PRIVATE) return private_get(obj, n->str, f, out);
-            return get_value(obj, n->str, out);
-        }
-        Value key;
-        TRY(eval(n->b, f, &key));
-        if (is_nullish(obj)) { /* "Cannot read properties of undefined (reading 'x' of a.b)" */
-            JsStr *k;
-            if (key.t == V_SYM) k = key.u.s;
-            else if (to_string(key, &k) != C_NORMAL) k = S_empty;
-            Buf m = {0};
-            buf_c(&m, obj.t == V_NULL ? "null (reading '" : "undefined (reading '");
-            buf_add(&m, k->s, k->len < 60 ? k->len : 60);
-            buf_c(&m, "' of ");
-            describe_callee(n->a, &m, 0);
-            buf_ch(&m, ')');
-            add_line(&m, n->line);
-            int r = throw_type("Cannot read properties of ", m.p, NULL);
-            free(m.p);
-            return r;
-        }
-        return get_index(obj, key, out);
+        return eval_member(n, f, obj, out);
     }
     case N_CALL: return eval_call(n, f, out);
     case N_NEW: {
@@ -2410,6 +2463,16 @@ static int eval(Ast *n, Frame *f, Value *out) {
     case N_UPDATE: {
         Value old;
         Ref ref;
+        if (n->a->type == N_IDENT) { /* i++: a number, in its place */
+            Env *where;
+            Value *slot = lookup_at(f->env, n->a->str, &where, &n->a->cache_len);
+            if (slot && slot->t == V_NUM && !where->object && !where->consts[slot - where->vals]) {
+                double was = slot->u.n, now = n->op == P2('+', '+') ? was + 1 : was - 1;
+                slot->u.n = now;
+                *out = v_num((n->flags & F_PREFIX) ? now : was);
+                return C_NORMAL;
+            }
+        }
         TRY(ref_make(n->a, f, &ref));
         TRY(ref_get(&ref, f, &old));
         if (old.t == V_OBJ) TRY(to_primitive(old, 'n', &old));
@@ -2505,6 +2568,103 @@ static int eval(Ast *n, Frame *f, Value *out) {
     return throw_error(SyntaxErrorProto, "this kind of expression is not supported");
 }
 
+/* name = b, name += b (and the other operators of one character) */
+__attribute__((noinline)) static int assign_variable(Ast *n, Frame *f, Value *out) {
+    Ast *t = n->a;
+    Value old, v;
+    if (n->op == '=') {
+        TRY(eval_named(n->b, f, t->str, &v));
+    } else {
+        int op = n->op & 0xFF; /* "+=" -> '+' */
+        TRY(read_variable(t->str, f, &old, &t->cache_len));
+        TRY(eval(n->b, f, &v));
+        TRY(arith(op, old, v, &v));
+    }
+    TRY(write_variable(t->str, v, f, &t->cache_len));
+    *out = v;
+    return C_NORMAL;
+}
+
+/* The kinds of expressions that programs are mostly made of, here for their
+   usual cases only: eval_any's stack frame is big, and this one runs at
+   every level. */
+static int eval(Ast *n, Frame *f, Value *out) {
+    switch (n->type) {
+    case N_NUM:
+        if (n->op == 'n') break;
+        *out = v_num(n->num);
+        return C_NORMAL;
+    case N_STR: *out = v_str(n->str); return C_NORMAL;
+    case N_IDENT:
+        if (n->op == 'k') break;
+        return read_variable(n->str, f, out, &n->cache_len);
+    case N_THIS:
+        if (f->derived) break;
+        *out = f->this_v;
+        return C_NORMAL;
+    case N_CALL: return eval_call(n, f, out);
+    case N_MEMBER: case N_INDEX: {
+        char here;
+        Value obj, key;
+        if (n->a->type == N_SUPER || js_stack_base - &here > js_stack_room + 300000) break;
+        TRY(eval(n->a, f, &obj));
+        if (optional_short || is_nullish(obj) || (n->flags & F_PRIVATE)) return eval_member(n, f, obj, out);
+        if (n->type == N_MEMBER) return get_value_at(obj, n->str, out, &n->cache_len);
+        TRY(eval(n->b, f, &key));
+        return get_index(obj, key, out);
+    }
+    case N_BINARY: {
+        char here;
+        Value a, b;
+        if (n->a->type == N_STR || js_stack_base - &here > js_stack_room + 300000) break; /* (perhaps #x in obj) */
+        TRY(eval(n->a, f, &a));
+        TRY(eval(n->b, f, &b));
+        if (a.t == V_NUM && b.t == V_NUM) {
+            double x = a.u.n, y = b.u.n;
+            switch (n->op) {
+            case '+': *out = v_num(x + y); return C_NORMAL;
+            case '-': *out = v_num(x - y); return C_NORMAL;
+            case '*': *out = v_num(x * y); return C_NORMAL;
+            case '<': *out = v_bool(x < y); return C_NORMAL;
+            case '>': *out = v_bool(x > y); return C_NORMAL;
+            case P2('<', '='): *out = v_bool(x <= y); return C_NORMAL;
+            case P2('>', '='): *out = v_bool(x >= y); return C_NORMAL;
+            case P3('=', '=', '='): case P2('=', '='): *out = v_bool(x == y); return C_NORMAL;
+            case P3('!', '=', '='): case P2('!', '='): *out = v_bool(x != y); return C_NORMAL;
+            }
+        }
+        return binary(n->op, a, b, out);
+    }
+    case N_LOGICAL: case N_COND: {
+        char here;
+        Value a;
+        if (js_stack_base - &here > js_stack_room + 300000) break;
+        TRY(eval(n->a, f, &a));
+        if (n->type == N_COND) return eval(to_boolean(a) ? n->b : n->c, f, out);
+        if (n->op == P2('&', '&') ? !to_boolean(a) : n->op == P2('|', '|') ? to_boolean(a) : !is_nullish(a)) {
+            *out = a;
+            return C_NORMAL;
+        }
+        return eval(n->b, f, out);
+    }
+    case N_UNARY: {
+        char here;
+        Value a;
+        if (n->op != '!' || js_stack_base - &here > js_stack_room + 300000) break;
+        TRY(eval(n->a, f, &a));
+        *out = v_bool(!to_boolean(a));
+        return C_NORMAL;
+    }
+    case N_ASSIGN: {
+        char here;
+        if (n->a->type != N_IDENT || js_stack_base - &here > js_stack_room + 300000) break;
+        if (n->op == '=' || (n->op >> 8) == '=') return assign_variable(n, f, out);
+        break;
+    }
+    }
+    return eval_any(n, f, out);
+}
+
 /* ---------------------------------------------------------------- statements */
 
 static int block_is_lexical(Ast *b) {
@@ -2515,6 +2675,16 @@ static int block_is_lexical(Ast *b) {
         }
     }
     return (b->flags & F_LEXICAL) != 0;
+}
+
+static int switch_is_lexical(Ast *w) {
+    if (!w->cache_len) {
+        w->cache_len = 1;
+        for (Ast *c = w->list; c; c = c->next)
+            for (Ast *s = c->list; s; s = s->next)
+                if ((s->type == N_VAR && s->op != 'v') || s->type == N_CLASSDECL || s->type == N_FUNCDECL) w->cache_len = 2;
+    }
+    return w->cache_len == 2;
 }
 
 /* Declare the function declarations of a statement list (hoisting). */
@@ -2529,6 +2699,10 @@ static void hoist_functions(Ast *first, Frame *f) {
 
 static int exec_list(Ast *first, Frame *f, Value *out) {
     hoist_functions(first, f);
+    return exec_statements(first, f, out);
+}
+
+static int exec_statements(Ast *first, Frame *f, Value *out) {
     for (Ast *s = first; s; s = s->next) {
         int r = exec(s, f, out);
         if (r != C_NORMAL) return r;
@@ -2562,7 +2736,34 @@ static int loop_continues(int r, JsStr *label, int *stop) {
 static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label);
 static int exec_for_in(Ast *n, Frame *f, Value *out, JsStr *label);
 
-static int exec(Ast *n, Frame *f, Value *out) { return exec_labeled(n, f, out, NULL); }
+static int exec(Ast *n, Frame *f, Value *out) {
+    if (!n) return C_NORMAL;
+    switch (n->type) { /* (the most common kinds: exec_labeled has a big stack frame) */
+    case N_EXPR:
+        js_exec_line = n->line;
+        TRY(check_limits());
+        return eval_unused(n->a, f, out);
+    case N_RETURN:
+        js_exec_line = n->line;
+        TRY(check_limits());
+        if (n->a) TRY(eval(n->a, f, out));
+        else *out = v_undef();
+        return C_RETURN;
+    case N_IF: {
+        Value t;
+        js_exec_line = n->line;
+        TRY(check_limits());
+        TRY(eval(n->a, f, &t));
+        return exec(to_boolean(t) ? n->b : n->c, f, out);
+    }
+    case N_BLOCK:
+        if (block_is_lexical(n)) break;
+        js_exec_line = n->line;
+        TRY(check_limits());
+        return exec_statements(n->list, f, out);
+    }
+    return exec_labeled(n, f, out, NULL);
+}
 
 /* Give the loop's variable (or target) its value for a turn. */
 static int loop_bind(Ast *n, Frame *f, Frame *turn, Value v) {
@@ -2694,7 +2895,7 @@ static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label) {
     }
     case N_EMPTY: return C_NORMAL;
     case N_BLOCK: {
-        if (!block_is_lexical(n)) return exec_list(n->list, f, out);
+        if (!block_is_lexical(n)) return exec_statements(n->list, f, out); /* (no functions to declare) */
         Frame inner = *f;
         inner.env = env_new(f->env);
         return exec_list(n->list, &inner, out);
@@ -2725,6 +2926,7 @@ static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label) {
         }
     case N_FOR: {
         Frame lf = *f;
+        unsigned kept = closures_made;
         int per_iteration = n->a && n->a->type == N_VAR && n->a->op != 'v';
         if (per_iteration) lf.env = env_new(f->env);
         if (n->a) {
@@ -2742,8 +2944,9 @@ static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label) {
             }
             int stop, r = loop_continues(exec(n->d, &lf, out), label, &stop);
             if (stop) return r;
-            if (per_iteration) { /* a fresh copy of the loop variables, for closures made in the body */
-                Env *next = env_new(f->env);
+            if (per_iteration && kept != closures_made) { /* a fresh copy of the loop variables, for closures made in the body */
+                Env *next = env_new_for(f->env, lf.env->n);
+                kept = closures_made;
                 for (int i = 0; i < lf.env->n; i++) str_shared(lf.env->vals[i]), env_define(next, lf.env->names[i], lf.env->vals[i], lf.env->consts[i]);
                 lf.env = next;
             }
@@ -2814,7 +3017,7 @@ static int exec_labeled(Ast *n, Frame *f, Value *out, JsStr *label) {
         Value d;
         TRY(eval(n->a, f, &d));
         Frame sf = *f;
-        sf.env = env_new(f->env);
+        if (switch_is_lexical(n)) sf.env = env_new(f->env);
         Ast *start = NULL, *def = NULL;
         for (Ast *c = n->list; c && !start; c = c->next) {
             if (!c->a) {

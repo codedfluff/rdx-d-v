@@ -1,0 +1,16 @@
+<!DOCTYPE html><body><pre id=out></pre><script>
+var res=[];
+function t(name,f){var a=performance.now();f();res.push(name+': '+Math.round(performance.now()-a)+' ms');}
+t('loop',function(){var s=0;for(var i=0;i<600000;i++){s+=i&7;}return s;});
+t('calls',function(){function f(a,b){return a+b;}var s=0;for(var i=0;i<250000;i++)s=f(s,i);});
+t('props',function(){var o={a:1,b:2,c:3};for(var i=0;i<300000;i++){o.a=o.b+o.c;o.b=i;}});
+t('method',function(){function P(x){this.x=x;}P.prototype.get=function(){return this.x;};var p=new P(3),s=0;for(var i=0;i<200000;i++)s+=p.get();});
+t('closure',function(){function mk(){var n=0;return function(){n++;return n;};}var f=mk();for(var i=0;i<250000;i++)f();});
+t('array',function(){var a=[];for(var i=0;i<200000;i++)a.push(i);var s=0;for(i=0;i<a.length;i++)s+=a[i];});
+t('objects',function(){for(var i=0;i<120000;i++){var o={x:i,y:i+1,z:[i]};}});
+t('strings',function(){var m={};for(var i=0;i<60000;i++){m['k'+(i%500)]=i;}var s='';for(i=0;i<60000;i++)s+=String.fromCharCode(65+i%26);return s.indexOf('ZZ');});
+t('es6',function(){let s=0;for(let i=0;i<100000;i++){const {a,b}={a:i,b:2};s+=[a,b].map(x=>x*2)[0];}});
+t('switch',function(){var s=0;for(var i=0;i<250000;i++){switch(i%6){case 0:s++;break;case 1:s+=2;break;case 2:s+=3;break;case 5:s--;break;default:s+=1;}}});
+t('try',function(){for(var i=0;i<100000;i++){try{if(i%50==0)throw i;}catch(e){}finally{}}});
+document.getElementById('out').textContent=res.join('\n');
+</script></body>

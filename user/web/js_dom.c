@@ -3066,7 +3066,9 @@ static int js_next_timer(void) {
     return net >= 0 && net < wait ? net : wait;
 }
 
-/* Run the timers that are due. Returns how many ran. */
+/* Run the timers that are due. Returns how many ran. (After a while the
+   rest wait: the user may have clicked or typed.) */
+#define TIMERS_MS 40
 static int js_run_timers(void) {
     net_deliver();
     media_run();
@@ -3084,7 +3086,8 @@ static int js_run_timers(void) {
     for (int pass = 0; pass < 64; pass++) {
         int found = -1;
         for (int i = 0; i < timer_count; i++) {
-            if (timers[i].due <= now && (found < 0 || timers[i].due < timers[found].due)) found = i;
+            if (timers[i].due <= now && (found < 0 || timers[i].due < timers[found].due || /* (as many at once: in the order they were set) */
+                                         (timers[i].due == timers[found].due && timers[i].id < timers[found].id))) found = i;
         }
         if (found < 0) break;
         Timer t = timers[found];
@@ -3100,6 +3103,7 @@ static int js_run_timers(void) {
         }
         run_microtasks();
         ran++;
+        if (uptime_ms() - now >= TIMERS_MS) break;
     }
     return ran;
 }
@@ -4074,9 +4078,7 @@ static void gc_free(Gc *g) {
         if (o->node && o->cls == CL_NODE && o->node->js == o) o->node->js = NULL;
     } else if (g->kind == K_ENV) {
         Env *e = (Env *)g;
-        free(e->names);
-        free(e->vals);
-        free(e->consts);
+        if (env_vals_own(e)) free(e->vals);
         free(e->index);
     } else {
         free(((JsStr *)g)->wide);
@@ -4175,7 +4177,14 @@ static void gc_finish(void) {
     }
     heap_n = kept;
     heap_live = live;
-    gc_trigger = bytes < GC_TRIGGER_MIN ? GC_TRIGGER_MIN : bytes > GC_TRIGGER_MAX ? GC_TRIGGER_MAX : bytes;
+    /* As much again as is alive, so that clean-ups cost a big page no more
+       than a small one; but no more than a sixteenth of the free memory
+       when that is short. */
+    sys_info memory;
+    size_t most = GC_TRIGGER_MAX;
+    if (bytes > most && sysinfo(&memory) == 0 && memory.mem_total > memory.mem_used && (memory.mem_total - memory.mem_used) / 16 > most)
+        most = (memory.mem_total - memory.mem_used) / 16;
+    gc_trigger = bytes < GC_TRIGGER_MIN ? GC_TRIGGER_MIN : bytes > most ? most : bytes;
     heap_since_gc = 0;
     gc_index_fresh = 0;
 }
@@ -4336,7 +4345,7 @@ static u64 user_input_at; /* when the user last did something (shared by all rea
    while the user scrolls or types, unless it would soon happen anyway. */
 static void js_maybe_gc(void) {
     u64 now = uptime_ms();
-    if (heap_since_gc > (now - user_input_at < 1000 ? gc_trigger / 8 * 7 : gc_trigger / 2)) {
+    if (heap_since_gc > (now - user_input_at < 1000 ? gc_trigger / 8 * 7 : gc_trigger / 4 * 3)) {
         js_gc();
         gc_runs++;
         if (getenv("BROWSER_TIMING")) printf("[gc] collection %d: %d objects alive, %d ms\n", gc_runs, (int)heap_live, (int)(uptime_ms() - now));

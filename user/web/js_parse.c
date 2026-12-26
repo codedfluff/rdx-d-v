@@ -30,7 +30,7 @@ struct Ast { /* (88 bytes: big scripts make hundreds of thousands) */
     unsigned flags : 24;
     int op;      /* operator (punctuator code), or 'v' / 'l' / 'c' for var / let / const */
     int line;
-    int cache_len;
+    int cache_len; /* calls, functions: where in the source + 1; blocks, switches: whether they declare names; names, a.b: where it was found last */
     Ast *a, *b, *c, *d;
     Ast *list;   /* first child of a list */
     Ast *next;   /* next in the list this node is in */
@@ -332,14 +332,30 @@ static int ident_wide(int pos) {
     return n;
 }
 
-static int is_keyword_before_regex(const JsStr *s) {
-    static const char *words[] = {"return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw",
-                                  "case", "do", "else", "yield", "await", NULL};
-    for (int i = 0; words[i]; i++) {
-        if ((int)strlen(words[i]) == s->len && memcmp(words[i], s->s, (size_t)s->len) == 0) return 1;
-    }
+enum { WORD_RESERVED = 1, WORD_BEFORE_REGEX = 2 /* a / after it starts a regular expression */, WORD_BEFORE_PAREN = 4 /* its ( ) belong to a statement */ };
+
+static int word_in(const char *const *words, const char *s, int len) {
+    for (int i = 0; words[i]; i++)
+        if (words[i][0] == s[0] && (int)strlen(words[i]) == len && memcmp(words[i], s, (size_t)len) == 0) return 1;
     return 0;
 }
+
+/* (asked once for every string that is interned) */
+static int word_kind(const char *s, int len) {
+    static const char *const reserved[] = {"break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete",
+                                           "do", "else", "export", "extends", "finally", "for", "function", "if", "import", "in",
+                                           "instanceof", "new", "return", "super", "switch", "this", "throw", "try", "typeof", "var",
+                                           "void", "while", "with", "null", "true", "false", NULL};
+    static const char *const before_regex[] = {"return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw",
+                                               "case", "do", "else", "yield", "await", NULL};
+    static const char *const before_paren[] = {"if", "while", "for", "with", NULL};
+    if (len < 2 || len > 10 || s[0] < 'a' || s[0] > 'y') return 0;
+    return (word_in(reserved, s, len) ? WORD_RESERVED : 0) | (word_in(before_regex, s, len) ? WORD_BEFORE_REGEX : 0) |
+           (word_in(before_paren, s, len) ? WORD_BEFORE_PAREN : 0);
+}
+
+/* (names in a program are always interned) */
+static int reserved(const JsStr *s) { return s->word & WORD_RESERVED; }
 
 /* A regular expression; its first / is at L.pos. */
 static void lex_regex(void) {
@@ -367,10 +383,7 @@ static void lex_regex(void) {
 
 static void next_token(void) {
     Token *t = &L.tok;
-    static const char *const before_paren[] = {"if", "while", "for", "with", NULL};
-    int paren_of_statement = 0;
-    if (t->type == T_IDENT && t->str && t->str->len < 6)
-        for (int i = 0; before_paren[i]; i++) paren_of_statement |= !strcmp(before_paren[i], t->str->s);
+    int paren_of_statement = t->type == T_IDENT && t->str && (t->str->word & WORD_BEFORE_PAREN);
     t->newline_before = 0;
     t->str = NULL;
     if (parse_failed) {
@@ -466,7 +479,7 @@ static void next_token(void) {
             L.line = line;
             t->str = interned(buf_done(&b));
         }
-        L.regex_ok = !after_dot && !escaped && is_keyword_before_regex(t->str);
+        L.regex_ok = !after_dot && !escaped && (t->str->word & WORD_BEFORE_REGEX) != 0;
         return;
     }
     /* numbers */
@@ -589,7 +602,7 @@ static int memchr_safe(const char *s, int n, char c) {
 static int is_p(int code) { return L.tok.type == T_PUNCT && L.tok.punct == code; }
 
 static int is_word(const char *w) {
-    return L.tok.type == T_IDENT && L.tok.str->len == (int)strlen(w) && memcmp(L.tok.str->s, w, (size_t)L.tok.str->len) == 0;
+    return L.tok.type == T_IDENT && L.tok.str->s[0] == w[0] && L.tok.str->len == (int)strlen(w) && memcmp(L.tok.str->s, w, (size_t)L.tok.str->len) == 0;
 }
 
 static int eat(int code) {
@@ -621,18 +634,6 @@ static void end_statement(void) {
     if (eat(';')) return;
     if (is_p('}') || L.tok.type == T_EOF || L.tok.newline_before) return;
     syntax_error("expected ;");
-}
-
-static const char *RESERVED[] = {"break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete",
-                                 "do", "else", "export", "extends", "finally", "for", "function", "if", "import", "in",
-                                 "instanceof", "new", "return", "super", "switch", "this", "throw", "try", "typeof", "var",
-                                 "void", "while", "with", "null", "true", "false", NULL};
-
-static int reserved(const JsStr *s) {
-    for (int i = 0; RESERVED[i]; i++) {
-        if ((int)strlen(RESERVED[i]) == s->len && memcmp(RESERVED[i], s->s, (size_t)s->len) == 0) return 1;
-    }
-    return 0;
 }
 
 typedef struct {

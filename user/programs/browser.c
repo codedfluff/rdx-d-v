@@ -2672,9 +2672,11 @@ int main(int argc, char **argv) {
     go(argc > 1 ? argv[1] : HOME, 0, NULL);
     gui_message m;
     int timing = getenv("BROWSER_TIMING") != NULL;
-    u64 turn = 0;
+    u64 turn = 0, ran_at = 0, paged_at = 0, framed_at = 0;
+    int ran = 0;
     while (!closing) {
-        if (timing && turn && uptime_ms() - turn >= 100) printf("[turn] %d ms without looking at the mouse and keys\n", (int)(uptime_ms() - turn));
+        if (timing && turn && uptime_ms() - turn >= 100) printf("[turn] %d ms without looking at the mouse and keys: scripts %d (%d timers), page %d, frames %d\n", (int)(uptime_ms() - turn),
+                                                                     (int)(ran_at - turn), ran, (int)(paged_at - ran_at), (int)(framed_at - paged_at));
         turn = 0;
         tabs_work();
         if (closing) break;
@@ -2690,9 +2692,12 @@ int main(int argc, char **argv) {
         } else if (left) {
             tabs_finish();
         }
-        js_run_timers();
+        ran = js_run_timers();
+        ran_at = uptime_ms();
         after_js();
+        paged_at = uptime_ms();
         realms_run_others();
+        framed_at = uptime_ms();
         if (frames_changed) {
             frames_changed = 0;
             draw();

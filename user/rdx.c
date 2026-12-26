@@ -454,9 +454,15 @@ static mutex_t heap_lock, out_lock;
 /* ---------------------------------------------------------------- strings */
 
 size_t strlen(const char *s) {
-    size_t n = 0;
-    while (s[n]) n++;
-    return n;
+    const char *p = s;
+    for (; (size_t)p & 7; p++)
+        if (!*p) return (size_t)(p - s);
+    for (;; p += 8) { /* eight at a time (never past the page the end is in) */
+        u64 v = *(const u64 *)p;
+        if ((v - 0x0101010101010101ull) & ~v & 0x8080808080808080ull) break;
+    }
+    while (*p) p++;
+    return (size_t)(p - s);
 }
 
 int tolower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
@@ -726,6 +732,7 @@ static void *slab_take(size_t size) {
     size_t at = s->free_list;
     if (at) {
         s->free_list = *(size_t *)(at + 8);
+        __builtin_prefetch((void *)s->free_list, 1); /* (the next one asked for) */
     } else {
         at = (size_t)(s + 1) + (size_t)s->cut++ * piece;
         *(size_t *)at = SLAB_PIECE | piece;

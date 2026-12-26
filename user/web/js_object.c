@@ -145,7 +145,10 @@ static int set_proto(JsObj *o, JsObj *proto, int *ok) {
 /* An element by its id, as a property of the window (js_dom.c). */
 static int named_element(JsStr *key, Value *out);
 
-static int get_from(JsObj *o, JsStr *key, Value receiver, Value *out) {
+/* (hint: see own_prop_at) */
+static int get_from_at(JsObj *o, JsStr *key, Value receiver, Value *out, int *hint) {
+    /* the names some objects have without there being a property */
+    int special = key->index >= 0 || key == S_length || key == S_name || key == S_prototype;
     for (JsObj *p = o; p; p = p->proto) {
         if (p->proxy) return proxy_get(p, key, receiver, out);
         if (p->cls > CL_NODE) {
@@ -153,7 +156,8 @@ static int get_from(JsObj *o, JsStr *key, Value receiver, Value *out) {
             int r = dom_get(p, key, out, &handled);
             if (handled || r != C_NORMAL) return r;
         }
-        if (p->cls == CL_ARRAY || p->cls == CL_ARGUMENTS) {
+        if (!special) {
+        } else if (p->cls == CL_ARRAY || p->cls == CL_ARGUMENTS) {
             if (key == S_length && !(p->cls == CL_ARGUMENTS && (p->frozen & OF_LENGTH))) {
                 *out = v_num(p->alen);
                 return C_NORMAL;
@@ -197,7 +201,7 @@ static int get_from(JsObj *o, JsStr *key, Value receiver, Value *out) {
                 return C_NORMAL;
             }
         }
-        Prop *pr = own_prop(p, key);
+        Prop *pr = own_prop_at(p, key, hint);
         if (pr) {
             if (pr->flags & P_ACCESSOR) {
                 if (!pr->get) {
@@ -216,8 +220,13 @@ static int get_from(JsObj *o, JsStr *key, Value receiver, Value *out) {
     return C_NORMAL;
 }
 
-static int get_value(Value obj, JsStr *key, Value *out) {
-    if (obj.t == V_OBJ) return get_from(obj.u.o, key, obj, out);
+static int get_from(JsObj *o, JsStr *key, Value receiver, Value *out) {
+    int hint = 0;
+    return get_from_at(o, key, receiver, out, &hint);
+}
+
+static int get_value_at(Value obj, JsStr *key, Value *out, int *hint) {
+    if (obj.t == V_OBJ) return get_from_at(obj.u.o, key, obj, out, hint);
     if (is_nullish(obj)) return throw_type("Cannot read properties of ", obj.t == V_NULL ? "null" : "undefined", NULL);
     if (obj.t == V_STR) {
         if (key == S_length) {
@@ -229,7 +238,12 @@ static int get_value(Value obj, JsStr *key, Value *out) {
             return C_NORMAL;
         }
     }
-    return get_from(proto_of_primitive(obj), key, obj, out);
+    return get_from_at(proto_of_primitive(obj), key, obj, out, hint);
+}
+
+static int get_value(Value obj, JsStr *key, Value *out) {
+    int hint = 0;
+    return get_value_at(obj, key, out, &hint);
 }
 
 static int get_index(Value obj, Value key, Value *out) {

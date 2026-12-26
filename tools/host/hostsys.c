@@ -534,7 +534,7 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
         }
         return 0;
     }
-    case 52: memset((void *)a, 0, 104); return 0;
+    case 52: memset((void *)a, 0, 104); *(u64 *)a = 4ull << 30; ((u64 *)a)[1] = 1ull << 30; return 0; /* (4 GiB, 1 used) */
     case 54: return 0;
     case 57: memcpy((void *)a, "host", 5); return 4;
     case 61: return host_poll((pollfd *)a, (int)b, c);

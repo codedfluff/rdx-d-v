@@ -186,6 +186,7 @@ struct JsStr {
     int index; /* the array index it spells, or -1 (interned strings only) */
     int units; /* its length in UTF-16 units: n + 1 if it is all ASCII, -(n + 1) if not, 0 until asked */
     unsigned short *wide; /* those units, once something looked inside (not for ASCII) */
+    unsigned char word;   /* WORD_...: what it means to the parser (interned strings only) */
     char s[1];
 };
 
@@ -393,6 +394,8 @@ static int halves_joined(char *t, const char *a, const char *b) {
 static JsStr **intern_table;
 static int intern_count, intern_cap;
 
+static int word_kind(const char *s, int len); /* (js_parse.c) */
+
 static int canonical_index(const char *s, int len) {
     if (len == 0 || len > 9) return -1;
     if (s[0] == '0' && len > 1) return -1;
@@ -444,6 +447,7 @@ static JsStr *intern(const char *s, int len) {
     r->s[len] = 0;
     r->hash = h;
     r->index = canonical_index(s, len);
+    r->word = (unsigned char)word_kind(s, len);
     intern_table[at] = r;
     intern_count++;
     return r;
@@ -604,6 +608,7 @@ struct JsObj {
     JsObj *proto;
     Prop *props;
     int nprops, pcap;
+    unsigned long long filter; /* name_bit of every property there is (and of some deleted ones) */
     int *hidx; /* hash index into props, when there are many */
     int hcap;
     Value *arr; /* array elements */
@@ -629,7 +634,13 @@ static JsObj *obj_new_raw(int cls, JsObj *proto) {
     return o;
 }
 
+/* Looking for a name in one object or scope after another, most have to say
+   no: each keeps a set of 64 bits, one bit per name, and a bit that is not
+   there means the name is not. */
+static inline unsigned long long name_bit(const JsStr *name) { return 1ull << ((unsigned long long)name * 0x9E3779B97F4A7C15ull >> 58); }
+
 static int prop_slot(const JsObj *o, const JsStr *key) {
+    if (!(o->filter & name_bit(key))) return -1;
     if (o->hidx) {
         unsigned at = key->hash & (unsigned)(o->hcap - 1);
         while (o->hidx[at]) {
@@ -667,6 +678,18 @@ static Prop *own_prop(JsObj *o, JsStr *key) {
     return i < 0 ? NULL : &o->props[i];
 }
 
+/* The same, trying first the place where this bit of the program found the
+   name the last time (objects made by the same code have it at the same). */
+static inline Prop *own_prop_at(JsObj *o, JsStr *key, int *hint) {
+    if (!(o->filter & name_bit(key))) return NULL;
+    unsigned h = (unsigned)*hint;
+    if (h < (unsigned)o->nprops && o->props[h].key == key) return &o->props[h];
+    int i = prop_slot(o, key);
+    if (i < 0) return NULL;
+    *hint = i;
+    return &o->props[i];
+}
+
 /* Add or find an own property (key interned). */
 static Prop *prop_add(JsObj *o, JsStr *key) {
     int i = prop_slot(o, key);
@@ -687,6 +710,7 @@ static Prop *prop_add(JsObj *o, JsStr *key) {
     Prop *p = &o->props[o->nprops++];
     memset(p, 0, sizeof(*p));
     p->key = key;
+    o->filter |= name_bit(key);
     p->v = v_undef();
     if (key->index >= 0 && o->cls == CL_ARRAY) o->frozen |= OF_SPARSE;
     if (o->hidx && o->nprops * 2 <= o->hcap) {
@@ -756,15 +780,22 @@ struct Env {
     Gc gc;
     Env *parent;
     JsObj *object; /* the global scope: variables are its properties */
-    JsStr **names;
+    /* The variables: three lists in one piece of memory, which vals starts.
+       At first it is the end of this block itself (see env_new_for). */
     Value *vals;
+    JsStr **names;
     unsigned char *consts;
+    unsigned long long filter; /* name_bit of every name */
     int n, cap;
     /* Scopes with many names (a whole library wrapped in one function has
-       thousands) also have a hash table of them: a name's place + 1, 0 for
-       none; `mask` + 1 places, always at least half of them free. */
+       thousands) also have a hash table of them once one is searched: a
+       name's place + 1, 0 for none; `mask` + 1 places, always at least half
+       of them free. */
     unsigned *index, mask;
 };
+
+#define ENV_SLOT_BYTES (sizeof(Value) + sizeof(JsStr *) + 1)
+#define ENV_INDEX_FROM 16
 
 static unsigned env_hash(const JsStr *name) { return (unsigned)(((unsigned long long)name >> 4) * 0x9E3779B97F4A7C15ull >> 32); }
 
@@ -786,13 +817,31 @@ static void env_index_make(Env *e) {
 }
 
 
-static Env *env_new(Env *parent) {
-    Env *e = js_alloc(sizeof(Env), K_ENV);
+static void env_lists(Env *e, void *memory, int cap) {
+    e->vals = memory;
+    e->names = (JsStr **)(e->vals + cap);
+    e->consts = (unsigned char *)(e->names + cap);
+    e->cap = cap;
+}
+
+static int env_vals_own(const Env *e) { return e->vals && e->vals != (const Value *)(e + 1); }
+
+/* A scope with room for this many variables (more can still be added). */
+static Env *env_new_for(Env *parent, int cap) {
+    size_t extra = ENV_SLOT_BYTES * (size_t)cap;
+    Env *e = js_alloc(sizeof(Env) + extra, K_ENV);
     e->parent = parent;
+    if (cap && e->gc.perm != 2) { /* (2: there was no memory) */
+        env_lists(e, e + 1, cap);
+        heap_since_gc -= extra; /* (as when they were allocated apart: clean-ups come no more often) */
+    }
     return e;
 }
 
-static Value *env_slot(Env *e, JsStr *name) {
+static Env *env_new(Env *parent) { return env_new_for(parent, 3); }
+
+static Value *env_search(Env *e, JsStr *name) {
+    if (e->n >= ENV_INDEX_FROM && !e->index) env_index_make(e);
     if (e->index) {
         for (unsigned k = env_hash(name) & e->mask; e->index[k]; k = (k + 1) & e->mask)
             if (e->names[e->index[k] - 1] == name) return &e->vals[e->index[k] - 1];
@@ -802,6 +851,40 @@ static Value *env_slot(Env *e, JsStr *name) {
         if (e->names[i] == name) return &e->vals[i];
     }
     return NULL;
+}
+
+static inline Value *env_slot(Env *e, JsStr *name) { return e->filter & name_bit(name) ? env_search(e, name) : NULL; }
+
+static int env_grow(Env *e) {
+    int cap = e->cap ? e->cap * 2 : 4;
+    Value *memory = malloc(ENV_SLOT_BYTES * (size_t)cap), *old = env_vals_own(e) ? e->vals : NULL;
+    if (!memory) return 0;
+    Env was = *e;
+    env_lists(e, memory, cap);
+    if (e->n) {
+        memcpy(e->vals, was.vals, sizeof(Value) * (size_t)e->n);
+        memcpy(e->names, was.names, sizeof(JsStr *) * (size_t)e->n);
+        memcpy(e->consts, was.consts, (size_t)e->n);
+    }
+    free(old);
+    if (e->index) env_index_make(e);
+    return 1;
+}
+
+/* Add a name the scope is known not to have. */
+static inline Value *env_add(Env *e, JsStr *name, Value v, int is_const) {
+    if (e->n == e->cap && !env_grow(e)) {
+        js_oom_where(__LINE__);
+        static Value dummy;
+        return &dummy;
+    }
+    int at = e->n++;
+    e->names[at] = name;
+    e->vals[at] = v;
+    e->consts[at] = (unsigned char)is_const;
+    e->filter |= name_bit(name);
+    if (e->index) env_index_add(e, at);
+    return &e->vals[at];
 }
 
 static Value *env_define(Env *e, JsStr *name, Value v, int is_const) {
@@ -815,27 +898,7 @@ static Value *env_define(Env *e, JsStr *name, Value v, int is_const) {
         *slot = v;
         return slot;
     }
-    if (e->n == e->cap) {
-        int cap = e->cap ? e->cap * 2 : 4;
-        JsStr **names = realloc(e->names, sizeof(JsStr *) * (size_t)cap);
-        Value *vals = names ? realloc(e->vals, sizeof(Value) * (size_t)cap) : NULL;
-        unsigned char *consts = vals ? realloc(e->consts, (size_t)cap) : NULL;
-        if (names) e->names = names;
-        if (vals) e->vals = vals;
-        if (!names || !vals || !consts) {
-            js_oom_where(__LINE__);
-            static Value dummy;
-            return &dummy;
-        }
-        e->consts = consts;
-        e->cap = cap;
-        if (cap >= 16) env_index_make(e);
-    }
-    e->names[e->n] = name;
-    e->vals[e->n] = v;
-    e->consts[e->n] = (unsigned char)is_const;
-    if (e->index) env_index_add(e, e->n);
-    return &e->vals[e->n++];
+    return env_add(e, name, v, is_const);
 }
 
 /* ---------------------------------------------------------------- numbers */
@@ -866,6 +929,7 @@ static double js_sqrt(double x) {
 }
 
 static double js_trunc(double x) {
+    if (x >= 1 && x < 2147483648.0) return (int)x; /* (nearly always) */
     if (!is_finite(x) || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;
     double t = (double)(long long)x;
     return t == 0 && x < 0 ? -0.0 : t;
@@ -881,6 +945,10 @@ static double js_ceil(double x) {
 static double js_fabs(double x) { return x < 0 ? -x : x; }
 
 static double js_fmod(double x, double y) {
+    if (x >= 0 && x < 2147483648.0 && y >= 1 && y < 2147483648.0) { /* (whole numbers, nearly always) */
+        int m = (int)x, n = (int)y;
+        if (m == x && n == y) return m % n;
+    }
     if (y == 0 || !is_finite(x) || is_nan(y)) return js_nan();
     if (!is_finite(y)) return x;
     double ay = js_fabs(y), ax = js_fabs(x);
@@ -1232,6 +1300,7 @@ static void number_to_text(double x, char *out) {
 }
 
 static int to_int32(double d) {
+    if (d > -2147483649.0 && d < 2147483648.0) return (int)d; /* (nearly always; cuts off the fraction) */
     if (!is_finite(d)) return 0;
     d = js_trunc(d);
     double m = js_fmod(d, 4294967296.0);
