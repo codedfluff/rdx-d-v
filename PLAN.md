@@ -36,7 +36,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
    `build/disk.img` while testing; tests use scratch disks.
 5. A new disk format keeps the old one readable, and keeps the old data until
    the new copy has been read back and compared.
-6. Kernel changes are tried with 1, 4 and 8 processors.
+6. Kernel changes are tried with 1, 4 and 8 processors (`RDX_CPUS=8 python tools/smoke.py`).
 7. Speed is measured before and after; a step that makes RDX slower is not done.
 8. Stuck on a step after three honest tries: write down why here, go on with
    the next, come back later.
@@ -95,7 +95,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 3.2 `mmap`: files and plain memory; programs loaded this way and shared between copies (L)
 - [ ] 3.3 Copy on write; `fork` for programs carried over from Unix (L)
 - [ ] 3.4 Swap: compressed in memory first, then on the RDX disk (L)
-- [ ] 3.5 Priorities: what the user looks at first, background work last; `nice` (M)
+- [x] 3.5 Priorities: what the user looks at first, background work last; `nice` (M)
 - [ ] 3.6 Limits per program: memory, processor, open files (M)
 - [ ] 3.7 Waiting without polling: a futex, and one call that waits for files, sockets, timers, processes and windows (M)
 - [ ] 3.8 All network and local calls sleep until woken instead of retrying (M)
@@ -133,7 +133,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 5.5 History kept across restarts, Ctrl+R search, grey suggestions, colours as you type, Tab for options (M)
 - [x] 5.6 Aliases, `~/.shrc`, a prompt you can change (S)
 - [x] 5.7 `2>`, `2>&1`, `|&` (S)
-- [~] 5.8 (all but `ln` and `chmod`, which need 2.7, `nice`, which needs 3.7, and `lsof`) Missing tools: `ln`, `chmod`, `stat`, `file`, `diff`, `patch`, `cut`, `tr`, `sed`, `awk`, `xargs`, `basename`, `dirname`, `test`, `expr`, `bc`, `cal`, `which`, `time`, `watch`, `timeout`, `split`, `cmp`, `sha256sum`, `base64`, `strings`, `mktemp`, `nice`, `pgrep`, `pkill`, `lsof` (L together)
+- [~] 5.8 (all but `ln` and `chmod`, which need 2.7, and `lsof`) Missing tools: `ln`, `chmod`, `stat`, `file`, `diff`, `patch`, `cut`, `tr`, `sed`, `awk`, `xargs`, `basename`, `dirname`, `test`, `expr`, `bc`, `cal`, `which`, `time`, `watch`, `timeout`, `split`, `cmp`, `sha256sum`, `base64`, `strings`, `mktemp`, `nice`, `pgrep`, `pkill`, `lsof` (L together)
 - [x] 5.9 `tar`, `zip`, `unzip`, `gzip` (M)
 - [ ] 5.10 A `less` with search, and `man` pages for every program, also as a help app (M)
 - [ ] 5.11 Terminal: tabs, split panes, a long history to scroll and search, links to click, all the usual escape codes (M)
@@ -321,7 +321,7 @@ the waves are mixed, so that each stretch has something to see as well:
 1. **Solid:** 1.1-1.4, 1.6-1.8, 1.11 (done)
 2. **Disk:** 2.1-2.6, 2.12, then 3.13 (done)
 3. **Doom:** 14.1-14.10, 14.12 (with 3.9) (done)
-4. **Handy:** 5.1-5.3, 5.6-5.9, 9.4, 9.20, 11.5 (done but for `ln`, `chmod`, `nice`, `lsof` of 5.8)
+4. **Handy:** 5.1-5.3, 5.6-5.9, 9.4, 9.20, 11.5 (done but for `ln`, `chmod`, `lsof` of 5.8)
 5. **Quick:** 3.1, 3.5, 3.7-3.9, 11.1, 11.3, 11.4
 6. **Safe:** 1.9, 1.10, 1.12, 2.7, 4.1-4.4
 7. **World:** 6.1, 6.2, 6.4, 6.6, 7.1, 7.2
@@ -340,3 +340,5 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-26: **Doom finished** (14.1-14.10, 14.12, 3.9): the four recorded demos of Freedoom play to their ends (95-157 pictures a second when not held back), a level is finished by keys sent from a test, 35 pictures a second over the whole screen with the processor busy 9 % of the time; an hour of demos: memory 300.8 MiB at its start and at its end, no gaps in the sound, still answers. A demo that ends as recorded shows that the rules are followed, but the same demos were not played by another Doom for comparison: nothing from the downloads was run on the PC. Not there: two players, `-merge`, most of DEHACKED (only texts and frames). Not tested: a real PC, real loudspeakers, the original `DOOM.WAD`.
 - 2026-12-26: 5.1, 5.2, 5.3, 5.6, 5.7, 5.9 and nearly all of 5.8 (part of Handy): 137 shell scripts print in RDX exactly what they print under dash with the GNU tools (`tools/shtests`). `sleep` counts seconds now, `mv` replaces a file in one step (1,504 more pretended power cuts, no damage), `setjmp` is in the C library. `bc`, `zip`, `watch`, `cal` and `file` were only checked by a few examples each.
 - 2026-12-26: **Handy finished** but for `ln`, `chmod`, `nice` and `lsof` of 5.8, with 9.4, 9.20 and 11.5: a tour at the first start, Help, the Run box, menus by keyboard (Super+X, Ctrl+Alt+Delete), bookmarks, the pages visited, suggestions under the address bar, and tabs that come back after a restart. Smoke passes in 165 s (it was 143 s). The tour, clicks on suggestions and the page of bookmarks were looked at in pictures and have no check in smoke. Not tested: several browser windows changing bookmarks at the same time, a history of thousands of pages, a real PC.
+- 2026-12-26: **Correction:** until today most parts of the smoke test ran with one processor whatever was asked for; only the network part (and Doom) had four. What the lines above say about 4 and 8 processors holds for those parts only. `RDX_CPUS` now sets it for every part (4 if it is not set), and each part checks that they all run.
+- 2026-12-26: 3.1 and 3.5 (part of Quick): memory comes when it is first touched (64 MiB asked for: 20 us, was 10 ms; a program from start to end 25 us, was 44, with one processor). With 24 busy programs, one that waits gets its turn within 0.2 ms, was up to 105 ms. Measured in QEMU only. With several processors, waking one that has nothing to do costs about 50 us there (`pingpong`), before and after; not improved yet.

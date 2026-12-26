@@ -28,11 +28,15 @@ int main(int argc, char **argv) {
         if (waiting) {
             /* If a signal arrives while this waits, the handler runs and
                read() then returns EINTR: go round and look at the flags. */
-            char line[64];
-            i64 n = read(0, line, sizeof(line) - 1);
+            static char line[64];
+            static i64 got; /* (what is typed may come in pieces) */
+            i64 n = read(0, line + got, sizeof(line) - 1 - (size_t)got);
             if (n == EINTR) continue;
             if (n <= 0) break;
-            line[n] = 0;
+            got += n;
+            if (line[got - 1] != '\n' && got < (i64)sizeof(line) - 1) continue;
+            line[got] = 0;
+            got = 0;
             printf("read: %s", line);
         } else {
             sleep_ms(50);

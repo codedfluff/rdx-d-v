@@ -572,29 +572,29 @@ extern "sysv64" fn interrupt_dispatch(frame: *mut Frame) -> *mut Frame {
                 tick();
             }
             timer::eoi();
-            sched::schedule(frame, ticked)
+            sched::schedule(frame, sched::Why::Turn)
         }
         timer::VEC_SPURIOUS => frame,
         // Another CPU made a task runnable and saw this one idle.
         timer::VEC_RESCHEDULE => {
             timer::eoi();
             crate::memory::flush_tlb(); // (or page tables changed: see memory::flush_everywhere)
-            sched::schedule(frame, false)
+            sched::schedule(frame, sched::Why::Turn)
         }
         VEC_KEYBOARD => {
             keyboard::poll();
             pic_eoi(1);
             // A key may have woken a waiting task: run it now, not at the
             // next tick.
-            sched::schedule(frame, false)
+            sched::schedule(frame, sched::Why::Turn)
         }
         VEC_MOUSE => {
             keyboard::poll(); // the mouse's bytes come through the same port
             pic_eoi(12);
-            sched::schedule(frame, false)
+            sched::schedule(frame, sched::Why::Turn)
         }
         VEC_SYSCALL => syscall::handle(frame),
-        VEC_YIELD => sched::schedule(frame, false),
+        VEC_YIELD => sched::schedule(frame, sched::Why::Yield),
         39 => frame, // spurious IRQ7: no EOI
         47 => {
             outb(PIC1, 0x20); // spurious IRQ15: EOI the master only

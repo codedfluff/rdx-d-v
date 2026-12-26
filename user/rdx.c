@@ -440,6 +440,12 @@ void sleep_ms(u64 ms) {
 u64 uptime_ms(void) { return (u64)syscall(4, 0, 0, 0); }
 u64 time_us(void) { return (u64)syscall(79, 0, 0, 0); }
 void sleep_until_us(u64 time) { syscall(80, (i64)time, 0, 0); }
+int proc_nice(int pid) {
+    i64 r = syscall(81, pid, 0, 0);
+    return r < 0 ? 100 : (int)r - 20;
+}
+int proc_nice_set(int pid, int nice) { return syscall(81, pid, 1, nice) < 0 ? -1 : 0; }
+void proc_front(int pid) { syscall(81, pid, 2, 0); }
 int getpid(void) { return (int)syscall(5, 0, 0, 0); }
 
 void *sbrk(i64 increment) {

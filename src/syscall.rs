@@ -59,7 +59,7 @@
 //!  74 proc_memory(pid)              75 memory of programs (see procmem.rs)
 //!  76 file_seek(fd, offset, from)   77 file_truncate(fd, size)
 //!  78 sync()                        79 time_us()   microseconds since boot
-//!  80 sleep_until_us(time)
+//!  80 sleep_until_us(time)              81 priority(pid, what, niceness)
 //!
 //! Calls that have to wait (for a key, a pipe, another process) do not block
 //! inside the kernel. They back the instruction pointer up over the 2-byte
@@ -466,7 +466,7 @@ fn task_record(t: &sched::TaskInfo) -> [u8; 64] {
     record[4..8].copy_from_slice(&t.id.to_le_bytes());
     record[8..12].copy_from_slice(&state.to_le_bytes());
     record[12..16].copy_from_slice(&t.cpu.map_or(-1i32, |c| c as i32).to_le_bytes());
-    record[16..24].copy_from_slice(&(t.cpu_ticks * 1000 / TICK_HZ).to_le_bytes());
+    record[16..24].copy_from_slice(&(t.cpu_us / 1000).to_le_bytes());
     record[24..32].copy_from_slice(&(t.started * 1000 / TICK_HZ).to_le_bytes());
     record[32..36].copy_from_slice(&(t.user as u32).to_le_bytes());
     let name = t.name.as_bytes();
@@ -528,7 +528,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         ($on:expr) => {{
             f.rip -= 2;
             sched::block_current($on, seen);
-            return sched::schedule(frame, false);
+            return sched::schedule(frame, sched::Why::Turn);
         }};
     }
     macro_rules! settle {
@@ -538,7 +538,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 Outcome::Retry(on) => retry!(on),
                 Outcome::BrokenPipe => {
                     close_all(sched::exit_current(141));
-                    return sched::schedule(frame, false);
+                    return sched::schedule(frame, sched::Why::Turn);
                 }
             }
         };
@@ -550,7 +550,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         0 => {
             close_all(sched::current_process());
             close_all(sched::exit_current(a as i64));
-            return sched::schedule(frame, false);
+            return sched::schedule(frame, sched::Why::Turn);
         }
         // write: to standard output
         1 => match user_bytes(a, b) {
@@ -576,7 +576,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         3 => {
             f.rax = 0;
             sched::sleep_current(crate::timer::now_us() + a.saturating_mul(1000));
-            return sched::schedule(frame, false);
+            return sched::schedule(frame, sched::Why::Turn);
         }
         // uptime_ms
         4 => crate::timer::now_us() / 1000,
@@ -605,7 +605,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // yield
         9 => {
             f.rax = 0;
-            return sched::schedule(frame, false);
+            return sched::schedule(frame, sched::Why::Yield);
         }
         // console control
         10 => match terminal() {
@@ -664,7 +664,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // thread_exit: end the calling thread only
         13 => {
             close_all(sched::exit_thread());
-            return sched::schedule(frame, false);
+            return sched::schedule(frame, sched::Why::Turn);
         }
         // thread_join(tid): wait until that thread has finished
         14 => {
@@ -934,7 +934,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             let result = if sched::send_signal(a as u32, b as u32).is_ok() { 0 } else { ERROR };
             // The caller may just have ended itself.
             f.rax = result;
-            return sched::schedule(frame, false);
+            return sched::schedule(frame, sched::Why::Turn);
         }
         // getenv: the variable's value; returns its length, -1 if unset
         46 => match (user_name(a), sched::current_process()) {
@@ -1132,7 +1132,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 let recheck = arch::ticks() + if sockets { 10 } else { 100 };
                 f.rip -= 2;
                 sched::block_until_us(Wait::Poll, seen, recheck, deadline);
-                return sched::schedule(frame, false);
+                return sched::schedule(frame, sched::Why::Turn);
             }
             if copy_to_user(a, &entries) { ready } else { ERROR }
         }
@@ -1369,9 +1369,22 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             f.rax = 0;
             if a > crate::timer::now_us() {
                 sched::sleep_current(a);
-                return sched::schedule(frame, false);
+                return sched::schedule(frame, sched::Why::Turn);
             }
             0
+        }
+        // priority: of a process (0: the caller): what=0 get, 1 set to
+        // `c`, 2 the user looks at it now. Its niceness + 20.
+        81 => {
+            let pid = if a == 0 { sched::current_pid() } else { a as u32 };
+            if b == 2 {
+                sched::set_front(a as u32);
+            }
+            let set = (b == 1).then_some((c as i64).clamp(-20, 19) as i8);
+            match sched::nice(pid, set) {
+                Some(nice) => (nice + 20) as u64,
+                None => fail("no such program"),
+            }
         }
         _ => ERROR,
     };

@@ -335,6 +335,7 @@ static void set_focus(int slot) {
         touch_window(&windows[focused]);
     }
     focused = slot;
+    proc_front(slot >= 0 && windows[slot].client >= 0 && clients[windows[slot].client].pid ? clients[windows[slot].client].pid : getpid());
     if (slot >= 0) {
         note_leave();
         send_to(windows[slot].client, MSG_FOCUS, windows[slot].id, 1, 0, 0, NULL);
@@ -2323,6 +2324,7 @@ int main(int argc, char **argv) {
         close(listener);
         return boot ? 0 : 1;
     }
+    proc_nice_set(0, -5); /* (what it starts does not get this) */
     setenv("RDX_DESKTOP", "1"); /* (so the shells in its terminals do not start another) */
     frame = canvas_new(screen.width, screen.height);
     load_settings();

@@ -278,6 +278,9 @@ typedef struct {
 } proc_info;
 #define TASK_STATES {"ready", "running", "sleeping", "waiting", "dead"}
 int proc_list(int index, proc_info *out);       /* 0, or -1 past the end */
+int proc_nice(int pid);                         /* how much it matters: -20 (most) to 19, usually 0; 100: no such program */
+int proc_nice_set(int pid, int nice);           /* 0, or -1 (pid 0: this program, in all of these) */
+void proc_front(int pid);                       /* (for the desktop) the user looks at this program now: it gets more */
 i64 proc_memory(int pid);                       /* bytes it has to itself, or -1 */
 
 typedef struct {

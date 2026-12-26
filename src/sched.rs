@@ -175,9 +175,13 @@ struct Task {
     /// timer sees to that.
     fine_at: u64,
     fine_cpu: usize,
-    /// (Idle tasks) the tick at which it began to run.
+    /// While it runs: since when (all of these in microseconds).
     since: u64,
-    cpu_ticks: u64,
+    cpu_us: u64,
+    /// What it has had, by which its next turn is decided (see `Why`).
+    vtime: u64,
+    /// -20 (matters most) to 19.
+    nice: i8,
     /// When the task was created, in ticks since boot.
     started: u64,
     /// None for kernel threads, which all share the kernel's address space.
@@ -192,11 +196,67 @@ struct Task {
     _kstack: Option<memory::KernelStack>,
 }
 
+/// Why the scheduler is called.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Why {
+    /// The running task has had its turn, or something more urgent may be
+    /// there: it goes on if it is still the one with the best claim.
+    Turn,
+    /// It has nothing to do now: anything else goes first.
+    Yield,
+}
+
+// Who runs next: the task that has had the least so far. `vtime` counts the
+// microseconds each has run, and goes slower for one that matters more, so
+// that it gets more. A task that slept does not collect a claim for all
+// that time, only a small lead: enough to go before the busy ones at once.
+// Nobody is ever shut out altogether, however unimportant.
+
+/// A task that wakes up is put this far ahead of the one furthest behind.
+const LEAD_US: u64 = 6_000;
+/// It takes the processor from one that is ahead of it by more than this.
+const WORTH_US: u64 = 1_000;
+/// The program the user is looking at counts this many times as much.
+const FRONT: u64 = 3;
+/// How much a niceness of -20 to 19 counts: each step a fifth less.
+const WEIGHTS: [u64; 40] = {
+    let mut table = [1024u64; 40];
+    let mut i = 20;
+    while i > 0 {
+        i -= 1;
+        table[i] = table[i + 1] * 5 / 4;
+    }
+    i = 21;
+    while i < 40 {
+        table[i] = table[i - 1] * 4 / 5;
+        i += 1;
+    }
+    table
+};
+
 struct Scheduler {
+    /// What the task furthest behind has had (only ever grows).
+    vmin: u64,
+    /// The process whose window has the keyboard (0: none).
+    front: u32,
     tasks: Vec<Task>,
     current: [u32; MAX_CPUS],
     idle: [u32; MAX_CPUS],
     next_id: u32,
+}
+
+impl Task {
+    /// It has something to do again.
+    fn ready(&mut self, vmin: u64) {
+        self.state = State::Ready;
+        self.waiting = None;
+        self.vtime = self.vtime.max(vmin.saturating_sub(LEAD_US));
+    }
+
+    /// Waiting for a processor?
+    fn can_run(&self) -> bool {
+        !self.idle && self.state == State::Ready && self.on_cpu.is_none()
+    }
 }
 
 impl Scheduler {
@@ -232,17 +292,55 @@ impl Scheduler {
         let mut woke = 0;
         for t in self.tasks.iter_mut() {
             if t.state == State::Blocked && (t.waiting == Some(on) || t.waiting == Some(Wait::Poll)) {
-                t.state = State::Ready;
-                t.waiting = None;
+                t.ready(self.vmin);
                 woke += 1;
             }
         }
-        self.kick_idle(woke);
+        self.nudge(woke);
+    }
+
+    /// How much a task counts.
+    fn weight(&self, t: &Task) -> u64 {
+        WEIGHTS[(t.nice + 20) as usize] * if t.pid == self.front { FRONT } else { 1 }
+    }
+
+    fn weight_of_current(&mut self) -> u64 {
+        let i = self.index_of(self.current[arch::cpu_id()]).expect("current task vanished");
+        self.weight(&self.tasks[i])
+    }
+
+    /// Up to `count` tasks just became runnable: have idle CPUs pick them up,
+    /// or the CPU whose task has the least claim to it.
+    fn nudge(&mut self, count: usize) {
+        if count == 0 || self.kick_idle(count) == 0 {
+            return;
+        }
+        let Some(best) = self.tasks.iter().filter(|t| t.can_run()).map(|t| t.vtime).min() else { return };
+        let now = crate::timer::now_us();
+        let mut worst: Option<(usize, u64)> = None;
+        for cpu in 0..CPUS.load(Ordering::Relaxed) as usize {
+            if self.current[cpu] == self.idle[cpu] {
+                continue; // (told already)
+            }
+            let Some(i) = self.index_of(self.current[cpu]) else { continue };
+            let t = &self.tasks[i];
+            let had = t.vtime + now.saturating_sub(t.since) * 1024 / self.weight(t);
+            if worst.map_or(true, |(_, most)| had > most) {
+                worst = Some((cpu, had));
+            }
+        }
+        if let Some((cpu, had)) = worst {
+            // (To this CPU too: it comes when the interrupt or call is over.)
+            if had > best + WORTH_US && !KICKED[cpu].swap(true, Ordering::Relaxed) {
+                crate::timer::send_ipi(APIC_IDS[cpu].load(Ordering::Relaxed), crate::timer::VEC_RESCHEDULE as u32);
+            }
+        }
     }
 
     /// Up to `count` tasks just became runnable: nudge that many idle CPUs
-    /// so they pick them up now rather than at their next timer tick.
-    fn kick_idle(&mut self, mut count: usize) {
+    /// so they pick them up now rather than at their next timer tick. How
+    /// many are left without one.
+    fn kick_idle(&mut self, mut count: usize) -> usize {
         let me = arch::cpu_id();
         let cpus = CPUS.load(Ordering::Relaxed) as usize;
         for cpu in 0..cpus {
@@ -254,6 +352,7 @@ impl Scheduler {
                 count -= 1;
             }
         }
+        count
     }
 
     /// Send a signal to a process. Returns false if there is no such live
@@ -279,9 +378,8 @@ impl Scheduler {
             }
             // Interrupt whatever it was waiting for.
             if matches!(t.state, State::Blocked | State::Sleeping) {
-                t.state = State::Ready;
-                t.waiting = None;
-                self.kick_idle(1);
+                t.ready(self.vmin);
+                self.nudge(1);
             }
         }
         true
@@ -322,8 +420,10 @@ fn idle_task(id: u32, cpu: usize) -> Task {
         deadline: 0,
         fine_at: u64::MAX,
         fine_cpu: 0,
-        since: 0,
-        cpu_ticks: 0,
+        since: crate::timer::now_us(),
+        cpu_us: 0,
+        vtime: 0,
+        nice: 0,
         started: arch::ticks(),
         process: None,
         stack_place: None,
@@ -338,7 +438,7 @@ fn idle_task(id: u32, cpu: usize) -> Task {
 pub fn init() {
     APIC_IDS[0].store(crate::timer::local_id(), Ordering::Relaxed);
     *SCHED.lock() =
-        Some(Scheduler { tasks: vec![idle_task(0, 0)], current: [0; MAX_CPUS], idle: [0; MAX_CPUS], next_id: 1 });
+        Some(Scheduler { vmin: 0, front: 0, tasks: vec![idle_task(0, 0)], current: [0; MAX_CPUS], idle: [0; MAX_CPUS], next_id: 1 });
 }
 
 /// The same for a secondary CPU: its start-up code becomes its idle task.
@@ -385,6 +485,21 @@ fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Opti
     let s = guard.as_mut().expect("scheduler not initialised");
     let id = s.next_id;
     s.next_id += 1;
+    // A thread is like the others of its process; a program as unimportant
+    // as the one that starts it, but not as important; and the kernel's own
+    // work comes before programs, but for what can wait.
+    let like = s.tasks.iter().find(|t| pid != 0 && t.pid == pid).map(|t| t.nice);
+    let nice = like.unwrap_or_else(|| match name {
+        "memory" | "crashes" if process.is_none() => 15,
+        _ if process.is_none() => -10,
+        _ => s.current().nice.max(0),
+    });
+    // It comes after the one that starts it, which mostly has more to do
+    // first (the rest of a pipeline).
+    let (now, count) = (crate::timer::now_us(), s.weight_of_current());
+    let by = s.current();
+    let vtime = if by.idle { 0 } else { by.vtime + now.saturating_sub(by.since) * 1024 / count };
+    let vtime = vtime.clamp(s.vmin, s.vmin + LEAD_US);
     s.tasks.push(Task {
         id,
         pid: if pid == 0 { id } else { pid },
@@ -400,7 +515,9 @@ fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Opti
         fine_at: u64::MAX,
         fine_cpu: 0,
         since: 0,
-        cpu_ticks: 0,
+        cpu_us: 0,
+        vtime,
+        nice,
         started: arch::ticks(),
         process,
         stack_place,
@@ -409,7 +526,7 @@ fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Opti
         kstack_top: top as u64,
         _kstack: Some(stack),
     });
-    s.kick_idle(1);
+    s.nudge(1);
     id
 }
 
@@ -550,7 +667,7 @@ pub fn spawn_thread_in(process: Arc<Process>, pid: u32, entry: u64, arg1: u64, a
 /// On return the scheduler lock is STILL HELD: the caller is still standing
 /// on the old task's stack. `finish_switch` releases it once that is no
 /// longer true.
-pub fn schedule(frame: *mut Frame, timer_tick: bool) -> *mut Frame {
+pub fn schedule(frame: *mut Frame, why: Why) -> *mut Frame {
     let mut guard = SCHED.lock();
     let Some(s) = guard.as_mut() else {
         crate::timer::arm(false, u64::MAX);
@@ -559,17 +676,17 @@ pub fn schedule(frame: *mut Frame, timer_tick: bool) -> *mut Frame {
     let cpu = arch::cpu_id();
     KICKED[cpu].store(false, Ordering::Relaxed);
     let now = arch::ticks();
+    let now_us = crate::timer::now_us();
     let cur = s.index_of(s.current[cpu]).expect("current task vanished");
+    let weight = s.weight(&s.tasks[cur]);
 
     {
         let t = &mut s.tasks[cur];
         t.frame = frame as usize;
-        if t.idle {
-            t.cpu_ticks += now.saturating_sub(t.since); // (it does not tick)
-            t.since = now;
-        } else if timer_tick {
-            t.cpu_ticks += 1;
-        }
+        let ran = now_us.saturating_sub(t.since);
+        t.cpu_us += ran;
+        t.since = now_us;
+        t.vtime += (ran * 1024).div_ceil(weight);
         t.fine_cpu = cpu;
         if t.state == State::Running {
             t.state = State::Ready;
@@ -582,29 +699,35 @@ pub fn schedule(frame: *mut Frame, timer_tick: bool) -> *mut Frame {
         s.wake(Wait::Exit);
     }
     let mut wake = u64::MAX;
-    let mut now_us = 0; // (read only if it matters)
+    let mut woke = 0;
+    let vmin = s.vmin;
     for t in s.tasks.iter_mut().filter(|t| matches!(t.state, State::Sleeping | State::Blocked)) {
-        if t.fine_at != u64::MAX && now_us == 0 {
-            now_us = crate::timer::now_us();
-        }
         if now >= t.wake_at || now_us >= t.fine_at {
-            t.state = State::Ready;
-            t.waiting = None;
+            t.ready(vmin);
+            woke += 1;
         } else if t.fine_cpu == cpu {
             wake = wake.min(t.fine_at);
         }
     }
 
-    // Round-robin: the first ready task after the current one that no CPU
-    // is running. Failing that, this CPU's idle task.
+    // The ready task that has had the least and that no CPU is running (of
+    // equals the first after the current one). Failing that, this CPU's
+    // idle task.
     let n = s.tasks.len();
-    let mut next = None;
-    for i in 1..=n {
-        let t = &s.tasks[(cur + i) % n];
-        if !t.idle && t.state == State::Ready && t.on_cpu.is_none() {
-            next = Some((cur + i) % n);
-            break;
+    let mut next: Option<usize> = None;
+    let mut least = u64::MAX;
+    for i in (1..=n).map(|i| (cur + i) % n) {
+        let t = &s.tasks[i];
+        if t.idle || !matches!(t.state, State::Ready | State::Running) {
+            continue;
         }
+        least = least.min(t.vtime);
+        if t.can_run() && (i != cur || why != Why::Yield || next.is_none()) && next.map_or(true, |best| t.vtime < s.tasks[best].vtime) {
+            next = Some(i);
+        }
+    }
+    if least != u64::MAX {
+        s.vmin = s.vmin.max(least);
     }
     let next = next.unwrap_or_else(|| s.index_of(s.idle[cpu]).expect("idle task vanished"));
 
@@ -612,7 +735,7 @@ pub fn schedule(frame: *mut Frame, timer_tick: bool) -> *mut Frame {
     t.state = State::Running;
     t.on_cpu = Some(cpu);
     t.fine_at = u64::MAX;
-    t.since = now;
+    t.since = now_us;
     let idle = t.idle;
     if t.kstack_top != 0 {
         arch::set_kernel_stack(t.kstack_top);
@@ -621,8 +744,12 @@ pub fn schedule(frame: *mut Frame, timer_tick: bool) -> *mut Frame {
     let next_frame = t.frame as *mut Frame;
     s.current[cpu] = t.id;
     // Others that could run now: idle CPUs do not look by themselves.
-    let waiting = s.tasks.iter().filter(|t| !t.idle && t.state == State::Ready && t.on_cpu.is_none()).count();
-    s.kick_idle(waiting);
+    let waiting = s.tasks.iter().filter(|t| t.can_run()).count();
+    if waiting > 0 && woke > 0 {
+        s.nudge(waiting);
+    } else {
+        s.kick_idle(waiting);
+    }
     crate::timer::arm(idle, wake);
 
     core::mem::forget(guard);
@@ -635,6 +762,30 @@ pub fn schedule(frame: *mut Frame, timer_tick: bool) -> *mut Frame {
 pub fn finish_switch() {
     if UNLOCK_PENDING[arch::cpu_id()].swap(false, Ordering::Relaxed) {
         unsafe { SCHED.force_unlock() };
+    }
+}
+
+/// How much a process matters, -20 (most) to 19, and to change that. None:
+/// there is no such process.
+pub fn nice(pid: u32, set: Option<i8>) -> Option<i8> {
+    let mut guard = SCHED.lock();
+    let s = guard.as_mut()?;
+    let most = s.vmin + LEAD_US;
+    let mut found = None;
+    for t in s.tasks.iter_mut().filter(|t| t.pid == pid && !t.idle && t.state != State::Dead) {
+        if let Some(nice) = set {
+            t.nice = nice.clamp(-20, 19);
+            t.vtime = t.vtime.min(most); // (no old debts)
+        }
+        found = Some(t.nice);
+    }
+    found
+}
+
+/// The user looks at this process's window now.
+pub fn set_front(pid: u32) {
+    if let Some(s) = SCHED.lock().as_mut() {
+        s.front = pid;
     }
 }
 
@@ -878,7 +1029,7 @@ pub fn kill_current(frame: *mut Frame) -> Option<(u32, [u8; 32], *mut Frame)> {
     if in_user_mode {
         record_exit(pid, crate::crash::EXIT_CODE); // (a fault in the kernel may have been in the heap: no code then)
     }
-    Some((pid, name, schedule(frame, false)))
+    Some((pid, name, schedule(frame, Why::Yield)))
 }
 
 /// Kill a process (all its threads). Safe from interrupt context: a victim
@@ -1120,7 +1271,7 @@ pub struct TaskInfo {
     pub pid: u32,
     pub name: String,
     pub state: State,
-    pub cpu_ticks: u64,
+    pub cpu_us: u64,
     pub user: bool,
     pub cpu: Option<usize>,
     /// Ticks since boot at which it was started.
@@ -1137,7 +1288,7 @@ pub fn list() -> Vec<TaskInfo> {
                 pid: t.pid,
                 name: t.name.clone(),
                 state: t.state,
-                cpu_ticks: t.cpu_ticks + if t.idle && t.on_cpu.is_some() { arch::ticks().saturating_sub(t.since) } else { 0 },
+                cpu_us: t.cpu_us + if t.on_cpu.is_some() { crate::timer::now_us().saturating_sub(t.since) } else { 0 },
                 user: t.process.is_some(),
                 cpu: t.on_cpu,
                 started: t.started,

@@ -361,6 +361,9 @@ def connect(port):
     raise RuntimeError(f"could not connect to QEMU on port {port}")
 
 
+CPUS = os.environ.get("RDX_CPUS", "4")  # how many processors the machines have
+
+
 def start_qemu(machine="q35", extra=(), sata_disk=True, memory="256M"):
     global serial, mon, proc, cursor
     cursor = len(log)
@@ -374,7 +377,7 @@ def start_qemu(machine="q35", extra=(), sata_disk=True, memory="256M"):
         "-net", "none", "-no-reboot", "-display", "none",
         "-serial", f"tcp:127.0.0.1:{SERIAL_PORT},server=on,wait=off",
         "-monitor", f"tcp:127.0.0.1:{MONITOR_PORT},server=on,wait=off",
-    ] + list(extra))
+    ] + ([] if "-smp" in extra else ["-smp", CPUS]) + list(extra))
     serial = connect(SERIAL_PORT)
     mon = connect(MONITOR_PORT)
 
@@ -507,6 +510,7 @@ try:
         # ================================================================ first boot
         start_qemu()
         check("boots to shell prompt", wait_for("rdx> ", 60))
+        check(f"all {CPUS} processors run", f" {CPUS} CPU core(s) running" in log)
         check("SATA disk found and mounted", "saved file(s) restored from SATA disk" in log)
 
         check("help lists commands", run("help", "shutdown"))
@@ -651,6 +655,10 @@ try:
         wait_for("rdx> ", 5)
         free_after = re.findall(r"memory +\d+ K +(\d+) K", log)[-1]
         check("and all of it is given back", abs(int(free_after) - int(free_before)) < 1024)
+        check("the processors are shared by how much each program matters, and one that waited goes first",
+              run("schedtest", "the processors are shared well", 40) and wait_for("rdx> ", 5))
+        check("nice and renice", run("nice -n 7 nice", "7\r\n") and wait_for("rdx> ", 5) and run("nice -n -3 nice", "-3\r\n")
+              and wait_for("rdx> ", 5) and run("sleep 9 & renice 5 $!", "0 before, 5 now") and wait_for("rdx> ", 5))
         ok = run("memtest", "memtest: ", 20) and wait_for("rdx> ", 10)
         check("programs can read, change, map and run code in each other", ok and "memtest: all good" in log)
         for _ in range(20):
@@ -1371,7 +1379,7 @@ try:
         note_time = re.findall(r"(" + stamp + r")  note\.txt", log)
         check(f"files carry a modification time ({note_time[-1] if note_time else 'none'})", bool(note_time))
         check("system tools: uname, df, free, du, top",
-              run("uname -a", "x86_64, 1 CPU core(s)") and wait_for("rdx> ", 5)
+              run("uname -a", f"x86_64, {CPUS} CPU core(s)") and wait_for("rdx> ", 5)
               and run("df", "KiB free") and wait_for("rdx> ", 5)
               and run("free", "the heap the kernel keeps") and wait_for("rdx> ", 5)
               and run("du saved_dir", "saved_dir\r\n") and wait_for("rdx> ", 5)
@@ -1510,12 +1518,12 @@ try:
         # usual reference clocks (no HPET, no legacy PIT).
         mark = len(log)
         start_qemu("q35,hpet=off,pit=off",
-                   ["-smp", "4", "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,id=kbd0", "-device", "usb-mouse",
+                   ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,id=kbd0", "-device", "usb-mouse",
                     "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{FORWARD_PORT}-:8080",
                     "-device", "e1000,netdev=net0",
                     "-audiodev", f"wav,id=snd,path={SOUND}", "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=snd"])
         check("boots without HPET or PIT", wait_for("rdx> ", 60) and "calibrated against the ACPI timer" in log[mark:])
-        check("all 4 CPU cores start", "4 CPU core(s) running" in log[mark:])
+        check(f"all {CPUS} CPU cores start", f" {CPUS} CPU core(s) running" in log[mark:])
         # Check the GUEST's own clock, not host wall-clock: under host CPU load
         # QEMU runs slower than real time, which would wrongly fail a wall-clock
         # test even though the kernel's timer is perfectly accurate.
@@ -1803,10 +1811,11 @@ try:
         run("write /proc/settings input.pointer_speed=100", "rdx> ")
 
         # ---- multi-core: threads in parallel, and everything else still right ----
-        threads_ok = run("threads", "shared counter: 200000 (expected 200000) OK", 60) and wait_for("rdx> ", 10)
+        count = 50000 * max(2, int(CPUS))
+        threads_ok = run("threads", f"shared counter: {count} (expected {count}) OK", 60) and wait_for("rdx> ", 10)
         speedup = re.findall(r"speed-up: ([\d.]+)x", log[mark:])
-        check(f"threads run in parallel on 4 cores (speed-up {speedup[-1] if speedup else '?'}x)",
-              threads_ok and bool(speedup) and float(speedup[-1]) >= 2.0)
+        check(f"threads run in parallel on {CPUS} cores (speed-up {speedup[-1] if speedup else '?'}x)",
+              threads_ok and bool(speedup) and float(speedup[-1]) >= (2.0 if int(CPUS) >= 4 else 0.7))
         check("many threads on few cores still give the right answer",
               run("threads 16", "shared counter: 800000 (expected 800000) OK", 60) and "MISMATCH" not in log
               and wait_for("rdx> ", 10))
@@ -2137,7 +2146,7 @@ try:
     elif "doom" in PARTS:
         with open(os.path.join(ESP, "bin", "oneroom.wad"), "wb") as f:
             f.write(doomlevel.wad(doomlevel.level()))
-        doom_machine = dict(extra=["-smp", os.environ.get("DOOM_CPUS", "4"), "-audiodev", f"wav,id=snd,path={SOUND}",
+        doom_machine = dict(extra=["-smp", os.environ.get("DOOM_CPUS", CPUS), "-audiodev", f"wav,id=snd,path={SOUND}",
                                    "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=snd"], memory="512M")
 
         def leave_desktop():

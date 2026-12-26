@@ -837,7 +837,7 @@ fn ps() {
             state,
             core,
             if t.user { 3 } else { 0 },
-            t.cpu_ticks as f64 / TICK_HZ as f64,
+            t.cpu_us as f64 / 1e6,
             t.name,
             if t.id == me { " *" } else { "" }
         );
