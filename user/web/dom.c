@@ -149,6 +149,7 @@ typedef struct {
     short shadow[4];                /* x, y, blur, spread */
     unsigned shadow_color;
     unsigned char has_shadow;
+    unsigned char blur;             /* filter: blur(), px */
     /* transform: only its translation */
     Len tx, ty;
     unsigned char translated;

@@ -680,7 +680,9 @@ static void load(const char *address, const char *post) {
     Fetched f;
     u64 t0 = uptime_ms();
     fetch_navigating = 1;
-    int failed = fetch_url(url, post, &f, error) != 0; /* (url loses the fragment, may follow redirects) */
+    struct NetJob *here = load_from; /* (a frame's page, fetched already) */
+    load_from = NULL;
+    int failed = (here ? net_page_take(here, url, &f, error) : fetch_url(url, post, &f, error)) != 0; /* (url loses the fragment, may follow redirects) */
     fetch_navigating = 0;
     u64 t1 = uptime_ms();
     strcpy(base_url, url);
@@ -2697,6 +2699,7 @@ int main(int argc, char **argv) {
         after_js();
         paged_at = uptime_ms();
         realms_run_others();
+        if (dom_dirty) after_js(); /* (messages and frames' load events) */
         framed_at = uptime_ms();
         if (frames_changed) {
             frames_changed = 0;

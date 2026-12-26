@@ -36,6 +36,7 @@ typedef struct {
     int messages;        /* messages waiting for it */
     int started;         /* workers: running their script */
     int doomed;          /* to be taken down (terminate(), close()) */
+    struct NetJob *job;  /* frames: the page is still being fetched, and nothing else is there yet */
     char url[1024];      /* the page it shows (after redirects) */
     char src[1024];      /* frames: the address the <iframe> gave */
 } Realm;
@@ -133,12 +134,16 @@ static int realm_new(int kind) {
 static void free_page(void);
 static void realm_free_engine(void);
 static void messages_drop(int id);
+static struct NetJob *net_page(const char *url, int realm); /* (net.c) */
+static int net_page_ready(const struct NetJob *j);
+static void net_page_drop(struct NetJob *j);
 
 /* Take down realm i and everything in it (and its frames and workers). */
 static void realm_destroy(int i) {
     if (i < 0 || i >= MAX_REALMS || i == realm_now || !realm_list[i].used) return;
     for (int k = 1; k < MAX_REALMS; k++) /* its children first */
         if (realm_list[k].used && realm_list[k].parent == realm_list[i].id) realm_destroy(k);
+    if (realm_list[i].job) net_page_drop(realm_list[i].job);
     int back = realm_now;
     realm_switch(i);
     free_page();
@@ -184,6 +189,16 @@ static void frame_address(Node *n, char *out, size_t max) {
     resolve_url(base_url, src, out, max);
 }
 
+static struct NetJob *load_from; /* what load() is to take instead of fetching */
+
+/* Is a frame of the running page still being fetched? (Its load event waits.) */
+static int frames_waiting(void) {
+    int me = realm_list[realm_now].id;
+    for (int i = 1; i < MAX_REALMS; i++)
+        if (realm_list[i].used && realm_list[i].job && realm_list[i].parent == me) return 1;
+    return 0;
+}
+
 static void frame_load(int i, const char *url) {
     Realm *r = &realm_list[i];
     int back = realm_now;
@@ -191,6 +206,8 @@ static void frame_load(int i, const char *url) {
     realm_settings();
     layout_viewport_w = r->width;
     layout_viewport_h = r->height;
+    load_from = r->job;
+    r->job = NULL;
     load(url, NULL);
     load_images(NULL);
     page_finish();
@@ -229,6 +246,7 @@ static void frames_update(void) {
             if (realm_list[i].width != w || realm_list[i].height != h) { /* resized */
                 realm_list[i].width = w;
                 realm_list[i].height = h;
+                if (realm_list[i].job) continue;
                 int back = realm_now;
                 realm_switch(i);
                 layout_viewport_w = w;
@@ -249,7 +267,31 @@ static void frames_update(void) {
         strcpy(realm_list[i].url, url);
         strcpy(realm_list[i].src, url);
         if (getenv("BROWSER_TIMING")) printf("[frame] loading %s (%dx%d)\n", url, w, h);
-        frame_load(i, url);
+        if (!realm_dumping && (!strncasecmp(url, "http://", 7) || !strncasecmp(url, "https://", 8))) realm_list[i].job = net_page(url, realm_list[i].id);
+        if (!realm_list[i].job) frame_load(i, url);
+    }
+}
+
+static void frame_after_js(void);
+
+/* Show the frames whose pages have come. */
+static void frames_arrived(void) {
+    int back = realm_now;
+    for (int i = 1; i < MAX_REALMS; i++) {
+        Realm *r = &realm_list[i];
+        if (!r->used || !r->job || !net_page_ready(r->job)) continue;
+        int parent = realm_index(r->parent), was = frames_changed;
+        if (parent < 0) continue;
+        realm_switch(parent);
+        if (realm_now == parent) {
+            char url[1024]; /* (not static: that would be another realm's in there) */
+            strcpy(url, r->url);
+            frame_load(i, url);
+            if (parent != back) frame_after_js(); /* (what its load event did; the caller looks after its own) */
+        }
+        realm_switch(back);
+        if (!realm_on_show(i)) frames_changed = was; /* (another tab's) */
+        return; /* (one at a time: they take a while) */
     }
 }
 
@@ -259,6 +301,7 @@ static void paint_page(canvas *v, int scroll, int top, int left);
 static int frame_paint(Node *n, canvas *v, int x, int y) {
     int i = frame_of(n);
     if (i < 0) return 0;
+    if (realm_list[i].job) return 1; /* (nothing to show yet) */
     int fx, fy, w, h;
     frame_box(n, &fx, &fy, &w, &h);
     /* the part of the frame inside v */
@@ -282,7 +325,7 @@ static int frame_click(Node *n, int px, int py) {
     if (i < 0) return 0;
     int fx, fy, w, h;
     frame_box(n, &fx, &fy, &w, &h);
-    if (px < fx || py < fy || px >= fx + w || py >= fy + h) return 1;
+    if (realm_list[i].job || px < fx || py < fy || px >= fx + w || py >= fy + h) return 1;
     int back = realm_now;
     realm_switch(i);
     click_page(px - fx, py - fy);
@@ -304,7 +347,7 @@ static int realms_next_timer(void) {
     for (int i = 0; i < MAX_REALMS; i++) {
         Realm *r = &realm_list[i];
         if (!r->used || i == realm_now) continue;
-        int t = r->messages || r->doomed || (r->kind == REALM_WORKER && !r->started) ? 0
+        int t = r->job ? (net_page_ready(r->job) ? 0 : 4) : r->messages || r->doomed || (r->kind == REALM_WORKER && !r->started) ? 0
               : r->next_due ? (r->next_due <= now ? 0 : (int)(r->next_due - now)) : -1;
         if (t >= 0 && (best < 0 || t < best)) best = t;
     }
@@ -315,11 +358,12 @@ static int realms_next_timer(void) {
 /* Run what is due in the realms other than the running one (the running
    one's own timers are the caller's). */
 static void realms_run_others(void) {
+    frames_arrived();
     u64 now = uptime_ms();
     int back = realm_now;
     for (int i = 0; i < MAX_REALMS; i++) {
         Realm *r = &realm_list[i];
-        if (!r->used || i == back) continue;
+        if (!r->used || i == back || r->job) continue;
         if (r->doomed && i) {
             realm_destroy(i);
             continue;

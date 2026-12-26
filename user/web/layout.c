@@ -521,10 +521,31 @@ static void shift_subtree(Node *n, int dx, int dy) {
     }
 }
 
+/* Move what is in a box, not the box itself, `dy` down. */
+static void shift_content(Node *n, int dy) {
+    if (dy <= 0) return;
+    for (int i = n->items_from; i < n->items_to; i++) {
+        if (i == n->bg_item || (items[i].kind == IT_BORDER && items[i].node == n)) continue; /* (its background and border) */
+        items[i].y += dy;
+        if (items[i].clipped) {
+            items[i].clip[1] += dy;
+            items[i].clip[3] += dy;
+        }
+    }
+    for (Node *d = n->first; d; d = next_in_tree(d, n)) d->y += dy;
+    if (n->base_pass == layout_pass) n->base_y += dy;
+}
+
+/* A <button> that is not a flex box or a grid has its content in the middle. */
+static int centers_content(const Node *n) {
+    return is(n->tag, "button") && (n->style.display == D_BLOCK || n->style.display == D_INLINE_BLOCK);
+}
+
 /* Make a laid-out box taller (stretching it in a flex line or table row):
    its background and border grow with it. */
 static void stretch_to(Node *n, int h) {
     if (h <= n->h) return;
+    if (centers_content(n)) shift_content(n, (h - n->h) / 2);
     n->h = h;
     if (n->bg_item >= 0) {
         items[n->bg_item].h = h;
@@ -1277,6 +1298,7 @@ typedef struct {
     int grow, shrink;
     int cross;           /* its width in a column, its height (as measured) in a row */
     unsigned char frozen;
+    int text_from, text_to, text_h; /* loose text, once laid out: its items, and how high it is */
 } FlexItem;
 
 static int flex_order_cmp(const FlexItem *a, const FlexItem *b) { return a->node->style.order - b->node->style.order; }
@@ -1635,7 +1657,10 @@ static int layout_flex(Node *n, int left, int top, int width) {
             FlexItem *f = &list[k];
             Node *c = f->node;
             if (c->type == NODE_TEXT) {
+                f->text_from = item_count;
                 int h = layout_lines(n, c, c->next, x, x + f->size, y) - y;
+                f->text_to = item_count;
+                f->text_h = h;
                 if (h > line_h && !fixed) line_h = h;
                 x += f->size + gap;
                 continue;
@@ -1663,7 +1688,16 @@ static int layout_flex(Node *n, int left, int top, int width) {
         /* Cross-axis alignment within the line. */
         for (int k = i; k < j; k++) {
             Node *c = list[k].node;
-            if (c->type == NODE_TEXT) continue;
+            if (c->type == NODE_TEXT) { /* (aligned as the container says) */
+                int down = line_h - list[k].text_h;
+                if (s->align_items == AL_CENTER) down /= 2;
+                else if (s->align_items != AL_END) down = 0;
+                for (int m = list[k].text_from; m < list[k].text_to && down; m++) {
+                    items[m].y += down;
+                    if (items[m].clipped) items[m].clip[1] += down, items[m].clip[3] += down;
+                }
+                continue;
+            }
             int align = flex_align(c, s), outer = c->h + margin(c, 0, width) + margin(c, 2, width);
             int ta = c->style.margin_len[0].unit == 'a', ba = c->style.margin_len[2].unit == 'a';
             if (ta || ba) shift_subtree(c, 0, ta && line_h > outer ? (line_h - outer) / (ba ? 2 : 1) : 0);
@@ -2848,6 +2882,7 @@ static void layout_box(Node *n, int x, int y, int width) {
         items[border_item].h = n->h;
     }
     n->items_to = item_count;
+    if (h > content_h && centers_content(n)) shift_content(n, (h - content_h) / 2);
     if (cuts_off(n) && !measuring && !is_replaced(n)) scroll_content(n, content_from, content_h);
     /* overflow: hidden cuts its content off at its padding box; the
        "visually hidden" clip cuts all of it. */

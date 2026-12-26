@@ -539,19 +539,19 @@ static int font_size_word(const char *v) {
 }
 
 /* line-height: 0 for normal, px, or a factor (stored * -100), as the
-   Style keeps it. */
+   Style keeps it. (No height at all is kept as the factor 0.01.) */
 static int parse_line_height(const char *v, int current, int size) {
     while (is_space(*v)) v++;
     if (!strncasecmp(v, "normal", 6) || !strncasecmp(v, "initial", 7)) return 0;
     if (!strncasecmp(v, "inherit", 7) || !strncasecmp(v, "unset", 5)) return current;
     int used, n = number100(v, &used);
     if (!used) return current;
-    if (!v[used] || is_space(v[used]) || v[used] == '!') return n > 0 ? -n : current;
+    if (!v[used] || is_space(v[used]) || v[used] == '!') return n > 0 ? -n : n == 0 ? -1 : current;
     int ok;
     Len l = parse_len(v, size, &ok);
     if (!ok) return current;
     if (l.unit == '%') return l.value > 0 ? (int)((long long)l.value * size / 10000) : current;
-    if (l.unit == 'p') return l.value > 0 ? l.value : current;
+    if (l.unit == 'p') return l.value > 0 ? l.value : l.value == 0 ? -1 : current;
     return current;
 }
 
@@ -804,7 +804,13 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
         }
         return;
     case 'f':
-        if (!strcmp(name, "font-weight")) {
+        if (!strcmp(name, "filter")) { /* (only blur, and only of the box's own background) */
+            const char *b = strstr(v, "blur(");
+            int ok = 0;
+            Len l = {0};
+            if (b) l = parse_len(b + 5, font, &ok);
+            s->blur = (unsigned char)(ok && l.unit == 'p' && l.value > 0 ? l.value > 100 ? 100 : l.value : 0);
+        } else if (!strcmp(name, "font-weight")) {
             int used, n = number100(v, &used);
             s->bold = used ? n >= 60000 : (word_is(v, "bold") || word_is(v, "bolder"));
         } else if (!strcmp(name, "font-size")) {
@@ -2486,6 +2492,7 @@ static const char DEFAULT_CSS[] =
     "textarea{font-size:13px}"
     "button,input[type=submit],input[type=button],input[type=reset]{border:1px solid #767676;"
     "background-color:#e9e9ed;color:#000000;padding:2px 8px;cursor:pointer}"
+    "button{text-align:center;line-height:normal}button,input[type=submit],input[type=button],input[type=reset]{box-sizing:border-box}"
     "input[type=checkbox],input[type=radio]{border:0;padding:0;background-color:transparent}"
     "textarea{white-space:pre}"
     "audio{display:none}audio[controls]{display:inline-block}"

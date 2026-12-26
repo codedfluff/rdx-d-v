@@ -16,6 +16,7 @@ typedef struct NetJob {
     volatile int state;
     int gone;                /* nobody wants it any more */
     int later;               /* pictures: after everything else */
+    int page;                /* what a frame is to show (realm.c takes it) */
     int mode, with_cookies;  /* with_cookies: also to other sites */
     char url[2048], from[1024], method[16], type[200];
     char *headers, *body;
@@ -206,8 +207,9 @@ static int net_perform(NetJob *j) {
     rq.content_type = j->type[0] ? j->type : NULL;
     rq.headers = j->headers;
     rq.from = j->from;
-    rq.script = 1;
-    rq.url_max = sizeof(j->url);
+    rq.script = !j->page;
+    rq.navigation = j->page;
+    rq.url_max = j->page ? 1024 : sizeof(j->url);
     rq.cookies_everywhere = j->with_cookies;
     int failed = fetch_request(j->url, &rq, &j->f, j->error) != 0;
     if (failed && j->later) failed = fetch_request(j->url, &rq, &j->f, j->error) != 0; /* (a picture: a connection may break once) */
@@ -285,6 +287,32 @@ static void net_submit(NetJob *j) {
     if (strncasecmp(j->url, "http://", 7) && strncasecmp(j->url, "https://", 8)) /* (a file or blob: at once) */
         j->state = net_perform(j) == 0 ? NET_DONE : NET_FAILED;
     net_start();
+}
+
+/* The page a frame is to show, fetched while everything else goes on. */
+static NetJob *net_page(const char *url, int realm) {
+    NetJob *j = net_new(url, "GET");
+    if (!j) return NULL;
+    j->realm = realm;
+    j->page = 1;
+    j->mode = MODE_NO_CORS;
+    j->from[0] = 0; /* (as when a page is opened by its address) */
+    net_submit(j);
+    return j;
+}
+
+static int net_page_ready(const NetJob *j) { return j->state >= NET_DONE; }
+static void net_page_drop(NetJob *j) { j->gone = 1; }
+
+/* Take it, as fetch_url gives it: 0, or -1 with the reason in `error`. */
+static int net_page_take(NetJob *j, char *url, Fetched *f, char *error) {
+    int failed = j->state == NET_FAILED;
+    strcpy(url, j->url);
+    strcpy(error, j->error);
+    *f = j->f;
+    memset(&j->f, 0, sizeof(j->f));
+    j->gone = 1;
+    return failed ? -1 : 0;
 }
 
 /* ---------------------------------------------------------------- for prelude_net.js */
@@ -458,7 +486,7 @@ static void net_mark(void) {
 static int net_next(void) {
     int me = my_realm_id(), wait = -1;
     for (NetJob *j = net_jobs; j; j = j->next) {
-        if (j->realm != me && !j->gone) continue;
+        if ((j->realm != me && !j->gone) || (j->page && !j->gone)) continue;
         if (j->state >= NET_DONE) {
             int blocked = 0; /* (a script whose turn it is not yet) */
             for (int i = 0; i < waiting_scripts_n; i++)
@@ -512,7 +540,7 @@ static void net_deliver(void) {
     /* (the list may change while a callback runs: start over after each) */
     for (int guard = 0; guard < 200; guard++) {
         NetJob *j = net_jobs;
-        while (j && !(j->realm == me && !j->gone && j->state >= NET_DONE && !script_job(j))) j = j->next;
+        while (j && !(j->realm == me && !j->gone && !j->page && j->state >= NET_DONE && !script_job(j))) j = j->next;
         if (!j) break;
         Value f = net_take_callback(j->id);
         j->gone = 1;

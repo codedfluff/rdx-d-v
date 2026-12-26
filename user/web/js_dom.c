@@ -3047,6 +3047,7 @@ static int waiting_scripts_n;
 static int images_due; /* pictures fetched with the page have load events due */
 static int load_wanted; /* the load event is due, once the scripts being fetched have run */
 static void page_finish(void);
+static int frames_waiting(void); /* (realm.c) */
 static void image_events(void);
 static void render_observers(void);
 static void scroll_events(void);
@@ -3054,7 +3055,7 @@ static int js_fire(Node *target, const char *type, int bubbles, int cancelable);
 
 /* Milliseconds until the next timer (-1: none). */
 static int js_next_timer(void) {
-    if (images_due || render_wanted() || page_scrolled || elements_scrolled || (load_wanted && !waiting_scripts_n)) return 0;
+    if (images_due || render_wanted() || page_scrolled || elements_scrolled || (load_wanted && !waiting_scripts_n && !frames_waiting())) return 0;
     int net = net_next(), media = media_next();
     if (media >= 0 && (net < 0 || media < net)) net = media;
     if (!timer_count && !refresh_due) return net;
@@ -3073,7 +3074,7 @@ static int js_run_timers(void) {
     net_deliver();
     media_run();
     if (images_due) image_events();
-    if (load_wanted && !waiting_scripts_n) page_finish();
+    if (load_wanted && !waiting_scripts_n && !frames_waiting()) page_finish();
     if (page_scrolled || elements_scrolled) scroll_events();
     if (render_wanted()) render_observers();
     u64 now = uptime_ms();
@@ -4856,7 +4857,7 @@ static void image_events(void) {
    scripts it put in are still being fetched). */
 static void page_finish(void) {
     if (images_due) image_events();
-    load_wanted = waiting_scripts_n > 0;
+    load_wanted = waiting_scripts_n > 0 || frames_waiting();
     if (load_wanted || page_loaded) return;
     page_loaded = 1;
     js_fire(document, "readystatechange", 0, 0);

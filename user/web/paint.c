@@ -886,8 +886,9 @@ static void box_blur(unsigned char *m, int w, int h, int r, int vertical) {
     free(line);
 }
 
-static void paint_shadow(canvas *v, int x, int y, int w, int h, const Style *s, const Radii *radii) {
-    int blur = s->shadow[2], spread = s->shadow[3];
+/* shadow: x, y, blur, spread. under: also where the box itself is (a blurred box). */
+static void paint_shadow(canvas *v, int x, int y, int w, int h, const short shadow[4], unsigned color, int under, const Radii *radii) {
+    int blur = shadow[2], spread = shadow[3];
     int sw = w + 2 * spread, sh = h + 2 * spread;
     if (sw <= 0 || sh <= 0) return;
     int pad = blur;
@@ -930,8 +931,8 @@ static void paint_shadow(canvas *v, int x, int y, int w, int h, const Style *s, 
             box_blur(m->mask, mw, mh, br / 2 + (k == 0 ? br % 2 : 0), 1);
         }
     }
-    unsigned a0 = color_alpha(s->shadow_color);
-    int bx = x + s->shadow[0] - spread - pad, by = y + s->shadow[1] - spread - pad;
+    unsigned a0 = color_alpha(color);
+    int bx = x + shadow[0] - spread - pad, by = y + shadow[1] - spread - pad;
     for (int py = 0; py < m->mh; py++) {
         int vy = by + py;
         if (vy < 0 || vy >= v->height) continue;
@@ -941,8 +942,8 @@ static void paint_shadow(canvas *v, int x, int y, int w, int h, const Style *s, 
             int vx = bx + px;
             if (vx < 0 || vx >= v->width || !mrow[px]) continue;
             /* (not under the box itself: its background covers that, or should show through) */
-            if (vx >= x && vx < x + w && vy >= y && vy < y + h && (!radii || round_cover(radii, (float)w, (float)h, vx - x, vy - y) == 16)) continue;
-            blend_px(&row[vx], s->shadow_color, a0 * mrow[px] / 255);
+            if (!under && vx >= x && vx < x + w && vy >= y && vy < y + h && (!radii || round_cover(radii, (float)w, (float)h, vx - x, vy - y) == 16)) continue;
+            blend_px(&row[vx], color, a0 * mrow[px] / 255);
         }
     }
 }
@@ -998,7 +999,12 @@ static void paint_page(canvas *v, int scroll, int top, int left) {
         switch (it->kind) {
         case IT_RECT:
             if (it->node && it->node->type == NODE_ELEMENT && it->node->style.has_shadow && it->node->bg_item == i)
-                paint_shadow(v, x, y, it->w, it->h, &it->node->style, round ? &radii : NULL);
+                paint_shadow(v, x, y, it->w, it->h, it->node->style.shadow, it->node->style.shadow_color, 0, round ? &radii : NULL);
+            if (it->node && it->node->type == NODE_ELEMENT && it->node->style.blur && it->node->bg_item == i && !it->node->style.bg_image) {
+                const short soft[4] = {0, 0, (short)(2 * it->node->style.blur), 0}; /* (a shadow's blur is twice a filter's) */
+                paint_shadow(v, x, y, it->w, it->h, soft, it->color, 1, round ? &radii : NULL);
+                break;
+            }
             if (it->node && it->node->type == NODE_ELEMENT && it->node->style.mask_image) { /* (shown only through its mask) */
                 paint_masked(v, x, y, it->w, it->h, it->node, it->color);
                 break;
