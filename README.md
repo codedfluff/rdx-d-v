@@ -189,11 +189,11 @@ These files in `user/files` come from other projects, under their own licences:
 - the Liberation fonts (SIL Open Font License; `liberation-license.txt`)
 - DejaVu Sans (`dejavu-license.txt`)
 - the Brotli dictionary (MIT; `brotli-license.txt`)
+- `roots.pem`, Mozilla's CA certificate list (MPL 2.0)
 
 `user/doom` is id Software's Doom by way of doomgeneric, a separate program under the GPL
 version 2 (`user/doom/LICENSE`; what was changed for RDX is in `user/doom/README`). The game data
 is not in this repository: put `freedoom1.wad.gz` and `freedoom2.wad.gz` (Freedoom, packed with
 gzip) into `games` before building, or copy your own `DOOM.WAD` into `/Games` on RDX.
-- `roots.pem`, Mozilla's CA certificate list (MPL 2.0)
 
 Everything else was written for RDX.
