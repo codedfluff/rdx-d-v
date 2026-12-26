@@ -1,0 +1,37 @@
+Doom for RDX
+============
+
+This folder is a separate program under its own licence, the GNU General
+Public License version 2 (see LICENSE).
+
+Where it comes from
+-------------------
+doomgeneric, https://github.com/ozkl/doomgeneric, commit
+e257a09527062bfb986b6e5e0780839b6cbd5b71: id Software's published source of
+Doom (1993-1996) by way of Chocolate Doom (Simon Howard and others).
+
+Left out: the parts for other systems (X11, SDL, Allegro, Windows and so on),
+i_input.c, i_cdmus.c, i_scale.c, gusconf.c, w_file.c, w_file_stdc.c and
+i_endoom.c. What the game needs of them is in the rdx_ files.
+
+Changed (each place is marked "(RDX"): d_main.c, doomfeatures.h, i_system.c,
+i_timer.c, m_config.c, r_bsp.c, r_defs.h, r_plane.c, r_things.h, w_wad.c; and
+i_sound.c (one include less). They keep settings and saved games in /Games/Doom, show errors in
+the window, read packed .wad.gz files, and allow more walls, things and floors
+in one picture than the game of 1993 did.
+
+Written for RDX
+---------------
+rdx_main.c    the window, keys, mouse, time, and the page that asks which game
+rdx_game.c    input for the game, WAD files, the texts and frames of DEHACKED
+rdx_texts.h   the texts that DEHACKED may change (made from d_englsh.h)
+rdx_audio.c   sound effects, and mixing them with the music
+rdx_music.c   the synthesizer that plays the scores
+
+The game data
+-------------
+Levels, pictures and sounds are not here. build.cmd copies games\*.gz and
+games\*.txt onto the boot disk if there are any: freedoom1.wad.gz and
+freedoom2.wad.gz (gzip of the files in freedoom-0.13.0.zip,
+https://freedoom.github.io) with their licence and credits. Without them Doom
+says what it needs, and the smoke test leaves its Doom part out.

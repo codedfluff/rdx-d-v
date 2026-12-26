@@ -55,6 +55,7 @@ typedef struct {
     int minimized;
     int z;        /* (after a crash: how far in front it was) */
     int unsaved;  /* it has work that is not saved (MSG_UNSAVED) */
+    int keys, grab, full, full_from, frame; /* (play.c) */
     int progress; /* how far its work is, plus 1 (MSG_PROGRESS); 0: none */
     int desk;    /* the desktop it is on */
     int snapped; /* the half or quarter of the screen it fills (ZONE_...) */
@@ -150,6 +151,7 @@ static App APPS[] = {
     {"Clock", "clock", 'k', ICON_CLOCK, "Time in other cities, alarms, a timer and a stopwatch"},
     {"Solitaire", "solitaire", 'j', ICON_CARDS, "The card game: build the four suits from ace to king"},
     {"Blocks", "blocks", 'o', ICON_BLOCKS, "Falling blocks: fill rows to clear them"},
+    {"Doom", "doom", 0, ICON_DOOM, "The game of 1993: play Freedoom, or your own DOOM.WAD"},
 };
 #define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))
 
@@ -179,6 +181,8 @@ static void remember_notification(const char *title, const char *text, int icon)
 /* Text programs get a terminal window of their own (see gui_launch). */
 static void add_toast(const char *text);
 static void leave_not(void);
+static void set_grab(int slot, int on);
+static void set_full(int slot, int on);
 static void add_notice(const char *title, const char *text, int icon, const char *open);
 static void hide_tip(void);
 
@@ -228,9 +232,20 @@ static void launch(const char *program) {
 /* Is a window on the screen now? */
 static int shown(const Window *w) { return !w->minimized && w->desk == desk; }
 
-static int work_height(void) { return screen.height - TASKBAR_H; }
+/* Is a window over the whole screen in front? */
+static int full_now(void) {
+    for (int i = window_count - 1; i >= 0; i--)
+        if (shown(&windows[order[i]])) return windows[order[i]].full;
+    return 0;
+}
+
+static int work_height(void) { return full_now() ? screen.height : screen.height - TASKBAR_H; }
 
 static void outer_rect(const Window *w, int *x, int *y, int *width, int *height) {
+    if (w->full) {
+        *x = w->x, *y = w->y, *width = w->w, *height = w->h;
+        return;
+    }
     *x = w->x - BORDER;
     *y = w->y - TITLE_H - BORDER;
     *width = w->w + 2 * BORDER;
@@ -251,6 +266,7 @@ static int inside(int px, int py, int x, int y, int w, int h) { return px >= x &
    Windows 7: 0 close, 1 maximise, 2 minimise. */
 static int title_button(const Window *w, int which, int *x, int *y, int *width, int *height) {
     static const int WIDTHS[] = {45, 27, 27};
+    if (w->full) return 0;
     if (which == 1 && !w->resizable) return 0; /* (no maximise button: minimise moves over) */
     *width = WIDTHS[which];
     *height = 19;
@@ -490,8 +506,10 @@ static void create_window(int client, const gui_message *m) {
    ones had, as far as it reaches. */
 static void resize_window(int slot, int x, int y, int width, int height) {
     Window *w = &windows[slot];
-    width = clamp_w(width);
-    height = clamp_h(height);
+    if (!w->full) {
+        width = clamp_w(width);
+        height = clamp_h(height);
+    }
     touch_window(w);
     if (width != w->w || height != w->h) {
         char old_name[48];
@@ -691,6 +709,20 @@ static void handle_message(int client, const gui_message *m) {
         memcpy(clients[client].program, m->text, sizeof(clients[client].program));
         clients[client].program[sizeof(clients[client].program) - 1] = 0;
         clients[client].pid = m->a;
+        break;
+    case MSG_WANT_KEYS:
+        if (slot >= 0) windows[slot].keys = 1;
+        break;
+    case MSG_GRAB:
+        if (slot >= 0) set_grab(slot, m->a != 0);
+        break;
+    case MSG_FULL:
+        if (slot >= 0) set_full(slot, m->a != 0);
+        break;
+    case MSG_FRAME:
+        if (slot < 0) break;
+        windows[slot].frame = 1;
+        if (shown(&windows[slot])) touched(windows[slot].x, windows[slot].y, windows[slot].w, windows[slot].h);
         break;
     case MSG_PONG:
         answered(client);
@@ -1127,6 +1159,10 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
     int x, y, width, height;
     outer_rect(w, &x, &y, &width, &height);
     if (x + width + WINDOW_SHADOW + ox < 0 || y + height + WINDOW_SHADOW + oy < 0 || x - WINDOW_SHADOW + ox > v->width || y - WINDOW_SHADOW + oy > v->height) return;
+    if (w->full) {
+        blit(v, w->x + ox, w->y + oy, &w->content, 0, 0, w->w, w->h);
+        return;
+    }
     int active = focused == (int)(w - windows), alone = !w->maximized && !w->snapped, r = alone ? 7 : 0;
     if (alone) ui_shadow(v, x + ox, y + oy, width, height, active ? WINDOW_SHADOW : 7, active ? 130 : 80);
     /* The glass: the title bar and the three other sides. */
@@ -1716,7 +1752,7 @@ static void redraw(void) {
     if (overview) draw_overview(&v, -x0, -y0);
     draw_zone(&v, -x0, -y0);
     draw_outline(&v, -x0, -y0);
-    draw_taskbar(&v, -x0, -y0);
+    if (!full_now()) draw_taskbar(&v, -x0, -y0);
     if (menu_open) draw_menu(&v, -x0, -y0);
     if (popup_open) draw_popup(&v, -x0, -y0);
     if (icon_dragging) draw_drop_outline(&v, -x0, -y0);
@@ -1733,6 +1769,9 @@ static void redraw(void) {
     if (snipping) draw_snip(&v, -x0, -y0);
     show_part( x0, y0, x1 - x0, y1 - y0);
 }
+
+static void touch_pointer(void);
+#include "desktop/play.c"
 
 /* The pointer, drawn straight onto the screen over everything. */
 static const char *ARROW[] = {
@@ -1780,6 +1819,7 @@ static void draw_double_arrow(void) {
 }
 
 static void draw_pointer(void) {
+    if (grabbed() >= 0) return;
     if (pointer_edges) {
         draw_double_arrow();
         return;
@@ -1875,7 +1915,8 @@ static void tell_hover(int x, int y) {
 static int bar_lit; /* the pointer is on the taskbar */
 
 static void mouse_event(const input_event *e) {
-    int x = e->x, y = e->y, now = (int)e->code;
+    if (grab_mouse(e)) return;
+    int x = e->x, y = e->y, now = (int)e->code & 7;
     int pressed = now & ~buttons, released = buttons & ~now;
     touch_pointer();
     /* Buttons light up under the pointer: redraw the title bars and the taskbar it crosses. */
@@ -2064,6 +2105,10 @@ static void mouse_event(const input_event *e) {
 
 /* The wheel scrolls the window under the pointer (focused or not). */
 static void wheel_event(const input_event *e) {
+    if (grabbed() >= 0) {
+        send_to(windows[grabbed()].client, MSG_WHEEL, windows[grabbed()].id, 0, 0, e->dy, NULL);
+        return;
+    }
     if (locked || overview) return;
     if (menu_open) {
         menu_scroll_by(e->dy);
@@ -2220,6 +2265,7 @@ int main(int argc, char **argv) {
             redraw();
             draw_pointer();
         }
+        frames_shown();
 
         places_note();
         pollfd watch[2 + MAX_CLIENTS];
@@ -2236,7 +2282,7 @@ int main(int argc, char **argv) {
             }
         }
         int playing = sound_tick();
-        int ready = poll(watch, n, moving ? 8 : playing || peek_waits() || tip_at ? 60 : 250);
+        int ready = poll(watch, n, play_tick(moving ? 8 : playing || peek_waits() || tip_at ? 60 : 250));
         if (ready == EINTR) continue;
 
         /* The clock in the corner. */
@@ -2294,6 +2340,7 @@ int main(int argc, char **argv) {
                 for (int k = 0; k < count; k++) {
                     if (batch[k].kind == EVENT_MOUSE) mouse_event(&batch[k]);
                     else if (batch[k].kind == EVENT_KEY) key_event((int)batch[k].code);
+                    else if (batch[k].kind == EVENT_RAW) raw_event(&batch[k]);
                     else if (batch[k].kind == EVENT_WHEEL) wheel_event(&batch[k]);
                     else if (batch[k].kind == EVENT_MODIFIERS) mods = (int)batch[k].code;
                 }

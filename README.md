@@ -85,7 +85,7 @@ What's in it:
     the Trash and the desktop (Ctrl copies; resting on a taskbar button
     brings its window up; Esc lets go);
   - apps: terminal, file manager, web browser, text editor, paint,
-    calculator, Mines, Solitaire, Blocks, a clock with alarms, a media player, system
+    calculator, Mines, Solitaire, Blocks, Doom, a clock with alarms, a media player, system
     monitor and image viewer.
 - **Sound:** an Intel HD Audio driver with a mixer, so several programs can
   play at once; `play file.wav`, `volume 50`. Tested in QEMU, not yet on a
@@ -144,7 +144,7 @@ python tools/smoke.py
 This boots RDX several times in QEMU and checks around 200 things: the
 shell, the filesystem, processes, networking, TLS, the desktop and the
 browser. Its parts run at the same time, in about a minute and a half;
-`--part browser` (or `core`, `net`, `usb`, `desktop`, `disk`) runs one, `--serial` runs them one
+`--part browser` (or `core`, `net`, `usb`, `desktop`, `disk`, `doom`) runs one, `--serial` runs them one
 after the other. To run a few commands in a fresh VM:
 
 ```
@@ -189,6 +189,11 @@ These files in `user/files` come from other projects, under their own licences:
 - the Liberation fonts (SIL Open Font License; `liberation-license.txt`)
 - DejaVu Sans (`dejavu-license.txt`)
 - the Brotli dictionary (MIT; `brotli-license.txt`)
+
+`user/doom` is id Software's Doom by way of doomgeneric, a separate program under the GPL
+version 2 (`user/doom/LICENSE`; what was changed for RDX is in `user/doom/README`). The game data
+is not in this repository: put `freedoom1.wad.gz` and `freedoom2.wad.gz` (Freedoom, packed with
+gzip) into `games` before building, or copy your own `DOOM.WAD` into `/Games` on RDX.
 - `roots.pem`, Mozilla's CA certificate list (MPL 2.0)
 
 Everything else was written for RDX.

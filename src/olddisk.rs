@@ -276,7 +276,7 @@ pub fn open(device: &mut dyn BlockDevice, id: u64) -> Option<Result<Opened, &'st
     if old.generation == 0 {
         // Never used (or, if there are headers, not readable: hands off).
         if slot_generation(device, 0).is_some() || slot_generation(device, 1).is_some() {
-            return Some(Err("neither of the two copies of the files on it is readable"));
+            return Some(Err("neither of the two copies of the files on it can be read: they are damaged, or need more memory than this computer has"));
         }
         let blocks = device.sectors() * SECTOR as u64 / BLOCK as u64;
         let made = rdxfs::make(device, blocks, id).and_then(|_| rdxfs::mount(device));

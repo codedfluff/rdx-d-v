@@ -104,7 +104,7 @@ static void show_number(double v, char *out, size_t size) {
         int n = (int)strlen(fdigits);
         while (n > 0 && fdigits[n - 1] == '0') fdigits[--n] = 0;
     }
-    snprintf(out, size, "%s%ld%s%s", sign, whole, fdigits[0] ? "." : "", fdigits);
+    snprintf(out, size, "%s%lld%s%s", sign, whole, fdigits[0] ? "." : "", fdigits);
 }
 
 static double apply(double a, char o, double b) {

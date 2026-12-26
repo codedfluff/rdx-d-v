@@ -153,6 +153,12 @@ static int fetch(gui_message *m, int wait) {
                 if (wait) return 0;
                 continue;
             }
+            if (m->type == MSG_SHOWN) {
+                for (gui_window *w = all_windows; w; w = w->next)
+                    if (w->id == m->window) w->frame_out = 0;
+                if (wait) return 0;
+                continue;
+            }
             if (was_closed(m->window)) { /* sent before the desktop knew */
                 if (wait) return 0;
                 continue;
@@ -228,6 +234,10 @@ static int window_back(gui_window *w) {
     if (w->hover) tell(MSG_HOVER, w->id, 0, NULL);
     if (w->takes[0]) tell(MSG_WANT_FILES, w->id, 0, w->takes);
     if (w->unsaved) tell(MSG_UNSAVED, w->id, 1, NULL);
+    if (w->keys) tell(MSG_WANT_KEYS, w->id, 0, NULL);
+    if (w->grab) tell(MSG_GRAB, w->id, 1, NULL);
+    if (w->full) tell(MSG_FULL, w->id, 1, NULL);
+    w->frame_out = 0;
     if (w->progress) tell(MSG_PROGRESS, w->id, w->progress - 1, NULL);
     gui_update(w, 0, 0, w->width, w->height);
     return 0;
@@ -540,6 +550,30 @@ int gui_notify(const char *text) {
     return 0;
 }
 
+void gui_want_keys(gui_window *w) {
+    w->keys = 1;
+    tell(MSG_WANT_KEYS, w->id, 0, NULL);
+}
+
+void gui_grab(gui_window *w, int on) {
+    if (w->grab == !!on) return;
+    w->grab = !!on;
+    tell(MSG_GRAB, w->id, w->grab, NULL);
+}
+
+void gui_full(gui_window *w, int on) {
+    if (w->full == !!on) return;
+    w->full = !!on;
+    tell(MSG_FULL, w->id, w->full, NULL);
+}
+
+void gui_frame(gui_window *w) {
+    w->frame_out = 1;
+    tell(MSG_FRAME, w->id, 0, NULL);
+}
+
+int gui_frame_ready(const gui_window *w) { return !w->frame_out; }
+
 void gui_stay(gui_window *w) { tell(MSG_UNSAVED, w->id, 2, NULL); }
 
 void gui_unsaved(gui_window *w, int on) {
@@ -712,7 +746,7 @@ static int has_ending(const char *s, const char *tail) {
 }
 
 static const struct { const char *program, *label; } OPENERS[] = {
-    {"notepad", "Text editor"}, {"imgview", "Pictures"}, {"paint", "Paint"}, {"browser", "Web browser"}, {"media", "Media player"},
+    {"notepad", "Text editor"}, {"imgview", "Pictures"}, {"paint", "Paint"}, {"browser", "Web browser"}, {"media", "Media player"}, {"doom", "Doom"},
 };
 
 const char *gui_opener(int i, const char **label) {
@@ -768,6 +802,8 @@ int gui_open(const char *path) {
         program = "browser";
     else if (has_ending(path, ".wav") || has_ending(path, ".mp4") || has_ending(path, ".m4a") || has_ending(path, ".m4v") || has_ending(path, ".mov"))
         program = "media";
+    else if (has_ending(path, ".wad") || has_ending(path, ".wad.gz"))
+        program = "doom";
     else if (has_ending(path, ".theme"))
         program = "control";
     return gui_open_with(program, path);

@@ -88,7 +88,7 @@ static const char *kind_of(const Entry *e) {
     static const char *KINDS[][2] = {
         {".exe", "Program"}, {".txt", "Text"}, {".png", "Picture"}, {".jpg", "Picture"}, {".jpeg", "Picture"}, {".gif", "Picture"},
         {".ppm", "Picture"}, {".html", "Web page"}, {".htm", "Web page"}, {".c", "C source"}, {".h", "C source"}, {".rx", "rx script"},
-        {".rc", "Shell script"}, {".wav", "Sound"}, {".mp4", "Video"}, {".ttf", "Font"}, {".cfg", "Settings"}, {".theme", "Theme"}, {".pem", "Certificates"},
+        {".rc", "Shell script"}, {".wav", "Sound"}, {".mp4", "Video"}, {".ttf", "Font"}, {".wad", "Doom game or levels"}, {".wad.gz", "Doom game or levels"}, {".cfg", "Settings"}, {".theme", "Theme"}, {".pem", "Certificates"},
     };
     if (e->folder) return "Folder";
     for (int i = 0; i < (int)(sizeof(KINDS) / sizeof(KINDS[0])); i++)

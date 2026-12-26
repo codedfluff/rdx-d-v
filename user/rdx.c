@@ -31,8 +31,12 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
 #endif
 
 static void flush_at_exit(void);
+void (*exit_first)(void);
 
 void exit(int code) {
+    void (*first)(void) = exit_first;
+    exit_first = NULL;
+    if (first) first();
     flush_at_exit();
     syscall(0, code, 0, 0);
     for (;;) {
@@ -330,6 +334,7 @@ int proc_region(int pid, u64 from, mem_region *out) { return (int)syscall5(75, 7
 int sound_open(int rate) { return (int)syscall5(72, 0, rate, 0, 0, 0); }
 int sound_write(int id, const short *stereo, int frames) { return (int)syscall5(72, 1, id, (i64)stereo, frames, 0); }
 int sound_waiting(int id) { return (int)syscall5(72, 2, id, 0, 0, 0); }
+int sound_queued(int id) { return (int)syscall5(72, 6, id, 0, 0, 0); }
 int sound_pause(int id, int on) { return (int)syscall5(72, 3, id, on, 0, 0); }
 int sound_clear(int id) { return (int)syscall5(72, 4, id, 0, 0, 0); }
 int sound_close(int id) { return (int)syscall5(72, 5, id, 0, 0, 0); }
@@ -402,6 +407,8 @@ void sleep_ms(u64 ms) {
 }
 
 u64 uptime_ms(void) { return (u64)syscall(4, 0, 0, 0); }
+u64 time_us(void) { return (u64)syscall(79, 0, 0, 0); }
+void sleep_until_us(u64 time) { syscall(80, (i64)time, 0, 0); }
 int getpid(void) { return (int)syscall(5, 0, 0, 0); }
 
 void *sbrk(i64 increment) {
@@ -1153,18 +1160,112 @@ static void emit(Sink *o, int c) {
     o->len++;
 }
 
-static void print_number(Sink *o, u64 value, unsigned base, int negative, int width, char pad) {
+/* How a piece is to be printed: %[flags][width][.precision] */
+typedef struct {
+    int width, precision; /* (precision: -1 if not given) */
+    int left, plus, space, zero, hash;
+} Spec;
+
+/* `len` characters, with what goes before them (a sign, 0x) and filled up to
+   the width; `zeros` more go between the two. */
+static void print_piece(Sink *o, const Spec *s, const char *before, const char *text, int len, int zeros) {
+    int fill = s->width - (int)strlen(before) - zeros - len;
+    if (!s->left) while (fill-- > 0) emit(o, ' ');
+    while (*before) emit(o, *before++);
+    while (zeros-- > 0) emit(o, '0');
+    while (len-- > 0) emit(o, *text++);
+    if (s->left) while (fill-- > 0) emit(o, ' ');
+}
+
+static void print_number(Sink *o, Spec *s, u64 value, unsigned base, int negative, int is_signed, int capital) {
+    char digits[24], before[4];
+    int at = 24, n = 0;
+    const char *names = capital ? "0123456789ABCDEF" : "0123456789abcdef";
+    if (is_signed && (negative || s->plus || s->space)) before[n++] = negative ? '-' : s->plus ? '+' : ' ';
+    if (s->hash && base == 16 && value) before[n++] = '0', before[n++] = capital ? 'X' : 'x';
+    before[n] = 0;
+    if (value || s->precision != 0) {
+        do {
+            digits[--at] = names[value % base];
+            value /= base;
+        } while (value);
+    }
+    int len = 24 - at, zeros = s->precision > len ? s->precision - len : 0;
+    if (s->hash && base == 8 && !zeros && (at == 24 || digits[at] != '0')) zeros = 1;
+    if (s->zero && !s->left && s->precision < 0 && s->width > len + n) zeros = s->width - len - n;
+    print_piece(o, s, before, digits + at, len, zeros);
+}
+
+/* %f, and for sizes it is not good for, %e. (Right to about 15 digits.) */
+static void print_real(Sink *o, Spec *s, double v, int kind) {
+    char text[80], before[2] = {0, 0};
+    union { double d; u64 bits; } u = {v};
+    int n = 0, places = s->precision < 0 ? 6 : s->precision > 17 ? 17 : s->precision, trim = 0, e = 0;
+    if (u.bits >> 63) {
+        before[0] = '-';
+        v = -v;
+    } else if (s->plus || s->space) {
+        before[0] = s->plus ? '+' : ' ';
+    }
+    if ((u.bits << 1) >= 0xFFE0000000000000ull) {
+        print_piece(o, s, before, (u.bits << 12) ? "nan" : "inf", 3, 0);
+        return;
+    }
+    if ((kind | 32) != 'f' || v >= 1e18) { /* its power of ten */
+        double w = v;
+        if (w > 0) {
+            while (w >= 1e16) w /= 1e16, e += 16;
+            while (w >= 10) w /= 10, e++;
+            while (w < 1e-15) w *= 1e16, e -= 16;
+            while (w < 1) w *= 10, e--;
+        }
+        int g = (kind | 32) == 'g';
+        if (g) {
+            if (!places) places = 1;
+            trim = !s->hash;
+            double half = 0.5;
+            for (int i = 1; i < places; i++) half /= 10;
+            if (w + half >= 10) w /= 10, e++;
+        }
+        if (g && e >= -4 && e < places) {
+            places -= 1 + e;
+            kind = 'f';
+        } else {
+            if (g) places--;
+            kind = 'e';
+            v = w;
+        }
+    }
+    u64 unit = 1;
+    for (int i = 0; i < places; i++) unit *= 10;
+    u64 whole = (u64)v, part = 0;
+    double rest = (v - (double)whole) * (double)unit;
+    part = (u64)rest;
+    double over = rest - (double)part;
+    if (over > 0.5 || (over == 0.5 && ((places ? part : whole) & 1))) part++;
+    if (part >= unit) part -= unit, whole++;
+    if (kind == 'e' && whole >= 10) whole = 1, e++;
     char digits[24];
-    int n = 0;
-    do {
-        digits[n++] = "0123456789abcdef"[value % base];
-        value /= base;
-    } while (value);
-    int len = n + negative;
-    if (negative && pad == '0') emit(o, '-');
-    while (len++ < width) emit(o, pad);
-    if (negative && pad != '0') emit(o, '-');
-    while (n) emit(o, digits[--n]);
+    int d = 0;
+    do digits[d++] = (char)('0' + whole % 10); while (whole /= 10);
+    while (d) text[n++] = digits[--d];
+    if (places || s->hash) text[n++] = '.';
+    for (int i = places; i-- > 0; part /= 10) text[n + i] = (char)('0' + part % 10);
+    n += places;
+    if (trim && places) {
+        while (text[n - 1] == '0') n--;
+        if (text[n - 1] == '.') n--;
+    }
+    if (kind == 'e') {
+        text[n++] = 'e';
+        text[n++] = e < 0 ? '-' : '+';
+        if (e < 0) e = -e;
+        if (e > 99) text[n++] = (char)('0' + e / 100);
+        text[n++] = (char)('0' + e / 10 % 10);
+        text[n++] = (char)('0' + e % 10);
+    }
+    int room = s->width - n - (before[0] != 0);
+    print_piece(o, s, before, text, n, s->zero && !s->left && room > 0 ? room : 0);
 }
 
 static void format(Sink *o, const char *fmt, va_list ap);
@@ -1200,64 +1301,93 @@ static void format(Sink *o, const char *fmt, va_list ap) {
             emit(o, *fmt);
             continue;
         }
-        fmt++;
-        char pad = ' ';
-        int width = 0, longs = 0;
-        if (*fmt == '0') {
-            pad = '0';
+        const char *start = fmt++;
+        Spec s = {0, -1, 0, 0, 0, 0, 0};
+        int size = 4;
+        for (;; fmt++) {
+            if (*fmt == '-') s.left = 1;
+            else if (*fmt == '+') s.plus = 1;
+            else if (*fmt == ' ') s.space = 1;
+            else if (*fmt == '0') s.zero = 1;
+            else if (*fmt == '#') s.hash = 1;
+            else break;
+        }
+        if (*fmt == '*') {
+            s.width = va_arg(ap, int);
+            if (s.width < 0) s.left = 1, s.width = -s.width;
             fmt++;
         }
-        while (*fmt >= '0' && *fmt <= '9') width = width * 10 + (*fmt++ - '0');
-        while (*fmt == 'l') {
-            longs++;
-            fmt++;
+        while (*fmt >= '0' && *fmt <= '9') s.width = s.width * 10 + (*fmt++ - '0');
+        if (*fmt == '.') {
+            s.precision = 0;
+            if (*++fmt == '*') {
+                s.precision = va_arg(ap, int);
+                fmt++;
+            }
+            while (*fmt >= '0' && *fmt <= '9') s.precision = s.precision * 10 + (*fmt++ - '0');
+        }
+        for (;; fmt++) {
+            if (*fmt == 'l') size = fmt[1] == 'l' ? 8 : size; /* (a long has 32 bits here) */
+            else if (*fmt == 'h') size = size == 2 ? 1 : 2;
+            else if (*fmt == 'z' || *fmt == 'j' || *fmt == 't') size = 8;
+            else break;
         }
         switch (*fmt) {
         case 'd':
         case 'i': {
-            i64 v = longs ? va_arg(ap, i64) : va_arg(ap, int);
-            print_number(o, v < 0 ? 0 - (u64)v : (u64)v, 10, v < 0, width, pad);
+            i64 v = size == 8 ? va_arg(ap, i64) : va_arg(ap, int);
+            if (size == 2) v = (short)v;
+            if (size == 1) v = (signed char)v;
+            print_number(o, &s, v < 0 ? 0 - (u64)v : (u64)v, 10, v < 0, 1, 0);
             break;
         }
         case 'u':
-            print_number(o, longs ? va_arg(ap, u64) : va_arg(ap, unsigned), 10, 0, width, pad);
-            break;
+        case 'o':
         case 'x':
-            print_number(o, longs ? va_arg(ap, u64) : va_arg(ap, unsigned), 16, 0, width, pad);
-            break;
-        case 'X': { /* capital hex digits, as web addresses want */
-            u64 v = longs ? va_arg(ap, u64) : va_arg(ap, unsigned);
-            int digits = 1;
-            while (digits < 16 && v >> (4 * digits)) digits++;
-            for (int i = digits; i < width; i++) emit(o, pad);
-            while (digits--) emit(o, "0123456789ABCDEF"[v >> (4 * digits) & 15]);
+        case 'X': { /* (X: capitals, as web addresses want) */
+            u64 v = size == 8 ? va_arg(ap, u64) : va_arg(ap, unsigned);
+            if (size == 2) v = (unsigned short)v;
+            if (size == 1) v = (unsigned char)v;
+            print_number(o, &s, v, *fmt == 'u' ? 10 : *fmt == 'o' ? 8 : 16, 0, 0, *fmt == 'X');
             break;
         }
-        case 'p':
-            emit(o, '0');
-            emit(o, 'x');
-            print_number(o, va_arg(ap, u64), 16, 0, 0, ' ');
+        case 'p': {
+            u64 v = va_arg(ap, u64);
+            if (!v) {
+                print_piece(o, &s, "", "0x0", 3, 0);
+                break;
+            }
+            s.hash = 1;
+            print_number(o, &s, v, 16, 0, 0, 0);
             break;
-        case 'c':
-            emit(o, va_arg(ap, int));
+        }
+        case 'e':
+        case 'E':
+        case 'f':
+        case 'F':
+        case 'g':
+        case 'G':
+            print_real(o, &s, va_arg(ap, double), *fmt | 32);
             break;
+        case 'c': {
+            char c = (char)va_arg(ap, int);
+            print_piece(o, &s, "", &c, 1, 0);
+            break;
+        }
         case 's': {
-            const char *s = va_arg(ap, const char *);
-            if (!s) s = "(null)";
-            int len = (int)strlen(s);
-            while (len++ < width) emit(o, ' ');
-            while (*s) emit(o, *s++);
+            const char *text = va_arg(ap, const char *);
+            if (!text) text = "(null)";
+            int len = 0;
+            while (text[len] && (s.precision < 0 || len < s.precision)) len++;
+            print_piece(o, &s, "", text, len, 0);
             break;
         }
         case '%':
             emit(o, '%');
             break;
-        case '\0':
-            fmt--; /* stray % at the end of the string */
-            break;
-        default:
+        default: /* not one we know: as it stands */
             emit(o, '%');
-            emit(o, *fmt);
+            fmt = start;
         }
     }
 }

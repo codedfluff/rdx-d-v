@@ -7,6 +7,7 @@
 //! sector; the request is a "display=WIDTHxHEIGHT" line in that sector,
 //! from byte 64 on (see disk::set_boot_note).
 
+use alloc::{sync::Arc, vec::Vec};
 use core::ffi::c_void;
 use core::ptr::{addr_of_mut, null, null_mut};
 
@@ -151,8 +152,15 @@ impl BootFile {
         &self.name[..self.name_len]
     }
 
-    pub fn data(&self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self.data, self.size) }
+    /// The contents, where the firmware put them: that memory stays ours, and
+    /// a copy in the kernel's heap would cost as much again.
+    pub fn bytes(&self) -> Arc<Vec<u8>> {
+        // Safety: a Vec may only give back what the heap gave out, so this one
+        // must never be dropped or grow. The reference kept back here for good
+        // sees to both: an Arc with two owners only lends its contents to read.
+        let whole = Arc::new(unsafe { Vec::from_raw_parts(self.data as *mut u8, self.size, self.size) });
+        core::mem::forget(whole.clone());
+        whole
     }
 }
 

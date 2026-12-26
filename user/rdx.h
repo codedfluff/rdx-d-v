@@ -8,12 +8,14 @@ typedef __builtin_va_list va_list;
 #define va_start(ap, last) __builtin_va_start(ap, last)
 #define va_arg(ap, type) __builtin_va_arg(ap, type)
 #define va_end(ap) __builtin_va_end(ap)
+#define va_copy(to, from) __builtin_va_copy(to, from)
 #define NULL ((void *)0)
 
 /* ---- system calls (see src/syscall.rs) ---- */
 i64 syscall(i64 number, i64 a, i64 b, i64 c);
 i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e);
 __attribute__((noreturn)) void exit(int code);
+extern void (*exit_first)(void);                /* if set: called when the program ends by itself (libc.c) */
 i64 write(const char *buf, size_t len);         /* print bytes to the console */
 int getchar(void);                              /* wait for one key (or byte of piped input; -1 at its end) */
 int isatty(int fd);                             /* is this descriptor the console, not a pipe or file? */
@@ -21,6 +23,8 @@ int pollchar(void);                             /* a key if one is waiting, else
 void sleep_ms(u64 ms);
 size_t heap_free_bytes(void);                   /* bytes in the allocator's free blocks */
 u64 uptime_ms(void);                            /* milliseconds since boot */
+u64 time_us(void);                              /* microseconds since boot */
+void sleep_until_us(u64 time);                  /* until time_us() is this: for doing something at a steady pace */
 int getpid(void);
 void *sbrk(i64 increment);                      /* grow the heap; NULL on failure */
 i64 file_read(const char *name, void *buf, size_t max);  /* returns file size, -1 if missing */
@@ -157,8 +161,8 @@ typedef struct {
 int display_open(display_info *info);           /* -1 if it cannot (see last_error) */
 
 typedef struct {
-    unsigned kind;                              /* EVENT_KEY, EVENT_MOUSE or EVENT_WHEEL */
-    unsigned code;                              /* the key (as getchar gives it), or MOUSE_ buttons held */
+    unsigned kind;                              /* EVENT_KEY, EVENT_MOUSE... */
+    unsigned code;                              /* the key (as getchar gives it), or MOUSE_ buttons held (and 0x100: from a tablet) */
     short dx, dy;                               /* how far the mouse moved (a wheel: dy = steps, > 0 down) */
     short x, y;                                 /* where the pointer is now */
 } input_event;
@@ -166,6 +170,17 @@ typedef struct {
 #define EVENT_MOUSE 2
 #define EVENT_WHEEL 3
 #define EVENT_MODIFIERS 4                       /* Shift, Ctrl... went down or up: code = the MOD_ bits held now */
+/* A key by itself went down (code: the key and 0x100) or up (the key). Keys
+   are named by what they type on a US keyboard ('w', '1', '\\n', KEY_UP...)
+   or by a name below; dx is the character it types here, 0 if none. */
+#define EVENT_RAW 5
+#define RAW_ISO 1    /* the key between left Shift and Z on European keyboards */
+#define RAW_SHIFT 0xB0 /* + 1: the right one; so for these four */
+#define RAW_CTRL 0xB2
+#define RAW_ALT 0xB4
+#define RAW_SUPER 0xB6
+#define RAW_CAPS 0xB8
+#define RAW_PAD 0xC0 /* the keypad's 0 to 9, then Enter + - * / . */
 #define MOUSE_LEFT 1
 #define MOUSE_RIGHT 2
 #define MOUSE_MIDDLE 4
@@ -337,6 +352,7 @@ void mutex_unlock(mutex_t *m);
 int sound_open(int rate);                       /* a new stream's number, or -1 (no sound card) */
 int sound_write(int id, const short *stereo, int frames); /* how many it took (it does not wait), or -1 */
 int sound_waiting(int id);                      /* samples written but not heard yet */
+int sound_queued(int id);                       /* the part of those that is not on its way yet: at 0 there is a gap */
 int sound_pause(int id, int on);
 int sound_clear(int id);                        /* forget what is waiting */
 int sound_close(int id);

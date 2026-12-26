@@ -31,8 +31,10 @@ const PAGE_SAMPLES: usize = 1024;
 /// The ring: about two thirds of a second.
 const RING: u64 = (PAGES * PAGE_SAMPLES) as u64;
 /// How far ahead of the card the mixer stays. It covers the times the mixing
-/// task gets to run late.
-const AHEAD: u64 = RATE * 80 / 1000;
+/// task gets to run late, and is also how late a sound is heard: so it starts
+/// short, and gets longer each time that was not enough.
+const AHEAD_FIRST: u64 = RATE * 40 / 1000;
+const AHEAD_MOST: u64 = RATE * 120 / 1000;
 const MAX_STREAMS: usize = 16;
 
 // ---------------------------------------------------------------- streams
@@ -157,6 +159,12 @@ pub fn waiting(id: u64) -> Option<u64> {
     let stream = mixer.mine(id)?;
     let until = if stream.queue.is_empty() { stream.end } else { mixed };
     Some(stream.queue.len() as u64 + until.saturating_sub(played) * stream.rate as u64 / RATE)
+}
+
+/// The part of those that the mixer has not taken yet: when it runs out,
+/// there is a gap.
+pub fn queued(id: u64) -> Option<u64> {
+    MIXER.lock().mine(id).map(|s| s.queue.len() as u64)
 }
 
 pub fn pause(id: u64, on: bool) -> Option<u64> {
@@ -688,6 +696,7 @@ fn task() {
     let mut running = false;
     let mut idle_since = 0;
     let mut checked = 0;
+    let mut ahead = AHEAD_FIRST;
     loop {
         let now = arch::ticks();
         if now >= checked + arch::TICK_HZ {
@@ -715,6 +724,9 @@ fn task() {
             }
             card.run(true);
             running = true;
+            ahead = AHEAD_FIRST;
+            let mut mixer = MIXER.lock();
+            mixer.mixed = mixer.mixed.max(mixer.played);
         }
         let step = card.progress();
         let (from, to) = {
@@ -722,10 +734,11 @@ fn task() {
             mixer.played += step;
             if mixer.mixed < mixer.played {
                 mixer.mixed = mixer.played; // (too late: what was missed stays silent)
+                ahead = (ahead + RATE * 20 / 1000).min(AHEAD_MOST);
             }
-            (mixer.mixed, mixer.played + AHEAD)
+            (mixer.mixed, mixer.mixed.max(mixer.played + ahead))
         };
-        let played = to - AHEAD;
+        let played = MIXER.lock().played;
         for at in played.saturating_sub(step)..played {
             card.put(at, [0, 0]); // (so that running late is a gap, not an echo)
         }
@@ -749,6 +762,6 @@ fn task() {
             card.run(false);
             running = false;
         }
-        sched::sleep_ms(10);
+        sched::sleep_ms(5);
     }
 }

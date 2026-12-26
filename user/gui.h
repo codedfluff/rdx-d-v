@@ -71,6 +71,15 @@ typedef struct {
 #define MSG_BYE 25     /* (inside the library) the desktop is closing: not a crash, do not wait for it */
 #define MSG_PING 26    /* (inside the library) is the program still there? The answer is MSG_PONG */
 #define MSG_PONG 27
+/* For games: program -> desktop */
+#define MSG_WANT_KEYS 28 /* send this window MSG_RAWKEY too */
+#define MSG_GRAB 30      /* a = 1: the mouse is for this window alone (MSG_MOVED), 0: no more */
+#define MSG_FULL 32      /* a = 1: over the whole screen, 0: as before */
+#define MSG_FRAME 33     /* the whole window has a new picture; MSG_SHOWN once it is on the screen */
+/* ... and back */
+#define MSG_RAWKEY 29    /* a key (a: its name, see EVENT_RAW) went down (b = 1) or up (b = 0); c = what it types */
+#define MSG_MOVED 31     /* the mouse moved by a, b; c = buttons held */
+#define MSG_SHOWN 34     /* (inside the library: gui_frame_ready) */
 #define MSG_WHEEL 22   /* a, b = x, y inside the window; c = steps the wheel turned (> 0: scroll down) */
 
 typedef struct gui_window {
@@ -80,7 +89,7 @@ typedef struct gui_window {
     char shm_name[40];
     /* (for having it again after the desktop crashed) */
     char title[40], takes[40];
-    int resizable, hover, unsaved, progress;
+    int resizable, hover, unsaved, progress, keys, grab, full, frame_out;
     struct gui_window *next;
 } gui_window;
 
@@ -121,6 +130,19 @@ void gui_set_title(gui_window *w, const char *title);
    held, too (to light up what is under it); once with a, b = -1, -1 when
    it leaves. */
 void gui_want_hover(gui_window *w);
+/* For games. gui_want_keys: also get MSG_RAWKEY when a key goes down and up
+   (MSG_KEY goes on coming; when MSG_FOCUS says the keyboard is gone, count
+   every key as up). gui_grab: movement without end (MSG_MOVED) instead of
+   MSG_MOUSE, and no pointer, while the window has the keyboard; always give
+   the person a way to have it back. gui_full: over the whole screen (the
+   window has to be resizable; MSG_RESIZED follows).
+   gui_frame shows the whole window. Do not draw into it again before
+   gui_frame_ready says 1, and no half-drawn picture is ever seen. */
+void gui_want_keys(gui_window *w);
+void gui_grab(gui_window *w, int on);
+void gui_full(gui_window *w, int on);
+void gui_frame(gui_window *w);
+int gui_frame_ready(const gui_window *w);
 /* Dragging files from window to window. The program a drag starts in calls
    gui_drag_files with their full paths, one to a line, while the button is
    down; outside its window it then gets MSG_MOUSE with a, b = -1, -1.

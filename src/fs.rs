@@ -1280,7 +1280,7 @@ pub fn init(boot: &BootInfo) -> (usize, Option<usize>) {
     let mut from_boot = 1;
     for f in boot.files() {
         let name = String::from_utf8_lossy(f.name()).to_ascii_lowercase();
-        files.insert(name, Arc::new(f.data().to_vec()));
+        files.insert(name, f.bytes());
         from_boot += 1;
     }
     *STATE.lock() = Some(State::new(files));

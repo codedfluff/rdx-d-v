@@ -27,7 +27,7 @@ static int zone_of(const Window *w) { return w->maximized ? ZONE_FULL : w->snapp
 
 static void put_in_zone(int slot, int zone) {
     Window *w = &windows[slot];
-    if (!w->resizable || zone == zone_of(w)) return;
+    if (!w->resizable || w->full || zone == zone_of(w)) return;
     if (zone == ZONE_NONE) {
         w->maximized = w->snapped = 0;
         resize_window(slot, w->saved_x, w->saved_y, w->saved_w, w->saved_h);

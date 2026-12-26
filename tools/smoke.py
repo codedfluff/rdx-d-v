@@ -22,7 +22,7 @@ ESP = os.path.join(ROOT, "build", "esp")
 # with its own disks, ports and copy of the boot disk. Without arguments
 # they all run at the same time (about as long as the longest one);
 # `--part NAME` runs one, `--serial` one after the other in this process.
-ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk"]
+ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk", "doom"]
 if "--part" in sys.argv:
     PARTS = [sys.argv[sys.argv.index("--part") + 1]]
     if PARTS[0] not in ALL_PARTS:
@@ -216,6 +216,8 @@ class PagesHandler(http.server.SimpleHTTPRequestHandler):
 
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "webtests"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import doomlevel  # noqa: E402
 from netsrv import NetHandler
 PAGES_PORT = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), PagesHandler))
 NET_PORT = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), NetHandler))
@@ -458,6 +460,34 @@ def check(name, passed):
     print(f"{'PASS' if passed else 'FAIL'}  {name}")
     if not passed:
         failures.append(name)
+
+
+def mouse(*commands):
+    for command in commands:
+        mon.sendall(command.encode() + b"\n")
+        time.sleep(0.06)
+
+
+def click_at(x, y, button=1):
+    # Park the pointer in the top-left corner, then move to (x, y). In
+    # steps: QEMU's PS/2 mouse only queues a few packets, and holds back
+    # the rest of a big move to add to whatever comes next.
+    steps = ["mouse_move -200 -200"] * 8
+    while x > 0 or y > 0:
+        sx, sy = min(x, 200), min(y, 200)
+        steps.append(f"mouse_move {sx} {sy}")
+        x, y = x - sx, y - sy
+    mouse(*steps, f"mouse_button {button}", "mouse_button 0")
+    time.sleep(0.4)
+
+def type_keys(text):
+    send(text.encode())
+    time.sleep(0.8)
+
+
+def tap(key, ms=120):
+    mon.sendall(f"sendkey {key} {ms}\n".encode())
+    time.sleep(ms / 1000 + 0.15)
 
 
 def used_memory():
@@ -811,11 +841,6 @@ try:
               and run("cat /proc/display", "in use by the text console") and wait_for("rdx> ", 5)
               and run("echo console-ok", "console-ok\r\n") and wait_for("rdx> ", 5))
 
-        def mouse(*commands):
-            for command in commands:
-                mon.sendall(command.encode() + b"\n")
-                time.sleep(0.06)
-
         send(b"paint\r")
         time.sleep(1.5)
         mouse("mouse_move -300 -200", "mouse_move 50 80", "mouse_button 1",
@@ -835,22 +860,6 @@ try:
               run("cat /proc/display", "mouse:   working") and wait_for("rdx> ", 5))
 
         # ---- the desktop: window server, terminal window, apps ----
-        def click_at(x, y, button=1):
-            # Park the pointer in the top-left corner, then move to (x, y). In
-            # steps: QEMU's PS/2 mouse only queues a few packets, and holds back
-            # the rest of a big move to add to whatever comes next.
-            steps = ["mouse_move -200 -200"] * 8
-            while x > 0 or y > 0:
-                sx, sy = min(x, 200), min(y, 200)
-                steps.append(f"mouse_move {sx} {sy}")
-                x, y = x - sx, y - sy
-            mouse(*steps, f"mouse_button {button}", "mouse_button 0")
-            time.sleep(0.4)
-
-        def type_keys(text):
-            send(text.encode())
-            time.sleep(0.8)
-
         check("the desktop starts and opens a terminal window",
               run("desktop terminal", "desktop: running on a", 15))
         time.sleep(2.5)
@@ -1028,6 +1037,39 @@ try:
         wait_for("rdx> ", 5)
         listing = log[log.rindex("cat stuck2.txt"):]
         check("a stuck program does not hold up the others", "crashtest.exe" in listing and "crashlog.exe" not in listing)
+        # ---- what games need: keys down and up, the mouse, the whole screen ----
+        send(b"desktop gametest\r")
+        check("a game's window opens", wait_for("gametest: ready", 20))
+        time.sleep(1.0)
+        mark = len(log)
+        tap("w-d-ctrl", 400)
+        ok = wait_for("gametest: key b2 up", 5) and wait_for("gametest: key 77 up", 5)
+        got = re.findall(r"gametest: key (\w+) (down|up)", log[mark:])
+        check("several keys at once are told as they go down and up",
+              ok and sorted(got[:3]) == [("64", "down"), ("77", "down"), ("b2", "down")] and sorted(got[3:6]) == [("64", "up"), ("77", "up"), ("b2", "up")])
+        tap("g")
+        for _ in range(40):  # (QEMU holds some of them back)
+            mouse("mouse_move 100 0")
+        tap("m")
+        check("a window that holds the mouse gets movement without end",
+              wait_for(" in all", 5) and int(re.findall(r"moved (-?\d+) in all", log)[-1]) > 1500)  # (the screen has 1280)
+        tap("g")
+        tap("f")
+        check("a window over the whole screen", wait_for("gametest: size 1280 x 800", 5))
+        tap("p")
+        time.sleep(2)
+        tap("p")
+        wait_for("pictures a second", 5)
+        wait_for("pictures a second", 5)
+        rate = int(re.findall(r"(\d+) pictures a second", log)[-1])
+        check(f"whole pictures of the whole screen reach it often enough ({rate} a second)", rate >= 35)
+        tap("f")
+        check("and back in its window", wait_for("gametest: size 320 x 200", 5))
+        tap("q")
+        check("the game's window closes", wait_for("gametest: done", 5))
+        click_at(38, 783)
+        type_keys("log out\r")
+        check("the desktop is left again", wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5))
         if ALONE:
             stop_qemu()
 
@@ -1256,6 +1298,18 @@ try:
               run("c-comp t_wc.c", "t_wc.exe:", 60) and wait_for("rdx> ", 10)
               and run("c-comp t_grep.c", "t_grep.exe:", 60) and wait_for("rdx> ", 10)
               and run("seq 30 | t_grep 2 | t_wc -l", "12\r\n", 20) and wait_for("rdx> ", 10))
+        check("the C library under its usual names does what the C standard says",
+              run("libctest", " right\r\n", 20) and "WRONG" not in log[log.rindex("libctest\r"):] and wait_for("atexit: last", 5) and wait_for("rdx> ", 10))
+
+        def steady():
+            run("gametest pace", " sleeps of 1 ms took", 20)
+            wait_for(" ms", 5)
+            took, late, naps = map(int, re.search(r"in (\d+) ms, the latest step by (\d+) us\s+pace: 100 sleeps of 1 ms took (\d+) ms", log[log.rindex("pace: 105"):]).groups())
+            wait_for("rdx> ", 5)
+            return took, late, naps
+        took, late, naps = min(steady() for _ in range(3))
+        check(f"35 steps a second without drift, and short sleeps are short ({took} ms for 3 s, latest {late} us, 100 x 1 ms in {naps} ms)",
+              3000 <= took <= 3010 and naps < 200)
         check("c-comp reports errors with file and line",
               run("write bad.c int main(void) { return nope; }", "rdx> ")
               and run("c-comp bad.c", "bad.c:1: error: 'nope' is not declared") and wait_for("rdx> ", 10)
@@ -1944,6 +1998,86 @@ try:
               and run("cat old/deep/one.txt", "kept from the old disk\r\n") and wait_for("rdx> ", 5)
               and run("rm marked.txt", "rdx> ") and run("fsck", "Everything is in order", 20) and wait_for("rdx> ", 5)
               and run("echo after the repair > after.txt", "rdx> ") and run("cat after.txt", "after the repair\r\n") and wait_for("rdx> ", 5))
+        stop_qemu()
+
+    # The game data is not part of RDX (see user/doom/README): without it
+    # there is nothing to play.
+    if "doom" in PARTS and not os.path.exists(os.path.join(ESP, "bin", "freedoom1.wad.gz")):
+        print("SKIP  Doom (no games/freedoom1.wad.gz)")
+    elif "doom" in PARTS:
+        with open(os.path.join(ESP, "bin", "oneroom.wad"), "wb") as f:
+            f.write(doomlevel.wad(doomlevel.level()))
+        doom_machine = dict(extra=["-smp", os.environ.get("DOOM_CPUS", "4"), "-audiodev", f"wav,id=snd,path={SOUND}",
+                                   "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=snd"], memory="512M")
+
+        def leave_desktop():
+            click_at(38, 783)
+            type_keys("log out\r")
+            return wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5)
+
+        start_qemu(**doom_machine)
+        check("boots with the game data", wait_for("rdx> ", 60))
+        # How Freedoom 0.13.0's demos come out. They are right: each player who
+        # dies does so within about a second of the end of their recorded input
+        # (whoever recorded it stopped playing then). A game that had gone astray
+        # would have them die at any other time.
+        outcomes = [("E1M6 after 7117 steps: at -1548 -1503, health 0, killed 86 of 192", {0: 7042}),
+                    ("E2M4 after 7089 steps: at 936 -426, health 0, killed 40 of 158", {0: 6729}),
+                    ("E3M9 after 6042 steps: at 4531 -1281, health 0, killed 26 of 160", {2: 5605}),
+                    ("E4M6 after 3136 steps: at -987 477, health 0, killed 29 of 319", {1: 2456})]
+        for demo, (outcome, deaths) in enumerate(outcomes, 1):
+            mark = len(log)
+            send(f'desktop "doom -nogui -timedemo demo{demo}"\r'.encode())
+            ok = wait_for("doom: result " + outcome, 90) and wait_for("of the time at work", 10)
+            died = {int(p): int(s) for p, s in re.findall(r"player (\d) died at step (\d+)", log[mark:])}
+            speed = re.findall(r"doom: (\d+) pictures in (\d+) ms", log)[-1:]
+            check(f"demo {demo} plays to its end as it was recorded ({int(speed[0][0]) * 1000 // max(int(speed[0][1]), 1) if speed else 0} pictures a second)", ok and died == deaths)
+            leave_desktop()
+
+        # A level from its start to its exit, by keys alone: one room, with the
+        # switch at the far end.
+        send(b'desktop "doom /oneroom.wad -nogui -warp 1 1 -skill 3"\r')
+        ok = wait_for("doom: playing E1M1, skill 3, health 100", 30)
+        time.sleep(1.5)
+        tap("f11")  # the whole screen
+        mon.sendall(b"sendkey w 2500\n")
+        time.sleep(3)
+        tap("e")
+        check("a level is finished by keys: walk to the switch and use it", ok and wait_for("doom: level finished", 10))
+        time.sleep(2)
+        tap("e")  # (past the counting...
+        time.sleep(1)
+        tap("e")
+        time.sleep(1)
+        tap("e")  # ...and on)
+        check("and the next one begins", wait_for("doom: playing E1M2, skill 3, health 100", 20))
+        time.sleep(2)
+        tap("minus")  # a setting: a smaller picture
+        tap("f2")
+        tap("ret")
+        for ch in "kept":
+            tap(ch)
+        tap("ret")
+        time.sleep(1.5)
+        tap("f10")
+        tap("y")
+        ok = wait_for("of the time at work", 10)
+        speed = re.findall(r"doom: (\d+) pictures in (\d+) ms, (\d+)% of", log)[-1]
+        rate = int(speed[0]) * 1000 / int(speed[1])
+        check(f"35 pictures a second over the whole screen ({rate:.1f}, busy {speed[2]}% of the time)", ok and rate > 33.5)
+        check("the desktop is left after the game", leave_desktop())
+        stop_qemu()
+
+        start_qemu(**doom_machine)
+        check("starts again", wait_for("rdx> ", 60))
+        check("the settings were kept", run("cat /Games/Doom/default.cfg | grep screenblocks", "screenblocks") and wait_for("9\r\n", 5) and wait_for("rdx> ", 5))
+        send(b'desktop "doom /oneroom.wad -nogui -loadgame 0"\r')
+        check("the saved game is loaded after a restart", wait_for("doom: playing E1M2, skill 3, health 100", 30))
+        time.sleep(1)
+        tap("f10")
+        tap("y")
+        wait_for("of the time at work", 10)
+        leave_desktop()
         stop_qemu()
 except Exception as e:  # noqa: BLE001
     check(f"harness error: {e!r}", False)

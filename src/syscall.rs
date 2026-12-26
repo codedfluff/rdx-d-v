@@ -1294,6 +1294,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 3 => sound::pause(b, c != 0),
                 4 => sound::clear(b),
                 5 => sound::close(b),
+                6 => sound::queued(b),
                 _ => None,
             };
             answer.unwrap_or(ERROR)
