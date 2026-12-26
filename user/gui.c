@@ -811,6 +811,8 @@ int gui_open(const char *path) {
         program = "control";
     else if (has_ending(path, ".rdxapp"))
         program = "setup";
+    else if (has_ending(path, ".zip") || has_ending(path, ".tar") || has_ending(path, ".tar.gz") || has_ending(path, ".tgz"))
+        program = "files";
     return gui_open_with(program, path);
 }
 

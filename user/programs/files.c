@@ -9,12 +9,16 @@
    to there, or by dragging a box around them; dragged onto a folder or a
    place they move there (with Ctrl held, they are copied). The right
    button opens a menu. Deleting puts things in the Trash, from where they
-   can go back; Ctrl+Z undoes the last move, rename or deletion.
+   can go back; Ctrl+Z undoes what was done, one after the other, and
+   Ctrl+Y does it again. Copying and moving is the work of copying.exe.
 
    Keys: Enter open, Backspace up, Alt+Left/Right back and forward, Delete
    to the Trash, Shift+Delete for good, F2 rename, F5 look again, Ctrl+C,
    X, V copy, cut, paste, Ctrl+A everything, Ctrl+N new folder, Ctrl+F
-   search, Ctrl+H hidden files; letters go to the next name starting so.
+   search, Ctrl+H hidden files, F3 two folders beside each other, Tab to
+   the other one, Ctrl+T, W, Tab new tab, close it, the next one, Alt+P a
+   look into the chosen file; F2 with several chosen renames them all; letters go to the
+   next name starting so. Archives (zip, tar) open like folders.
 
    Usage: files [folder] */
 #include "accounts.h"
@@ -23,7 +27,9 @@
 #include "image.h"
 #include "ui.h"
 
-#define TOP 42
+#define BAR 42 /* the top bar */
+#define TOP (BAR + (tab_count > 1 ? TABS : 0))
+#define TABS 28
 #define SIDE 150
 #define HEAD 26
 #define STATUS 50 /* about what is chosen */
@@ -51,20 +57,145 @@ static int count, cursor = -1, anchor, scroll; /* scroll: rows */
 static int icons, hidden;                      /* icon view; files starting with a dot are shown */
 static int sort_by, sort_down;                 /* 0 name, 1 size, 2 kind, 3 modified */
 static char status[160];
+static char query[60];
+static int only_tag; /* not a folder, but what has this colour */
+static u64 seen;     /* the fingerprint when it was read */
+
+/* A view is a folder as it is shown. The one in use is in the variables
+   above; the others wait in `views`. A tab has one, or two beside each
+   other (F3), and there can be ten tabs. */
+typedef struct {
+    char here[PATH_ROOM], query[60], back[32][PATH_ROOM], ahead[32][PATH_ROOM];
+    Entry *entries;
+    int count, cursor, anchor, scroll, icons, sort_by, sort_down, back_count, ahead_count, only_tag;
+    u64 seen;
+} View;
+#define MOST_TABS 10
+static View *views[2 * MOST_TABS]; /* tab i has 2 * i and 2 * i + 1 (NULL: not divided) */
+static int tab_count = 1, tab, pane; /* pane: 0 left, 1 right, the one in use or (while drawing) being drawn */
+static int side_view;                /* what is chosen is shown at the right (Alt+P) */
+#define SIDE_VIEW_W 250
+static int right_edge(void) { return W - (side_view && W >= 640 ? SIDE_VIEW_W : 0); }
+static int divided(void) { return views[2 * tab + 1] != NULL; }
+static int middle(void) { return (SIDE + right_edge()) / 2; }
+#define LEFT (divided() && pane ? middle() + 2 : SIDE)
+#define RIGHT (divided() && !pane ? middle() - 2 : right_edge())
+
 static int mods, pointer_x = -1, pointer_y = -1; /* (-1: the pointer is elsewhere) */
 
 static char back[32][PATH_ROOM], ahead[32][PATH_ROOM];
 static int back_count, ahead_count;
 
-/* The last thing done, as moves that can be made backwards. */
-#define UNDO_MAX 200
-static char (*undo_from)[PATH_ROOM], (*undo_to)[PATH_ROOM];
-static int undo_count;
+/* What was done, as steps that can be made backwards: something came from
+   `from` to `to`, or was made at `to` (from is ""). Making them backwards
+   gives such a list again, with which it can be done once more. */
+typedef struct {
+    char from[PATH_ROOM], to[PATH_ROOM];
+} Step;
+typedef struct {
+    Step *steps;
+    int count, room;
+    char what[24]; /* "Move", "Rename"... */
+} Deed;
+#define DEEDS 40
+static Deed undos[DEEDS], redos[DEEDS];
+static int undo_count, redo_count;
 
 static const struct { const char *label, *path; } PLACES[] = {
     {"Documents", "~/Documents"}, {"Pictures", "~/Pictures"}, {"Music", "~/Music"}, {"Downloads", "~/Downloads"}, {"Computer", "/"}, {"Trash", "~/Trash"},
 };
 #define PLACE_COUNT (int)(sizeof(PLACES) / sizeof(PLACES[0]))
+
+/* ---------------------------------------------------------------- colours files are marked with */
+
+static const char *const TAG_NAMES[] = {"None", "Red", "Orange", "Yellow", "Green", "Blue", "Violet", "Grey"};
+static const unsigned TAG_COLOURS[] = {0, 0xE0483C, 0xF08A24, 0xE8C020, 0x3FA64A, 0x3A86DC, 0x9458C8, 0x8A949E};
+#define TAG_FILE home_path(".filetags") /* lines of a number and a path */
+typedef struct {
+    int tag;
+    char path[PATH_ROOM];
+} Marked;
+static Marked *marked;
+static int marked_count;
+
+static void tags_load(void) {
+    static u64 when;
+    file_info f;
+    if (file_look(TAG_FILE, &f, 1) != 0) f.changed = 0;
+    if (f.changed == when && when) return;
+    when = f.changed;
+    marked_count = 0;
+    char *text = read_all(TAG_FILE, NULL);
+    int n;
+    char **lines = text ? split_lines(text, &n) : NULL;
+    if (lines) {
+        Marked *all = realloc(marked, (size_t)(n + 1) * sizeof(Marked));
+        if (all) marked = all;
+        for (int i = 0; all && i < n; i++) {
+            int tag = lines[i][0] - '0';
+            if (tag < 1 || tag > 7 || lines[i][1] != ' ' || lines[i][2] != '/') continue;
+            marked[marked_count].tag = tag;
+            snprintf(marked[marked_count++].path, PATH_ROOM, "%s", lines[i] + 2);
+        }
+        free(lines);
+    }
+    free(text);
+}
+
+static void tags_save(void) {
+    char *text = malloc((size_t)marked_count * (PATH_ROOM + 4) + 1);
+    size_t n = 0;
+    if (!text) return;
+    for (int i = 0; i < marked_count; i++)
+        if (marked[i].tag) n += (size_t)snprintf(text + n, PATH_ROOM + 4, "%d %s\n", marked[i].tag, marked[i].path);
+    file_write(TAG_FILE, text, n);
+    free(text);
+}
+
+static int tag_of(const char *path) {
+    for (int i = 0; i < marked_count; i++)
+        if (!strcmp(marked[i].path, path)) return marked[i].tag;
+    return 0;
+}
+
+static void tag_set(const char *path, int tag) {
+    for (int i = 0; i < marked_count; i++)
+        if (!strcmp(marked[i].path, path)) {
+            marked[i].tag = tag;
+            return;
+        }
+    Marked *more = tag ? realloc(marked, (size_t)(marked_count + 1) * sizeof(Marked)) : NULL;
+    if (!more) return;
+    marked = more;
+    marked[marked_count].tag = tag;
+    snprintf(marked[marked_count++].path, PATH_ROOM, "%s", path);
+}
+
+/* The i'th colour that is in use, or 0. */
+static int used_tag(int i) {
+    for (int tag = 1; tag <= 7; tag++)
+        for (int k = 0; k < marked_count; k++)
+            if (marked[k].tag == tag) {
+                if (!i--) return tag;
+                break;
+            }
+    return 0;
+}
+
+/* A file or folder went elsewhere: its mark, and those in it, go along. */
+static void tags_follow(const char *from, const char *to) {
+    size_t n = strlen(from);
+    int any = 0;
+    tags_load();
+    for (int i = 0; i < marked_count; i++) {
+        char rest[PATH_ROOM];
+        if (strncmp(marked[i].path, from, n) || (marked[i].path[n] && marked[i].path[n] != '/')) continue;
+        strcpy(rest, marked[i].path + n);
+        snprintf(marked[i].path, PATH_ROOM, "%s%s", to, rest);
+        any = 1;
+    }
+    if (any) tags_save();
+}
 
 /* ---------------------------------------------------------------- what is where */
 
@@ -90,7 +221,7 @@ static const char *kind_of(const Entry *e) {
     static const char *KINDS[][2] = {
         {".exe", "Program"}, {".txt", "Text"}, {".png", "Picture"}, {".jpg", "Picture"}, {".jpeg", "Picture"}, {".gif", "Picture"},
         {".ppm", "Picture"}, {".webp", "Picture"}, {".html", "Web page"}, {".htm", "Web page"}, {".c", "C source"}, {".h", "C source"}, {".rx", "rx script"},
-        {".rc", "Shell script"}, {".wav", "Sound"}, {".mp4", "Video"}, {".ttf", "Font"}, {".wad", "Doom game or levels"}, {".wad.gz", "Doom game or levels"}, {".cfg", "Settings"}, {".theme", "Theme"}, {".pem", "Certificates"},
+        {".rc", "Shell script"}, {".wav", "Sound"}, {".mp4", "Video"}, {".ttf", "Font"}, {".wad", "Doom game or levels"}, {".wad.gz", "Doom game or levels"}, {".cfg", "Settings"}, {".zip", "Archive"}, {".tar", "Archive"}, {".tar.gz", "Archive"}, {".tgz", "Archive"}, {".rdxapp", "Program to install"}, {".theme", "Theme"}, {".pem", "Certificates"},
     };
     if (e->folder) return "Folder";
     if (e->link) return e->link == TO_FOLDER ? "Link to a folder" : e->link == TO_FILE ? "Link" : "Link to nothing";
@@ -125,7 +256,6 @@ static void sort_entries(void) {
     free(spare);
 }
 
-static char query[60];
 static int searching; /* the search box has the keyboard */
 
 static int contains(const char *text, const char *what) { return text_find(text, what) != NULL; }
@@ -163,8 +293,23 @@ static void gather(const char *within, int depth) {
     count = keep;
 }
 
+/* What has the colour only_tag, wherever it is (`here` is / then). */
+static void gather_marked(void) {
+    for (int i = 0; i < marked_count && count < MAX_ENTRIES; i++) {
+        file_info f;
+        Entry *e = &entries[count];
+        if (marked[i].tag != only_tag || strlen(marked[i].path) > sizeof(e->name) || file_look(marked[i].path, &f, 0) != 0) continue;
+        if (query[0] && !contains(path_name(marked[i].path), query)) continue;
+        memset(e, 0, sizeof(*e));
+        strcpy(e->name, marked[i].path + 1);
+        e->folder = f.kind == KIND_FOLDER;
+        e->size = e->folder ? 0 : f.size;
+        count++;
+    }
+}
+
 static int per_row(void) {
-    int n = icons ? (W - SIDE - 16) / CELL_W : 1;
+    int n = icons ? (RIGHT - LEFT - 16) / CELL_W : 1;
     return n < 1 ? 1 : n;
 }
 static int list_top(void) { return icons ? TOP + 6 : TOP + HEAD; }
@@ -177,6 +322,7 @@ static void keep_scroll(void) {
     if (scroll < 0) scroll = 0;
 }
 
+static u64 fingerprint(void);
 /* Read the folder again, keeping what was chosen. */
 static void load(void) {
     static char (*chosen)[128];
@@ -187,7 +333,9 @@ static void load(void) {
         if (entries[i].chosen && n < 512) strcpy(chosen[n++], entries[i].name);
     if (cursor >= 0 && cursor < count) strcpy(at, entries[cursor].name);
     count = 0;
-    gather("", 6);
+    tags_load();
+    if (only_tag) gather_marked();
+    else gather("", 6);
     chdir(here);
     for (int i = 0; i < count; i++) {
         char path[PATH_ROOM];
@@ -207,6 +355,7 @@ static void load(void) {
         if (at[0] && !strcmp(at, entries[i].name)) cursor = i;
     }
     keep_scroll();
+    seen = fingerprint();
 }
 
 /* Something that changes when the folder's contents do. */
@@ -251,21 +400,31 @@ static void choose_name(const char *name) {
         if (!strcmp(entries[i].name, name)) choose_only(i);
 }
 
+static struct {
+    char folder[PATH_ROOM], archive[PATH_ROOM];
+} opened[24];
+static int opened_count;
+static int opened_at(const char *path);
+
 static void title(void) {
     char text[40];
-    snprintf(text, sizeof(text), "Files: %s", here);
+    int in = opened_at(here);
+    if (in >= 0) snprintf(text, sizeof(text), "Files: %s%s", path_name(opened[in].archive), here + strlen(opened[in].folder));
+    else snprintf(text, sizeof(text), "Files: %s", only_tag ? TAG_NAMES[only_tag] : here);
     gui_set_title(win, text);
 }
 
 static void visit(const char *where) {
     char path[PATH_ROOM];
-    snprintf(path, sizeof(path), "%s", where);
+    int colour = !strncmp(where, "tag:", 4) ? atoi(where + 4) : 0;
+    snprintf(path, sizeof(path), "%s", colour ? "/" : where);
     if (chdir(path) != 0) {
         snprintf(status, sizeof(status), "Cannot open %s: %s", path, last_error());
         return;
     }
     getcwd(here, sizeof(here));
-    gui_session(here);
+    only_tag = colour;
+    if (opened_at(here) < 0) gui_session(here);
     query[0] = 0;
     searching = 0;
     status[0] = 0;
@@ -280,29 +439,47 @@ static void push(char stack[32][PATH_ROOM], int *n, const char *path) {
     strcpy(stack[(*n)++], path);
 }
 
+/* What `visit` takes to come here again. */
+static const char *address(char out[PATH_ROOM]) {
+    if (only_tag) snprintf(out, PATH_ROOM, "tag:%d", only_tag);
+    else strcpy(out, here);
+    return out;
+}
+
 static void go(const char *where) {
-    char was[PATH_ROOM];
-    strcpy(was, here);
+    char was[PATH_ROOM], is[PATH_ROOM];
+    address(was);
     visit(where);
-    if (!strcmp(was, here)) return;
+    if (!strcmp(was, address(is))) return;
     push(back, &back_count, was);
     ahead_count = 0;
 }
 
 static void go_back(void) {
     if (!back_count) return;
-    push(ahead, &ahead_count, here);
+    char at[PATH_ROOM];
+    push(ahead, &ahead_count, address(at));
     visit(back[--back_count]);
 }
 
 static void go_ahead(void) {
     if (!ahead_count) return;
-    push(back, &back_count, here);
+    char at[PATH_ROOM];
+    push(back, &back_count, address(at));
     visit(ahead[--ahead_count]);
 }
 
 static void go_up(void) {
     if (!strcmp(here, "/")) return;
+    int in = opened_at(here);
+    if (in >= 0 && !strcmp(here, opened[in].folder)) { /* out of an archive */
+        char beside[PATH_ROOM], name[PATH_ROOM];
+        strcpy(name, path_name(opened[in].archive));
+        snprintf(beside, sizeof(beside), "%.*s", (int)(path_name(opened[in].archive) - opened[in].archive - 1), opened[in].archive);
+        go(beside[0] ? beside : "/");
+        choose_name(name);
+        return;
+    }
     char was[PATH_ROOM], up[PATH_ROOM];
     strcpy(was, path_name(here));
     strcpy(up, here);
@@ -312,100 +489,436 @@ static void go_up(void) {
 }
 
 static void go_place(int i) {
+    if (i >= PLACE_COUNT) {
+        char to[8];
+        snprintf(to, sizeof(to), "tag:%d", used_tag(i - PLACE_COUNT));
+        go(to);
+        return;
+    }
     if (file_stat(home_at(PLACES[i].path), NULL, NULL) < 0) mkdir(home_at(PLACES[i].path));
     go(home_at(PLACES[i].path));
 }
 
-/* ---------------------------------------------------------------- doing things */
+/* ---------------------------------------------------------------- tabs and panes */
 
-static void undo_note(const char *from, const char *to) {
-    if (undo_count >= UNDO_MAX) return;
-    strcpy(undo_from[undo_count], from);
-    strcpy(undo_to[undo_count++], to);
+static void view_put(View *v) { /* the one in use, to wait */
+    strcpy(v->here, here), strcpy(v->query, query);
+    memcpy(v->back, back, sizeof(back)), memcpy(v->ahead, ahead, sizeof(ahead));
+    v->entries = entries, v->count = count, v->cursor = cursor, v->anchor = anchor, v->scroll = scroll, v->icons = icons;
+    v->sort_by = sort_by, v->sort_down = sort_down, v->back_count = back_count, v->ahead_count = ahead_count, v->only_tag = only_tag, v->seen = seen;
 }
 
-static void undo(void) {
-    if (!undo_count) {
-        strcpy(status, "Nothing to undo");
+static void view_take(const View *v) {
+    strcpy(here, v->here), strcpy(query, v->query);
+    memcpy(back, v->back, sizeof(back)), memcpy(ahead, v->ahead, sizeof(ahead));
+    entries = v->entries, count = v->count, cursor = v->cursor, anchor = v->anchor, scroll = v->scroll, icons = v->icons;
+    sort_by = v->sort_by, sort_down = v->sort_down, back_count = v->back_count, ahead_count = v->ahead_count, only_tag = v->only_tag, seen = v->seen;
+}
+
+static void other_pane(void) {
+    view_put(views[2 * tab + pane]);
+    pane = !pane;
+    view_take(views[2 * tab + pane]);
+}
+
+/* A view of the same folder as the one in use. 0 if there is no memory. */
+static int view_new(int slot) {
+    View *v = calloc(1, sizeof(View));
+    Entry *list = malloc(sizeof(Entry) * MAX_ENTRIES);
+    if (!v || !list) {
+        free(v), free(list);
+        return 0;
+    }
+    view_put(v);
+    memcpy(list, entries, (size_t)count * sizeof(Entry));
+    v->entries = list;
+    v->back_count = v->ahead_count = v->query[0] = 0;
+    views[slot] = v;
+    return 1;
+}
+
+static void view_free(int slot) {
+    if (views[slot]) free(views[slot]->entries);
+    free(views[slot]);
+    views[slot] = NULL;
+}
+
+static int tab_pane[MOST_TABS]; /* the pane in use of each */
+
+static void tab_to(int i) {
+    if (i == tab || i < 0 || i >= tab_count) return;
+    view_put(views[2 * tab + pane]);
+    tab_pane[tab] = pane;
+    tab = i;
+    pane = tab_pane[i];
+    view_take(views[2 * tab + pane]);
+    searching = 0;
+    status[0] = 0;
+    load();
+    title();
+}
+
+static void tab_new(const char *where) {
+    if (tab_count == MOST_TABS || !view_new(2 * tab_count)) return;
+    tab_pane[tab_count++] = 0;
+    tab_to(tab_count - 1);
+    if (where) visit(where);
+}
+
+/* 1: it was the last one. */
+static int tab_close(int i) {
+    if (tab_count == 1) return 1;
+    if (i == tab) tab_to(i ? i - 1 : 1);
+    view_free(2 * i), view_free(2 * i + 1);
+    for (int k = i; k < tab_count - 1; k++) views[2 * k] = views[2 * k + 2], views[2 * k + 1] = views[2 * k + 3], tab_pane[k] = tab_pane[k + 1];
+    tab_count--;
+    views[2 * tab_count] = views[2 * tab_count + 1] = NULL;
+    if (tab > i) tab--;
+    return 0;
+}
+
+static void divide(void) {
+    if (!divided()) {
+        if (view_new(2 * tab + 1)) other_pane(), keep_scroll();
         return;
     }
-    int done = 0, all = undo_count;
-    while (undo_count) {
-        undo_count--;
-        const char *from = undo_from[undo_count], *to = undo_to[undo_count];
-        if (!strncmp(to, home_path("Trash/"), strlen(TRASH) + 1)) done += trash_restore(to, NULL) == 0;
-        else done += file_rename(to, from) == 0;
+    if (pane) { /* (the one in use stays) */
+        view_put(views[2 * tab + 1]);
+        View *stays = views[2 * tab + 1];
+        views[2 * tab + 1] = views[2 * tab];
+        views[2 * tab] = stays;
+        pane = 0;
     }
+    view_free(2 * tab + 1);
+    keep_scroll();
+}
+
+/* ---------------------------------------------------------------- doing things */
+
+static void deed_note(Deed *d, const char *from, const char *to) {
+    if (from[0]) tags_follow(from, to);
+    if (d->count == d->room) {
+        Step *more = realloc(d->steps, (size_t)(d->room + 32) * sizeof(Step));
+        if (!more) return;
+        d->steps = more;
+        d->room += 32;
+    }
+    snprintf(d->steps[d->count].from, PATH_ROOM, "%s", from);
+    snprintf(d->steps[d->count++].to, PATH_ROOM, "%s", to);
+}
+
+/* Put a deed on a pile (which has it from now on). */
+static void deed_keep(Deed pile[DEEDS], int *n, Deed d) {
+    if (!d.count) {
+        free(d.steps);
+        return;
+    }
+    if (*n == DEEDS) {
+        free(pile[0].steps);
+        memmove(&pile[0], &pile[1], (DEEDS - 1) * sizeof(Deed));
+        --*n;
+    }
+    pile[(*n)++] = d;
+}
+
+/* Something new was done: what was undone before cannot come back. */
+static void did(Deed d, const char *what) {
+    snprintf(d.what, sizeof(d.what), "%s", what);
+    if (d.count)
+        while (redo_count) free(redos[--redo_count].steps);
+    deed_keep(undos, &undo_count, d);
+}
+
+static void did_one(const char *what, const char *from, const char *to) {
+    Deed d = {0};
+    deed_note(&d, from, to);
+    did(d, what);
+}
+
+static int of_trash(const char *path) { return !strncmp(path, home_path("Trash/"), strlen(TRASH) + 1); }
+
+static int step_back(const Step *s, Deed *inverse) {
+    char now[PATH_ROOM];
+    if (of_trash(s->to)) {
+        if (trash_restore(s->to, now) != 0) return -1;
+    } else if (!s->from[0] || of_trash(s->from)) {
+        if (trash_put(s->to, now) != 0) return -1;
+    } else {
+        file_info f;
+        if (file_look(s->from, &f, 0) == 0) return -1; /* (something else is there now) */
+        folders_for(s->from);
+        if (file_rename(s->to, s->from) != 0) return -1;
+        strcpy(now, s->from);
+    }
+    deed_note(inverse, s->to, now);
+    return 0;
+}
+
+static void undo(int again) {
+    Deed *pile = again ? redos : undos;
+    int *n = again ? &redo_count : &undo_count, done = 0;
+    if (!*n) {
+        strcpy(status, again ? "Nothing to do again" : "Nothing to undo");
+        return;
+    }
+    Deed d = pile[--*n], inverse = {0};
+    for (int again_ = 1; again_;) { /* (one may have to wait for the place another is at) */
+        again_ = 0;
+        for (int i = d.count - 1; i >= 0; i--)
+            if (d.steps[i].to[0] && step_back(&d.steps[i], &inverse) == 0) d.steps[i].to[0] = 0, done++, again_ = 1;
+    }
+    memcpy(inverse.what, d.what, sizeof(d.what));
+    deed_keep(again ? undos : redos, again ? &undo_count : &redo_count, inverse);
     load();
-    if (done == all) snprintf(status, sizeof(status), "Undone");
-    else snprintf(status, sizeof(status), "Undone in part: %d of %d (%s)", done, all, last_error());
+    size_t k = (size_t)snprintf(status, sizeof(status), again ? "%s: done again" : "%s: undone", d.what);
+    if (done < d.count) snprintf(status + k, sizeof(status) - k, " in part, %d of %d (the rest was changed since)", done, d.count);
+    free(d.steps);
 }
 
 /* Say how it went: "Moved 3 items", or what stopped the rest. */
-static int into_itself; /* (that was tried) */
-static void report(const char *did, int done, int all) {
-    if (done == all) snprintf(status, sizeof(status), "%s %d item%s", did, done, done == 1 ? "" : "s");
-    else snprintf(status, sizeof(status), "%s %d of %d: %s", did, done, all, into_itself ? "a folder cannot go into itself" : last_error());
+static void report(const char *did, int done, int all, const char *why) {
+    if (done == all && !why[0]) snprintf(status, sizeof(status), "%s %d item%s", did, done, done == 1 ? "" : "s");
+    else snprintf(status, sizeof(status), "%s %d of %d: %s", did, done, all, why);
 }
 
-/* While copying: how far it is, in the status line and on the taskbar. */
-static i64 copy_all, copy_done;
+/* copying.exe does the copying and moving, several at a time if need be,
+   and says what it did. */
+#define JOBS 6
+static struct {
+    int pid, from; /* its output */
+    int copy; /* 0 move, 1 copy, 2 pack, 3 take an archive apart to look into it */
+    char about[PATH_ROOM]; /* (2, 3: the archive) */
+    char line[2 * PATH_ROOM + 200];
+    size_t len;
+    Deed deed;
+} jobs[JOBS];
+
+static int jobs_run(void) {
+    int n = 0;
+    for (int i = 0; i < JOBS; i++) n += jobs[i].pid > 0;
+    return n;
+}
+
 static void draw(void);
 
-static void copied(i64 bytes) {
-    static u64 shown;
-    copy_done += bytes;
-    if (uptime_ms() - shown < 150 || copy_all <= 0) return;
-    shown = uptime_ms();
-    int percent = (int)(copy_done * 100 / copy_all);
-    gui_progress(win, percent);
-    snprintf(status, sizeof(status), "Copying: %d%%", percent);
-    draw();
+static void job_archive(int j, int code);
+static void job_line(int j, char *line) {
+    char *part[4] = {line, "", "", ""};
+    for (int k = 1; k < 4 && (part[k] = strchr(part[k - 1], 31)); k++) *part[k]++ = 0;
+    for (int k = 1; k < 4; k++)
+        if (!part[k]) part[k] = "";
+    if (line[0] == 'M' || line[0] == 'T') deed_note(&jobs[j].deed, part[1], part[2]);
+    if (line[0] == 'N') deed_note(&jobs[j].deed, "", part[1]);
+    if (line[0] == 'E') report(jobs[j].copy ? "Copied" : "Moved", atoi(part[1]), atoi(part[2]), part[3]);
+}
+
+/* Archives open like folders: they are taken apart into a folder of their
+   own, which goes away with this window. What is changed there does not go
+   back into the archive. */
+#define OPENED home_path(".opened")
+
+static int is_archive(const char *path) {
+    return has_ending(path, ".zip") || has_ending(path, ".tar") || has_ending(path, ".tar.gz") || has_ending(path, ".tgz");
+}
+
+/* The archive that `path` is in, or -1. */
+static int opened_at(const char *path) {
+    for (int i = 0; i < opened_count; i++) {
+        size_t n = strlen(opened[i].folder);
+        if (!strncmp(path, opened[i].folder, n) && (!path[n] || path[n] == '/')) return i;
+    }
+    return -1;
+}
+
+static void opened_tidy(int own) { /* what this window took apart (own), or windows that are no more */
+    char name[128], gone[32][128];
+    int n = 0, here_too = getpid();
+    proc_info p;
+    if (chdir(OPENED) != 0) return;
+    for (int i = 0; n < 32 && file_list(i, name, sizeof(name)) != -1; i++) {
+        int pid = atoi(name), runs = 0;
+        for (int k = 0; pid != here_too && !runs && proc_list(k, &p) == 0; k++) runs = (int)p.pid == pid;
+        if (own ? pid == here_too : !runs) strcpy(gone[n++], name);
+    }
+    while (n--) {
+        char path[PATH_ROOM];
+        if (snprintf(path, sizeof(path), "%s/%s", OPENED, gone[n]) < (int)sizeof(path)) tree_delete(path);
+    }
+}
+
+static void job_archive(int j, int code) {
+    if (jobs[j].copy == 2) {
+        if (code) snprintf(status, sizeof(status), "%s was not made: %s", path_name(jobs[j].about), jobs[j].len ? jobs[j].line : "stopped");
+        else {
+            snprintf(status, sizeof(status), "Packed into %s", path_name(jobs[j].about));
+            did_one("Packing", "", jobs[j].about);
+        }
+        return;
+    }
+    if (code) snprintf(status, sizeof(status), "%s could not be opened: it may be damaged", path_name(jobs[j].about));
+    int at = opened_at(jobs[j].deed.steps ? jobs[j].deed.steps[0].to : "");
+    free(jobs[j].deed.steps);
+    if (at < 0 || code) return;
+    go(opened[at].folder);
+    strcpy(status, "Changes in here do not go back into the archive");
+}
+
+/* Run a program in the background as job j. */
+static int job_start(char **args, int kind, const char *about) {
+    int j = 0, out[2];
+    while (j < JOBS && jobs[j].pid > 0) j++;
+    if (j == JOBS || pipe(out) != 0) return -1;
+    memset(&jobs[j], 0, sizeof(jobs[j]));
+    jobs[j].pid = spawn_args(args, -1, out[1], out[1]);
+    close(out[1]);
+    if (jobs[j].pid <= 0) {
+        jobs[j].pid = 0;
+        close(out[0]);
+        return -1;
+    }
+    jobs[j].from = out[0];
+    jobs[j].copy = kind;
+    snprintf(jobs[j].about, PATH_ROOM, "%s", about);
+    return j;
+}
+
+static void open_archive(const char *path) {
+    for (int i = 0; i < opened_count; i++)
+        if (!strcmp(opened[i].archive, path) && file_stat(opened[i].folder, NULL, NULL) == 1) {
+            go(opened[i].folder);
+            return;
+        }
+    if (opened_count == (int)(sizeof(opened) / sizeof(opened[0]))) {
+        strcpy(status, "So many archives are open already: close this window and open it again");
+        return;
+    }
+    char *folder = opened[opened_count].folder;
+    int zip = has_ending(path, ".zip");
+    if (snprintf(folder, PATH_ROOM, "%s/%d-%d/%s", OPENED, getpid(), opened_count, path_name(path)) >= PATH_ROOM - 60) return;
+    strcpy(opened[opened_count].archive, path);
+    folders_for(folder);
+    file_set_mode(OPENED, 0700);
+    mkdir(folder);
+    char *unzip[] = {"/unzip.exe", "-q", "-o", (char *)path, "-d", folder, NULL}, *untar[] = {"/tar.exe", "-xf", (char *)path, "-C", folder, NULL};
+    int j = job_start(zip ? unzip : untar, 3, path);
+    if (j < 0) {
+        snprintf(status, sizeof(status), "Could not open it: %s", last_error());
+        return;
+    }
+    opened_count++;
+    Step *s = calloc(1, sizeof(Step)); /* (which one it was) */
+    if (s) strcpy(s->to, folder), jobs[j].deed.steps = s;
+    snprintf(status, sizeof(status), "Opening %s...", path_name(path));
+}
+
+/* The chosen files into a zip archive beside them. */
+static void pack(void) {
+    int n = chosen_count(), k = 3;
+    char **args = calloc((size_t)n + 5, sizeof(char *)), to[PATH_ROOM], base[128];
+    if (!n || !args) return;
+    snprintf(base, sizeof(base), "%s", n == 1 ? path_name(entries[cursor < 0 ? 0 : cursor].name) : strcmp(here, "/") ? path_name(here) : "Files");
+    char *dot = strrchr(base, '.');
+    if (n == 1 && dot && dot != base && !entries[cursor < 0 ? 0 : cursor].folder) *dot = 0;
+    if (snprintf(to, sizeof(to), "%s/%s.zip", strcmp(here, "/") ? here : "", base) >= (int)sizeof(to)) return;
+    path_make_free(to);
+    args[0] = "/zip.exe", args[1] = "-q", args[2] = to;
+    for (int i = 0; i < count; i++)
+        if (entries[i].chosen) args[k++] = entries[i].name;
+    chdir(here);
+    snprintf(status, sizeof(status), job_start(args, 2, to) < 0 ? "Could not make %s" : "Packing into %s...", path_name(to));
+    free(args);
+}
+
+/* What they said meanwhile. 1: something is new. */
+static int jobs_look(void) {
+    int news = 0;
+    for (int j = 0; j < JOBS; j++) {
+        pollfd p = {jobs[j].from, POLLIN, 0};
+        char more[4096];
+        while (jobs[j].pid > 0 && poll(&p, 1, 0) > 0) {
+            i64 n = read(jobs[j].from, more, sizeof(more));
+            for (i64 i = 0; i < n; i++) {
+                if (more[i] != '\n') {
+                    if (jobs[j].len < sizeof(jobs[j].line) - 1) jobs[j].line[jobs[j].len++] = more[i];
+                    continue;
+                }
+                jobs[j].line[jobs[j].len] = 0;
+                jobs[j].len = 0;
+                job_line(j, jobs[j].line);
+            }
+            if (n > 0) continue;
+            close(jobs[j].from);
+            int code = wait(jobs[j].pid);
+            jobs[j].pid = 0;
+            if (jobs[j].copy > 1) {
+                job_archive(j, code);
+                news = 1;
+                continue;
+            }
+            did(jobs[j].deed, jobs[j].copy ? "Copying" : "Moving");
+            news = 1;
+        }
+    }
+    if (news) load();
+    if (news && divided()) other_pane(), load(), other_pane();
+    return news;
 }
 
 /* Copy or move files (paths on lines of `list`) into a folder. */
 static void bring(char *list, const char *folder, int copy) {
-    int done = 0, all = 0;
-    into_itself = 0;
-    if (!copy) undo_count = 0;
-    copy_all = copy_done = 0;
-    for (const char *line = list; copy && line && *line;) {
-        const char *end = strchr(line, '\n');
-        char path[PATH_ROOM];
-        snprintf(path, end && end - line < PATH_ROOM ? (size_t)(end - line) + 1 : sizeof(path), "%s", line);
-        copy_all += tree_size(path, NULL);
-        line = end ? end + 1 : NULL;
-    }
-    tree_copied = copy && win ? copied : NULL;
-    for (char *line = list; line && *line;) {
-        char *end = strchr(line, '\n'), to[PATH_ROOM];
-        if (end) *end = 0;
-        all++;
-        snprintf(to, sizeof(to), "%s/%s", strcmp(folder, "/") ? folder : "", path_name(line));
-        size_t n = strlen(line);
-        if (!strncmp(to, line, n) && to[n] == '/') into_itself = 1;
-        if (!copy && !strcmp(to, line)) {
-            done++; /* (it is there already) */
-        } else if (!copy && !strcmp(folder, TRASH)) {
-            if (trash_put(line, to) == 0) {
-                undo_note(line, to);
+    if (!copy && !strcmp(folder, TRASH)) { /* (that is done at once) */
+        int done = 0, all = 0;
+        char to[PATH_ROOM];
+        Deed d = {0};
+        for (char *line = list; line && *line;) {
+            char *end = strchr(line, '\n');
+            if (end) *end = 0;
+            all++;
+            if (of_trash(line)) done++;
+            else if (trash_put(line, to) == 0) {
+                deed_note(&d, line, to);
                 done++;
             }
-        } else {
-            path_make_free(to);
-            if (copy) {
-                done += tree_copy(line, to) == 0;
-            } else if (file_rename(line, to) == 0) {
-                undo_note(line, to);
-                done++;
-            }
+            line = end ? end + 1 : NULL;
         }
-        line = end ? end + 1 : NULL;
+        report("Moved", done, all, done < all ? last_error() : "");
+        did(d, "Moving to the Trash");
+        load();
+        return;
     }
-    tree_copied = NULL;
-    if (copy && win) gui_progress(win, -1);
-    load();
-    report(copy ? "Copied" : "Moved", done, all);
+    int j = 0, in[2], out[2];
+    while (j < JOBS && jobs[j].pid > 0) j++;
+    if (j == JOBS) {
+        strcpy(status, "So much is being copied already: wait for some of it");
+        return;
+    }
+    if (pipe(in) != 0) return;
+    if (pipe(out) != 0) {
+        close(in[0]), close(in[1]);
+        return;
+    }
+    char *args[] = {"/copying.exe", copy ? NULL : "--move", NULL};
+    memset(&jobs[j], 0, sizeof(jobs[j]));
+    jobs[j].pid = spawn_args(args, in[0], out[1], -1);
+    close(in[0]), close(out[1]);
+    if (jobs[j].pid <= 0) {
+        jobs[j].pid = 0;
+        snprintf(status, sizeof(status), "Could not start copying: %s", last_error());
+        close(in[1]), close(out[0]);
+        return;
+    }
+    jobs[j].copy = copy;
+    jobs[j].from = out[0];
+    fd_write(in[1], folder, strlen(folder));
+    fd_write(in[1], "\n", 1);
+    fd_write(in[1], list, strlen(list));
+    close(in[1]);
+    strcpy(status, copy ? "Copying..." : "Moving...");
+    pollfd p = {out[0], POLLIN, 0};
+    for (int i = 0; i < 6 && jobs[j].pid > 0; i++) { /* (a small job is done before anybody could look away) */
+        if (poll(&p, 1, 50) > 0) jobs_look();
+        else break;
+    }
 }
 
 /* The chosen files' paths, one to a line (malloc'd). */
@@ -469,7 +982,7 @@ static void to_trash(void) {
     free(list);
     choose_none();
     if (first < count) cursor = first;
-    if (undo_count == n) snprintf(status, sizeof(status), "%d item%s in the Trash (Ctrl+Z brings %s back)", n, n == 1 ? "" : "s", n == 1 ? "it" : "them");
+    if (undo_count && undos[undo_count - 1].count == n) snprintf(status, sizeof(status), "%d item%s in the Trash (Ctrl+Z brings %s back)", n, n == 1 ? "" : "s", n == 1 ? "it" : "them");
 }
 
 static void restore(void) {
@@ -480,7 +993,7 @@ static void restore(void) {
         if (entries[i].chosen) done += trash_restore(path, NULL) == 0;
     }
     load();
-    report("Put back", done, all);
+    report("Put back", done, all, done < all ? last_error() : "");
 }
 
 static void delete_for_good(void) {
@@ -491,13 +1004,17 @@ static void delete_for_good(void) {
         if (entries[i].chosen) done += tree_delete(path) == 0;
     }
     load();
-    report("Deleted", done, all);
+    report("Deleted", done, all, done < all ? last_error() : "");
 }
 
 static void open_path(const char *path) {
     int kind = file_stat(path, NULL, NULL);
     if (kind == 1) {
         go(path);
+        return;
+    }
+    if (kind == 0 && is_archive(path)) {
+        open_archive(path);
         return;
     }
     snprintf(status, sizeof(status), gui_open(path) < 0 ? "Could not open %s" : "Opened %s", path_name(path));
@@ -514,7 +1031,7 @@ static void open_chosen(void) {
 
 /* ---------------------------------------------------------------- small windows on top */
 
-enum { NO_BOX, BOX_RENAME, BOX_NEW_FOLDER, BOX_NEW_FILE, BOX_DELETE, BOX_EMPTY, BOX_ABOUT };
+enum { NO_BOX, BOX_RENAME, BOX_NEW_FOLDER, BOX_NEW_FILE, BOX_DELETE, BOX_EMPTY, BOX_ABOUT, BOX_RENAME_ALL };
 static int box;
 static char box_text[100], box_lines[9][72];
 static char rights_of[PATH_ROOM]; /* in the box "About": whose rights are shown ("": none) */
@@ -524,11 +1041,77 @@ static int box_cursor, box_line_count;
 #define BOX_W 420
 #define RIGHTS_Y (52 + box_line_count * 20) /* (from the top of the box) */
 #define RIGHTS_X 150
-#define BOX_H (box == BOX_ABOUT ? 70 + box_line_count * 20 + 40 + (rights_of[0] ? 100 : 0) : 140)
+#define BOX_H (box == BOX_ABOUT ? 70 + box_line_count * 20 + 40 + (rights_of[0] ? 100 : 0) : box == BOX_RENAME_ALL ? 206 : 140)
+
+/* The name number `n` of `all` gets, by the pattern in the box. Its ending
+   stays if the pattern has none. */
+static void new_name(const char *old, int n, int all, char *out, size_t max) {
+    const char *dot = strrchr(old, '.');
+    int base = dot && dot != old ? (int)(dot - old) : (int)strlen(old), wide = all > 99 ? 3 : all > 9 ? 2 : 1;
+    size_t at = 0;
+    out[0] = 0;
+    for (const char *p = box_text; *p && at < max - 1; p++) {
+        if (*p == '#') at += (size_t)snprintf(out + at, max - at, "%0*d", wide, n);
+        else if (*p == '*') at += (size_t)snprintf(out + at, max - at, "%.*s", base, old);
+        else out[at++] = *p, out[at] = 0;
+        if (at >= max) at = max - 1;
+    }
+    if (!strrchr(box_text, '.') && old[base] && at < max - 1) snprintf(out + at, max - at, "%s", old + base);
+}
+
+static void rename_all(void) {
+    static const char SPARE[] = ".renaming-";
+    char path[PATH_ROOM], to[PATH_ROOM], name[128];
+    int n = 0, all = chosen_count(), bad = 0;
+    file_info f;
+    if (!strchr(box_text, '#') && !strchr(box_text, '*')) bad = 1;
+    for (int i = 0; i < count && !bad; i++) { /* first, whether all of the names are free */
+        if (!entries[i].chosen) continue;
+        new_name(path_name(entries[i].name), ++n, all, name, sizeof(name));
+        path_of(&entries[i], path);
+        snprintf(to, sizeof(to), "%.*s%s", (int)(path_name(path) - path), path, name);
+        for (int k = 0, m = 0; k < count && !bad; k++) {
+            char other[128];
+            if (!entries[k].chosen) continue;
+            new_name(path_name(entries[k].name), ++m, all, other, sizeof(other));
+            if (k != i && !strcmp(other, name)) bad = 2;
+        }
+        if (file_look(to, &f, 0) != 0) continue;
+        int own = 0;
+        for (int k = 0; k < count; k++) own |= entries[k].chosen && !strcmp(path_name(entries[k].name), name);
+        if (!own) bad = 3;
+    }
+    if (bad) {
+        strcpy(status, bad == 1 ? "The pattern needs a # or a *, or all would have the same name" : bad == 2 ? "Two of them would have the same name" : "One of these names is there already");
+        return;
+    }
+    Deed d = {0};
+    int done = 0;
+    for (int turn = 0; turn < 2; turn++) { /* (all to spare names first: one may get the name another has now) */
+        n = 0;
+        for (int i = 0; i < count; i++) {
+            if (!entries[i].chosen) continue;
+            char spare[PATH_ROOM];
+            new_name(path_name(entries[i].name), ++n, all, name, sizeof(name));
+            path_of(&entries[i], path);
+            int folder = (int)(path_name(path) - path);
+            if (snprintf(to, sizeof(to), "%.*s%s", folder, path, name) >= (int)sizeof(to) || snprintf(spare, sizeof(spare), "%.*s%s%d", folder, path, SPARE, n) >= (int)sizeof(spare)) continue;
+            if (!turn) file_rename(path, spare);
+            else if (file_rename(spare, to) == 0) deed_note(&d, path, to), done++;
+            else file_rename(spare, path);
+        }
+    }
+    report("Renamed", done, all, done < all ? last_error() : "");
+    did(d, "Renaming");
+    choose_none();
+    load();
+}
 
 static void open_box(int which) {
+    if (which == BOX_RENAME && chosen_count() > 1) which = BOX_RENAME_ALL;
     box = which;
     box_text[0] = 0;
+    if (which == BOX_RENAME_ALL) strcpy(box_text, "* #");
     if (which == BOX_RENAME) {
         if (cursor < 0 || !entries[cursor].chosen) {
             box = NO_BOX;
@@ -630,6 +1213,11 @@ static void finish_box(void) {
         load();
         strcpy(status, "The Trash is empty");
     }
+    if (which == BOX_RENAME_ALL) {
+        if (!box_text[0] || strchr(box_text, '/')) strcpy(status, "A name cannot be empty or have a / in it");
+        else rename_all();
+        return;
+    }
     if (which != BOX_RENAME && which != BOX_NEW_FOLDER && which != BOX_NEW_FILE) return;
     if (!box_text[0] || strchr(box_text, '/')) {
         strcpy(status, "A name cannot be empty or have a / in it");
@@ -641,12 +1229,16 @@ static void finish_box(void) {
         strcpy(path, old);
         snprintf(path + (path_name(path) - path), PATH_ROOM - (size_t)(path_name(path) - path), "%s", box_text);
         if (!strcmp(path, old)) return;
+        file_info there;
+        if (file_look(path, &there, 0) == 0) {
+            snprintf(status, sizeof(status), "%s is there already", box_text);
+            return;
+        }
         if (file_rename(old, path) != 0) {
             snprintf(status, sizeof(status), "Could not rename it: %s", last_error());
             return;
         }
-        undo_count = 0;
-        undo_note(old, path);
+        did_one("Renaming", old, path);
     } else {
         snprintf(path, sizeof(path), "%s/%s", strcmp(here, "/") ? here : "", box_text);
         if (file_stat(path, NULL, NULL) >= 0) {
@@ -657,6 +1249,7 @@ static void finish_box(void) {
             snprintf(status, sizeof(status), "Could not make it: %s", last_error());
             return;
         }
+        did_one("Making it", "", path);
     }
     status[0] = 0;
     load();
@@ -674,6 +1267,7 @@ static void make_link(void) {
         snprintf(status, sizeof(status), "No link was made: %s", last_error());
         return;
     }
+    did_one("Making a link", "", place);
     load();
     choose_name(path_name(place));
     snprintf(status, sizeof(status), "%s leads to it", path_name(place));
@@ -682,10 +1276,10 @@ static void make_link(void) {
 /* ---- the right-click menu ---- */
 
 enum { DO_NOTHING, DO_OPEN, DO_EDIT, DO_WITH, DO_CUT, DO_COPY, DO_PASTE, DO_RENAME, DO_DESKTOP, DO_TRASH, DO_RESTORE, DO_DELETE, DO_EMPTY,
-       DO_NEW_FOLDER, DO_NEW_FILE, DO_ALL, DO_LINK, DO_TERMINAL, DO_HIDDEN, DO_ABOUT };
+       DO_NEW_FOLDER, DO_NEW_FILE, DO_ALL, DO_LINK, DO_TERMINAL, DO_HIDDEN, DO_ABOUT, DO_UNDO, DO_REDO, DO_TAB, DO_MARK, DO_PACK };
 
 static int menu_open, menu_x, menu_y, menu_count, menu_hover = -1;
-static struct { const char *label; int what; } menu[14];
+static struct { const char *label; int what; } menu[18];
 #define MENU_W 210
 #define MENU_ROW 25
 
@@ -706,18 +1300,23 @@ static void open_menu(int x, int y) {
     } else if (n) {
         item("Open", DO_OPEN);
         if (n == 1 && !entries[cursor < 0 ? 0 : cursor].folder) item("Open with...", DO_WITH);
+        if (n == 1 && entries[cursor < 0 ? 0 : cursor].folder && tab_count < MOST_TABS) item("Open in a new tab", DO_TAB);
         item("Cut", DO_CUT);
         item("Copy", DO_COPY);
         if (n == 1) {
             item("Rename...", DO_RENAME);
             item("Make a link", DO_LINK);
             item("Put on the desktop", DO_DESKTOP);
-        }
+        } else item("Rename them all...", DO_RENAME);
+        item("Mark with a colour...", DO_MARK);
+        item("Pack into a zip archive", DO_PACK);
         item("Move to the Trash", DO_TRASH);
     } else {
         item("New folder...", DO_NEW_FOLDER);
         item("New text file...", DO_NEW_FILE);
         if (clip_has_files()) item("Paste", DO_PASTE);
+        if (undo_count) item("Undo", DO_UNDO);
+        if (redo_count) item("Do it again", DO_REDO);
         item("Select everything", DO_ALL);
         item("Open a terminal here", DO_TERMINAL);
         item(hidden ? "Hide hidden files" : "Show hidden files", DO_HIDDEN);
@@ -736,7 +1335,7 @@ static int menu_at(int x, int y) {
 }
 
 /* Which program? For this file now, or for all with its ending from now on. */
-static int with_pending;
+static int with_pending, mark_pending;
 static void draw(void);
 
 static void open_with(void) {
@@ -785,6 +1384,23 @@ static void open_with(void) {
     }
 }
 
+static void mark(void) {
+    gui_menu_item items[8] = {0};
+    char path[PATH_ROOM];
+    mark_pending = 0;
+    if (cursor < 0 || cursor >= count) return;
+    path_of(&entries[cursor], path);
+    for (int i = 0; i < 8; i++) items[i].label = TAG_NAMES[(i + 1) % 8], items[i].keys = tag_of(path) == (i + 1) % 8 ? "now" : NULL;
+    draw();
+    int chosen = gui_menu(win, menu_x, menu_y, items, 8);
+    if (chosen < 0) return;
+    tags_load();
+    for (int i = 0; i < count; i++)
+        if (entries[i].chosen) path_of(&entries[i], path), tag_set(path, (chosen + 1) % 8);
+    tags_save();
+    if (only_tag) load();
+}
+
 static void act(int what) {
     char path[PATH_ROOM];
     switch (what) {
@@ -824,6 +1440,11 @@ static void act(int what) {
         load();
         break;
     case DO_ABOUT: about(); break;
+    case DO_TAB: path_of(&entries[cursor], path), tab_new(path); break;
+    case DO_MARK: mark_pending = 1; break;
+    case DO_PACK: pack(); break;
+    case DO_UNDO: undo(0); break;
+    case DO_REDO: undo(1); break;
     }
 }
 
@@ -843,22 +1464,18 @@ static int small_find(const char *path, u64 modified) {
     return -1;
 }
 
-static void small_make(const char *path, u64 modified) {
-    int k = small_count < SMALL_MAX ? small_count++ : small_next++ % SMALL_MAX;
-    free(small[k].pixels);
-    memset(&small[k], 0, sizeof(small[k]));
-    strcpy(small[k].path, path);
-    small[k].modified = modified;
+/* A picture file, at most this large; pixels stays NULL if it is none. */
+static void picture_small(const char *path, int most_w, int most_h, int most_mb, canvas *result) {
     i64 bytes = 0;
-    if (file_stat(path, &bytes, NULL) != 0 || bytes > 6 * 1024 * 1024) return;
+    if (file_stat(path, &bytes, NULL) != 0 || bytes > (i64)most_mb << 20) return;
     size_t len;
     char *data = read_all(path, &len), error[96];
     image img;
     if (data && image_decode((unsigned char *)data, len, &img, error) == 0) {
-        int w = SMALL_W, h = img.height * SMALL_W / (img.width ? img.width : 1);
-        if (h > SMALL_H) {
-            h = SMALL_H;
-            w = img.width * SMALL_H / img.height;
+        int w = most_w, h = img.height * most_w / (img.width ? img.width : 1);
+        if (h > most_h) {
+            h = most_h;
+            w = img.width * most_h / img.height;
         }
         if (w > img.width) w = img.width, h = img.height;
         if (w < 1) w = 1;
@@ -880,13 +1497,24 @@ static void small_make(const char *path, u64 modified) {
                         }
                     out.pixels[y * w + x] = (r / (unsigned)n) << 16 | (g / (unsigned)n) << 8 | b / (unsigned)n;
                 }
-            small[k].pixels = out.pixels;
-            small[k].w = w;
-            small[k].h = h;
+            *result = out;
         }
         image_free(&img);
     }
     free(data);
+}
+
+static void small_make(const char *path, u64 modified) {
+    int k = small_count < SMALL_MAX ? small_count++ : small_next++ % SMALL_MAX;
+    canvas made = {0};
+    free(small[k].pixels);
+    memset(&small[k], 0, sizeof(small[k]));
+    strcpy(small[k].path, path);
+    small[k].modified = modified;
+    picture_small(path, SMALL_W, SMALL_H, 6, &made);
+    small[k].pixels = made.pixels;
+    small[k].w = made.width;
+    small[k].h = made.height;
 }
 
 /* Make one that is on the screen and still missing. 1 if there was one. */
@@ -912,15 +1540,15 @@ static int press_item = -1, press_x, press_y, press_ctrl, carrying; /* files bei
 /* Where entry i is; 0 if it is not on the screen. */
 static int item_rect(int i, int *x, int *y, int *w, int *h) {
     int row = i / per_row() - scroll;
-    *w = icons ? CELL_W : W - SIDE - 10;
+    *w = icons ? CELL_W : RIGHT - LEFT - 10;
     *h = icons ? CELL_H : ROW;
-    *x = SIDE + (icons ? 6 + i % per_row() * CELL_W : 0);
+    *x = LEFT + (icons ? 6 + i % per_row() * CELL_W : 0);
     *y = list_top() + row * *h;
     return row >= 0 && *y + (icons ? 0 : *h) <= H - STATUS;
 }
 
 static int item_at(int px, int py) {
-    if (px < SIDE || py < list_top() || py >= H - STATUS) return -1;
+    if (px < LEFT || px >= RIGHT || py < list_top() || py >= H - STATUS) return -1;
     for (int i = scroll * per_row(); i < count; i++) {
         int x, y, w, h;
         if (!item_rect(i, &x, &y, &w, &h)) break;
@@ -929,15 +1557,20 @@ static int item_at(int px, int py) {
     return -1;
 }
 
+/* A place, or (from PLACE_COUNT on) a colour in use. */
 static int place_at(int px, int py) {
     int i = (py - TOP - 34) / 30;
-    return px < SIDE && py >= TOP + 34 && i < PLACE_COUNT ? i : -1;
+    if (px < 0 || px >= SIDE || py < TOP + 34 || py >= H - STATUS) return -1;
+    if (i < PLACE_COUNT) return i;
+    i = (py - TOP - 34 - 8) / 30;
+    return i >= PLACE_COUNT && used_tag(i - PLACE_COUNT) ? i : -1;
 }
 
 /* Where dragged files would go: a folder's entry, or a place. */
 static int drop_target(char *out) {
     int i = item_at(pointer_x, pointer_y), p = place_at(pointer_x, pointer_y);
     if (pointer_x < 0) return 0; /* (outside the window) */
+    if (p >= PLACE_COUNT) return 0;
     if (p >= 0) {
         strcpy(out, home_at(PLACES[p].path));
         return 1;
@@ -945,6 +1578,15 @@ static int drop_target(char *out) {
     if (i >= 0 && entries[i].folder && !entries[i].chosen) {
         path_of(&entries[i], out);
         return 1;
+    }
+    if (divided() && pointer_x >= SIDE && pointer_x < right_edge() && pointer_y >= list_top() && pointer_y < H - STATUS && (pointer_x < LEFT || pointer_x >= RIGHT)) {
+        other_pane(); /* the folder on the other side, or one in it */
+        i = item_at(pointer_x, pointer_y);
+        int good = !only_tag;
+        if (i >= 0 && entries[i].folder) path_of(&entries[i], out), good = 1;
+        else strcpy(out, here);
+        other_pane();
+        return good;
     }
     return 0;
 }
@@ -982,7 +1624,7 @@ static void time_text(u64 modified, char *out) { /* (no seconds) */
 
 /* Back and forward: round, with an arrow. */
 static void arrow_button(int x, int back, int on) {
-    int y = (TOP - 28) / 2, lit = pointer_y < TOP && pointer_x >= x && pointer_x < x + 28;
+    int y = (BAR - 28) / 2, lit = pointer_y < BAR && pointer_x >= x && pointer_x < x + 28;
     if (on) ui_box(c, x, y, 28, 28, 14, ui_accent(lit ? 0x6FB4F0 : 0x5A9BDC), ui_accent(lit ? 0x2468B4 : 0x1D4F91));
     else ui_surface(c, x, y, 28, 28, 14, 0xE3EAF2, 0xD0DAE6);
     ui_frame(c, x, y, 28, 28, 14, on ? ui_accent(0x173F75) : ui_theme(0xB4C1D0));
@@ -994,10 +1636,11 @@ static void arrow_button(int x, int back, int on) {
 #define SEARCH_W (W < 560 ? 110 : 190)
 #define VIEW_W 56
 static int search_x(void) { return W - SEARCH_W - 10; }
+static int halves_x(void) { return search_x() - VIEW_W - 78; } /* two buttons: two folders, side view */
 static int view_x(void) { return search_x() - VIEW_W - 8; }
-static int dates(void) { return W >= 560; }
-static int kind_w(void) { return W < 760 ? 0 : 120; } /* (in a narrow window the names need the room) */
-static int col_size(void) { return W - (dates() ? 270 : 100) - kind_w(); }
+static int dates(void) { return RIGHT - LEFT >= 410; }
+static int kind_w(void) { return RIGHT - LEFT < 610 ? 0 : 120; } /* (in a narrow window the names need the room) */
+static int col_size(void) { return RIGHT - (dates() ? 270 : 100) - kind_w(); }
 
 /* The parts of the path in the top bar: where part k is; 0 past the last. */
 static int crumb(int k, int *x, int *w, char *path) {
@@ -1005,7 +1648,12 @@ static int crumb(int k, int *x, int *w, char *path) {
     strcpy(path, "/");
     *w = text_w("Computer") + 12;
     if (k == 0) return 1;
-    const char *p = here + 1;
+    char shown[2 * PATH_ROOM];
+    int in = opened_at(here);
+    size_t outside = in >= 0 ? strlen(opened[in].archive) : 0;
+    if (in >= 0) snprintf(shown, sizeof(shown), "%s%s", opened[in].archive, here + strlen(opened[in].folder));
+    else strcpy(shown, here);
+    const char *p = shown + 1;
     for (int i = 1; *p; i++) {
         const char *end = strchr(p, '/');
         int n = end ? (int)(end - p) : (int)strlen(p);
@@ -1014,9 +1662,10 @@ static int crumb(int k, int *x, int *w, char *path) {
         snprintf(part, (size_t)n + 1, "%s", p);
         *w = text_w(part) + 12;
         if (i == k) {
-            memcpy(path, here, (size_t)(p - here + n));
-            path[p - here + n] = 0;
-            return *x + *w < view_x();
+            size_t whole = (size_t)(p - shown + n);
+            if (in >= 0 && whole >= outside) snprintf(path, PATH_ROOM, "%s%.*s", opened[in].folder, (int)(whole - outside), shown + outside);
+            else snprintf(path, PATH_ROOM, "%.*s", (int)whole, shown);
+            return *x + *w < halves_x();
         }
         if (!end) break;
         p = end + 1;
@@ -1027,9 +1676,9 @@ static int crumb(int k, int *x, int *w, char *path) {
 static void draw_box(void) {
     int x = (W - BOX_W) / 2, y = (H - BOX_H) / 2;
     ui_card(c, x, y, BOX_W, BOX_H);
-    static const char *TITLES[] = {"", "Rename", "New folder", "New text file", "Delete for good?", "Empty the Trash?", "About"};
+    static const char *TITLES[] = {"", "Rename", "New folder", "New text file", "Delete for good?", "Empty the Trash?", "About", "Rename them all"};
     ui_text(c, x + 18, y + 14, TITLES[box], 15, 1, UI_BLUE);
-    const char *yes = box == BOX_RENAME ? "Rename" : box == BOX_DELETE || box == BOX_EMPTY ? "Delete" : box == BOX_ABOUT ? "OK" : "Make";
+    const char *yes = box == BOX_RENAME || box == BOX_RENAME_ALL ? "Rename" : box == BOX_DELETE || box == BOX_EMPTY ? "Delete" : box == BOX_ABOUT ? "OK" : "Make";
     if (box == BOX_ABOUT) {
         for (int i = 0; i < box_line_count; i++) text_in(x + 18, y + 44 + i * 20, box_lines[i], BOX_W - 36, UI_INK);
         if (rights_of[0]) draw_rights(x, y + RIGHTS_Y);
@@ -1040,6 +1689,17 @@ static void draw_box(void) {
         text_in(x + 18, y + 50, line, BOX_W - 36, UI_INK);
     } else {
         ui_field(c, x + 18, y + 44, BOX_W - 36, 28, box_text, box_cursor, NULL);
+        if (box == BOX_RENAME_ALL) {
+            char name[128], line[300];
+            int number = 0;
+            text_in(x + 18, y + 80, "# is a number, * the old name", BOX_W - 36, UI_FAINT);
+            for (int i = 0; i < count && number < 3; i++) {
+                if (!entries[i].chosen) continue;
+                new_name(path_name(entries[i].name), ++number, chosen_count(), name, sizeof(name));
+                snprintf(line, sizeof(line), "%s   becomes   %s", path_name(entries[i].name), name);
+                text_in(x + 18, y + 82 + number * 19, line, BOX_W - 36, UI_INK);
+            }
+        }
     }
     int by = y + BOX_H - 40, lit = pointer_y >= by && pointer_y < by + 28 && pointer_x >= x + BOX_W - 208 && pointer_x < x + BOX_W - 18 ? 1 + (pointer_x >= x + BOX_W - 108) : 0;
     ui_button(c, x + BOX_W - 108, by, 90, 28, yes, box == BOX_DELETE || box == BOX_EMPTY ? UI_DANGER : lit == 2 ? UI_LIT : 0);
@@ -1068,17 +1728,119 @@ static void draw_tip(void) {
         size_text(size, sizeof(size), e->size);
         if (e->modified) time_text(e->modified, when);
         snprintf(text, sizeof(text), "%s\n%s%s%s%s%s", e->name, kind_of(e), e->folder ? "" : ", ", e->folder ? "" : size, e->modified ? "\nChanged: " : "", e->modified ? when : "");
+    } else if (p >= PLACE_COUNT) {
+        snprintf(text, sizeof(text), "Everything marked %s", TAG_NAMES[used_tag(p - PLACE_COUNT)]);
     } else if (p >= 0) {
         snprintf(text, sizeof(text), "%s", !strcmp(home_at(PLACES[p].path), "/") ? "Every file and folder" : !strcmp(home_at(PLACES[p].path), TRASH) ? "What was deleted; it can be put back" : home_at(PLACES[p].path));
-    } else if (pointer_x >= 0 && pointer_y < TOP && pointer_x < 136) {
+    } else if (pointer_x >= 0 && pointer_y < BAR && pointer_x < 136) {
         snprintf(text, sizeof(text), "%s", pointer_x < 40 ? "Back (Alt+Left)" : pointer_x < 74 ? "Forward (Alt+Right)" : "The folder this one is in (Backspace)");
-    } else if (pointer_x >= 0 && pointer_y < TOP && pointer_x >= view_x() && pointer_x < search_x()) {
+    } else if (pointer_x >= halves_x() && pointer_y < BAR && pointer_x < view_x()) {
+        snprintf(text, sizeof(text), "%s", pointer_x < halves_x() + 34 ? "Two folders beside each other (F3)" : "Show what is in the chosen file (Alt+P)");
+    } else if (pointer_x >= 0 && pointer_y < BAR && pointer_x >= view_x() && pointer_x < search_x()) {
         snprintf(text, sizeof(text), "%s", icons ? "Show a list with sizes and dates" : "Show big icons, and pictures of pictures");
     }
     if (text[0]) ui_tip(c, pointer_x, pointer_y, text);
 }
 
-/* The bottom: what is chosen, or this folder. */
+static int count_inside(const char *path, int is_folder, void *arg) {
+    (void)path, (void)is_folder;
+    ++*(int *)arg;
+    return 0;
+}
+
+static void draw_dot(int x, int y, int size, int tag) {
+    ui_box(c, x, y, size, size, size / 2, TAG_COLOURS[tag], TAG_COLOURS[tag]);
+}
+
+static int tab_w(void) {
+    int w = (W - 40) / tab_count;
+    return w > 180 ? 180 : w;
+}
+
+static void draw_tabs(void) {
+    ui_surface(c, 0, BAR, W, TABS, 0, 0xDCE6F1, 0xCFDCEA);
+    int w = tab_w();
+    for (int i = 0; i < tab_count; i++) {
+        int x = 4 + i * w, over = pointer_y >= BAR && pointer_y < TOP && pointer_x >= x && pointer_x < x + w;
+        const char *path = i == tab ? here : views[2 * i + tab_pane[i]]->here;
+        int colour = i == tab ? only_tag : views[2 * i + tab_pane[i]]->only_tag;
+        if (i == tab || over) ui_box(c, x, BAR + 3, w - 3, TABS - 3, 3, i == tab ? UI_PAPER : UI_PANEL, i == tab ? UI_PAPER : UI_PANEL);
+        text_in(x + 10, BAR + 8, colour ? TAG_NAMES[colour] : strcmp(path, "/") ? path_name(path) : "Computer", w - 38, i == tab ? UI_INK : UI_FAINT);
+        if (i == tab || over)
+            for (int k = 0; k < 7; k++) fill_rect(c, x + w - 20 + k, BAR + 13 + k, 2, 1, UI_FAINT), fill_rect(c, x + w - 14 - k, BAR + 13 + k, 2, 1, UI_FAINT);
+    }
+    int x = 4 + tab_count * w + 6;
+    fill_rect(c, x + 5, BAR + 10, 2, 12, UI_INK), fill_rect(c, x, BAR + 15, 12, 2, UI_INK);
+}
+
+/* What was chosen, larger, or its first lines. */
+static void draw_side_view(void) {
+    static char of[PATH_ROOM];
+    static u64 of_when;
+    static canvas shown;
+    static char *text;
+    static int inside;
+    int x = right_edge(), room = SIDE_VIEW_W - 28, one = -1, y = TOP + 14;
+    ui_box(c, x, TOP, SIDE_VIEW_W, H - TOP - STATUS, 0, UI_PANEL, UI_PANEL);
+    fill_rect(c, x, TOP, 1, H - TOP - STATUS, UI_RULE);
+    for (int i = 0; i < count; i++)
+        if (entries[i].chosen) one = one == -1 ? i : -2;
+    x += 14;
+    if (one < 0) {
+        ui_text(c, x, y, one == -2 ? "Several are chosen" : "Choose a file to see it here", UI_SIZE, 0, UI_FAINT);
+        return;
+    }
+    const Entry *e = &entries[one];
+    char path[PATH_ROOM], line[80];
+    path_of(e, path);
+    if (strcmp(path, of) || e->modified != of_when) {
+        strcpy(of, path);
+        of_when = e->modified;
+        free(shown.pixels), free(text);
+        shown.pixels = NULL, text = NULL, inside = 0;
+        if (e->folder) folder_each(path, count_inside, &inside);
+        else if (is_picture(e)) picture_small(path, SIDE_VIEW_W - 34, 240, 24, &shown);
+        else {
+            int fd = open(path, OPEN_READ), zeros = 0;
+            i64 n = 0;
+            text = malloc(4097);
+            if (fd >= 0 && text) n = read(fd, text, 4096);
+            if (fd >= 0) close(fd);
+            for (i64 i = 0; i < n; i++) zeros += !text[i] || ((unsigned char)text[i] < 9);
+            if (text) text[n > 0 ? n : 0] = 0;
+            if (zeros || n <= 0) free(text), text = NULL;
+        }
+    }
+    ui_text_fit(c, x, y, room, path_name(e->name), UI_SIZE, 1, UI_INK);
+    y += 28;
+    if (shown.pixels) {
+        blit(c, x + (room - shown.width) / 2, y, &shown, 0, 0, shown.width, shown.height);
+        y += shown.height + 10;
+    } else if (text) {
+        ui_box(c, x - 4, y, room + 8, H - STATUS - y - 10, 3, UI_PAPER, UI_PAPER);
+        y += 6;
+        for (const char *p = text; *p && y < H - STATUS - 28; y += 16) {
+            const char *end = strchr(p, '\n');
+            size_t n = end ? (size_t)(end - p) : strlen(p), k = n;
+            if (k > sizeof(line) - 1) k = sizeof(line) - 1;
+            while (k < n && k && ((unsigned char)p[k] & 0xC0) == 0x80) k--; /* (no half letters) */
+            memcpy(line, p, k), line[k] = 0;
+            for (size_t i = 0; i < k; i++)
+                if (line[i] == '\t' || line[i] == '\r') line[i] = ' ';
+            ui_text_fit(c, x, y, room, line, 12, 0, UI_INK);
+            p = end ? end + 1 : p + n;
+        }
+        return;
+    } else {
+        draw_icon(x + (room - 96) / 2, y + 10, 96, e);
+        y += 126;
+    }
+    ui_text_fit(c, x, y, room, kind_of(e), UI_SIZE, 0, UI_FAINT);
+    if (e->folder) snprintf(line, sizeof(line), "%d thing%s in it", inside, inside == 1 ? "" : "s");
+    else size_text(line, sizeof(line), e->size);
+    ui_text_fit(c, x, y + 20, room, line, UI_SIZE, 0, UI_FAINT);
+}
+
 static void draw_details(void) {
     char text[160], size[24];
     int y = H - STATUS, chosen = chosen_count(), one = -1;
@@ -1120,20 +1882,15 @@ static void draw_details(void) {
     }
 }
 
-static void draw(void) {
+/* The entries of the view in use. */
+static void draw_list(const char *onto) {
     char text[160], path[PATH_ROOM];
-    c = &win->pixels;
-    fill_rect(c, 0, 0, W, H, ui_theme(0xFFFFFF));
-
-    /* The entries. */
-    char onto[PATH_ROOM] = "";
-    if (carrying) drop_target(onto);
     int over = menu_open || box || band || carrying ? -1 : item_at(pointer_x, pointer_y);
     if (!icons) {
-        ui_surface(c, SIDE, TOP, W - SIDE, HEAD, 0, 0xFFFFFF, 0xF1F5FA);
-        ui_box(c, SIDE, TOP + HEAD - 1, W - SIDE, 1, 0, UI_RULE, UI_RULE);
+        ui_surface(c, LEFT, TOP, RIGHT - LEFT, HEAD, 0, 0xFFFFFF, 0xF1F5FA);
+        ui_box(c, LEFT, TOP + HEAD - 1, RIGHT - LEFT, 1, 0, UI_RULE, UI_RULE);
         const char *names[] = {"Name", "Size", "Kind", "Changed"};
-        int at[] = {SIDE + 38, col_size(), col_size() + 84, col_size() + 84 + kind_w()};
+        int at[] = {LEFT + 38, col_size(), col_size() + 84, col_size() + 84 + kind_w()};
         for (int i = 0; i < 4; i++) {
             if ((i == 2 && !kind_w()) || (i == 3 && !dates())) continue;
             text_in(at[i], TOP + 5, names[i], 100, sort_by == i ? UI_BLUE : UI_FAINT);
@@ -1163,12 +1920,15 @@ static void draw(void) {
                 draw_icon(x + (w - 56) / 2, y + 12, 56, e);
             }
             const char *name = path_name(e->name);
-            int n = text_w(name);
+            int n = text_w(name), mark = tag_of(path);
+            if (mark) draw_dot(x + w - 22, y + 8, 12, mark);
             text_in(n < w - 12 ? x + (w - n) / 2 : x + 6, y + 76, name, w - 12, UI_INK);
             continue;
         }
+        int mark = tag_of(path);
         draw_icon(x + 11, y + 2, 20, e);
-        text_in(x + 38, y + 4, e->name, col_size() - x - 54, UI_INK);
+        if (mark) draw_dot(col_size() - 28, y + 7, 10, mark);
+        text_in(x + 38, y + 4, e->name, col_size() - x - (mark ? 70 : 54), UI_INK);
         if (!e->folder) {
             size_text(text, sizeof(text), e->size);
             text_in(col_size(), y + 4, text, 76, UI_FAINT);
@@ -1179,15 +1939,34 @@ static void draw(void) {
             text_in(col_size() + 84 + kind_w(), y + 4, text, 160, UI_FAINT);
         }
     }
-    draw_details(); /* (over the last row, which may be cut) */
-    if (!count) text_in(SIDE + 24, list_top() + 16, query[0] ? "Nothing found" : in_trash() ? "The Trash is empty" : "This folder is empty", 300, UI_FAINT);
-    ui_scrollbar(c, W - 10, list_top(), 10, H - STATUS - list_top(), scroll, rows_shown(), rows_all());
+    if (!count) text_in(LEFT + 24, list_top() + 16, query[0] ? "Nothing found" : in_trash() ? "The Trash is empty" : "This folder is empty", 300, UI_FAINT);
+    ui_scrollbar(c, RIGHT - 10, list_top(), 10, H - STATUS - list_top(), scroll, rows_shown(), rows_all());
     if (band) {
         int x = band_x < pointer_x ? band_x : pointer_x, y = band_y < pointer_y ? band_y : pointer_y;
         int w = apart(pointer_x, band_x) + 1, h = apart(pointer_y, band_y) + 1;
         ui_box(c, x, y, w, h, 0, ui_accent(0xB05AA0E0), ui_accent(0xB05AA0E0));
         ui_edge(c, x, y, w, h, 0, 0x3C7FB1);
     }
+}
+
+static void draw(void) {
+    char text[160], path[PATH_ROOM], onto[PATH_ROOM] = "";
+    c = &win->pixels;
+    fill_rect(c, 0, 0, W, H, ui_theme(0xFFFFFF));
+    if (carrying) drop_target(onto);
+    draw_list(onto);
+    if (divided()) {
+        int inside = band, x = LEFT, w = RIGHT - LEFT;
+        band = 0;
+        other_pane();
+        draw_list(onto);
+        other_pane();
+        band = inside;
+        ui_box(c, middle() - 2, TOP, 4, H - TOP - STATUS, 0, UI_PANEL, UI_PANEL);
+        fill_rect(c, x, TOP, w, 2, UI_BLUE); /* (this is the one the keys are for) */
+    }
+    if (right_edge() < W) draw_side_view();
+    draw_details(); /* (over the last row, which may be cut) */
 
     /* The places. */
     ui_box(c, 0, TOP, SIDE, H - TOP - STATUS, 0, UI_PANEL, UI_PANEL);
@@ -1195,30 +1974,45 @@ static void draw(void) {
     ui_text(c, 14, TOP + 11, "Places", UI_SIZE, 1, UI_BLUE);
     int over_place = menu_open || box ? -1 : place_at(pointer_x, pointer_y);
     for (int i = 0; i < PLACE_COUNT; i++) {
-        int y = TOP + 34 + i * 30, target = onto[0] && !strcmp(onto, home_at(PLACES[i].path)), on = !strcmp(here, home_at(PLACES[i].path));
+        int y = TOP + 34 + i * 30, target = onto[0] && !strcmp(onto, home_at(PLACES[i].path)), on = !only_tag && !strcmp(here, home_at(PLACES[i].path));
         if (target) ui_box(c, 5, y, SIDE - 11, 28, 3, TARGET, TARGET);
         else if (on || i == over_place) ui_pick(c, 5, y, SIDE - 11, 28, on);
         ui_icon(c, 12, y + 4, 20, ui_icon_for_file(home_at(PLACES[i].path), 1));
         text_in(40, y + 6, PLACES[i].label, SIDE - 50, UI_INK);
     }
+    for (int i = 0, n; (n = used_tag(i)); i++) {
+        int y = TOP + 34 + (PLACE_COUNT + i) * 30 + 8;
+        if (only_tag == n || PLACE_COUNT + i == over_place) ui_pick(c, 5, y, SIDE - 11, 28, only_tag == n);
+        draw_dot(16, y + 8, 12, n);
+        text_in(40, y + 6, TAG_NAMES[n], SIDE - 50, UI_INK);
+    }
+    if (tab_count > 1) draw_tabs();
 
     /* The top bar: back, forward, up, where this is, how it is shown, search. */
-    ui_toolbar(c, 0, 0, W, TOP);
+    ui_toolbar(c, 0, 0, W, BAR);
     arrow_button(8, 1, back_count > 0);
     arrow_button(42, 0, ahead_count > 0);
-    ui_button(c, 78, 8, 40, TOP - 16, "Up", !strcmp(here, "/") ? UI_OFF : pointer_x >= 0 && pointer_y < TOP && pointer_x >= 78 && pointer_x < 118 ? UI_LIT : 0);
-    ui_surface(c, 126, 8, view_x() - 134, TOP - 16, 3, 0xFFFFFF, 0xFFFFFF);
-    ui_edge(c, 126, 8, view_x() - 134, TOP - 16, 3, 0x9FB2C8);
+    ui_button(c, 78, 8, 40, BAR - 16, "Up", !strcmp(here, "/") ? UI_OFF : pointer_x >= 0 && pointer_y < BAR && pointer_x >= 78 && pointer_x < 118 ? UI_LIT : 0);
+    ui_surface(c, 126, 8, halves_x() - 134, BAR - 16, 3, 0xFFFFFF, 0xFFFFFF);
+    ui_edge(c, 126, 8, halves_x() - 134, BAR - 16, 3, 0x9FB2C8);
     int x, w;
     for (int k = 0; crumb(k, &x, &w, path); k++) {
-        if (pointer_x >= 0 && pointer_y < TOP && pointer_x >= x && pointer_x < x + w && !menu_open && !box) ui_pick(c, x, 10, w, TOP - 20, 0);
-        for (int i = 0; i < 4 && k; i++) fill_rect(c, x - 9 + i, TOP / 2 - 4 + i, 1, 8 - 2 * i, ui_theme(0x7E8FA5));
+        if (pointer_x >= 0 && pointer_y < BAR && pointer_x >= x && pointer_x < x + w && !menu_open && !box) ui_pick(c, x, 10, w, BAR - 20, 0);
+        for (int i = 0; i < 4 && k; i++) fill_rect(c, x - 9 + i, BAR / 2 - 4 + i, 1, 8 - 2 * i, ui_theme(0x7E8FA5));
         ui_text(c, x + 6, 13, k ? path_name(path) : "Computer", UI_SIZE, 0, !strcmp(path, here) ? UI_INK : UI_BLUE);
     }
-    ui_button(c, view_x(), 8, VIEW_W, TOP - 16, icons ? "List" : "Icons", pointer_x >= 0 && pointer_y < TOP && pointer_x >= view_x() && pointer_x < view_x() + VIEW_W ? UI_LIT : 0);
-    ui_field(c, search_x(), 8, SEARCH_W, TOP - 16, query, searching ? (int)strlen(query) : -1, W < 560 ? "Search" : "Search this folder");
+    ui_button(c, view_x(), 8, VIEW_W, BAR - 16, icons ? "List" : "Icons", pointer_x >= 0 && pointer_y < BAR && pointer_x >= view_x() && pointer_x < view_x() + VIEW_W ? UI_LIT : 0);
+    ui_field(c, search_x(), 8, SEARCH_W, BAR - 16, query, searching ? (int)strlen(query) : -1, W < 560 ? "Search" : "Search this folder");
     if (!query[0]) ui_icon(c, search_x() + SEARCH_W - 22, 13, 16, ICON_SEARCH);
 
+    for (int i = 0; i < 2; i++) {
+        int bx = halves_x() + i * 36, on = i ? side_view : divided(), over_it = pointer_x >= bx && pointer_x < bx + 32 && pointer_y >= 0 && pointer_y < BAR;
+        ui_button(c, bx, 8, 32, BAR - 16, "", on ? UI_ON : over_it ? UI_LIT : 0);
+        unsigned ink = on ? 0xFFFFFF : UI_INK;
+        for (int k = 0; k < 2; k++) fill_rect(c, bx + 8, 15 + k * 11, 16, 1, ink), fill_rect(c, bx + 8 + k * 15, 15, 1, 12, ink);
+        if (i) fill_rect(c, bx + 18, 15, 6, 12, ink);
+        else fill_rect(c, bx + 15, 15, 2, 12, ink);
+    }
     if (carrying && pointer_x >= 0) { /* what is being dragged, at the pointer */
         int chosen = chosen_count();
         snprintf(text, sizeof(text), "%s %d item%s", mods & MOD_CTRL ? "Copy" : "Move", chosen, chosen == 1 ? "" : "s");
@@ -1274,7 +2068,7 @@ static int key_event(int k) {
     if (box) {
         if (k == KEY_ESCAPE) box = NO_BOX;
         else if (k == '\n') finish_box();
-        else if (box <= BOX_NEW_FILE) edit_text(box_text, &box_cursor, (int)sizeof(box_text), k);
+        else if (box <= BOX_NEW_FILE || box == BOX_RENAME_ALL) edit_text(box_text, &box_cursor, (int)sizeof(box_text), k);
         return 0;
     }
     if (menu_open) {
@@ -1295,7 +2089,11 @@ static int key_event(int k) {
         load();
         return 0;
     }
-    if ((mods & MOD_ALT) && k == KEY_LEFT) go_back();
+    if (k == '\t' && ctrl) tab_to((tab + (mods & MOD_SHIFT ? tab_count - 1 : 1)) % tab_count);
+    else if (k == '\t' && divided()) other_pane(), title();
+    else if (k == KEY_F1 + 2) divide();
+    else if ((mods & MOD_ALT) && (k == 'p' || k == 'P')) side_view = !side_view, gui_setting_set("files_side", side_view ? "1" : NULL), keep_scroll();
+    else if ((mods & MOD_ALT) && k == KEY_LEFT) go_back();
     else if ((mods & MOD_ALT) && k == KEY_RIGHT) go_ahead();
     else if ((mods & MOD_ALT) && k == KEY_UP) go_up();
     else if (k == KEY_ESCAPE) {
@@ -1324,9 +2122,11 @@ static int key_event(int k) {
     else if (k == ('v' & 31)) paste();
     else if (k == ('a' & 31)) act(DO_ALL);
     else if (k == ('n' & 31)) act(DO_NEW_FOLDER);
-    else if (k == ('z' & 31)) undo();
+    else if (k == ('z' & 31)) undo(0);
+    else if (k == ('y' & 31)) undo(1);
     else if (k == ('f' & 31)) searching = 1;
-    else if (k == ('w' & 31)) return 1;
+    else if (k == ('w' & 31)) return tab_close(tab);
+    else if (k == ('t' & 31)) tab_new(NULL);
     else if (k != ' ' && key_types(k) && count) type_ahead(k);
     return 0;
 }
@@ -1355,7 +2155,16 @@ static void left_press(int x, int y) {
         return;
     }
     searching = 0;
-    if (y < TOP) {
+    if (y >= BAR && y < TOP) { /* the tabs */
+        int w = tab_w(), i = (x - 4) / w;
+        if (x < 4) return;
+        if (i >= tab_count) {
+            if (x < 4 + tab_count * w + 24) tab_new(NULL);
+        } else if (x >= 4 + (i + 1) * w - 24) tab_close(i);
+        else tab_to(i);
+        return;
+    }
+    if (y < BAR) {
         char path[PATH_ROOM];
         int cx, cw;
         if (x < 40) go_back();
@@ -1367,6 +2176,9 @@ static void left_press(int x, int y) {
             scroll = 0;
             gui_setting_set("files_icons", icons ? "1" : NULL);
             show_cursor();
+        } else if (x >= halves_x()) {
+            if (x < halves_x() + 34) divide();
+            else side_view = !side_view, gui_setting_set("files_side", side_view ? "1" : NULL), keep_scroll();
         } else {
             for (int k = 0; crumb(k, &cx, &cw, path); k++)
                 if (x >= cx && x < cx + cw) {
@@ -1380,6 +2192,7 @@ static void left_press(int x, int y) {
         if (place_at(x, y) >= 0) go_place(place_at(x, y));
         return;
     }
+    if (x >= right_edge()) return;
     if (y < list_top()) {
         int by = x < col_size() ? 0 : x < col_size() + 84 ? 1 : x < col_size() + 84 + kind_w() ? 2 : 3;
         sort_down = sort_by == by ? !sort_down : by == 3; /* (dates: newest first) */
@@ -1431,11 +2244,26 @@ static void mouse_event(int x, int y, int buttons, int was) {
     pointer_x = x;
     pointer_y = y;
     if (menu_open) menu_hover = menu_at(x, y);
+    if (pressed && divided() && !box && !menu_open && x >= SIDE && x < right_edge() && y >= TOP && y < H - STATUS && (x < LEFT || x >= RIGHT)) {
+        other_pane();
+        title();
+    }
+    if (pressed & MOUSE_MIDDLE) {
+        int i = item_at(x, y);
+        if (box || menu_open) return;
+        if (y >= BAR && y < TOP && x >= 4 && (x - 4) / tab_w() < tab_count) tab_close((x - 4) / tab_w());
+        else if (i >= 0 && entries[i].folder) {
+            char path[PATH_ROOM];
+            path_of(&entries[i], path);
+            tab_new(path);
+        }
+        return;
+    }
     if (pressed & MOUSE_RIGHT) {
         if (box) return;
         menu_open = 0;
         int i = item_at(x, y);
-        if (x < SIDE || y < list_top()) return;
+        if (x < LEFT || x >= RIGHT || y < list_top()) return;
         if (i < 0) choose_none();
         else if (!entries[i].chosen) choose_only(i);
         else cursor = i;
@@ -1477,9 +2305,11 @@ static void mouse_event(int x, int y, int buttons, int was) {
 /* Files from another window (or this one) were let go at (x, y). */
 static void dropped(int x, int y) {
     char onto[PATH_ROOM];
-    int i = item_at(x, y), p = place_at(x, y);
     if (box) return;
+    if (divided() && x >= SIDE && x < right_edge() && (x < LEFT || x >= RIGHT)) other_pane(), title();
+    int i = item_at(x, y), p = place_at(x, y);
     menu_open = 0;
+    if (p >= PLACE_COUNT || (p < 0 && only_tag && (i < 0 || !entries[i].folder))) return;
     if (p >= 0) strcpy(onto, home_at(PLACES[p].path));
     else if (i >= 0 && entries[i].folder) path_of(&entries[i], onto);
     else strcpy(onto, here);
@@ -1492,7 +2322,7 @@ static void dropped(int x, int y) {
 static int under_pointer(void) {
     if (pointer_x < 0) return 0;
     if (menu_open) return 1 + menu_hover;
-    if (pointer_y < TOP) return 100000 + pointer_x / 2;
+    if (pointer_y < TOP) return 100000 + pointer_x / 2 + (pointer_y >= BAR) * 50000;
     if (pointer_x < SIDE) return 200 + place_at(pointer_x, pointer_y);
     return 1000 + item_at(pointer_x, pointer_y);
 }
@@ -1504,18 +2334,25 @@ int main(int argc, char **argv) {
         return 1;
     }
     entries = malloc(sizeof(Entry) * MAX_ENTRIES);
-    undo_from = malloc(UNDO_MAX * sizeof(undo_from[0]));
-    undo_to = malloc(UNDO_MAX * sizeof(undo_to[0]));
-    if (!entries || !undo_from || !undo_to) return 1;
+    views[0] = calloc(1, sizeof(View));
+    if (!entries || !views[0]) return 1;
     win = gui_window_new_resizable(W, H, "Files");
     if (!win) return 1;
     gui_want_hover(win);
     gui_want_files(win, "Move here");
+    opened_tidy(0);
     W = win->width;
     H = win->height;
     char set[8];
     icons = gui_setting("files_icons", set, sizeof(set)) == 0 && atoi(set);
-    if (argc > 1) visit(home_at(argv[1]));
+    side_view = gui_setting("files_side", set, sizeof(set)) == 0 && atoi(set);
+    if (argc > 1 && is_archive(argv[1]) && file_stat(argv[1], NULL, NULL) == 0) {
+        char full[PATH_ROOM], start[PATH_ROOM];
+        getcwd(start, sizeof(start));
+        snprintf(full, sizeof(full), "%s%s%s", argv[1][0] == '/' || !strcmp(start, "/") ? "" : start, argv[1][0] == '/' ? "" : "/", argv[1]);
+        visit(start);
+        open_archive(full);
+    } else if (argc > 1) visit(home_at(argv[1]));
     else {
         char start[PATH_ROOM];
         getcwd(start, sizeof(start));
@@ -1523,14 +2360,18 @@ int main(int argc, char **argv) {
     }
     draw();
     int buttons = 0;
-    u64 seen = fingerprint(), moved_at = 0; /* (when the pointer moved last; 0: nothing to say until it does) */
+    u64 moved_at = 0; /* (when the pointer moved last; 0: nothing to say until it does) */
     gui_message m;
     for (;;) {
         int more = small_work();
         if (more) draw();
         int wait = !resting && moved_at ? 100 : 1500;
-        int got = gui_next(&m, more ? 0 : wait);
+        int got = gui_next(&m, more ? 0 : jobs_run() ? 50 : wait);
         if (got < 0) return 0;
+        if (jobs_run()) {
+            if (jobs_look()) draw();
+            if (got == 0) continue;
+        }
         if (got == 0 && !resting && moved_at) {
             if (uptime_ms() - moved_at >= 600) {
                 resting = 1;
@@ -1545,6 +2386,14 @@ int main(int argc, char **argv) {
                 draw();
             }
             seen = now;
+            if (divided() && !box && !carrying && !band && !menu_open) {
+                other_pane();
+                int new = fingerprint() != seen;
+                if (new) load();
+                other_pane();
+                chdir(here);
+                if (new) draw();
+            }
             continue;
         }
         if (m.type == MSG_CLOSE) break;
@@ -1553,8 +2402,11 @@ int main(int argc, char **argv) {
             H = win->height;
             keep_scroll();
         } else if (m.type == MSG_WHEEL) {
+            int other = divided() && pointer_x >= SIDE && (pointer_x < LEFT || pointer_x >= RIGHT);
+            if (other) other_pane();
             scroll += m.c * (icons ? 1 : 3);
             keep_scroll();
+            if (other) other_pane();
         } else if (m.type == MSG_KEY) {
             mods = m.d;
             resting = 0;
@@ -1573,6 +2425,7 @@ int main(int argc, char **argv) {
             }
             resting = 0;
             if (with_pending && !buttons) open_with();
+            if (mark_pending && !buttons) mark();
         } else if (m.type == MSG_DROP) {
             mods = m.d;
             dropped(m.a, m.b);
@@ -1582,5 +2435,6 @@ int main(int argc, char **argv) {
         draw();
     }
     gui_window_close(win);
+    opened_tidy(1);
     return 0;
 }

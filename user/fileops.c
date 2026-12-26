@@ -8,7 +8,7 @@ const char *path_name(const char *path) {
 
 /* Call `each` for everything in a folder (names are gathered first, so it
    may add and remove things). Stops at the first failure. */
-static int for_each(const char *folder, int (*each)(const char *path, int is_folder, void *arg), void *arg) {
+int folder_each(const char *folder, int (*each)(const char *path, int is_folder, void *arg), void *arg) {
     char here[PATH_ROOM], name[128];
     getcwd(here, sizeof(here));
     if (chdir(folder) != 0) return -1;
@@ -68,9 +68,17 @@ int tree_copy(const char *from, const char *to) {
         if (!strncmp(to, from, n) && to[n] == '/') return -1; /* (into itself: it would never end) */
         if (mkdir(to) != 0) return -1;
         Move m = {from, to};
-        return for_each(from, copy_one, &m);
+        return folder_each(from, copy_one, &m);
     }
     return kind == 0 ? file_copy(from, to, tree_copied) : -1;
+}
+
+void folders_for(const char *path) {
+    char part[PATH_ROOM];
+    for (const char *p = path + 1; (p = strchr(p, '/')); p++) {
+        snprintf(part, (size_t)(p - path) + 1 < sizeof(part) ? (size_t)(p - path) + 1 : sizeof(part), "%s", path);
+        if (file_stat(part, NULL, NULL) != 1) mkdir(part);
+    }
 }
 
 int tree_delete(const char *path) {
@@ -86,7 +94,7 @@ typedef struct {
 static int count_one(const char *path, int is_folder, void *arg) {
     Total *t = arg;
     i64 size = 0;
-    if (is_folder) return for_each(path, count_one, arg);
+    if (is_folder) return folder_each(path, count_one, arg);
     file_info f;
     if (file_look(path, &f, 0) == 0) {
         size = f.size;

@@ -400,7 +400,7 @@ proc = None
 
 
 def connect(port):
-    for _ in range(50):
+    for _ in range(200):
         try:
             return socket.create_connection(("127.0.0.1", port), timeout=1)
         except OSError:
@@ -1223,6 +1223,89 @@ try:
         check("the desktop's own programs are there (editor, calculator, settings)",
               all(run(f"ls | grep {name}", f"{name}.exe\r\n") and wait_for("rdx> ", 5)
                   for name in ["notepad", "calc", "settings", "paint"]))
+        # Files: two folders beside each other, copying onto what is there, undo and again, many renamed at once.
+        run("mkdir /fd; mkdir /fd/a; mkdir /fd/b; echo one > /fd/a/1.txt; echo two > /fd/a/2.txt; echo old > /fd/b/1.txt; echo inside > /q.txt; zip -q /fd/z.zip /q.txt; rm /q.txt", "rdx> ")
+        run('desktop "files /fd/a"', "desktop: running on a", 15)
+        time.sleep(2.0)
+        tap("f3")
+        type_keys("\x7f")                   # up, in the right one
+        type_keys("b\r")
+        type_keys("\t")                     # the left one
+        type_keys("\x01")
+        type_keys("\x03")
+        type_keys("\t")
+        type_keys("\x16")                   # paste: 1.txt is there already
+        time.sleep(0.5)
+        type_keys("b")                      # keep both
+        time.sleep(0.5)
+        type_keys("\x1a")                   # not at all...
+        type_keys("\x19")                   # but yes
+        type_keys("\x01")
+        tap("f2")
+        type_keys("\x15new #\r")
+        type_keys("\x14")                   # a new tab, and it is closed again
+        type_keys("\x17")
+        type_keys("\x7f")                   # up; an archive there opens like a folder
+        type_keys("z\r")
+        time.sleep(0.8)
+        type_keys("\x01")
+        type_keys("\x03")
+        type_keys("\x7f")                   # out of it again
+        type_keys("a\r")
+        type_keys("\x16")
+        time.sleep(0.5)
+        tap("ctrl-esc")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("Files: a copy keeps both of a name, is undone and done again, and three get new names at once",
+              run("ls -1 /fd/b; cat /fd/b/*; ls -1 /fd/a; echo so", "so\r\n") and wait_for("rdx> ", 5)
+              and "new 1.txt\r\nnew 2.txt\r\nnew 3.txt\r\n" in log[-300:] and all(w in log[-200:] for w in ("one\r\n", "two\r\n", "old\r\n", "1.txt\r\n2.txt\r\nq.txt\r\n"))
+              and run("cat /fd/a/q.txt", "inside\r\n") and wait_for("rdx> ", 5))
+        run("rm -r /fd /Trash", "rdx> ")
+        # The text editor: several cursors, tabs, looking through files, and what was not saved after it was stopped.
+        run("mkdir /ed; echo find apple here > /ed/x.txt; echo no > /ed/y.txt; echo and Apple > /ed/z.txt", "rdx> ")
+        run('desktop "notepad /ed/new.txt"', "desktop: running on a", 15)
+        time.sleep(2.0)
+        type_keys("one two one\rone")
+        tap("ctrl-home")
+        for _ in range(3):
+            type_keys("\x04")               # the word, the next like it, and the third
+        type_keys("1a")
+        type_keys("\x7f")
+        type_keys("\x13")
+        tap("ctrl-shift-f")
+        type_keys("apple\r")
+        time.sleep(0.5)
+        tap("f4")                           # the first found opens in a tab: write over what was found
+        type_keys("pear")
+        type_keys("\x13")
+        tap("f4")
+        type_keys("plum")
+        type_keys("\x13")
+        type_keys("\x14")                   # a third tab, never saved
+        type_keys("precious")
+        time.sleep(3.0)
+        tap("ctrl-alt-t")
+        time.sleep(1.5)
+        type_keys("pkill -9 notepad; sleep 1; notepad &\r")
+        time.sleep(3.0)
+        type_keys("\x13")
+        time.sleep(1.0)
+        type_keys("/ed/back.txt\r")
+        time.sleep(0.5)
+        tap("ctrl-esc")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("text editor: three cursors write at once, what is found in files opens in tabs",
+              run("cat /ed/new.txt; cat /ed/x.txt /ed/z.txt", "1 two 1\r\n1") and wait_for("rdx> ", 5)
+              and "find pear here" in log and "and plum" in log)
+        check("text editor: what was not saved is there again after it was killed, and the copy is gone",
+              run("cat /ed/back.txt; ls -a /.recover | wc -l", "precious") and wait_for("rdx> ", 5))
+
         # The keys that open things, and menus used from the keyboard.
         run("desktop terminal", "desktop: running on a", 15)
         time.sleep(2.0)

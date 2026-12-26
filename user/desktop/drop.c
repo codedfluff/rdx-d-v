@@ -89,12 +89,23 @@ static int give_trash(const char *path, const char *with) {
     return strncmp(path, TRASH, n) || (path[n] && path[n] != '/') ? trash_put(path, NULL) : -1;
 }
 
-static int give_folder(const char *path, const char *folder) {
-    char to[PATH_ROOM];
-    snprintf(to, sizeof(to), "%s/%s", folder, path_name(path));
-    if (!(mods & MOD_CTRL) && !strcmp(to, path)) return 0; /* (it is there already) */
-    path_make_free(to);
-    return mods & MOD_CTRL ? tree_copy(path, to) : file_rename(path, to);
+/* copying.exe does it, with a window if it takes long. */
+static int give_folder(const char *folder) {
+    char *list = gui_dropped_files(), *args[] = {"/copying.exe", mods & MOD_CTRL ? NULL : "--move", NULL};
+    int ends[2], pid = -1, quiet = open("/dev/null", OPEN_WRITE);
+    if (list && pipe(ends) == 0) {
+        pid = spawn_args(args, ends[0], quiet, quiet);
+        close(ends[0]);
+        if (pid > 0) {
+            fd_write(ends[1], folder, strlen(folder));
+            fd_write(ends[1], "\n", 1);
+            fd_write(ends[1], list, strlen(list));
+        }
+        close(ends[1]);
+    }
+    if (quiet >= 0) close(quiet);
+    free(list);
+    return pid > 0 ? 0 : -1;
 }
 
 static int give_desktop(const char *path, const char *with) {
@@ -138,7 +149,7 @@ static void files_over(int x, int y, int now) {
         const char *path = shortcut[icon - APP_COUNT];
         if (file_stat(path, NULL, NULL) != 1) return;
         snprintf(files_say, sizeof(files_say), "%s to %s", mods & MOD_CTRL ? "Copy" : "Move", path_name(path));
-        if (now) good = each_file(give_folder, path, files_count), did = mods & MOD_CTRL ? "copied" : "moved";
+        if (now) good = give_folder(path) == 0 ? files_count : 0, did = mods & MOD_CTRL ? "being copied" : "being moved";
     } else if (icon >= 0 && !strcmp(APPS[icon].command, "files ~/Trash")) {
         strcpy(files_say, "Move to the Trash");
         if (now) good = each_file(give_trash, NULL, files_count), did = "put in the Trash";

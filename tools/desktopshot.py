@@ -52,7 +52,7 @@ ovmf = os.path.join(os.path.dirname(qemu), "share", "edk2-x86_64-code.fd")
 if not (os.environ.get("SHOT_KEEP_DISK") and os.path.exists(DISK)):
     with open(DISK, "wb") as f:
         f.write(b"RDXDISK1")
-        f.truncate(16 * 1024 * 1024)
+        f.truncate(int(os.environ.get("SHOT_DISK", "16")) * 1024 * 1024)
 
 prefix = sys.argv[1]
 if os.path.dirname(prefix):

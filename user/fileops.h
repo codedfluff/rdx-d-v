@@ -10,6 +10,10 @@
 int tree_copy(const char *from, const char *to);
 /* Called (if set) after each file it has copied, with its size. */
 extern void (*tree_copied)(i64 bytes);
+/* Call `each` for everything in a folder; stops at the first that is not 0. */
+int folder_each(const char *folder, int (*each)(const char *path, int is_folder, void *arg), void *arg);
+/* Make the folders a path is in, as far as they are missing. */
+void folders_for(const char *path);
 /* Delete a file, or a folder and everything in it, for good. */
 int tree_delete(const char *path);
 /* How much is in a file or folder: bytes, and files (NULL: not needed). */

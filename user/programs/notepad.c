@@ -19,13 +19,24 @@
    Programs (C, JavaScript, Rust, rx, Python, shell) are coloured and have
    line numbers; Ctrl+K shows or hides the numbers for any text. Ctrl with
    + and - makes the letters bigger and smaller, Ctrl+0 as they were.
+   Several texts are open in tabs: Ctrl+T, Ctrl+W, Ctrl+Tab. Several
+   cursors type at once: Ctrl+click puts one more, Ctrl+Alt+Up and Down one
+   in the next line, Ctrl+D chooses the next text like the chosen one (with
+   Shift all of them), Esc goes back to one. Ctrl+Shift+F looks through all
+   files of a folder; F4 goes to the next place found. What is not saved is
+   kept in ~/.recover every few seconds, and is there again after a crash.
    Ctrl+Q closes the window; what is not saved yet is asked about first. */
+#include "fileops.h"
 #include "gui.h"
 #include "ui.h"
 
 #define TOOLBAR_H 44
 #define ASK_H 38    /* the bar with a question, under the toolbar */
 #define STATUS_H 26
+#define TABS_H 30
+#define FOUND_H 176 /* what was found in files, above the status bar */
+#define BAR_TOP (TOOLBAR_H + (doc_count > 1 ? TABS_H : 0))
+#define BOTTOM (STATUS_H + (found_open ? FOUND_H : 0))
 #define PAD 6
 #define SCROLL_W 12
 
@@ -40,6 +51,8 @@ static int top_line;       /* first line shown */
 static int left_col;       /* first column shown */
 static int want_col = -1;  /* the column up/down keep to */
 static int modified;
+static int doc_count = 1, doc;   /* the tabs, and the one that is shown */
+static int found_open;
 static char path[256];
 static char message[96];   /* shown in the status bar until the next key */
 
@@ -50,12 +63,12 @@ static int asking;         /* 0 no, or one of these: */
 #define ASK_WITH 5         /* what to replace it with */
 #define ASK_LINE 6         /* which line to go to */
 #define ASK_UNSAVED 7      /* save the changes first? */
+#define ASK_FILES 8        /* what to find in all files of a folder */
 static char field[256];
 static int field_len; /* where its caret is */
 
 /* What was about to happen when there turned out to be unsaved changes. */
-enum { THEN_NOTHING, THEN_NEW, THEN_OPEN, THEN_CLOSE, THEN_DROPPED };
-static char dropped[256]; /* the file for THEN_DROPPED */
+enum { THEN_NOTHING, THEN_CLOSE, THEN_TAB };
 static int then, closing;
 static int cell_w = 8;     /* how wide a letter is */
 #define ROW (cell_w * 2 + 2)
@@ -85,8 +98,9 @@ typedef struct {
     int group; /* changes with the same (nonzero) group are undone together */
 } Change;
 
-#define UNDO_MAX 300
-static Change undo_list[UNDO_MAX], redo_list[UNDO_MAX];
+#define UNDO_MAX 2000
+static Change *undo_list, *redo_list; /* (UNDO_MAX each) */
+static u64 changes, kept;             /* how often the text changed; and when it was last kept for a crash */
 static int undo_count, redo_count, recording = 1;
 static int group_now, group_seq; /* the group changes made now go into */
 
@@ -96,10 +110,12 @@ static void forget(Change *list, int *count) {
 }
 
 static void push_change(Change *list, int *count, Change c) {
-    if (*count == UNDO_MAX) { /* full: the oldest is forgotten */
-        free(list[0].bytes);
-        memmove(&list[0], &list[1], sizeof(Change) * (UNDO_MAX - 1));
-        (*count)--;
+    if (*count == UNDO_MAX) { /* full: the oldest is forgotten, a group as a whole */
+        int gone = 1;
+        while (list[0].group && gone < UNDO_MAX && list[gone].group == list[0].group) gone++;
+        for (int i = 0; i < gone; i++) free(list[i].bytes);
+        memmove(&list[0], &list[gone], sizeof(Change) * (size_t)(UNDO_MAX - gone));
+        *count -= gone;
     }
     list[(*count)++] = c;
 }
@@ -153,6 +169,7 @@ static void insert(const char *s, int n) {
     cursor += n;
     text[len] = 0;
     modified = 1;
+    changes++;
 }
 
 static void erase(int at, int n) {
@@ -164,6 +181,7 @@ static void erase(int at, int n) {
     if (cursor > at + n) cursor -= n;
     else if (cursor > at) cursor = at;
     modified = 1;
+    changes++;
 }
 
 /* Take back the last change (or, from the redo list, do it again). */
@@ -205,6 +223,56 @@ static void selection(int *from, int *to) {
     *to = anchor < cursor ? cursor : anchor;
 }
 
+/* The other cursors, when there are several. */
+typedef struct {
+    int cursor, anchor, main;
+} Caret;
+#define MORE 400
+static Caret more[MORE];
+static int more_count;
+
+/* All cursors, the last in the text first, without those that met. */
+static int carets_take(Caret *all) {
+    int n = 0;
+    all[n++] = (Caret){cursor, anchor, 1};
+    for (int i = 0; i < more_count; i++) {
+        int k = n++;
+        for (; k > 0 && all[k - 1].cursor < more[i].cursor; k--) all[k] = all[k - 1];
+        all[k] = more[i];
+        all[k].main = 0;
+    }
+    int kept_ones = 1;
+    for (int i = 1; i < n; i++) {
+        Caret *a = &all[kept_ones - 1], b = all[i];
+        int a_from = a->anchor >= 0 && a->anchor < a->cursor ? a->anchor : a->cursor, a_to = a->anchor > a->cursor ? a->anchor : a->cursor;
+        int b_from = b.anchor >= 0 && b.anchor < b.cursor ? b.anchor : b.cursor, b_to = b.anchor > b.cursor ? b.anchor : b.cursor;
+        if (a->cursor != b.cursor && b_to <= a_from) {
+            all[kept_ones++] = b;
+            continue;
+        }
+        int from = a_from < b_from ? a_from : b_from, to = a_to > b_to ? a_to : b_to, back = a->anchor > a->cursor || b.anchor > b.cursor;
+        a->main |= b.main;
+        a->cursor = back ? from : to;
+        a->anchor = from == to ? -1 : back ? to : from;
+    }
+    return kept_ones;
+}
+
+static void carets_put(const Caret *all, int n) {
+    more_count = 0;
+    for (int i = 0; i < n; i++) {
+        if (all[i].main) cursor = all[i].cursor, anchor = all[i].anchor;
+        else more[more_count++] = all[i];
+    }
+}
+
+/* One more cursor: where the main one is stays one of the others. */
+static int caret_leave(void) {
+    if (more_count == MORE) return 0;
+    more[more_count++] = (Caret){cursor, anchor, 0};
+    return 1;
+}
+
 /* Take the selected text out (typing, Backspace and paste replace it). */
 static int delete_selection(void) {
     if (!has_selection()) {
@@ -220,6 +288,23 @@ static int delete_selection(void) {
 }
 
 static void copy_selection(void) {
+    if (more_count) { /* all that is selected, each on a line */
+        static Caret all[MORE + 1];
+        int n = carets_take(all), at = 0;
+        char *out = malloc(GUI_CLIPBOARD_MAX);
+        if (!out) return;
+        for (int i = n - 1; i >= 0; i--) {
+            int from = all[i].anchor < 0 ? all[i].cursor : all[i].anchor, to = all[i].cursor;
+            if (from > to) from = all[i].cursor, to = all[i].anchor;
+            if (to - from + 1 > GUI_CLIPBOARD_MAX - at) break;
+            memcpy(out + at, text + from, (size_t)(to - from));
+            at += to - from;
+            if (i) out[at++] = '\n';
+        }
+        gui_clipboard_set(out, at);
+        free(out);
+        return;
+    }
     if (!has_selection()) return;
     int from, to;
     selection(&from, &to);
@@ -279,10 +364,13 @@ static const char *base_name(const char *p) {
     return slash ? slash + 1 : p;
 }
 
+static int any_unsaved(void);
+static void recover_forget(void);
+
 static void set_title(void) {
     static char shown[64];
     char title[64];
-    gui_unsaved(win, modified && (len || path[0]));
+    gui_unsaved(win, any_unsaved());
     snprintf(title, sizeof(title), "%s%s - Text editor", modified ? "*" : "", path[0] ? base_name(path) : "Untitled");
     if (strcmp(title, shown) == 0) return; /* (only when it changes) */
     strcpy(shown, title);
@@ -319,6 +407,7 @@ static int load(const char *name) {
     cap = (int)size + 1;
     cursor = top_line = left_col = 0;
     anchor = -1;
+    more_count = 0;
     forget(undo_list, &undo_count);
     forget(redo_list, &redo_count);
     modified = 0;
@@ -339,20 +428,204 @@ static int save(const char *name) {
         path[sizeof(path) - 1] = 0;
     }
     modified = 0;
+    recover_forget();
     if (win) gui_recent_add(name);
     say("Saved ", name);
     return 1;
 }
 
-static void new_text(void) {
-    len = cursor = top_line = left_col = 0;
-    anchor = -1;
+/* ---------------------------------------------------------------- several texts */
+
+#define MOST_DOCS 12
+typedef struct {
+    char *text;
+    int len, cap, cursor, anchor, top_line, left_col, modified, undo_count, redo_count;
+    Change *undo_list, *redo_list;
+    u64 changes, kept;
+    unsigned id;  /* of the copy for a crash */
+    int has_copy; /* there is one */
+    char path[256];
+} Doc;
+static Doc docs[MOST_DOCS]; /* (docs[doc] is old: what is shown is in the variables above) */
+
+static void doc_put(void) {
+    Doc *d = &docs[doc];
+    d->text = text, d->len = len, d->cap = cap, d->cursor = cursor, d->anchor = anchor, d->top_line = top_line, d->left_col = left_col;
+    d->modified = modified, d->undo_count = undo_count, d->redo_count = redo_count, d->undo_list = undo_list, d->redo_list = redo_list;
+    d->changes = changes, d->kept = kept;
+    strcpy(d->path, path);
+}
+
+static void doc_take(int i) {
+    const Doc *d = &docs[doc = i];
+    text = d->text, len = d->len, cap = d->cap, cursor = d->cursor, anchor = d->anchor, top_line = d->top_line, left_col = d->left_col;
+    modified = d->modified, undo_count = d->undo_count, redo_count = d->redo_count, undo_list = d->undo_list, redo_list = d->redo_list;
+    changes = d->changes, kept = d->kept;
+    strcpy(path, d->path);
+    more_count = 0;
+    want_col = -1;
+}
+
+static int doc_make(int i) { /* an empty one */
+    Doc d;
+    memset(&d, 0, sizeof(d));
+    d.anchor = -1;
+    d.text = calloc(1, d.cap = 4096);
+    d.undo_list = calloc(UNDO_MAX, sizeof(Change));
+    d.redo_list = calloc(UNDO_MAX, sizeof(Change));
+    getrandom(&d.id, sizeof(d.id));
+    if (!d.text || !d.undo_list || !d.redo_list) {
+        free(d.text), free(d.undo_list), free(d.redo_list);
+        return 0;
+    }
+    docs[i] = d;
+    return 1;
+}
+
+static void tab_to(int i) {
+    if (i == doc || i < 0 || i >= doc_count) return;
+    doc_put();
+    doc_take(i);
+}
+
+static int tab_new(void) {
+    if (doc_count == MOST_DOCS || !doc_make(doc_count)) {
+        say(doc_count == MOST_DOCS ? "So many texts are open already" : "Not enough memory", NULL);
+        return 0;
+    }
+    tab_to(doc_count++);
+    return 1;
+}
+
+/* Close the tab that is shown (what is in it is lost). */
+static void tab_close(void) {
+    recover_forget();
+    if (doc_count == 1) {
+        closing = 1;
+        return;
+    }
+    int gone = doc;
     forget(undo_list, &undo_count);
     forget(redo_list, &redo_count);
-    if (text) text[0] = 0;
-    path[0] = 0;
-    modified = 0;
-    say("A new text", NULL);
+    free(text), free(undo_list), free(redo_list);
+    doc_take(gone ? gone - 1 : 1);
+    memmove(&docs[gone], &docs[gone + 1], sizeof(Doc) * (size_t)(doc_count - gone - 1));
+    doc_count--;
+    if (!gone) doc = 0;
+}
+
+static int blank(void) { return !path[0] && !len && !modified; }
+
+static int unsaved(int i) {
+    if (i == doc) return modified && (len || path[0]);
+    return docs[i].modified && (docs[i].len || docs[i].path[0]);
+}
+
+static int any_unsaved(void) {
+    for (int i = 0; i < doc_count; i++)
+        if (unsaved(i)) return 1;
+    return 0;
+}
+
+/* Open a file: where it is open already, or here if there is nothing yet,
+   or in a new tab. */
+static int open_file(const char *name) {
+    char full[sizeof(path)] = "";
+    if (name[0] != '/') {
+        getcwd(full, sizeof(full) - 1);
+        if (full[0] && full[strlen(full) - 1] != '/') strcat(full, "/");
+    }
+    if (strlen(full) + strlen(name) >= sizeof(full)) return 0;
+    strcat(full, name);
+    for (int i = 0; i < doc_count; i++)
+        if (!strcmp(i == doc ? path : docs[i].path, full)) {
+            tab_to(i);
+            return 1;
+        }
+    if (blank()) return load(full);
+    int was = doc;
+    if (!tab_new()) return 0;
+    if (load(full)) return 1;
+    tab_close();
+    tab_to(was);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- kept for a crash */
+
+/* What is not saved is written to a file of its own every few seconds; if
+   the program or the computer stops, the next text editor finds it. */
+#define RECOVER home_path(".recover")
+#define RECOVER_MOST (16 << 20)
+
+static void recover_name(char *out, int max) { snprintf(out, (size_t)max, "%s/%d-%u", RECOVER, getpid(), docs[doc].id); }
+
+static void recover_forget(void) {
+    char name[256];
+    if (!docs[doc].has_copy) return;
+    recover_name(name, sizeof(name));
+    file_delete(name);
+    docs[doc].has_copy = 0;
+}
+
+static void recover_keep(void) {
+    char name[256];
+    size_t head = strlen(path) + 1;
+    if (!unsaved(doc) || changes == kept || len > RECOVER_MOST) return;
+    char *all = malloc(head + (size_t)len);
+    if (!all) return;
+    memcpy(all, path, head - 1);
+    all[head - 1] = '\n';
+    memcpy(all + head, text, (size_t)len);
+    mkdir(RECOVER);
+    file_set_mode(RECOVER, 0700);
+    recover_name(name, sizeof(name));
+    if (file_write(name, all, head + (size_t)len) >= 0) docs[doc].has_copy = 1;
+    kept = changes;
+    free(all);
+}
+
+static int runs(int pid) { /* another text editor of this number (this one has just begun) */
+    proc_info p;
+    for (int i = 0; pid != getpid() && proc_list(i, &p) == 0; i++)
+        if ((int)p.pid == pid && !strncmp(p.name, "notepad", 7)) return 1;
+    return 0;
+}
+
+/* Bring back what others left behind. How many. */
+static int recover_all(void) {
+    char name[128], names[MOST_DOCS][128];
+    int n = 0, back = 0;
+    char here[256];
+    getcwd(here, sizeof(here));
+    if (chdir(RECOVER) != 0) return 0;
+    for (int i = 0; n < MOST_DOCS - 1 && file_list(i, name, sizeof(name)) != -1; i++)
+        if (name[0] >= '0' && name[0] <= '9' && !runs(atoi(name))) strcpy(names[n++], name);
+    chdir(here);
+    for (int i = 0; i < n; i++) {
+        char from[256];
+        snprintf(from, sizeof(from), "%s/%s", RECOVER, names[i]);
+        i64 size = file_read(from, NULL, 0);
+        char *data = size > 0 ? malloc((size_t)size + 1) : NULL;
+        if (!data) continue;
+        file_read(from, data, (size_t)size);
+        data[size] = 0;
+        char *body = strchr(data, '\n');
+        if (body && body - data < (int)sizeof(path) && (blank() || tab_new())) {
+            *body++ = 0;
+            recording = 0;
+            insert(body, (int)(data + size - body));
+            recording = 1;
+            strcpy(path, data);
+            cursor = 0;
+            recover_keep();
+            if (docs[doc].has_copy) file_delete(from);
+            back++;
+        }
+        free(data);
+    }
+    if (back) say(back == 1 ? "This was not saved when the editor stopped: here it is again" : "These were not saved when the editor stopped: here they are again", NULL);
+    return back;
 }
 
 /* ---------------------------------------------------------------- find and replace */
@@ -362,7 +635,7 @@ static char find_text[128];
 static int match_len; /* of what search() found (a capital may take more bytes) */
 
 /* Where `what` next appears at or after `from` (capitals or not), or -1. */
-static int search(int from, const char *what) {
+static int search_in(const char *text, int len, int from, const char *what) {
     unsigned first, x, y;
     if (!*what) return -1;
     utf8_get(what, -1, &first);
@@ -386,6 +659,8 @@ static int search(int from, const char *what) {
     }
     return -1;
 }
+
+static int search(int from, const char *what) { return search_in(text, len, from, what); }
 
 /* Select the next match after the cursor (going round to the top). */
 static void find_next(void) {
@@ -536,9 +811,9 @@ static Button tool[TOOLS] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}, {"Sa
 static int hot = -1; /* the button the pointer is over: a tool, or 100 + a choice */
 
 /* Where the text begins, from the top. */
-static int text_top(void) { return TOOLBAR_H + (asking ? ASK_H : 0); }
+static int text_top(void) { return BAR_TOP + (asking ? ASK_H : 0); }
 
-static int rows_shown(void) { return (win->height - text_top() - STATUS_H - 2 * PAD) / ROW; }
+static int rows_shown(void) { return (win->height - text_top() - BOTTOM - 2 * PAD) / ROW; }
 
 /* Where the text starts: after the line numbers, if they are shown. */
 static int text_x(void) {
@@ -553,7 +828,7 @@ static int under(int x, int y) {
     if (y >= 9 && y < 35)
         for (int i = 0; i < TOOLS; i++)
             if (x >= tool[i].x && x < tool[i].x + tool[i].w) return i;
-    if (asking == ASK_UNSAVED && y >= TOOLBAR_H + 6 && y < TOOLBAR_H + 32)
+    if (asking == ASK_UNSAVED && y >= BAR_TOP + 6 && y < BAR_TOP + 32)
         for (int i = 0; i < 3; i++)
             if (x >= choice[i].x && x < choice[i].x + choice[i].w) return 100 + i;
     return -1;
@@ -569,6 +844,180 @@ static void keep_cursor_in_view(void) {
     if (line >= top_line + rows) top_line = line - rows + 1;
     if (col < left_col) left_col = col;
     if (col >= left_col + cols) left_col = col - cols + 1;
+}
+
+static int pointer_x, pointer_y;
+
+static int tab_w(void) {
+    int w = (win->width - 40) / doc_count;
+    return w > 190 ? 190 : w;
+}
+
+static void draw_tabs(void) {
+    canvas *c = &win->pixels;
+    ui_surface(c, 0, TOOLBAR_H, win->width, TABS_H, 0, 0xDCE6F1, 0xCFDCEA);
+    int w = tab_w();
+    for (int i = 0; i < doc_count; i++) {
+        int x = 4 + i * w, over = pointer_y >= TOOLBAR_H && pointer_y < BAR_TOP && pointer_x >= x && pointer_x < x + w;
+        const char *name = i == doc ? path : docs[i].path;
+        char shown[140];
+        snprintf(shown, sizeof(shown), "%s%s", unsaved(i) ? "*" : "", name[0] ? base_name(name) : "Untitled");
+        if (i == doc || over) ui_box(c, x, TOOLBAR_H + 3, w - 3, TABS_H - 3, 3, i == doc ? UI_PAPER : UI_PANEL, i == doc ? UI_PAPER : UI_PANEL);
+        ui_text_fit(c, x + 10, TOOLBAR_H + 8, w - 38, shown, UI_SIZE, 0, i == doc ? UI_INK : UI_FAINT);
+        if (i == doc || over)
+            for (int k = 0; k < 7; k++) fill_rect(c, x + w - 20 + k, TOOLBAR_H + 13 + k, 2, 1, UI_FAINT), fill_rect(c, x + w - 14 - k, TOOLBAR_H + 13 + k, 2, 1, UI_FAINT);
+    }
+    int x = 4 + doc_count * w + 6;
+    fill_rect(c, x + 5, TOOLBAR_H + 10, 2, 12, UI_INK), fill_rect(c, x, TOOLBAR_H + 15, 12, 2, UI_INK);
+}
+
+/* ---- find in files: a bit at a time, so that the window goes on working */
+
+typedef struct {
+    char *path;
+    int line;
+    char text[120];
+} Hit;
+#define MOST_HITS 1000
+static Hit hits[MOST_HITS];
+static int hit_count, hit_top, hit_on = -1;
+static char files_question[80], files_folder[256], files_what[128];
+static char **waiting; /* folders and files still to be looked at ('/' or '-' before the path) */
+static int waiting_count, waiting_room, files_seen;
+
+static int files_add(const char *path, int is_folder, void *arg) {
+    (void)arg;
+    char to[256];
+    if (base_name(path)[0] == '.' || !strcmp(path, "/proc") || (strlen(path) > 4 && !strcmp(path + strlen(path) - 4, ".exe")) || file_link_target(path, to, sizeof(to)) >= 0) return 0;
+    if (waiting_count == waiting_room) {
+        char **bigger = realloc(waiting, sizeof(char *) * (size_t)(waiting_room ? waiting_room * 2 : 256));
+        if (!bigger) return -1;
+        waiting = bigger;
+        waiting_room = waiting_room ? waiting_room * 2 : 256;
+    }
+    size_t n = strlen(path);
+    char *one = malloc(n + 2);
+    if (!one) return -1;
+    one[0] = is_folder ? '/' : '-';
+    memcpy(one + 1, path, n + 1);
+    waiting[waiting_count++] = one;
+    return 0;
+}
+
+static void files_of(const char *folder) { /* (the last one waiting is looked at first: so turn them round) */
+    int from = waiting_count;
+    folder_each(folder, files_add, NULL);
+    for (int a = from, b = waiting_count - 1; a < b; a++, b--) {
+        char *t = waiting[a];
+        waiting[a] = waiting[b], waiting[b] = t;
+    }
+}
+
+static void files_stop(void) {
+    while (waiting_count) free(waiting[--waiting_count]);
+}
+
+static void files_start(const char *what) {
+    files_stop();
+    for (int i = 0; i < hit_count; i++) free(hits[i].path);
+    hit_count = hit_top = files_seen = 0;
+    hit_on = -1;
+    snprintf(files_what, sizeof(files_what), "%s", what);
+    found_open = 1;
+    files_of(files_folder);
+}
+
+static void files_look(const char *name) {
+    i64 size = file_read(name, NULL, 0);
+    if (size <= 0 || size > 4 << 20) return;
+    char *data = malloc((size_t)size + 1);
+    if (!data) return;
+    size = file_read(name, data, (size_t)size);
+    if (size < 0) size = 0;
+    data[size] = 0;
+    files_seen++;
+    if (!memchr(data, 0, (size_t)(size < 4096 ? size : 4096))) { /* (a zero: not a text) */
+        int line = 1, counted = 0;
+        for (int at = search_in(data, (int)size, 0, files_what); at >= 0 && hit_count < MOST_HITS;) {
+            for (; counted < at; counted++) line += data[counted] == '\n';
+            int from = at, to = at;
+            while (from > 0 && data[from - 1] != '\n') from--;
+            while (from < at && (data[from] == ' ' || data[from] == '\t')) from++;
+            while (to < size && data[to] != '\n') to++;
+            Hit *h = &hits[hit_count];
+            if (!(h->path = malloc(strlen(name) + 1))) break;
+            strcpy(h->path, name);
+            h->line = line;
+            if (at - from > 60) from = (int)utf8_prev(data, at - 40);
+            int n = to - from < 110 ? to - from : (int)utf8_prev(data + from, 110);
+            memcpy(h->text, data + from, (size_t)n);
+            h->text[n] = 0;
+            for (char *q = h->text; *q; q++)
+                if ((unsigned char)*q < 32) *q = ' ';
+            hit_count++;
+            at = to < size ? search_in(data, (int)size, to, files_what) : -1; /* (each line once) */
+        }
+    }
+    free(data);
+}
+
+/* Go on looking for some milliseconds. */
+static void files_step(void) {
+    u64 until = uptime_ms() + 15;
+    while (waiting_count && uptime_ms() < until) {
+        char *one = waiting[--waiting_count];
+        if (one[0] == '/') files_of(one + 1);
+        else files_look(one + 1);
+        free(one);
+        if (hit_count == MOST_HITS) files_stop();
+    }
+}
+
+#define HIT_H 20
+#define HITS_SHOWN ((FOUND_H - 30) / HIT_H)
+
+static void draw_found(void) {
+    canvas *c = &win->pixels;
+    int y = win->height - BOTTOM, W = win->width;
+    char head[400];
+    ui_box(c, 0, y, W, FOUND_H, 0, UI_PAPER, UI_PAPER);
+    ui_surface(c, 0, y, W, 26, 0, 0xF8FBFE, 0xE4EDF6);
+    fill_rect(c, 0, y, W, 1, UI_RULE);
+    snprintf(head, sizeof(head), "\"%s\" in %s: %s%d line%s, %d file%s looked at%s", files_what, files_folder, hit_count == MOST_HITS ? "the first " : "", hit_count,
+             hit_count == 1 ? "" : "s", files_seen, files_seen == 1 ? "" : "s", waiting_count ? "..." : "");
+    ui_text_fit(c, 12, y + 6, W - 60, head, UI_SIZE, 0, UI_INK);
+    for (int k = 0; k < 9; k++) fill_rect(c, W - 24 + k, y + 9 + k, 2, 1, UI_FAINT), fill_rect(c, W - 16 - k, y + 9 + k, 2, 1, UI_FAINT);
+    for (int i = 0; i < HITS_SHOWN && hit_top + i < hit_count; i++) {
+        const Hit *h = &hits[hit_top + i];
+        int row = y + 28 + i * HIT_H, over = pointer_y >= row && pointer_y < row + HIT_H && pointer_x < W - SCROLL_W;
+        if (hit_top + i == hit_on || over) ui_box(c, 3, row, W - SCROLL_W - 6, HIT_H, 2, hit_top + i == hit_on ? C_SELECT : UI_PANEL, hit_top + i == hit_on ? C_SELECT : UI_PANEL);
+        size_t skip = strlen(files_folder);
+        char where_is[300];
+        snprintf(where_is, sizeof(where_is), "%s:%d", h->path + (skip > 1 && strlen(h->path) > skip ? skip + 1 : 1), h->line);
+        ui_text_fit(c, 12, row + 3, 210, where_is, UI_SIZE, 0, UI_BLUE);
+        ui_text_fit(c, 230, row + 3, W - SCROLL_W - 240, h->text, UI_SIZE, 0, UI_INK);
+    }
+    ui_scrollbar(c, W - SCROLL_W, y + 27, SCROLL_W, FOUND_H - 27, hit_top, HITS_SHOWN, hit_count);
+}
+
+static void hit_scroll(int to) {
+    if (to > hit_count - HITS_SHOWN) to = hit_count - HITS_SHOWN;
+    hit_top = to < 0 ? 0 : to;
+}
+
+static void hit_go(int i) { /* show a place that was found */
+    if (i < 0 || i >= hit_count) return;
+    hit_on = i;
+    if (i < hit_top) hit_scroll(i);
+    if (i >= hit_top + HITS_SHOWN) hit_scroll(i - HITS_SHOWN + 1);
+    if (!open_file(hits[i].path)) return;
+    more_count = 0;
+    cursor = offset_of(hits[i].line - 1, 0);
+    anchor = -1;
+    int at = search(cursor, files_what);
+    if (at >= 0 && at <= line_end(cursor)) anchor = at, cursor = at + match_len;
+    top_line = hits[i].line - 1 - rows_shown() / 2;
+    if (top_line < 0) top_line = 0;
 }
 
 static void draw(void) {
@@ -587,21 +1036,22 @@ static void draw(void) {
         x += tool[i].w + 4;
     }
     ui_text_fit(c, x + 10, 14, W - x - 20, path[0] ? path : "Not saved yet", UI_SIZE, 0, UI_FAINT);
+    if (doc_count > 1) draw_tabs();
     if (asking) {
         const char *q = asking == ASK_UNSAVED ? "Save the changes first?" : asking == ASK_LINE ? "Go to line"
-                      : asking == ASK_FIND ? "Find" : asking == ASK_REPLACE ? "Replace" : "Replace it with";
-        ui_surface(c, 0, TOOLBAR_H, W, ASK_H, 0, 0xFFF9E3, 0xFDF1C4);
-        ui_surface(c, 0, TOOLBAR_H + ASK_H - 1, W, 1, 0, 0xD9C88C, 0xD9C88C);
-        x = 12 + ui_text(c, 12, TOOLBAR_H + 11, q, UI_SIZE, 0, UI_INK) + 12;
+                      : asking == ASK_FIND ? "Find" : asking == ASK_REPLACE ? "Replace" : asking == ASK_FILES ? files_question : "Replace it with";
+        ui_surface(c, 0, BAR_TOP, W, ASK_H, 0, 0xFFF9E3, 0xFDF1C4);
+        ui_surface(c, 0, BAR_TOP + ASK_H - 1, W, 1, 0, 0xD9C88C, 0xD9C88C);
+        x = 12 + ui_text(c, 12, BAR_TOP + 11, q, UI_SIZE, 0, UI_INK) + 12;
         if (asking == ASK_UNSAVED) {
             for (int i = 0; i < 3; i++) {
                 choice[i].x = x;
                 choice[i].w = ui_text_width(choice[i].label, UI_SIZE, 0) + 28;
-                ui_button(c, x, TOOLBAR_H + 6, choice[i].w, 26, choice[i].label, (i ? 0 : UI_ON) | (hot == 100 + i ? UI_LIT : 0));
+                ui_button(c, x, BAR_TOP + 6, choice[i].w, 26, choice[i].label, (i ? 0 : UI_ON) | (hot == 100 + i ? UI_LIT : 0));
                 x += choice[i].w + 6;
             }
         } else {
-            ui_field(c, x, TOOLBAR_H + 6, W - x - 12, 26, field, field_len, "Enter goes on, Esc gives up");
+            ui_field(c, x, BAR_TOP + 6, W - x - 12, 26, field, field_len, "Enter goes on, Esc gives up");
         }
     }
     /* The text. */
@@ -621,13 +1071,22 @@ static void draw(void) {
         style = styles(lang, first, last);
     }
     if (left > PAD) {
-        ui_box(c, 0, top, left - 6, H - top - STATUS_H, 0, UI_PANEL, UI_PANEL);
-        ui_box(c, left - 7, top, 1, H - top - STATUS_H, 0, UI_RULE, UI_RULE);
+        ui_box(c, 0, top, left - 6, H - top - BOTTOM, 0, UI_PANEL, UI_PANEL);
+        ui_box(c, left - 7, top, 1, H - top - BOTTOM, 0, UI_RULE, UI_RULE);
+    }
+    /* The other cursors that can be seen. */
+    static Caret near[MORE];
+    int near_count = 0, seen_to = at;
+    for (int r = 0; more_count && r <= rows && seen_to < len; r++) seen_to = line_end(seen_to) + 1;
+    for (int i = 0; i < more_count; i++) {
+        Caret m = more[i];
+        if (m.anchor < 0) m.anchor = m.cursor;
+        if ((m.cursor >= at || m.anchor >= at) && (m.cursor <= seen_to || m.anchor <= seen_to)) near[near_count++] = m;
     }
     for (int r = 0; r < rows && at <= len; r++) {
         int end = line_end(at);
         int y = top + PAD + r * ROW;
-        if (top_line + r == cur_line && !has_selection()) fill_rect(c, left - (left > PAD ? 6 : PAD), y, W, ROW, ui_theme(0xEEF6FD));
+        if (top_line + r == cur_line && !has_selection() && !more_count) fill_rect(c, left - (left > PAD ? 6 : PAD), y, W, ROW, ui_theme(0xEEF6FD));
         if (left > PAD) {
             char number[12];
             snprintf(number, sizeof(number), "%d", top_line + r + 1);
@@ -643,22 +1102,33 @@ static void draw(void) {
             int x = left + (col - left_col) * cell_w, next = (int)utf8_next(text + at, end - at, k);
             int cells = at + k == end ? 1 : text_cells(text + at + k, next - k);
             if (at + k >= sel_from && at + k < sel_to) fill_rect(c, x, y, cells * cell_w, ROW, C_SELECT); /* (the line's end too) */
+            for (int i = 0; i < near_count; i++) {
+                int a = near[i].cursor, b = near[i].anchor;
+                if (at + k >= (a < b ? a : b) && at + k < (a < b ? b : a)) fill_rect(c, x, y, cells * cell_w, ROW, C_SELECT);
+            }
             if (at + k == end) break;
             if (text[at + k] != '\t') ui_mono(c, x, y + 1, text + at + k, next - k, cell_w, 0, style && at + k < last ? ui_theme(STYLE_COLORS[style[at + k - first]]) : C_TEXT);
             col += cells;
             k = next;
         }
         if (top_line + r == cur_line && !asking) fill_rect(c, left + (cur_col - left_col) * cell_w, y, 2, ROW, UI_BLUE);
+        for (int i = 0; i < near_count; i++)
+            if (near[i].cursor >= at && near[i].cursor <= end) {
+                int col = text_cells(text + at, near[i].cursor - at) - left_col;
+                if (col >= 0 && col <= cols) fill_rect(c, left + col * cell_w, y, 2, ROW, UI_BLUE);
+            }
         if (end >= len) break;
         at = end + 1;
     }
     int lines = line_count();
-    ui_scrollbar(c, W - SCROLL_W, top, SCROLL_W, H - top - STATUS_H, top_line, rows, lines);
+    ui_scrollbar(c, W - SCROLL_W, top, SCROLL_W, H - top - BOTTOM, top_line, rows, lines);
+    if (found_open) draw_found();
     /* The status bar. */
     ui_surface(c, 0, H - STATUS_H, W, STATUS_H, 0, 0xF8FBFE, 0xE4EDF6);
     ui_surface(c, 0, H - STATUS_H, W, 1, 0, 0xB4C5D8, 0xB4C5D8);
     char status[80];
-    snprintf(status, sizeof(status), "Line %d of %d, column %d", cur_line + 1, lines, cur_col + 1);
+    if (more_count) snprintf(status, sizeof(status), "%d cursors (Esc: one)", more_count + 1);
+    else snprintf(status, sizeof(status), "Line %d of %d, column %d", cur_line + 1, lines, cur_col + 1);
     int sw = ui_text_width(status, UI_SIZE, 0);
     ui_text(c, W - 24 - sw, H - 21, status, UI_SIZE, 0, UI_FAINT);
     ui_text_fit(c, 12, H - 21, W - sw - 60, message, UI_SIZE, 0, UI_INK);
@@ -672,7 +1142,13 @@ static void ask(int what) {
     asking = what;
     field_len = 0;
     field[0] = 0;
-    if (what == ASK_FIND || what == ASK_REPLACE) {
+    if (what == ASK_FILES) { /* the folder of this text, or Documents */
+        snprintf(files_folder, sizeof(files_folder), "%s", path[0] ? path : home_path("Documents/"));
+        char *slash = strrchr(files_folder, '/');
+        if (slash) slash[slash == files_folder] = 0;
+        snprintf(files_question, sizeof(files_question), "Find in all files of %.50s", files_folder[1] ? base_name(files_folder) : "the computer");
+    }
+    if (what == ASK_FIND || what == ASK_REPLACE || what == ASK_FILES) {
         /* Start from the selected words (if short and on one line), or the last search. */
         int a = 0, b = 0;
         if (has_selection()) selection(&a, &b);
@@ -694,7 +1170,7 @@ static int buttons; /* of the mouse, held down */
 static void ask_open(void) {
     char to[sizeof(path)];
     strcpy(to, path);
-    if (gui_choose_file(win, draw, 0, NULL, to, sizeof(to))) load(to);
+    if (gui_choose_file(win, draw, 0, NULL, to, sizeof(to))) open_file(to);
     buttons = 0; /* (let go of over the other window) */
 }
 
@@ -708,32 +1184,43 @@ static int save_as(void) {
     return ok;
 }
 
-/* Go on with what the unsaved changes held up. */
-static void go_on(void) {
-    int what = then;
-    then = THEN_NOTHING;
-    if (what == THEN_NEW) new_text();
-    else if (what == THEN_OPEN) ask_open();
-    else if (what == THEN_DROPPED) load(dropped);
-    else if (what == THEN_CLOSE) closing = 1;
-}
+static unsigned discarded; /* the tabs that may be lost, a bit each */
 
-/* Do something that loses the text: after asking, if it is not saved. */
+/* Close the tab or the window: after asking for each text that is not saved. */
 static void leave_for(int what) {
     then = what;
-    if (modified && (len || path[0])) asking = ASK_UNSAVED;
-    else go_on();
+    if (what == THEN_TAB) {
+        if (unsaved(doc) && !(discarded & 1)) {
+            asking = ASK_UNSAVED;
+            return;
+        }
+        tab_close();
+    } else {
+        for (int k = 0; k < doc_count; k++) {
+            int i = (doc + k) % doc_count;
+            if (!unsaved(i) || (discarded >> i & 1)) continue;
+            tab_to(i);
+            asking = ASK_UNSAVED;
+            return;
+        }
+        for (int i = 0; i < doc_count; i++) tab_to(i), recover_forget();
+        closing = 1;
+    }
+    then = THEN_NOTHING;
+    discarded = 0;
 }
 
 static void answer(int button) { /* 0 save, 1 discard, 2 cancel */
     asking = 0;
-    int closes = then == THEN_CLOSE;
+    int what = then;
     if (button != 2 && (button == 1 || (path[0] ? save(path) : save_as()))) {
-        go_on();
+        if (button == 1) discarded |= what == THEN_TAB ? 1 : 1u << doc;
+        leave_for(what);
         return;
     }
     then = THEN_NOTHING;
-    if (closes) gui_stay(win);
+    discarded = 0;
+    if (what == THEN_CLOSE) gui_stay(win);
 }
 
 static void field_key(int key) {
@@ -754,7 +1241,9 @@ static void field_key(int key) {
             return;
         }
         if (!field[0]) return;
-        if (what == ASK_LINE) {
+        if (what == ASK_FILES) {
+            files_start(field);
+        } else if (what == ASK_LINE) {
             cursor = offset_of(atoi(field) > 1 ? atoi(field) - 1 : 0, 0);
             anchor = -1;
             top_line = atoi(field) - 1 - rows_shown() / 2; /* (in the middle) */
@@ -793,7 +1282,8 @@ static void indent_lines(int out) {
     selection(&from, &to);
     from = line_start(from);
     if (to > from && text[to - 1] == '\n') to--; /* (a line only just touched stays) */
-    group_now = ++group_seq;
+    int group = group_now; /* (each of several cursors: all are one) */
+    if (!group) group_now = ++group_seq;
     for (int at = from; at <= to;) {
         if (!out) {
             cursor = at;
@@ -809,7 +1299,7 @@ static void indent_lines(int out) {
         at = line_end(at) + 1;
         if (at > len) break;
     }
-    group_now = 0;
+    group_now = group;
     anchor = from;
     cursor = to > from ? to : from;
 }
@@ -825,10 +1315,95 @@ static void move_lines(int delta) {
     cursor = offset_of(line, want_col);
 }
 
+static int key_here(int k);
+
+/* Do something at every cursor, from the last to the first (so that those
+   still to come stay where they are); one Ctrl+Z takes it back. */
+static void every(int (*act)(int), int k) {
+    static Caret all[MORE + 1];
+    static u64 last;
+    static int last_group;
+    u64 now = uptime_ms();
+    int n = carets_take(all), types = key_types(k) && k != ' ';
+    if (types && last_group && now - last < 3000 && undo_count && undo_list[undo_count - 1].group == last_group) group_now = last_group;
+    else group_now = ++group_seq;
+    last_group = types ? group_now : 0;
+    last = now;
+    for (int i = 0; i < n; i++) {
+        int before = len;
+        cursor = all[i].cursor, anchor = all[i].anchor;
+        want_col = -1;
+        act(k);
+        all[i].cursor = cursor, all[i].anchor = anchor;
+        for (int j = 0; j < i; j++) {
+            all[j].cursor += len - before;
+            if (all[j].anchor >= 0) all[j].anchor += len - before;
+        }
+    }
+    group_now = 0;
+    carets_put(all, n);
+    carets_put(all, carets_take(all)); /* (some may have met) */
+}
+
+/* Paste at every cursor: as many lines as there are cursors go one to each. */
+static char *pieces;
+static int pieces_each, pieces_len;
+static int paste_piece(int k) {
+    (void)k;
+    delete_selection();
+    int from = 0;
+    if (pieces_each) {
+        while (pieces_len > 0 && pieces[pieces_len - 1] != '\n') pieces_len--;
+        from = pieces_len;
+    }
+    insert(pieces + from, (int)strlen(pieces + from));
+    if (pieces_each && pieces_len > 0) pieces[--pieces_len] = 0;
+    return 1;
+}
+static void paste_every(void) {
+    static Caret all[MORE + 1];
+    if (!(pieces = malloc(GUI_CLIPBOARD_MAX + 1))) return;
+    int n = gui_clipboard_get(pieces, GUI_CLIPBOARD_MAX + 1), k = 0, lines = 1;
+    for (int i = 0; i < n; i++)
+        if (pieces[i] != '\r') pieces[k++] = pieces[i];
+    if (k && pieces[k - 1] == '\n') k--;
+    pieces[pieces_len = k] = 0;
+    for (int i = 0; i < k; i++) lines += pieces[i] == '\n';
+    pieces_each = lines == carets_take(all);
+    every(paste_piece, 0);
+    free(pieces);
+}
+
+/* Choose the next text like the chosen one as well. 0: there is none. */
+static int choose_next(void) {
+    char what[128];
+    int from, to;
+    if (!has_selection()) {
+        anchor = cursor;
+        while (anchor > 0 && is_word(text[anchor - 1])) anchor--;
+        while (cursor < len && is_word(text[cursor])) cursor++;
+        if (anchor == cursor) anchor = -1;
+        return anchor >= 0;
+    }
+    selection(&from, &to);
+    if (to - from >= (int)sizeof(what)) return 0;
+    memcpy(what, text + from, (size_t)(to - from));
+    what[to - from] = 0;
+    int at = search(to, what);
+    if (at < 0) at = search(0, what);
+    if (at < 0 || at == from) return 0;
+    for (int i = 0; i < more_count; i++)
+        if (at == (more[i].anchor >= 0 && more[i].anchor < more[i].cursor ? more[i].anchor : more[i].cursor)) return 0;
+    if (!caret_leave()) return 0;
+    anchor = at;
+    cursor = at + match_len;
+    return 1;
+}
+
 /* Returns 0 to close the window. */
 static int key(int k) {
-    char typed[5];
     message[0] = 0;
+    int ctrl = mods & MOD_CTRL, shift = mods & MOD_SHIFT;
     if ((mods & MOD_CTRL) && !(mods & MOD_ALT) && (k == '+' || k == '=' || k == '-' || k == '0')) {
         int to = k == '0' ? 8 : k == '-' ? cell_w - 1 : cell_w + 1;
         if (to >= 6 && to <= 20) cell_w = to;
@@ -836,6 +1411,68 @@ static int key(int k) {
     }
     if (asking) {
         field_key(k);
+        return !closing;
+    }
+    if (ctrl && k == '\t') {
+        tab_to((doc + (shift ? doc_count - 1 : 1)) % doc_count);
+        return 1;
+    }
+    if (ctrl && shift && k == CTRL('F')) {
+        ask(ASK_FILES);
+        return 1;
+    }
+    if (k == KEY_F1 + 3) {
+        hit_go(shift ? hit_on - 1 : hit_on + 1);
+        return 1;
+    }
+    if (k == CTRL('D')) {
+        if (!shift) {
+            if (!choose_next()) say("There is no other like it", NULL);
+        } else {
+            if (!has_selection()) choose_next();
+            while (choose_next()) {}
+        }
+        return 1;
+    }
+    if (ctrl && (mods & MOD_ALT) && (k == KEY_UP || k == KEY_DOWN)) {
+        int was = cursor;
+        if (caret_leave()) {
+            anchor = -1;
+            move_lines(k == KEY_UP ? -1 : 1);
+            if (line_start(was) == line_start(cursor)) more_count--;
+        }
+        return 1;
+    }
+    if (k == KEY_ESCAPE && !more_count && found_open) {
+        found_open = 0;
+        files_stop();
+        return 1;
+    }
+    if (more_count) {
+        int moving = k >= KEY_UP && k <= KEY_PAGE_DOWN;
+        if (k == CTRL('C')) {
+            copy_selection();
+            say("Copied", NULL);
+            return 1;
+        }
+        if (k == CTRL('V')) {
+            paste_every();
+            return 1;
+        }
+        if (k == CTRL('X')) copy_selection();
+        if (k == CTRL('X') || moving || key_types(k) || k == '\b' || k == 127 || k == KEY_DELETE || k == '\r' || k == '\n' || k == '\t') {
+            every(key_here, k == CTRL('X') ? 0 : k);
+            return 1;
+        }
+        if (k != CTRL('S')) more_count = 0;
+    }
+    return key_here(k);
+}
+
+static int key_here(int k) { /* at the main cursor */
+    char typed[5];
+    if (!k) { /* (cut: it is in the clipboard already) */
+        delete_selection();
         return 1;
     }
     int moves = k == KEY_LEFT || k == KEY_RIGHT || k == KEY_UP || k == KEY_DOWN || k == KEY_HOME || k == KEY_END || k == KEY_PAGE_UP || k == KEY_PAGE_DOWN;
@@ -880,6 +1517,8 @@ static int key(int k) {
         if (delete_selection()) return 1;
         break;
     case CTRL('Q'):
+    case CTRL('W'):
+    case CTRL('T'):
     case CTRL('S'):
     case CTRL('O'):
     case CTRL('N'):
@@ -909,11 +1548,17 @@ static int key(int k) {
         if (path[0]) save(path);
         else save_as();
         break;
+    case CTRL('W'):
+        leave_for(THEN_TAB);
+        return !closing;
     case CTRL('O'):
-        leave_for(THEN_OPEN);
+        ask_open();
         break;
     case CTRL('N'):
-        leave_for(THEN_NEW);
+        if (!blank()) tab_new();
+        break;
+    case CTRL('T'):
+        tab_new();
         break;
     case CTRL('F'):
         ask(ASK_FIND);
@@ -1008,7 +1653,7 @@ static void scroll_to(int line) {
 
 /* The scroll bar, taken hold of at y: that place in the text in the middle. */
 static void drag_scroll(int y) {
-    int room = win->height - text_top() - STATUS_H, all = line_count(), to = (int)((i64)(y - text_top()) * all / (room > 0 ? room : 1)) - rows_shown() / 2;
+    int room = win->height - text_top() - BOTTOM, all = line_count(), to = (int)((i64)(y - text_top()) * all / (room > 0 ? room : 1)) - rows_shown() / 2;
     anchor = -1;
     scroll_to(to > all - rows_shown() ? all - rows_shown() : to);
 }
@@ -1027,14 +1672,35 @@ static int click(int x, int y) {
         asking = 0;
         then = THEN_NOTHING;
         message[0] = 0;
-        if (on == NEW) leave_for(THEN_NEW);
-        else if (on == OPEN) leave_for(THEN_OPEN);
+        discarded = 0;
+        more_count = 0;
+        if (on == NEW) blank() || tab_new();
+        else if (on == OPEN) ask_open();
         else if (on == FIND) ask(ASK_FIND);
         else if (on == REPLACE) ask(ASK_REPLACE);
         else if (on == UNDO) anchor = -1, undo();
         else if (on == REDO) anchor = -1, redo();
         else if (on == SAVE && path[0]) save(path);
         else save_as();
+        return 0;
+    }
+    if (y < BAR_TOP) { /* a tab, its cross, or the plus */
+        int w = tab_w(), i = (x - 4) / w;
+        asking = 0;
+        if (i >= doc_count) {
+            if (x < 4 + doc_count * w + 24) tab_new();
+        } else {
+            tab_to(i);
+            if (x >= 4 + (i + 1) * w - 24) leave_for(THEN_TAB);
+        }
+        return 0;
+    }
+    if (found_open && y >= win->height - BOTTOM && y < win->height - STATUS_H) {
+        int row = (y - (win->height - BOTTOM) - 28) / HIT_H, top = win->height - BOTTOM;
+        if (y < top + 26) {
+            if (x >= win->width - 32) found_open = 0, files_stop();
+        } else if (x >= win->width - SCROLL_W) hit_scroll((y - top - 27) * hit_count / (FOUND_H - 27) - HITS_SHOWN / 2);
+        else if (y >= top + 28 && row < HITS_SHOWN) hit_go(hit_top + row);
         return 0;
     }
     if (y < text_top() || y >= win->height - STATUS_H) return 0;
@@ -1049,6 +1715,11 @@ static int click(int x, int y) {
     static u64 last_click;
     static int last_at = -1;
     want_col = -1;
+    if (mods & MOD_CTRL) { /* one more cursor */
+        if (caret_leave()) cursor = anchor = at;
+        return 1;
+    }
+    more_count = 0;
     if (mods & MOD_SHIFT) { /* up to here */
         if (anchor < 0) anchor = cursor;
         cursor = at;
@@ -1068,12 +1739,13 @@ static int click(int x, int y) {
 }
 
 static void right_click(int x, int y) {
-    static const int KEYS[] = {CTRL('Z'), CTRL('Y'), 0, CTRL('X'), CTRL('C'), CTRL('V'), 0, CTRL('A'), CTRL('F')};
+    static const int KEYS[] = {CTRL('Z'), CTRL('Y'), 0, CTRL('X'), CTRL('C'), CTRL('V'), 0, CTRL('A'), CTRL('D'), CTRL('F'), CTRL('F')};
     int at = offset_at(x, y), from, to;
     selection(&from, &to);
     if (!has_selection() || at < from || at > to) { /* (on the selection it stays) */
         cursor = at;
         anchor = -1;
+        more_count = 0;
         draw();
     }
     char some[2];
@@ -1081,9 +1753,10 @@ static void right_click(int x, int y) {
     const gui_menu_item items[] = {
         {"Undo", "Ctrl+Z", 0, !undo_count}, {"Redo", "Ctrl+Y", 0, !redo_count}, {NULL, NULL, 0, 0},
         {"Cut", "Ctrl+X", 0, !chosen}, {"Copy", "Ctrl+C", 0, !chosen}, {"Paste", "Ctrl+V", 0, !gui_clipboard_get(some, 2)}, {NULL, NULL, 0, 0},
-        {"Select all", "Ctrl+A", 0, 0}, {"Find", "Ctrl+F", 0, 0},
+        {"Select all", "Ctrl+A", 0, 0}, {"Select the next like it", "Ctrl+D", 0, 0}, {"Find", "Ctrl+F", 0, 0}, {"Find in files", "Ctrl+Shift+F", 0, 0},
     };
     int choice = gui_menu(win, x, y, items, (int)(sizeof(items) / sizeof(items[0])));
+    mods = MOD_CTRL | (choice == 11 ? MOD_SHIFT : 0);
     if (choice >= 0) key(KEYS[choice]);
 }
 
@@ -1097,22 +1770,37 @@ int main(int argc, char **argv) {
     if (win) gui_want_files(win, "Open here");
     if (!win) return 1;
     gui_want_hover(win);
-    reserve(1);
-    if (text) text[0] = 0;
-    if (argc > 1 && !load(argv[1])) {
+    if (!doc_make(0)) return 1;
+    doc_take(0);
+    int back = recover_all();
+    if (argc > 1 && !open_file(argv[1]) && (blank() || tab_new())) {
         strncpy(path, argv[1], sizeof(path) - 1); /* a new file of that name */
         say("New file: ", argv[1]);
     }
+    if (back && argc > 1) say("What was not saved when the editor stopped is here again", NULL);
     draw();
     int selecting = 0;
     for (;;) {
         gui_message m;
-        int got = gui_next(&m, -1);
+        static u64 kept_when;
+        int to_keep = changes != kept && unsaved(doc);
+        int got = gui_next(&m, waiting_count ? 0 : to_keep ? 1500 : -1);
         if (got < 0) return 0;
-        if (got == 0) continue;
+        if (to_keep && ((got == 0 && !waiting_count) || uptime_ms() - kept_when > 8000)) {
+            recover_keep();
+            kept_when = uptime_ms();
+        }
+        if (got == 0) {
+            static u64 drawn;
+            if (!waiting_count) continue;
+            files_step();
+            if (!waiting_count || uptime_ms() - drawn > 150) draw(), drawn = uptime_ms();
+            continue;
+        }
         if (m.type == MSG_THEME) draw();
-        if (m.type == MSG_DROP && !asking && gui_dropped_file(dropped, sizeof(path)) == 0) {
-            leave_for(THEN_DROPPED);
+        char dropped[sizeof(path)];
+        if (m.type == MSG_DROP && !asking && gui_dropped_file(dropped, sizeof(dropped)) == 0) {
+            open_file(dropped);
             draw();
         }
         if (m.type == MSG_CLOSE) {
@@ -1127,6 +1815,8 @@ int main(int argc, char **argv) {
             int pressed = m.c & ~buttons;
             buttons = m.c;
             mods = m.d;
+            int was_y = pointer_y;
+            pointer_x = m.a, pointer_y = m.b;
             if (pressed & MOUSE_LEFT) {
                 selecting = click(m.a, m.b);
                 if (closing) break;
@@ -1147,11 +1837,18 @@ int main(int argc, char **argv) {
             } else if (selecting) {
                 selecting = 0;
                 if (anchor == cursor) anchor = -1;
+                if (more_count) { /* (some may have met) */
+                    static Caret all[MORE + 1];
+                    carets_put(all, carets_take(all));
+                    draw();
+                }
             } else if (under(m.a, m.b) != hot) {
                 hot = under(m.a, m.b);
                 draw();
+            } else if ((doc_count > 1 && (m.b < BAR_TOP || was_y < BAR_TOP)) || (found_open && (m.b >= win->height - BOTTOM || was_y >= win->height - BOTTOM))) {
+                draw();
             }
-            if ((pressed & MOUSE_RIGHT) && !asking && m.b >= text_top() && m.b < win->height - STATUS_H) {
+            if ((pressed & MOUSE_RIGHT) && !asking && m.b >= text_top() && m.b < win->height - BOTTOM) {
                 right_click(m.a, m.b);
                 buttons = 0;
                 if (closing) break;
@@ -1160,7 +1857,8 @@ int main(int argc, char **argv) {
         } else if (m.type == MSG_RESIZED) {
             if (gui_resized(win, &m) == 0) draw();
         } else if (m.type == MSG_WHEEL) {
-            scroll_to(top_line + m.c * 3);
+            if (found_open && pointer_y >= win->height - BOTTOM) hit_scroll(hit_top + m.c * 2);
+            else scroll_to(top_line + m.c * 3);
             draw();
         }
     }

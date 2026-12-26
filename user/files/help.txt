@@ -79,6 +79,10 @@ Services are programs that work without a window, such as the clock being set fr
 # Files | files
 Files shows your folders. Documents, Pictures, Music and Downloads are at the left.
 
+Large files are copied while you go on: the small window says how fast, can pause it, and asks when something of the same name is there. Ctrl+Z takes back what you did, step by step, and Ctrl+Y does it again.
+F3 shows two folders beside each other, and Tab goes to the other one. Ctrl+T opens a tab, Ctrl+W closes it, Ctrl+Tab goes to the next. Alt+P shows what is in the chosen file.
+The right mouse button has more: mark files with a colour (the colours are then at the left), pack them into a zip archive, or give many of them new names at once (F2). Zip and tar archives open like folders.
+
 > Open Files | files
 
 * Ctrl and a click chooses one more file, Shift and a click all up to there.
@@ -124,7 +128,15 @@ The Text editor opens and saves plain text, and colours programs in C, JavaScrip
 
 > Open the Text editor | notepad
 
+Several texts are open in tabs. What is not saved is kept by itself every few seconds: if the editor or the computer stops, the next text editor shows it again.
+
+Several cursors write at once: Ctrl and a click puts one more, Ctrl+D chooses the next word like the chosen one, Esc goes back to one.
+
 = Ctrl + S, O, N | Save, open, new
+= Ctrl + T, W, Tab | A tab, close it, the next
+= Ctrl + D | One more cursor, at the next like it (with Shift: at all)
+= Ctrl + Alt + up, down | One more cursor, in the line above or below
+= Ctrl + Shift + F | Find in all files of the folder; F4 goes to the next
 = Ctrl + Z, Y | Undo, redo
 = Ctrl + F, G | Find, find the next
 = Ctrl + R | Replace
