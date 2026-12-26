@@ -110,6 +110,7 @@ typedef struct {
     short border_spacing;           /* border-spacing in px + 1 (0: not set) */
     /* not inherited */
     unsigned char display, position, floating, clear, box_sizing, overflow_hidden, clip_rect;
+    int aspect;                     /* aspect-ratio: width / height * 100000; 0 none; below 0: only for what has no shape of its own (auto) */
     unsigned char object_fit;       /* FIT_... */
     unsigned char plain;            /* appearance: none (a <select> without our arrow) */
     unsigned char overflow[2];      /* across, down: OV_... */
@@ -450,6 +451,17 @@ static void cut_attribute(char *attrs, const char *name, int from) {
 static int attr(const Node *n, const char *name, char *out, int max) {
     if (!n->attrs) return 0;
     return attribute_in(n->attrs, (int)strlen(n->attrs), name, out, max);
+}
+
+/* The same however long it is (malloc'd), or NULL. */
+static char *attr_long(const Node *n, const char *name) {
+    size_t max = n->attrs ? strlen(n->attrs) + 1 : 0;
+    char *out = max ? malloc(max) : NULL;
+    if (out && !attr(n, name, out, (int)max)) {
+        free(out);
+        out = NULL;
+    }
+    return out;
 }
 
 static int has_attr(const Node *n, const char *name) {

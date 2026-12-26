@@ -1,7 +1,8 @@
-/* image.c - PNG (PNG specification, 2nd edition), GIF (GIF89a) and JPEG
+/* image.c - PNG (PNG specification, 2nd edition), GIF (GIF89a), WebP (webp.c) and JPEG
    (ITU T.81: baseline and progressive Huffman-coded) decoders. */
 #include "image.h"
 #include "inflate.h"
+#include "webp.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -42,7 +43,7 @@ int image_sniff(const u8 *d, size_t len) {
     if (len >= 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G') return 1;
     if (len >= 3 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) return 1;
     if (len >= 6 && memcmp(d, "GIF8", 4) == 0) return 1;
-    return 0;
+    return webp_sniff(d, len);
 }
 
 /* ================================================================ PNG */
@@ -921,9 +922,9 @@ int image_decode(const u8 *data, size_t len, image *out, char *error) {
     if (len >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') return png_decode(data, len, out, error);
     if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8) return jpeg_decode(data, len, out, error);
     if (len >= 6 && memcmp(data, "GIF8", 4) == 0) return gif_decode(data, len, out, error);
-    if (len >= 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0) say(error, "WebP pictures are not supported yet");
-    else if (len >= 5 && (memcmp(data, "<svg", 4) == 0 || memcmp(data, "<?xml", 5) == 0)) say(error, "SVG pictures are not supported yet");
-    else say(error, "not a picture this system can read (PNG, JPEG, GIF, BMP and PPM are)");
+    if (webp_sniff(data, len)) return webp_decode(data, len, out, error);
+    if (len >= 5 && (memcmp(data, "<svg", 4) == 0 || memcmp(data, "<?xml", 5) == 0)) say(error, "SVG pictures are not supported yet");
+    else say(error, "not a picture this system can read (PNG, JPEG, GIF, WebP, BMP and PPM are)");
     return -1;
 }
 

@@ -153,6 +153,30 @@ static unsigned char repeat_word(const char *v) {
     return 0;
 }
 
+/* aspect-ratio: "16 / 9", "1.5", "auto 4/3" (see Style.aspect). */
+static int aspect_ratio(const char *v) {
+    long long part[2] = {0, 100000};
+    int n = 0, by_itself = 0;
+    for (const char *p = v; *p && n < 2;) {
+        if ((*p >= '0' && *p <= '9') || *p == '.') {
+            long long whole = 0, scale = 100000;
+            for (; *p >= '0' && *p <= '9' && whole < 100000; p++) whole = whole * 10 + (*p - '0');
+            whole *= 100000;
+            if (*p == '.')
+                for (p++; *p >= '0' && *p <= '9'; p++) scale /= 10, whole += (*p - '0') * scale;
+            part[n++] = whole;
+            if (n == 1 && !strchr(p, '/')) break;
+        } else {
+            if (!strncasecmp(p, "auto", 4)) by_itself = 1;
+            p++;
+        }
+    }
+    if (!n || part[0] <= 0 || part[1] <= 0) return 0;
+    long long ratio = part[0] * 100000 / part[1];
+    if (ratio < 100 || ratio > 1000000000) return 0;
+    return (int)(by_itself || (n > 0 && strstr(v, "auto")) ? -ratio : ratio);
+}
+
 static int position_word(const char *w) {
     return !strcasecmp(w, "left") || !strcasecmp(w, "right") || !strcasecmp(w, "top") || !strcasecmp(w, "bottom") ||
            !strcasecmp(w, "center");
@@ -652,6 +676,10 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
     int font = em_size ? em_size : s->size;
     switch (name[0]) {
     case 'a':
+        if (!strcmp(name, "aspect-ratio")) {
+            s->aspect = aspect_ratio(v);
+            return;
+        }
         if (!strcmp(name, "align-items")) {
             s->align_items = word_is(v, "center") ? AL_CENTER
                              : (word_is(v, "flex-start") || word_is(v, "start") || word_is(v, "baseline") || word_is(v, "self-start")) ? AL_START

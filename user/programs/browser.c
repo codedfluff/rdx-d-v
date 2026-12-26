@@ -872,7 +872,7 @@ static int pictures_new; /* pictures came that change the layout */
 /* A picture type this browser can show, by its MIME type? */
 static int shows_type(const char *t) {
     return !strncasecmp(t, "image/jpeg", 10) || !strncasecmp(t, "image/jpg", 9) || !strncasecmp(t, "image/png", 9) || !strncasecmp(t, "image/gif", 9) ||
-           !strncasecmp(t, "image/svg", 9);
+           !strncasecmp(t, "image/svg", 9) || !strncasecmp(t, "image/webp", 10);
 }
 
 /* The best of a srcset ("a.jpg 1x, b.jpg 2x" or "a.jpg 320w, ...") for a
@@ -1059,14 +1059,15 @@ static int load_images_from(int (*each)(void), PrefetchSet *pictures, unsigned p
         if (n->style.display == D_NONE) continue;
         int other = image_address(n, url, 1024);
         if (!other && attr(n, "src", src, sizeof(src)) && !strncasecmp(src, "data:", 5)) {
-            static char data[65536]; /* a picture written into the page */
+            char *data = attr_long(n, "src"); /* a picture written into the page */
             n->img_state = 2;
-            if (attr(n, "src", data, sizeof(data))) {
+            if (data) {
                 size_t len;
                 char type[64];
                 char *body = data_url(data, &len, type, sizeof(type));
                 image *img = body ? picture_from(body, len, type) : NULL;
                 free(body);
+                free(data);
                 if (img) {
                     n->img = img;
                     n->img_w = img->width;

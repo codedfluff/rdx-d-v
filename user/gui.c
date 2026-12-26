@@ -799,7 +799,7 @@ int gui_open(const char *path) {
     else if (has_ending(path, ".exe")) return gui_launch(path);
     else if (gui_opens_with(path, chosen, sizeof(chosen)) == 0) program = chosen;
     else if (has_ending(path, ".png") || has_ending(path, ".jpg") || has_ending(path, ".jpeg") || has_ending(path, ".gif") ||
-             has_ending(path, ".bmp") || has_ending(path, ".ppm"))
+             has_ending(path, ".bmp") || has_ending(path, ".ppm") || has_ending(path, ".webp"))
         program = "imgview";
     else if (has_ending(path, ".html") || has_ending(path, ".htm"))
         program = "browser";

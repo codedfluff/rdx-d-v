@@ -708,7 +708,7 @@ static int fetch_request_locked(char *url, const Request *rq, Fetched *f, char *
             add_number(request, (size_t)port);
         }
         strcat(request, "\r\nUser-Agent: Mozilla/5.0 (RDX; x86_64) RDX-Browser/0.4\r\n"
-                        "Accept: text/html,application/xhtml+xml,text/css,image/png,image/jpeg,image/gif,image/svg+xml,text/plain;q=0.9,*/*;q=0.5\r\n"
+                        "Accept: text/html,application/xhtml+xml,text/css,image/png,image/jpeg,image/gif,image/webp,image/svg+xml,text/plain;q=0.9,*/*;q=0.5\r\n"
                         "Accept-Language: en\r\nConnection: keep-alive\r\n");
         strcat(request, https ? "Accept-Encoding: gzip, deflate, br\r\n" : "Accept-Encoding: gzip, deflate\r\n");
         referrer_for(from, url, referrer, 1100);

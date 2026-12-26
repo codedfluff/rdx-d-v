@@ -557,7 +557,7 @@ int ui_icon_for_file(const char *path, int folder) {
     };
     static const struct { const char *tail; int icon; } KINDS[] = {
         {".txt", ICON_TEXT}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
-        {".png", ICON_PICTURE}, {".jpg", ICON_PICTURE}, {".jpeg", ICON_PICTURE}, {".gif", ICON_PICTURE}, {".bmp", ICON_PICTURE}, {".ppm", ICON_PICTURE},
+        {".png", ICON_PICTURE}, {".jpg", ICON_PICTURE}, {".jpeg", ICON_PICTURE}, {".gif", ICON_PICTURE}, {".bmp", ICON_PICTURE}, {".ppm", ICON_PICTURE}, {".webp", ICON_PICTURE},
         {".html", ICON_WEB}, {".htm", ICON_WEB}, {".wav", ICON_SOUND}, {".mp3", ICON_SOUND}, {".m4a", ICON_SOUND}, {".mov", ICON_VIDEO}, {".m4v", ICON_VIDEO}, {".mp4", ICON_VIDEO}, {".webm", ICON_VIDEO},
         {".ttf", ICON_FONT}, {".wad", ICON_DOOM}, {".wad.gz", ICON_DOOM}, {".cfg", ICON_SETTINGS_FILE}, {".theme", ICON_PAINT}, {".pem", ICON_CERTIFICATE}, {".log", ICON_LOG},
     };

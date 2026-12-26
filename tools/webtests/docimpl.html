@@ -23,9 +23,26 @@ try {
   log('title', t.title, 'Hello');
   var p = new DOMParser().parseFromString('<html><head><title>T</title></head><body><b id="x">bold</b></body></html>', 'text/html');
   log('DOMParser', [p.title, p.getElementById('x').textContent, p.querySelector('b').tagName], ['T', 'bold', 'B']);
+  log('kinds', [d.nodeType, d.nodeName, d instanceof Document, d instanceof Node, d.body.ownerDocument === d, d.body.isConnected], [9, '#document', true, true, true, true]);
+  log('document methods on it', [Document.prototype.getElementsByTagName.call(p, 'body')[0] === p.body, Document.prototype.querySelector.call(p, '#x').textContent], [true, 'bold']);
+  var it = Document.prototype.createNodeIterator.call(p, p.body, NodeFilter.SHOW_ELEMENT), seen = [], n;
+  while ((n = it.nextNode())) seen.push(n.nodeName);
+  log('iterator', seen, ['BODY', 'B']);
+  p.body.insertBefore(document.createTextNode('first'), p.body.childNodes[0] || null);
+  log('insert', p.body.innerHTML, 'first<b id="x">bold</b>');
+  var q = new DOMParser().parseFromString('<!doctype html><html><body class="a b"><header>h</header></body></html>', 'text/html');
+  log('body attributes', [q.body.className, q.body.innerHTML, q.head.childNodes.length], ['a b', '<header>h</header>', 0]);
+  var x = new DOMParser().parseFromString('<svg viewBox="0 0 1 1"><g></g></svg>', 'image/svg+xml');
+  log('xml', [x.documentElement.nodeName.toLowerCase(), x.body, x.contentType], ['svg', null, 'image/svg+xml']);
+  log('createDocument', [document.implementation.createDocument(null, 'a', null).documentElement.localName, document.implementation.createDocument(null, '', null).documentElement], ['a', null]);
+  p.title = 'New'; log('title set', [p.title, p.head.querySelector('title').textContent], ['New', 'New']);
+  log('page untouched', [document.title, document.body.parentElement === document.documentElement, document.documentElement.parentElement], ['document.implementation', true, null]);
+  performance.mark('m1');
+  var pm = performance.measure('span', 'm1');
+  log('performance.measure', [pm.name, pm.duration >= 0, performance.getEntriesByType('measure').length, performance.getEntriesByName('m1').length], ['span', true, 1, 1]);
 } catch (e) {
   lines.push('FAIL threw ' + e);
 }
-document.getElementById('out').textContent = lines.join('\n');
+document.getElementById('out').textContent = lines.join('\n') + (/FAIL/.test(lines.join('')) ? '' : '\nall document checks passed');
 console.log('RESULTS\n' + lines.join('\n'));
 </script></body></html>

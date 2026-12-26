@@ -450,12 +450,38 @@ static void image_forget(int i) {
     waiting_images_n--;
 }
 
+/* <img> n got a data: address: its picture is there already, but its load
+   event comes later, as with any other. */
+static char *data_url(const char *url, size_t *len, char *type, int type_max);
+static void image_at_hand(Node *n) {
+    char start[8];
+    if (!attr(n, "src", start, sizeof(start)) || strncasecmp(start, "data:", 5)) return;
+    if (!grow((void **)&waiting_images, &waiting_images_cap, waiting_images_n + 1, sizeof(WaitingImage))) return;
+    NetJob *j = net_new("data:", "GET");
+    char *src = j ? attr_long(n, "src") : NULL;
+    if (!j) return;
+    j->f.body = src ? data_url(src, &j->f.len, j->f.type, sizeof(j->f.type)) : NULL;
+    free(src);
+    j->state = j->f.body ? NET_DONE : NET_FAILED;
+    wrap(n);
+    n->img_state = IMG_LOADING;
+    waiting_images[waiting_images_n++] = (WaitingImage){n, j};
+    NetJob **at = &net_jobs;
+    while (*at) at = &(*at)->next;
+    *at = j;
+}
+
 /* <img> n got an address: fetch its picture in the background. */
 static void image_wanted(Node *n) {
     for (int i = waiting_images_n - 1; i >= 0; i--) /* (the one it had is not wanted any more) */
         if (waiting_images[i].node == n) image_forget(i);
     char url[2048];
-    if (!global_obj || !image_address(n, url, sizeof(url)) || !fetch_allowed(url)) return;
+    if (!global_obj) return;
+    if (!image_address(n, url, sizeof(url))) {
+        image_at_hand(n);
+        return;
+    }
+    if (!fetch_allowed(url)) return;
     if (!grow((void **)&waiting_images, &waiting_images_cap, waiting_images_n + 1, sizeof(WaitingImage))) return;
     NetJob *j = net_new(url, "GET");
     if (!j) return;

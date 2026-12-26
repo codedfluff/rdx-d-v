@@ -142,8 +142,12 @@ static const char *const IFACE_TAGS[][2] = {
 static JsObj *ElementProto, *HTMLElementProto, *SVGElementProto, *CharacterDataProto, *TextProto, *CommentProto, *FragmentProto,
     *ShadowRootProto, *EventTargetProto, *tag_protos[IFACE_COUNT];
 
+/* A document made by a script (createHTMLDocument, DOMParser): a tree of
+   its own that is never shown. */
+static int other_document(const Node *n) { return n != document && n->type == NODE_ELEMENT && !strcmp(n->tag, "#document"); }
+
 static JsObj *proto_for_node(Node *n) {
-    if (n == document) return DocumentProto;
+    if (n == document || other_document(n)) return DocumentProto;
     if (!ElementProto) return NodeProto;
     if (n->type == NODE_TEXT) return TextProto;
     if (n->type == NODE_COMMENT) return CommentProto;
@@ -404,6 +408,12 @@ static void set_attribute(Node *n, const char *name, const char *value) {
 static Value attr_value(Node *n, const char *name) {
     static char buf[65536];
     if (!attr(n, name, buf, sizeof(buf))) return v_null();
+    if (strlen(buf) == sizeof(buf) - 1) { /* (a picture written into the page may be longer) */
+        char *all = attr_long(n, name);
+        Value v = v_str(str_c(all ? all : buf));
+        free(all);
+        return v;
+    }
     return v_str(str_c(buf));
 }
 
@@ -604,6 +614,14 @@ NATIVE(dom_create_element) {
     UNUSED;
     JsStr *tag;
     TRY(arg_string(args, argc, 0, &tag));
+    if ((self->magic & 0xFFFF) == 5) { /* (for the prelude) a document of its own, empty */
+        Node *d = new_node(NODE_ELEMENT, "#document");
+        if (!d) return throw_error(RangeErrorProto, "out of memory");
+        d->inert = 1;
+        orphan_add(d);
+        *ret = wrap_v(d);
+        return C_NORMAL;
+    }
     int text = (self->magic & 0xFFFF) == 1, frag = (self->magic & 0xFFFF) == 2, comment = (self->magic & 0xFFFF) == 3;
     if ((self->magic & 0xFFFF) == 4) { /* createElementNS(namespace, "prefix:name") */
         TRY(arg_string(args, argc, 1, &tag));
@@ -1882,9 +1900,9 @@ static Node *element_child(Node *n, int last) {
     return NULL;
 }
 
-static int collect_tag(const char *tag, Value *out) {
+static int collect_tag(Node *root, const char *tag, Value *out) {
     JsObj *a = new_list(1);
-    for (Node *d = document; d; d = next_in_tree(d, document)) {
+    for (Node *d = root; d; d = next_in_tree(d, root)) {
         if (d->type == NODE_ELEMENT && is(d->tag, tag)) arr_push(a, wrap_v(d));
     }
     *out = v_obj(a);
@@ -1914,6 +1932,7 @@ static const char *reflected(JsStr *key) {
 static Value resolved_attr(Node *n, const char *name) {
     char raw[2048];
     if (!attr(n, name, raw, sizeof(raw))) return v_str(S_empty);
+    if (!strncasecmp(raw, "data:", 5)) return attr_value(n, name);
     char full[2048];
     resolve_url(base_url, raw, full, sizeof(full));
     return v_str(str_c(full));
@@ -1961,7 +1980,7 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
         return C_NORMAL;
     }
     int el = n->type == NODE_ELEMENT;
-    int doc = n == document;
+    int other = other_document(n), doc = n == document || other;
     if (key == K_nodeType) *out = v_num(doc ? 9 : el ? (n->tag[0] == '#' ? 11 : 1) : n->type);
     else if (key == K_nodeName || key == K_tagName || key == K_localName) {
         if (!el) *out = key == K_nodeName ? v_str(intern_c(n->type == NODE_COMMENT ? "#comment" : "#text")) : v_undef();
@@ -1975,7 +1994,7 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
             *out = v_str(intern_c(up));
         }
     } else if (key == K_parentNode) *out = wrap_v(n->parent);
-    else if (key == K_parentElement) *out = n->parent && n->parent != document && n->parent->tag[0] != '#' ? wrap_v(n->parent) : v_null();
+    else if (key == K_parentElement) *out = n->parent && n->parent->tag[0] != '#' ? wrap_v(n->parent) : v_null();
     else if (key == K_childNodes) return node_list(n, 0, out);
     else if (key == K_children) return node_list(n, 1, out);
     else if (key == K_firstChild) *out = wrap_v(n->first);
@@ -1990,8 +2009,15 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
         int c = 0;
         for (Node *k = n->first; k; k = k->next) c += k->type == NODE_ELEMENT;
         *out = v_num(c);
-    } else if (key == K_ownerDocument) *out = doc ? v_null() : wrap_v(document);
-    else if (key == K_isConnected) *out = v_bool(contains_node(document, n));
+    } else if (key == K_ownerDocument) {
+        Node *top = n;
+        while (top->parent) top = top->parent;
+        *out = doc ? v_null() : wrap_v(other_document(top) ? top : document);
+    } else if (key == K_isConnected) {
+        Node *top = n;
+        while (top->parent) top = top->parent;
+        *out = v_bool(top == document || other_document(top));
+    }
     else if (key == K_namespaceURI) *out = el && n->tag[0] != '#' ? v_str(intern_c(proto_for_node(n) == SVGElementProto ? "http://www.w3.org/2000/svg" : "http://www.w3.org/1999/xhtml")) : v_null();
     else if (key == K_prefix) *out = v_null();
     else if (!el && (key == K_textContent || key == K_nodeValue || key == K_data || key == K_wholeText)) *out = v_str(str_new(n->text ? n->text : "", n->text_len));
@@ -2020,6 +2046,32 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
     } else if (!el) {
         if (key == K_length) *out = v_num(n->text_len);
         else *handled = 0;
+    } else if (other) {
+        Node *root = n->first;
+        while (root && root->type != NODE_ELEMENT) root = root->next;
+        if (key == K_documentElement) *out = wrap_v(root);
+        else if (key == K_body || key == K_head) {
+            Node *c = root && is(root->tag, "html") ? root->first : NULL;
+            while (c && !(c->type == NODE_ELEMENT && is(c->tag, key == K_body ? "body" : "head"))) c = c->next;
+            *out = wrap_v(c);
+        } else if (key == K_title) {
+            Node *t = root ? find_element(root, "title") : NULL;
+            Buf b = {0};
+            if (t) text_of(t, &b, 0);
+            *out = v_str(buf_done(&b));
+        } else if (key == K_defaultView || key == K_location || key == K_currentScript || key == K_fullscreenElement || key == K_activeElement) *out = v_null();
+        else if (key == K_readyState) *out = v_str(intern_c("complete"));
+        else if (key == K_URL || key == K_documentURI || key == K_baseURI) *out = v_str(str_c(current_url));
+        else if (key == K_cookie || key == K_referrer || key == K_domain) *out = v_str(S_empty);
+        else if (key == K_visibilityState) *out = v_str(intern_c("hidden"));
+        else if (key == K_hidden) *out = v_bool(1);
+        else if (key == K_characterSet || key == K_charset || key == K_inputEncoding) *out = v_str(intern_c("UTF-8"));
+        else if (key == K_compatMode) *out = v_str(intern_c("CSS1Compat"));
+        else if (key == K_forms) return collect_tag(n, "form", out);
+        else if (key == K_images) return collect_tag(n, "img", out);
+        else if (key == K_scripts) return collect_tag(n, "script", out);
+        else if (key == K_links) return collect_tag(n, "a", out);
+        else *handled = 0; /* (contentType is its own property) */
     } else if (doc) {
         if (key == K_body) *out = wrap_v(body_element);
         else if (key == K_head) *out = wrap_v(head_element);
@@ -2042,10 +2094,10 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
             Buf b = {0};
             if (t) text_of(t, &b, 0);
             *out = v_str(buf_done(&b));
-        } else if (key == K_forms) return collect_tag("form", out);
-        else if (key == K_images) return collect_tag("img", out);
-        else if (key == K_scripts) return collect_tag("script", out);
-        else if (key == K_links) return collect_tag("a", out);
+        } else if (key == K_forms) return collect_tag(document, "form", out);
+        else if (key == K_images) return collect_tag(document, "img", out);
+        else if (key == K_scripts) return collect_tag(document, "script", out);
+        else if (key == K_links) return collect_tag(document, "a", out);
         else if (key == K_activeElement) *out = wrap_v(focused_node ? focused_node : body_element);
         else if (key == K_defaultView) *out = v_obj(global_obj);
         else if (key == K_visibilityState) *out = v_str(intern_c("visible"));
@@ -2213,8 +2265,12 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
     else if (key == K_complete) *out = v_bool(n->img_state == 1 || n->img_state == 2 || !has_attr(n, "src"));
     else if (key == K_width || key == K_height) {
         if (is(n->tag, "img") || is(n->tag, "canvas") || is(n->tag, "video")) {
-            ensure_layout();
-            *out = v_num(key == K_width ? n->w : n->h);
+            int wide = key == K_width;
+            Value given = attr_value(n, wide ? "width" : "height");
+            if (contains_node(document, n)) ensure_layout();
+            if (contains_node(document, n) && n->w > 0) *out = v_num(wide ? n->w - frame_h(n, n->w) : n->h - frame_v(n, n->w));
+            else if (given.t == V_STR && atoi(given.u.s->s) > 0) *out = v_num(atoi(given.u.s->s));
+            else *out = v_num(is(n->tag, "img") && n->img_state == 1 ? (wide ? n->img_w : n->img_h) : 0); /* (not shown: its own size) */
         } else {
             *handled = 0;
         }
@@ -2289,6 +2345,18 @@ static int node_set(JsObj *o, Node *n, JsStr *key, Value v, int *handled) {
         } else {
             *handled = 0;
         }
+        return C_NORMAL;
+    }
+    if (other_document(n)) {
+        if (key == K_title) {
+            TRY(to_string(v, &s));
+            Node *t = find_element(n, "title"), *h = find_element(n, "head");
+            if (!t && h) {
+                t = new_node(NODE_ELEMENT, "title");
+                if (t) append_child(h, t);
+            }
+            if (t) set_text_children(t, s->s, s->len);
+        } else if (key != K_textContent && key != K_nodeValue) *handled = 0;
         return C_NORMAL;
     }
     if (key == K_textContent || key == K_innerText || key == K_nodeValue || key == K_data || (key == K_text && el && !is(n->tag, "body"))) {
@@ -4746,9 +4814,6 @@ static void js_page_start(void) {
     JsObj *perf = new_object();
     define_hidden(w, "performance", v_obj(perf));
     define_method(perf, "now", performance_now, 0, 0);
-    define_method(perf, "mark", noop, 1, 0);
-    define_method(perf, "measure", noop, 1, 0);
-    define_method(perf, "getEntriesByType", array_of, 0, 0);
     if (!local_storage) local_storage = storage_new();
     session_storage = storage_new();
     define_hidden(w, "localStorage", v_obj(local_storage));
@@ -4790,6 +4855,7 @@ static void js_page_start(void) {
     define_method(w, "__rdxBuffer", rdx_bytes, 1, 1);
     define_method(w, "__rdxText", rdx_bytes, 1, 2);
     define_method(w, "__rdxZip", rdx_zip, 3, 0);
+    define_method(w, "__rdxDocument", dom_create_element, 0, 5);
     events_start(w);
     JsObj *po = make_ctor("PerformanceObserver", observer_ctor, 1, 0, NULL);
     JsObj *ObsProto = own_prop(po, S_prototype)->v.u.o;

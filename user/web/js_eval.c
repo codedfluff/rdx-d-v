@@ -906,6 +906,21 @@ static int construct(JsObj *fo, Value *args, int argc, JsObj *new_target, Value 
 static int reactions_n, reactions_base;
 static void run_reactions(void);
 
+/* The text around a call (which script it was in is not known: those are
+   shown that have a "(" there). */
+static void trace_around(int at) {
+    int shown = 0;
+    for (KeptSource *k = kept_sources; k && at > 0 && shown < 3; k = k->next) {
+        const char *s = k->text;
+        int len = (int)strlen(s);
+        if (at >= len || (s[at] != '(' && s[at] != '`')) continue;
+        printf("[around] ");
+        for (int i = at > 300 ? at - 300 : 0; i < len && i < at + 200; i++) printf("%c", s[i] < 32 ? ' ' : s[i]);
+        printf("\n");
+        shown++;
+    }
+}
+
 static void trace_stack(void) { /* the functions running, innermost first */
     printf("[stack] functions running (where each starts):");
     int top = js_frame_depth < JS_FRAMES ? js_frame_depth : JS_FRAMES;
@@ -928,6 +943,7 @@ static void trace_throw(const char *msg) {
     }
     printf("[throw] %s (last call at character %d)\n", msg, js_call_pos);
     trace_stack();
+    trace_around(js_call_pos);
 }
 
 /* (once in 1024 steps, or when something is wrong) */

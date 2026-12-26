@@ -30,7 +30,7 @@ static const struct { const char *label, *tip; int w; } BUTTON[BUTTONS] = {
 static int hot = -1;
 
 static int is_picture(const char *n) {
-    static const char *TAILS[] = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ppm"};
+    static const char *TAILS[] = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ppm", ".webp"};
     size_t len = strlen(n);
     for (int i = 0; i < 6; i++) {
         size_t k = strlen(TAILS[i]), at = 0;
@@ -134,7 +134,7 @@ static void settle(const char *path) {
     list_folder();
 }
 
-#define KINDS " .png .jpg .jpeg .gif .bmp .ppm"
+#define KINDS " .png .jpg .jpeg .gif .bmp .ppm .webp"
 static void redraw(void);
 
 static void open_path(const char *path) {

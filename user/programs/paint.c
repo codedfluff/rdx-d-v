@@ -382,7 +382,7 @@ static void act(int what) {
     if (what == OPEN && win) {
         char from[sizeof(file)];
         strcpy(from, file[0] ? file : "/Pictures/");
-        if (gui_choose_file(win, show_all, 0, " .png .jpg .jpeg .gif .bmp .ppm", from, sizeof(from))) open_picture(from);
+        if (gui_choose_file(win, show_all, 0, " .png .jpg .jpeg .gif .bmp .ppm .webp", from, sizeof(from))) open_picture(from);
     }
     if (what == CLEAR) {
         before_change();

@@ -81,13 +81,13 @@ static int has_ending(const char *s, const char *tail) {
 }
 
 static int is_picture(const Entry *e) {
-    return !e->folder && (has_ending(e->name, ".png") || has_ending(e->name, ".jpg") || has_ending(e->name, ".jpeg") || has_ending(e->name, ".gif"));
+    return !e->folder && (has_ending(e->name, ".png") || has_ending(e->name, ".jpg") || has_ending(e->name, ".jpeg") || has_ending(e->name, ".gif") || has_ending(e->name, ".webp"));
 }
 
 static const char *kind_of(const Entry *e) {
     static const char *KINDS[][2] = {
         {".exe", "Program"}, {".txt", "Text"}, {".png", "Picture"}, {".jpg", "Picture"}, {".jpeg", "Picture"}, {".gif", "Picture"},
-        {".ppm", "Picture"}, {".html", "Web page"}, {".htm", "Web page"}, {".c", "C source"}, {".h", "C source"}, {".rx", "rx script"},
+        {".ppm", "Picture"}, {".webp", "Picture"}, {".html", "Web page"}, {".htm", "Web page"}, {".c", "C source"}, {".h", "C source"}, {".rx", "rx script"},
         {".rc", "Shell script"}, {".wav", "Sound"}, {".mp4", "Video"}, {".ttf", "Font"}, {".wad", "Doom game or levels"}, {".wad.gz", "Doom game or levels"}, {".cfg", "Settings"}, {".theme", "Theme"}, {".pem", "Certificates"},
     };
     if (e->folder) return "Folder";

@@ -1426,7 +1426,7 @@ try:
 
         time.sleep(0.5)
         after = used_memory()
-        check(f"process memory is freed on exit ({before} MiB before, {after} MiB after)", before == after)
+        check(f"process memory is freed on exit ({before} MiB before, {after} MiB after)", abs(float(before) - float(after)) < 0.15)  # (one 4 KiB page can tip the last digit)
 
         # ---- disk ----
         check("disk command reports the SATA disk", run("disk", "saves so far"))
@@ -1650,6 +1650,9 @@ try:
               page_says("layers.html", "all layer checks passed"))
         check("style sheets that come, change and go: only what they apply to is worked out again, and right",
               page_says("sheets.html", "all sheet checks passed", "CSS_CHECK=1") and not re.search(r"\[css-check\].* [1-9]\d* wrong", log[-60000:]))
+        check("WebP pictures (lossy, lossless, transparent) and pictures scripts make outside the page", page_says("webp.html", "all webp checks passed", "BROWSER_IMAGES=1"))
+        check("documents made by scripts are real ones; performance.mark and measure", page_says("docimpl.html", "all document checks passed"))
+        check("aspect-ratio: boxes, pictures and frames get the side that is not given", page_says("aspect.html", "all shape checks passed"))
         check("array holes as in the standard; bound constructors", page_says("holes.html", "holes ok") and page_says("bind.html", "bind ok"))
         check("fetch and XMLHttpRequest in the background: CORS, preflights, credentials, abort, streams, script order",
               page_says(f"net.html?{NET_PORT}", "all network checks passed", "BROWSER_WAIT=30000"))

@@ -1828,7 +1828,7 @@ static void click(int x, int y) {
         }
     } else if (id == ID_OWN_PICTURE) {
         char path[256] = "/Pictures/";
-        if (!gui_choose_file(win, draw, 0, " .png .jpg .jpeg .gif .bmp .ppm", path, sizeof(path))) return;
+        if (!gui_choose_file(win, draw, 0, " .png .jpg .jpeg .gif .bmp .ppm .webp", path, sizeof(path))) return;
         if (strlen(path) >= sizeof(own_picture) || gui_setting_set("wallpaper", path) < 0) {
             say(C_BAD, "Could not use that picture");
         } else {

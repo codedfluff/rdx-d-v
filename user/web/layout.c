@@ -281,6 +281,22 @@ static int height_base(Node *n) {
     return definite_height(p);
 }
 
+/* aspect-ratio for a box without a shape of its own: width / height * 100000, or 0. */
+static int box_aspect(const Node *n) {
+    int a = n->style.aspect;
+    return n->type != NODE_ELEMENT || is_replaced((Node *)n) || n->style.display == D_INLINE || (n->style.display >= D_TABLE && n->style.display != D_INLINE_GRID) ? 0 : a < 0 ? -a : a;
+}
+
+/* Its height follows from its width (as its content box's), or -1. */
+static int aspect_height(Node *n) {
+    int a = box_aspect(n);
+    if (!a || n->forced || n->w <= 0 || (n->style.height.unit != 'a' && n->style.height.unit != 'n')) return -1;
+    int w = n->style.box_sizing ? n->w : n->w - frame_h(n, n->w);
+    int h = (int)((long long)(w > 0 ? w : 0) * 100000 / a);
+    if (n->style.box_sizing) h -= frame_v(n, n->w);
+    return h > 0 ? h : 0;
+}
+
 /* n's content-box height if it is set before layout, else -1. */
 static int definite_height(Node *n) {
     Style *s = &n->style;
@@ -291,9 +307,20 @@ static int definite_height(Node *n) {
         int base = height_base(n);
         if (base >= 0) h = resolve(s->height, base, -1);
     }
-    if (h < 0) return -1;
+    if (h < 0) return aspect_height(n);
     if (s->box_sizing) h -= frame_v(n, 0);
     return h < 0 ? 0 : h;
+}
+
+/* Its width follows from the height it is given (its border box's), or -1. */
+static int aspect_width(Node *n) {
+    int a = box_aspect(n);
+    if (!a || (n->style.width.unit != 'a' && n->style.width.unit != 'n')) return -1;
+    if (!n->forced && (n->style.height.unit == 'a' || n->style.height.unit == 'n')) return -1;
+    int h = definite_height(n);
+    if (h < 0) return -1;
+    if (n->style.box_sizing) return (int)((long long)(h + frame_v(n, 0)) * a / 100000);
+    return (int)((long long)h * a / 100000) + frame_h(n, 0);
 }
 
 /* The border-box size a replaced element gets in a container `cw` wide. */
@@ -308,6 +335,13 @@ static void replaced_size(Node *n, int cw, int *bw, int *bh) {
     natural_size(n, &nw, &nh);
     Style *s = &n->style;
     int fw = frame_h(n, cw), fv = frame_v(n, cw);
+    int own = nw > 0 && nh > 0 && n->img_state != 2 && !is(n->tag, "iframe");
+    if (s->aspect && (keeps_shape(n) || is(n->tag, "iframe")) && (s->aspect > 0 || !own)) { /* the shape the page gives it */
+        int a = s->aspect < 0 ? -s->aspect : s->aspect;
+        shaped = 1;
+        if (s->width.unit != 'a' || s->height.unit != 'a') nw = a, nh = 100000; /* (one side is given: the other comes from it) */
+        else nh = (int)((long long)nw * 100000 / a);
+    }
     int w = resolve(s->width, cw, -1), h = resolve(s->height, 0, -1);
     if (cw <= 0 && (s->width.unit == '%' || s->width.unit == 'c')) w = -1; /* (measured without a container) */
     if (s->height.unit == '%' || s->height.unit == 'c') {
@@ -408,7 +442,7 @@ static void intrinsic(Node *n, int *mn, int *mx) {
         /* nothing */
     } else {
         Style *s = &n->style;
-        int fixed = s->width.unit == 'p' ? s->width.value + (s->box_sizing || s->display == D_TABLE ? 0 : frame_h(n, 0)) : -1;
+        int fixed = s->width.unit == 'p' ? s->width.value + (s->box_sizing || s->display == D_TABLE ? 0 : frame_h(n, 0)) : aspect_width(n);
         int run_mx = 0, run_mn = 0, ws_pending = 0;
         int row = n->style.display == D_FLEX || n->style.display == D_INLINE_FLEX ? !s->flex_dir : 0;
         int column = (n->style.display == D_FLEX || n->style.display == D_INLINE_FLEX) && s->flex_dir;
@@ -1043,6 +1077,7 @@ static int used_width(Node *n, int cw, int shrink) {
         intrinsic(n, &mn, &mx);
         w = s->width.unit == 'x' ? mx : s->width.unit == 'm' ? mn : mx < avail ? mx : avail;
         if (w < mn) w = mn;
+    } else if ((w = aspect_width(n)) >= 0) {
     } else if (shrink || s->display == D_TABLE) {
         int mn, mx;
         intrinsic(n, &mn, &mx);
@@ -2442,7 +2477,7 @@ static int layout_grid(Node *n, int left, int top, int width) {
         if (spare > 0 && as == AL_CENTER) dy += spare / 2;
         else if (spare > 0 && as == AL_END) dy += spare;
         if (dy) shift_subtree(c, 0, dy);
-        if (as == AL_STRETCH && c->style.height.unit == 'a' && !is_replaced(c)) stretch_to(c, area_h - mt - mb);
+        if (as == AL_STRETCH && c->style.height.unit == 'a' && !is_replaced(c) && !box_aspect(c)) stretch_to(c, area_h - mt - mb);
     }
     int total = row_y[nrows] - top - (nrows ? s->gap_row : 0);
     free(row_h);
@@ -2866,7 +2901,7 @@ static void layout_box(Node *n, int x, int y, int width) {
         content_h = layout_flow(n, content_x, content_y, content_w);
     }
     int h = definite_height(n);
-    if (h < 0) h = content_h;
+    if (h < 0 || (h < content_h && aspect_height(n) >= 0 && !cuts_off(n))) h = content_h; /* (a shape grows with its content) */
     int base = s->min_height.unit == '%' || s->min_height.unit == 'c' || s->max_height.unit == '%' || s->max_height.unit == 'c' ? height_base(n) : -1;
     int maxh = s->max_height.unit == 'p' || base >= 0 ? resolve(s->max_height, base, -1) : -1;
     if (maxh >= 0 && s->box_sizing) maxh = maxh > frame_v(n, cw) ? maxh - frame_v(n, cw) : 0;
@@ -2950,6 +2985,7 @@ static void place_pending(void) {
         int l = resolve(s->offset[3], cbw, AUTO), r = resolve(s->offset[1], cbw, AUTO);
         int t = resolve(s->offset[0], cbh, AUTO), b = resolve(s->offset[2], cbh, AUTO);
         int w;
+        abs_base_h = cbh;
         if (l != AUTO && r != AUTO && (s->width.unit == 'a' || s->width.unit == 'n')) {
             w = cbw - l - r - margin(n, 1, cbw) - margin(n, 3, cbw);
             if (w < 0) w = 0;
@@ -2958,7 +2994,6 @@ static void place_pending(void) {
         }
         int x = l != AUTO ? cbx + l + margin(n, 3, cbw) : r != AUTO ? cbx + cbw - r - w - margin(n, 1, cbw) : n->x;
         int y = t != AUTO ? cby + t + margin(n, 0, cbw) : n->y;
-        abs_base_h = cbh;
         if (t != AUTO && b != AUTO && (s->height.unit == 'a' || s->height.unit == 'n')) { /* stretched between top and bottom */
             int h = cbh - t - b - margin(n, 0, cbw) - margin(n, 2, cbw);
             n->forced = (h > 0 ? h : 0) + 1;

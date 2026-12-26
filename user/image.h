@@ -1,5 +1,5 @@
-/* image.h - reading pictures: PNG, JPEG (baseline and progressive) and
-   GIF (the first frame). */
+/* image.h - reading pictures: PNG, JPEG (baseline and progressive), GIF
+   and WebP (the first frame), BMP and PPM. */
 #pragma once
 #include "rdx.h"
 
