@@ -6,7 +6,7 @@
 int main(int argc, char **argv) {
     unsigned char ip[4];
     if (argc < 2 || net_resolve(argv[1], ip) != 0) {
-        printf("usage: ping <address>   (e.g. ping 10.0.2.2)\n");
+        eprintf("usage: ping <address>   (e.g. ping 10.0.2.2)\n");
         return 1;
     }
     char who[20];

@@ -14,6 +14,11 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import doomlevel  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "shtests"))
+import make as shtests  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EFI = os.path.join(ROOT, "target", "x86_64-unknown-uefi", "release", "rdx.efi")
 ESP = os.path.join(ROOT, "build", "esp")
@@ -66,7 +71,8 @@ if not ALONE and "--serial" not in sys.argv:
 TEST_ESP = os.path.join(ROOT, "build", "test-esp" + TAG)
 shutil.rmtree(TEST_ESP, ignore_errors=True)
 shutil.copytree(ESP, TEST_ESP)
-for name in ["hello", "primes", "wc", "grep"]:
+shtests.write_scripts(os.path.join(TEST_ESP, "bin"))
+for name in ["hello", "primes", "wc", "uniq"]:
     shutil.copyfile(os.path.join(ROOT, "user", "programs", name + ".c"),
                     os.path.join(TEST_ESP, "bin", "t_" + name + ".c"))
 CSS_TEST = """<html><head><title>CSS test</title><style>
@@ -216,8 +222,6 @@ class PagesHandler(http.server.SimpleHTTPRequestHandler):
 
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "webtests"))
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import doomlevel  # noqa: E402
 from netsrv import NetHandler
 PAGES_PORT = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), PagesHandler))
 NET_PORT = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), NetHandler))
@@ -528,6 +532,49 @@ try:
         check("sh runs a file of commands, and reads commands from a pipe",
               run("echo echo from-sh-file > s.rc", "rdx> ") and run("sh s.rc", "from-sh-file\r\n") and wait_for("rdx> ", 5)
               and run("echo echo piped-into-sh | sh", "piped-into-sh\r\n") and wait_for("rdx> ", 5))
+        # A hundred scripts that a POSIX shell (dash) was given too.
+        mark = len(log)
+        run("sh /shtall.sh 2> /dev/null", "### all-done", 60)
+        wait_for("rdx> ", 10)
+        printed = re.split(r"^### (\S+)\n", log[mark:].replace("\r\n", "\n"), flags=re.M)
+        printed = dict(zip(printed[1::2], printed[2::2]))
+        wrong = [name for name, text in shtests.expected().items() if printed.get(name) != text]
+        check(f"{len(shtests.cases())} shell scripts print what they do in a POSIX shell{' (not: ' + ', '.join(wrong) + ')' if wrong else ''}", not wrong)
+        # What only a person at the keyboard sees.
+        check("a command goes on over several lines",
+              run("for i in 1 2 3; do", "...> ") and run("echo line-$i", "...> ") and run("done | sort -r", "line-3\r\nline-2\r\nline-1\r\n") and wait_for("rdx> ", 5))
+        check("aliases, functions, a prompt of your own",
+              run("alias hi='echo hello from'", "rdx> ") and run("hi alias", "hello from alias\r\n") and wait_for("rdx> ", 5)
+              and run("twice() { \"$@\"; \"$@\"; }", "rdx> ") and run("twice echo again", "again\r\nagain\r\n") and wait_for("rdx> ", 5)
+              and run("PS1='\\w $ '", "/ $ ") and run("unset PS1", "rdx> "))
+        check("error messages go where 2> says",
+              run("cat nosuchfile 2> /dev/null; echo quiet", "quiet\r\n") and "nosuchfile: no such" not in log[-200:] and wait_for("rdx> ", 5)
+              and run("cat nosuchfile 2> said.tmp | wc; cat said.tmp; rm said.tmp", "nosuchfile: no such file") and wait_for("rdx> ", 5))
+        check("bc reckons with any number of digits",
+              run("bc '2^200; scale=20; sqrt(2); 1/3'", "1606938044258990275541962092341162602522202993782792835301376\r\n1.41421356237309504880\r\n.33333333333333333333\r\n") and wait_for("rdx> ", 5)
+              and run("bc 'define f(n) { if (n<=1) return 1; return n*f(n-1) }; f(30)'", "265252859812191058636308480000000\r\n") and wait_for("rdx> ", 5)
+              and run("echo '4*a(1); e(1)' | bc -l", "3.1415926535897932384") and wait_for("rdx> ", 5) and "2.7182818284590452353" in log[mark:]
+              and run("printf '1/0\\n3+4\\n' | bc", "\n7\r\n") and "division by zero" in log[mark:] and wait_for("rdx> ", 5))
+        check("zip and unzip, tar.gz: the same comes out",
+              run("mkdir -p zd/in; seq 5000 > zd/in/n.txt; cp hello.exe zd; zip -r z.zip zd > /dev/null; tar czf z.tar.gz zd; mv zd zold; unzip z.zip > /dev/null; diff -r zd zold && echo zip-same", "\r\nzip-same\r\n", 20) and wait_for("rdx> ", 5)
+              and run("rm -r zd; tar xzf z.tar.gz; diff -r zd zold && echo tar-same; rm -r zd zold z.zip z.tar.gz", "\r\ntar-same\r\n", 20) and wait_for("rdx> ", 5))
+        check("cal, file, stat, which, strings, mktemp",
+              run("cal 2 2028", "28 29") and wait_for("rdx> ", 5) and run("file hello.exe readme.txt", "hello.exe: program") and wait_for("rdx> ", 5)
+              and run("stat -c %s readme.txt; wc -c readme.txt", "readme.txt\r\n") and wait_for("rdx> ", 5)
+              and run("which cat", "/cat.exe\r\n") and wait_for("rdx> ", 5) and run("strings hello.exe | head -1", "DOS mode") and wait_for("rdx> ", 5)
+              and run("f=$(mktemp); [ -f $f ] && rm $f && echo made", "\r\nmade\r\n") and wait_for("rdx> ", 5))
+        check("time, timeout, pgrep and pkill",
+              run("time sleep 0.2", "real  0.2") and wait_for("rdx> ", 5) and run("timeout 0.3 sleep 9; echo code $?", "code 124") and wait_for("rdx> ", 5)
+              and run("sleep 777 &", "rdx> ") and run("pgrep -l sleep", " sleep\r\n") and wait_for("rdx> ", 5)
+              and run("pkill sleep; sleep 0.2; pgrep sleep || echo none left", "\r\nnone left\r\n") and wait_for("rdx> ", 5))
+        check("ls: patterns, the newest first, folders apart",
+              run("mkdir -p lt/sub; echo 1 > lt/a.txt; echo 22 > lt/b.txt; touch -d 1000 lt/a.txt; ls -t lt/*.txt; ls -S -1 lt", "lt/b.txt  lt/a.txt\r\n") and wait_for("rdx> ", 5)
+              and run("ls -1r lt; rm -r lt", "sub/\r\nb.txt\r\na.txt\r\n") and wait_for("rdx> ", 5))
+        check("Ctrl+C stops a loop", run("while :; do sleep 50ms; done", "done") and (time.sleep(0.5) or run("\x03", "rdx> ")) and run("echo $?", "130"))
+        wait_for("rdx> ", 5)
+        check("command lines may be long, arguments may hold anything",
+              run("v=xxxx; while [ ${#v} -lt 4000 ]; do v=$v$v; done", "rdx> ") and run("sh -c 'echo ${#1} \"[$2]\" ${#3}' sh $v 'a \"b\"  c' \"$v$v$v$v\"", '4096 [a "b"  c] 16384\r\n', 20) and wait_for("rdx> ", 5)
+              and run("unset v", "rdx> "))
         filled = run("mkdir full", "rdx> ") and all(run(f"cp browser.exe full/{i}", "rdx> ", 20) for i in range(6))
         check("a full disk is an error, not a crash, and deleting makes room again",
               filled and run("cp browser.exe full/more", "the disk is full") and wait_for("rdx> ", 5)
@@ -537,7 +584,7 @@ try:
         check("mem reports heap", run("mem", "identity-mapped"))
         check("cpu identifies processor", run("cpu", "flags:"))
         check("write + cat", run("write t.txt hello from rdx", "rdx> ") and run("cat t.txt", "hello from rdx"))
-        check("timer ticks (sleep returns)", run("sleep 300", "rdx> ") and run("uptime", "ticks)"))
+        check("timer ticks (sleep returns)", run("sleep 0.3", "rdx> ") and run("uptime", "ticks)"))
         check("preemptive tasks run to completion", run("spawn 2", "tick 5 of 5", 15))
         check("faulting task is killed, kernel survives",
               run("crash", "crashed in kernel mode: page fault") and run("echo still-alive", "still-alive\r\n"))
@@ -679,7 +726,7 @@ try:
         # ---- pipes, redirection, shared memory, core utilities ----
         check("pipeline of two programs", run("seq 5 | wc -l", "5\r\n") and wait_for("rdx> ", 5))
         check("pipeline of four programs",
-              run("ls | grep exe | sort -r | head -3", "yes.exe\r\nwrite.exe\r\nwget.exe\r\n") and wait_for("rdx> ", 5))
+              run("ls | grep exe | sort -r | head -3", "zip.exe\r\nyes.exe\r\nxargs.exe\r\n") and wait_for("rdx> ", 5))
         check("output redirection, then reading it back through a pipe",
               run("echo one two three > words.txt", "rdx> ") and run("cat words.txt | rev", "eerht owt eno\r\n")
               and wait_for("rdx> ", 5))
@@ -714,10 +761,10 @@ try:
               and wait_for("rdx/project> ", 5))
         check("cd .. goes up, absolute paths work",
               run("cd ..", "rdx> ") and run("cat project/src/main.c", "int main(void){}\r\n")
-              and run("ls project", "hello.txt\r\nsrc/\r\n") and wait_for("rdx> ", 5))
+              and run("ls -1 project", "hello.txt\r\nsrc/\r\n") and wait_for("rdx> ", 5))
         check("a program runs from a subdirectory and sees that directory",
               run("cd project", "rdx/project> ") and run("seq 3 > nums.txt", "rdx/project> ")
-              and run("wc -l nums.txt", "3\r\n") and run("ls", "nums.txt")
+              and run("wc -l nums.txt", "3 nums.txt\r\n") and run("ls", "nums.txt")
               and wait_for("rdx/project> ", 5) and run("cd /", "rdx> "))
         check("find searches subdirectories",
               run("find folder", "project/hello.txt\r\n", 15) and wait_for("rdx> ", 5))
@@ -1250,7 +1297,7 @@ try:
               and run("set PATH=/:/tools", "rdx> ") and run("greet a", "argument 1: a") and wait_for("rdx> ", 5)
               and run("set PATH=/", "rdx> ") and run("rm -r tools", "rdx> "))
         check("source runs a file of commands",
-              run("echo echo from-a-script > cmds.rc", "rdx> ") and run("echo # a comment >> cmds.rc", "rdx> ")
+              run("echo echo from-a-script > cmds.rc", "rdx> ") and run("echo '# a comment' >> cmds.rc", "rdx> ")
               and run("echo set SCRIPTED=yes >> cmds.rc", "rdx> ")
               and run("source cmds.rc", "from-a-script\r\n") and wait_for("rdx> ", 5)
               and run("echo scripted=$SCRIPTED", "scripted=yes\r\n") and wait_for("rdx> ", 5))
@@ -1294,10 +1341,10 @@ try:
         check("c-comp builds primes.c unchanged, right answer",
               run("c-comp t_primes.c", "t_primes.exe:", 60) and wait_for("rdx> ", 10)
               and run("t_primes 1000000", "78498 primes below 1000000", 60) and wait_for("rdx> ", 10))
-        check("c-comp builds wc.c and grep.c unchanged, and they work in a pipeline",
+        check("c-comp builds wc.c and uniq.c unchanged, and they work in a pipeline",
               run("c-comp t_wc.c", "t_wc.exe:", 60) and wait_for("rdx> ", 10)
-              and run("c-comp t_grep.c", "t_grep.exe:", 60) and wait_for("rdx> ", 10)
-              and run("seq 30 | t_grep 2 | t_wc -l", "12\r\n", 20) and wait_for("rdx> ", 10))
+              and run("c-comp t_uniq.c", "t_uniq.exe:", 60) and wait_for("rdx> ", 10)
+              and run("seq 30 | cut -c1 | t_uniq | t_wc -l", "12\r\n", 20) and wait_for("rdx> ", 10))
         check("the C library under its usual names does what the C standard says",
               run("libctest", " right\r\n", 20) and "WRONG" not in log[log.rindex("libctest\r"):] and wait_for("atexit: last", 5) and wait_for("rdx> ", 10))
 
@@ -1331,7 +1378,8 @@ try:
               run("write a.txt rename me", "rdx> ") and run("mv a.txt b.txt", "rdx> ")
               and run("cat a.txt", "no such file") and run("cp b.txt c.txt", "rdx> ")
               and run("cat b.txt", "rename me") and run("cat c.txt", "rename me")
-              and run("mv b.txt c.txt", "already exists"))
+              and run("mv -n b.txt c.txt; cat b.txt c.txt", "rename me\r\nrename me\r\n") and wait_for("rdx> ", 5)
+              and run("echo newer > b.txt; mv b.txt c.txt; cat c.txt; cat b.txt", "newer\r\ncat: b.txt: no such") and wait_for("rdx> ", 5))
         check("mv moves whole directories, and into them",
               run("mkdir mvd", "rdx> ") and run("mkdir mvd/in", "rdx> ") and run("write mvd/in/f.txt deep inside", "rdx> ")
               and run("mv mvd mve", "rdx> ") and run("cat mve/in/f.txt", "deep inside\r\n") and wait_for("rdx> ", 5)
@@ -1428,7 +1476,7 @@ try:
             return int(re.findall(r"\((\d+) ticks\)", log[mark:])[-1])
 
         before_ticks = guest_uptime()
-        slept = run("sleep 3000", "rdx> ", 30)
+        slept = run("sleep 3", "rdx> ", 30)
         after_ticks = guest_uptime()
         elapsed_ticks = after_ticks - before_ticks
         check(f"timer is accurate without HPET or PIT (3 s sleep = {elapsed_ticks} ticks)",
@@ -1454,7 +1502,7 @@ try:
         check("TCP: download 190 KiB intact",
               run(f"wget http://10.0.2.2:{WEB_PORT}/big.txt big.txt", f"saved {len(BIG_TEXT)} bytes as big.txt", 60)
               and wait_for("rdx> ", 10)
-              and run("wc -l big.txt", "20000\r\n") and wait_for("rdx> ", 10)
+              and run("wc -l big.txt", "20000 big.txt\r\n") and wait_for("rdx> ", 10)
               and run("tail -1 big.txt", "line 19999\r\n") and wait_for("rdx> ", 10)
               and run("grep -c 7777 big.txt", "2\r\n") and wait_for("rdx> ", 10))
         check("TCP: send through a pipe and read the reply (nc)",
@@ -1800,7 +1848,7 @@ try:
               run("usb", "4 saved file(s) restored") and wait_for("rdx> ", 5)
               and run("cat last.txt", "the last words\r\n") and wait_for("rdx> ", 5)
               and run("cat stick.txt", "kept on a usb stick\r\n") and wait_for("rdx> ", 5)
-              and run("wc -l numbers.txt", "500\r\n") and wait_for("rdx> ", 5)
+              and run("wc -l numbers.txt", "500 numbers.txt\r\n") and wait_for("rdx> ", 5)
               and run("cat late.txt", "rdx> ") and "too late" not in log[log.rindex("cat late.txt"):])
         stop_qemu()
     if "disk" in PARTS:
@@ -1859,7 +1907,7 @@ try:
             check(f"a disk in the old format is moved over (newest copy in half {slot + 1})",
                   wait_for("rdx> ", 60) and "2 saved file(s) restored from SATA disk" in log[-6000:]
                   and run("cat old/deep/one.txt", "kept from the old disk\r\n") and wait_for("rdx> ", 5)
-                  and run("wc -l two.txt", "5000\r\n") and wait_for("rdx> ", 5)
+                  and run("wc -l two.txt", "5000 two.txt\r\n") and wait_for("rdx> ", 5)
                   and run("ls -l two.txt", "2023-11-1") and wait_for("rdx> ", 5)
                   and run("ls", "empty dir/") and wait_for("rdx> ", 5)
                   and run("dmesg | grep moved", "read back and compared") and wait_for("rdx> ", 5)

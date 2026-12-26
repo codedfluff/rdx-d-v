@@ -82,6 +82,8 @@ const char *program_name(void);
 i64 file_list(int index, char *name, size_t max);     /* size; -2 if a directory; -1 past the end */
 int file_delete(const char *name);
 int file_rename(const char *from, const char *to);    /* files and directories; nothing may be at `to` yet */
+int file_replace(const char *from, const char *to);   /* the same, but a file at `to` goes, in one step */
+int file_set_time(const char *path, u64 when);        /* when it was changed (seconds since 1970) */
 int getcwd(char *buf, size_t max);              /* the working directory, e.g. "/docs" */
 int chdir(const char *path);                    /* change the working directory */
 int mkdir(const char *path);
@@ -146,6 +148,11 @@ int pty_resize(int fd, int cols, int rows);     /* the screen size it is told */
    are sent to. (A shell running in it does this itself.) */
 int pty_foreground(int fd, const int *pids, int count);
 int spawn_fds(const char *cmdline, int stdin_fd, int stdout_fd, int stderr_fd);
+/* The same with the arguments one by one (the last pointer NULL): there may
+   be anything in them, spaces and quotes too. */
+int spawn_args(char *const argv[], int stdin_fd, int stdout_fd, int stderr_fd);
+char *join_args(char *const argv[]);            /* the command line for that (malloc'd) */
+#define ARG_SEPARATOR '\x1f' /* (between them in the command line the kernel hands over) */
 
 /* ---- graphics: the whole screen, for one program at a time ----
    display_open takes over the screen, keyboard and mouse (the text console
@@ -426,6 +433,7 @@ int puts(const char *s);
 /* Supports %d %i %u %x %c %s %p %%, the l/ll length modifiers, and a
    zero-padded or space-padded width such as %5d or %08x. */
 int printf(const char *fmt, ...);
+int eprintf(const char *fmt, ...); /* the same for error messages: standard error (2>) */
 int vprintf(const char *fmt, va_list ap);
 /* The same into buf (at most size bytes, always ended with a 0). Returns
    the length the whole text would have. */

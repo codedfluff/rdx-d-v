@@ -1313,21 +1313,43 @@ impl Volume {
         Ok(self.at_least((dir, K_NAME))?.filter(|(k, _)| k.0 == dir && k.1 & !PLACE == K_NAME))
     }
 
-    /// Give a file or directory another name or place. Nothing may be there.
-    pub fn rename(&mut self, from: (u64, &str), to: (u64, &str), now: u64) -> Result<(), Error> {
+    /// Give a file or directory another name or place. Nothing may be there -
+    /// or, with `replace`, a file: it goes in the same step, so that after a
+    /// power cut there is either the old one or the new one.
+    pub fn rename(&mut self, from: (u64, &str), to: (u64, &str), replace: bool, now: u64) -> Result<(), Error> {
         if !good_name(to.1) {
             return Err(Error::BadName);
         }
         self.check_room(0)?;
-        self.act(|v| {
+        let was = self.act(|v| {
             v.touch(from.0, now)?;
             v.touch(to.0, now)?;
-            if v.find(to.0, to.1)?.is_some() {
-                return Err(Error::Exists);
-            }
+            let old = match v.find(to.0, to.1)? {
+                Some(_) if replace && from == to => return Ok(None),
+                Some((_, kind)) if !replace || kind == DIR => return Err(Error::Exists),
+                Some((file, _)) => {
+                    v.name_set(to.0, to.1, None)?;
+                    v.put((0, K_LEFTOVER | file), &[])?;
+                    Some(file)
+                }
+                None => None,
+            };
             let what = v.name_set(from.0, from.1, None)?.ok_or(Error::Missing)?;
             v.name_set(to.0, to.1, Some(what))?;
-            Ok(())
+            Ok(old)
+        })?;
+        if was.is_some() {
+            self.forgotten(was);
+        }
+        Ok(())
+    }
+
+    /// Say when a file or directory was last changed.
+    pub fn set_time(&mut self, file: u64, when: u64) -> Result<(), Error> {
+        self.act(|v| {
+            let mut inode = v.inode(file)?;
+            inode.changed = when;
+            v.set_inode(file, &inode)
         })
     }
 

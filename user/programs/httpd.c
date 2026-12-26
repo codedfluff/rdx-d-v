@@ -161,7 +161,7 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_stop);
     signal(SIGTERM, on_stop);
     if (listener < 0) {
-        printf("httpd: cannot listen on port %d (is the network up? is the port in use?)\n", port);
+        eprintf("httpd: cannot listen on port %d (is the network up? is the port in use?)\n", port);
         return 1;
     }
     unsigned char c[16];

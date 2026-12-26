@@ -1,0 +1,1199 @@
+### words
+a b c
+a   b c   d e  f
+it's say "hi" "x" abcde
+ x  y
+a#b
+# # a # b
+### words-count
+0
+1
+3
+0
+1
+2
+### continue-line
+one two
+three four
+five \
+six
+### backslash-in-double
+$x " \ `
+a\zb
+\\
+### variables
+5 a b a b 57 a bc 5a b
+5a b
+[] []
+1 1 1
+### default-values
+1  val
+1 2 val
+ 2 3
+  3
+new new other other
+a b c a b  c
+x y q  r
+### error-if-unset
+before
+failed
+failed
+### lengths
+5 0 0
+3 3 2 3
+### cut-front-back
+usr/local/lib/x.tar.gz x.tar.gz /usr/local/lib/x.tar /usr/local/lib/x
+/usr/local/lib /local/lib/x.tar.gz /usr/local/lib/x.tar.gz
+b*c a*b a
+tar.gz /usr/local/lib/x.tar.gz
+### split
+[a]
+[b]
+[c]
+[  a  b c ]
+### split-ifs
+[a]
+[b]
+[]
+[c]
+[a]
+[b]
+[]
+[c]
+[a:b::c:a , b,,c ,]
+### split-join
+a b c d e
+a b c d  e
+a b c d  e
+[a]
+[b]
+[c]
+[d]
+[e]
+[a b]
+[c]
+[d  e]
+[xa b]
+[c]
+[d  ey]
+a b-c-d  e
+a b c d  e
+### arguments
+one four 4
+two 3
+four 1
+0 end
+-x --y
+### ten-arguments
+10 ten eleven 11
+### empty-arguments
+0
+0
+1
+1
+0
+1
+0
+### sums
+7 9 3 1 -3 -1
+1 1 0 1 0 -6
+16 32 2 7 5
+0 1 0 2 3
+31 8 2
+### sums-variables
+6 6 1
+7 7 10 10 20 20
+19 6 2 8 9
+1 2 3 4 5 
+### sums-no-side-effects
+0 1 1 1
+3 1
+### sums-big
+9223372036854775807 2147483648 -4294967296
+1000000000000
+### substitution
+hi a  b a b
+one
+two end
+nested "quotes"
+old inner
+abcd
+### substitution-status
+3
+0
+
+0
+5 out
+### substitution-loop
+n1 n2 n3
+B
+yes
+### substitution-keeps-variables
+1 2
+from f x 1
+from f y 1
+### subshell
+2
+1
+7
+a
+b
+### group
+b
+a
+5
+in
+### if
+1
+3
+5
+0
+9
+10
+### if-on-lines
+yes
+### for
+a
+b
+c
+after c
+x
+y
+x
+y
+1
+2
+3
+### while-until
+0
+1
+2
+2
+1
+0
+0
+### break-continue
+1
+3
+1a
+2a
+out
+### case
+apple: a..e
+banana: b or c
+cherry: b or c
+empty
+spaced
+star
+number
+### case-quoted
+pattern
+quoted
+other
+paren
+0
+### case-sets
+a lower
+Z upper
+5 digit
+- not a-z
+] not a-z
+! not a-z
+_ not a-z
+bracket
+dash
+range
+### functions
+f: a b 2
+f: a b  1
+3
+first
+0
+f:   0
+### function-arguments-restored
+inner
+x 2
+outer 1
+### function-recursive
+720
+3
+2
+1
+### function-variables
+2 3
+9
+2
+### function-redirect
+out
+### function-forms
+f
+g
+7
+1
+i
+### and-or
+1
+4
+6
+8
+1
+1
+0
+### pipes
+hello
+a
+b
+c
+<a>
+<b>
+x
+1
+0
+0
+### pipe-into-loop
+1
+3
+6
+0
+1
+2
+3
+### redirect
+one
+two
+one
+two
+end
+### redirect-order
+a b
+c
+d
+### redirect-errors
+out
+err
+out
+err
+### redirect-loop
+[1]
+[2]
+[3]
+1
+2
+3
+in
+### redirect-descriptors
+to3
+more
+to3 more
+### redirect-swap
+err
+### here-document
+plain 5 "5" '5' $x \ \a
+sub 6 back
+raw $x $(echo no) \$ \\
+tabs gone
+  spaces stay
+after
+### here-document-two
+first
+second
+y
+z
+### here-document-empty
+x
+
+### here-document-in-function
+arg one
+it's "quoted" one
+arg two
+it's "quoted" two
+loop 1
+loop 2
+### here-document-read
+one 1
+two three 2
+### read
+a|b c d
+[a  b]
+ab
+a\b
+a|b:c
+1 no newline
+1 []
+ab
+### read-ifs
+[a][b][][c]
+[a][b]
+[a][b]
+### test-strings
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+### test-numbers
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+### test-files
+1
+2
+3
+4
+5
+6
+7
+8
+### files
+a.c a.h b.c x y
+a.c b.c
+a.c a.h
+a.c b.c b.c
+*.c *.c *.c
+*.none
+a.c b.c *.c
+[a.c]
+[a.h]
+[b.c]
+[x y]
+.hidden
+g.tmp/a.c g.tmp/b.c ./g.tmp/a.c ./g.tmp/a.h
+### files-folders
+one/a two/a
+one/ two/
+two/a two/b
+### noglob
+*
+a b
+### printf
+a	b
+a-b
+c-d
+1 2     3|4    |00005
+ff FF 10 7
+hw
+   ab|ab   |ab
+%
+no newline
+x	y
+
+a,b,c,
+AB
+16
+8
+65
+### eval
+hi
+5
+5
+1
+2
+1
+0
+### set-e
+a
+1
+c
+0
+d
+0
+e
+0
+f
+0
+### set-u
+ok
+failed
+### exit-status
+0
+1
+42
+0
+127
+### trap-exit
+hi
+bye
+bye 3
+3
+last
+end of script
+### assignment-for-command
+1
+3
+1
+[5]
+[]
+### export
+[][2][3]
+9
+[]
+### readonly
+5
+5
+### unset
+[]
+gone
+2
+### sh-c
+name a b 2
+9
+a b c
+from stdin arg
+### script-file
+script x 2
+4
+script  0
+4
+### dot
+in dot
+2 set
+### getopts
+a
+b=val
+c
+rest: x y
+a
+c
+b=val
+rest: z
+a
+rest: -b
+rest: plain
+bad
+rest: 
+### getopts-quiet
+a 
+? z
+: b
+### keywords-as-words
+if then else fi do done case esac while for in { } !
+in
+### semicolons
+a
+b
+c
+0
+d
+e
+### newlines-in-quotes
+line one
+line two
+line one line two
+a
+b c
+### comments
+a
+a#b
+c
+### long-if-chain
+1
+FizzBuzz
+Fizz
+Buzz
+7
+### primes
+2 3 5 7 11 13 17 19 23 29 31 37
+### string-walk
+olleh
+### path-split
+4
+[/bin]
+[/usr/bin]
+[]
+[/opt]
+### indirect
+one is first
+two is second
+### stack
+d
+b c
+a
+0
+### quoting-round-trip
+a b $x "y"
+### nested-everything
+one
+2y
+2x
+### tilde
+/some/where /some/where/x ~ ~ a~b x=~
+/some/where/z
+### ops-without-spaces
+1
+2
+a
+b
+c
+d
+### true-loop
+201
+### dollar-alone
+$ $ a$ a$ $x $.
+$ x
+### special-variables
+pid
+same
+background
+0
+### wait
+3
+0
+### command
+hi
+mine: x
+cd
+none
+### alias-off-in-function-name
+val
+### command-in-variable
+a b
+empty first
+quoted
+joined
+### assignments-only
+a
+abc
+a  b
+### last-line-without-newline
+no newline at end
+### subshell-functions
+f a
+f b
+f c
+inner
+f d
+### dash-arguments
+<-->
+<-a>
+<--long=x>
+<>
+<->
+- -- x
+### arithmetic-in-tests
+right
+smaller
+### colon-equals
+1 2
+1
+### sorting-numbers
+1 2 3 
+### multi-line-pipe
+b
+yes
+### unquoted-newline-split
+3
+1
+### case-in-loop-with-shift
+verbose
+file abc
+n 5
+rest more
+### tool-cut
+b
+no mark
+2
+a:c
+no mark
+1:3:4
+a
+1
+a:b
+no 
+1:2
+:
+o
+:
+a:c
+noark
+1:3:4
+### tool-tr
+HELLO
+a b c
+ab
+a
+b
+c
+HelloWorld
+hippo
+xcc
+one
+two
+xxx
+### tool-names
+c.txt
+c
+c
+b
+/
+/a/b
+.
+/
+a
+/
+a
+### tool-expr
+3
+3
+1
+10
+9
+bc
+3
+1
+1
+1
+5
+ell
+3
+0
+1
+x
+0
+1
+0
+1
+### tool-xargs
+x a b c
+a
+b
+c
+d
+[a b] a ba b
+[c d] c dc d
+one two
+three
+a
+b c
+123
+once
+### tool-grep
+Banana
+apple
+cherry pie
+4
+1:apple
+3:cherry pie
+a.b
+axb
+a.b
+apple
+a.b
+axb
+apple
+cherry pie
+Banana
+cherry pie
+axb
+cherry pie
+axb
+Banana
+apple
+ap
+an
+an
+ax
+cherry pie
+1
+apple
+0
+1
+g.tmp
+apple
+cherry pie
+cherry pie
+apple
+cherry pie
+### tool-grep-files
+gd.tmp/a:needle
+needle
+gd.tmp/a:needle
+gd.tmp/in/c:a needle
+gd.tmp/a
+gd.tmp/in/c
+gd.tmp/a:1
+gd.tmp/b:0
+### tool-sed-s
+1 two one
+1 two 1
+one two 1
+world hello
+he[ll]o
+a[b]&
+:a:b
+x
+xbxcx
+yes
+A
+a-b
+-a-b-c-
+Hello World
+a
+b
+c
+### tool-sed-lines
+3
+2
+3
+4
+1
+2
+10
+1
+2
+3
+4
+8
+9
+10
+9
+10
+1
+2
+1
+3
+2
+4
+6
+8
+10
+8
+9
+one
+one0
+10
+three
+1
+2
+### tool-sed-more
+a
+before
+b
+c
+a
+after
+b
+a
+changed
+1+2
+3+4
+3
+2
+1
+a
+b
+a
+b
+a,b,c
+a+b+c
+1
+one
+2
+two
+a newline
+a\tb$
+3
+1
+3
+k
+### tool-sed-in-place
+x
+b
+y
+x
+b
+### tool-sort
+a 10
+a 9
+b 2
+c 1
+c 1
+b 2
+a 9
+a 10
+c 1
+b 2
+a 9
+a 10
+a 9
+a 10
+b 2
+c 1
+a 10
+a 9
+b 2
+c 1
+-1
+2.5
+9
+10
+a
+b
+y:1
+x:3
+A
+b
+c
+a 10
+a 9
+b 2
+c 1
+0
+### tool-uniq
+a
+b
+c
+      2 a
+      1 b
+a
+b
+### tool-diff
+3c3
+< 3
+---
+> three
+8d7
+< 8
+9a9
+> 10
+1
+0
+@@ -1,9 +1,9 @@
+ 1
+ 2
+-3
++three
+ 4
+ 5
+ 6
+ 7
+-8
+ 9
++10
+Files a.tmp and b.tmp differ
+@@ -2,3 +2,3 @@
+ 2
+-3
++three
+ 4
+@@ -7,3 +7,3 @@
+ 7
+-8
+ 9
++10
+0a1,9
+> 1
+> 2
+> 3
+> 4
+> 5
+> 6
+> 7
+> 8
+> 9
+1,9d0
+< 1
+1c1
+< a B
+\ No newline at end of file
+---
+> a  b
+0
+### tool-diff-folders
+diff -r x.tmp/a y.tmp/a
+1c1
+< 1
+---
+> 2
+Only in x.tmp: only
+diff -r x.tmp/s/b y.tmp/s/b
+1c1
+< q
+---
+> r
+Files x.tmp/a and y.tmp/a differ
+Only in x.tmp: only
+Files x.tmp/s/b and y.tmp/s/b differ
+### tool-patch
+0
+same
+same
+back
+0
+0
+1
+2
+3 changed
+29
+new
+30
+### tool-awk-fields
+1
+2
+3
+a x
+b y
+c z
+x 3 1
+y 3 2
+z 3 3
+b 2 y
+c 3 z
+b 2 y
+6 2
+rb 2 y
+rc 3 z
+a - x
+b - y
+c - z
+a:1:x
+b:2:y
+c:3:z
+a 1 x  five
+5
+b 2 y  five
+5
+c 3 z  five
+5
+a 1
+b 2
+c 3
+got a
+got b
+got c
+### tool-awk-separators
+4
+1[a]
+2[b]
+3[]
+4[c]
+abc
+1: a
+2: c
+3: e
+1: a+b
+2: c+d
+b
+a b!
+a-b!
+x!
+### tool-awk-language
+0
+2
+3
+2
+7
+7 1024 8 1 -1 0.25 1000000 100000000000000000000 0.3 10000000000 3
+21 21 22 23 23 21
+1 1 1 0 1 0 0 1
+no
+5 ell 3 ABCdef lo
+3628800
+2432902008176640000
+2 1 0 1
+0
+no
+1 2
+in
+-1-1
+1 2 3
+1
+y 2
+bc
+### tool-awk-text
+3 bababa
+he[ll]o
+a&b&c
+3 a c
+3 2
+0
+2 2 2
+3  3.14|ab   |00042|ff|hA|s|%|1.234568e+04
+  5|5  |+5
+3 -3 4 1 0 0 1 3.14159
+4 0 0
+num
+str
+fits
+not
+hi
+a
+b
+3
+end
+4
+6
+yes
+3 x
+### tool-awk-programs
+1 a
+1 dog
+2 cat
+2 the
+5
+10
+15
+20
+s=160
+c b a
+ 2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 61 67 71 73 79 83 89 97
+k;v
+### tool-sums
+5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
+aGVsbG8K
+hello
+h.tmp: OK
+206acc2e20a386857afbfaa615f7ab274d9079a144a16236d3ded14d6f21fd6d
+0
+h.tmp k.tmp differ: char 4, line 1
+1
+### tool-gzip
+23f90f8b2c3a4b5f3b5e156339994afd5c2718b378aca6f0e17111f80a70d4ec
+gone
+23f90f8b2c3a4b5f3b5e156339994afd5c2718b378aca6f0e17111f80a70d4ec
+23f90f8b2c3a4b5f3b5e156339994afd5c2718b378aca6f0e17111f80a70d4ec
+5000
+0
+### tool-tar
+t.tmp/
+t.tmp/a
+t.tmp/empty
+t.tmp/in/
+t.tmp/in/b
+one
+two
+there
+two
+one
+### tool-split
+5
+6
+7
+8
+same
+### tool-time-out
+quick
+0
+124
+### tool-tail-head
+9
+10
+9
+10
+1
+2
+1
+2
+9
+10
+10
+### tool-files
+0
+2
+x
+y
+a
+k
+x
+y
+b
+2
+a
+k
+x
+0
+1
+older
+gone
+### tool-find
+f.tmp
+f.tmp/.hid
+f.tmp/a
+f.tmp/a/b
+f.tmp/a/b/three.c
+f.tmp/a/two.txt
+f.tmp/c
+f.tmp/one.txt
+f.tmp/a/two.txt
+f.tmp/one.txt
+f.tmp
+f.tmp/a
+f.tmp/a/b
+f.tmp/c
+f.tmp/a/b/three.c
+f.tmp/a/b/three.c
+f.tmp/c
+f.tmp/.hid
+f.tmp/one.txt
+f.tmp/.hid
+f.tmp/a/b/three.c
+f.tmp/a/two.txt
+got f.tmp/a/b/three.c
+got f.tmp/a/two.txt
+1
+22222
+f.tmp/.hid
+f.tmp/one.txt
+1
+22222
+f.tmp/.hid
+f.tmp/a/b/three.c
+./a/b/three.c
+.
+./a
+./a/b
+./c
+### tool-seq-date-wc
+1
+2
+3
+2
+3
+4
+1
+4
+7
+10
+5
+3
+1
+1,2,3,4
+08
+09
+10
+2001-09-09 01:46:40 252 Sun Sep Sunday September 01  9 01AM 7 0 1000000000 %
+2024-02-29_23:59:59_060
+2
+2 3 6 w.tmp
+2 w.tmp
+6
+x
+y
+x
+y
+x
+     1	x
+     2	y
+x
+in
+1
+2
+3
+1
+24
+5
+1
+[]

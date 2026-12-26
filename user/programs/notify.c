@@ -10,7 +10,7 @@
 int main(int argc, char **argv) {
     (void)argv;
     if (argc < 2) {
-        printf("usage: notify <text>\n");
+        eprintf("usage: notify <text>\n");
         return 1;
     }
     char text[GUI_NOTIFY_MAX + 1];
@@ -26,7 +26,7 @@ int main(int argc, char **argv) {
     }
     text[n] = 0;
     if (gui_notify(text) < 0) {
-        printf("notify: the desktop is not running\n");
+        eprintf("notify: the desktop is not running\n");
         return 1;
     }
     return 0;

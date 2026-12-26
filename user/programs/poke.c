@@ -83,19 +83,19 @@ static int say_places(const u64 *places, int count) {
     for (int i = 0; i < count && i < 20; i++) printf("  %llx\n", places[i]);
     if (count > 20) printf("  and %d more\n", count - 20);
     printf("%d place%s%s\n", count, count == 1 ? "" : "s", count == MOST ? " (and maybe more)" : "");
-    if (file_write(PLACES, places, (size_t)count * 8) < 0) printf("poke: cannot keep the list for \"still\"\n");
+    if (file_write(PLACES, places, (size_t)count * 8) < 0) eprintf("poke: cannot keep the list for \"still\"\n");
     return count ? 0 : 1;
 }
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        printf("usage: poke PROGRAM [find VALUE | still VALUE | read ADDRESS [LENGTH] | set ADDRESS VALUE]\n");
+        eprintf("usage: poke PROGRAM [find VALUE | still VALUE | read ADDRESS [LENGTH] | set ADDRESS VALUE]\n");
         return 2;
     }
     int pid = find_program(argv[1]);
     mem_region r;
     if (pid < 0 || proc_region(pid, 0, &r) < 0) {
-        printf("poke: no program \"%s\" is running\n", argv[1]);
+        eprintf("poke: no program \"%s\" is running\n", argv[1]);
         return 1;
     }
     const char *what = argc > 2 ? argv[2] : "list";
@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
         unsigned char now[256];
         int count = 0;
         if (!places) {
-            printf("poke: use find first\n");
+            eprintf("poke: use find first\n");
             return 1;
         }
         for (size_t i = 0; i < bytes / 8; i++)
@@ -147,7 +147,7 @@ int main(int argc, char **argv) {
             unsigned char line[16];
             int n = len - i < 16 ? len - i : 16;
             if (proc_read(pid, at + (u64)i, line, (size_t)n) < 0) {
-                printf("poke: %s\n", last_error());
+                eprintf("poke: %s\n", last_error());
                 return 1;
             }
             printf("%llx ", at + (u64)i);
@@ -161,12 +161,12 @@ int main(int argc, char **argv) {
     if (!strcmp(what, "set") && argc > 4) {
         size_t size = value_of(argv[4], value, sizeof(value));
         if (proc_write(pid, hex(argv[3]), value, size) < 0) {
-            printf("poke: %s\n", last_error());
+            eprintf("poke: %s\n", last_error());
             return 1;
         }
         printf("%llu byte%s changed\n", (u64)size, size == 1 ? "" : "s");
         return 0;
     }
-    printf("poke: do what? (find, still, read, set)\n");
+    eprintf("poke: do what? (find, still, read, set)\n");
     return 2;
 }

@@ -40,7 +40,7 @@ static void walk(const char *prefix) {
 
 int main(int argc, char **argv) {
     if (argc > 1 && chdir(argv[1]) != 0) {
-        printf("tree: %s: no such directory\n", argv[1]);
+        eprintf("tree: %s: no such directory\n", argv[1]);
         return 1;
     }
     printf("%s\n", argc > 1 ? argv[1] : ".");

@@ -19,7 +19,7 @@ static void on_interrupt(int number) {
 
 int main(int argc, char **argv) {
     (void)argv;
-    const char *command = argc > 1 ? command_tail() : "sh";
+    const char *command = argc > 2 ? join_args(argv + 1) : argc > 1 ? argv[1] : "sh";
     int ends[2];
     if (pty_open(ends) != 0) {
         printf("ptyrun: cannot make a pseudo-terminal\n");

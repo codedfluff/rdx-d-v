@@ -9,7 +9,7 @@ int main(int argc, char **argv) {
     display_info screen;
     int events = display_open(&screen);
     if (events < 0) {
-        printf("gfxtest: cannot use the display: %s\n", last_error());
+        eprintf("gfxtest: cannot use the display: %s\n", last_error());
         return 1;
     }
     canvas c = canvas_new(screen.width, screen.height);
@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
         *nowhere = 1; /* the kernel ends us here; the console must come back */
     }
     close(events);
-    printf("gfxtest: %dx%d, format %d, pixel check %s\n", screen.width, screen.height, screen.format,
+    eprintf("gfxtest: %dx%d, format %d, pixel check %s\n", screen.width, screen.height, screen.format,
            (got & 0xFFFFFF) == want ? "ok" : "WRONG");
     return 0;
 }

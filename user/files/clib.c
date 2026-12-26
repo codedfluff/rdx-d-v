@@ -364,10 +364,11 @@ char **split_lines(char *text, int *count) {
 
 char __out_buf[512];
 int __out_len;
+int __out_fd = 1;
 
 void flush(void) {
     if (__out_len) {
-        write(__out_buf, __out_len);
+        fd_write(__out_fd, __out_buf, __out_len);
         __out_len = 0;
     }
 }
@@ -400,8 +401,7 @@ void __print_number(u64 value, int base, int negative, int width, int pad) {
 
 /* Supports %d %i %u %x %c %s %p %%, l/ll, and widths like %5d and %08x.
    Arguments arrive in consecutive 8-byte stack slots right after fmt. */
-int printf(const char *fmt, ...) {
-    i64 *ap = (i64 *)&fmt + 1;
+void __print(const char *fmt, i64 *ap) {
     for (; *fmt; fmt++) {
         if (*fmt != '%') {
             putchar(*fmt);
@@ -454,6 +454,20 @@ int printf(const char *fmt, ...) {
             putchar(c);
         }
     }
+}
+
+int printf(const char *fmt, ...) {
+    __print(fmt, (i64 *)&fmt + 1);
+    return 0;
+}
+
+/* The same for error messages: standard error. */
+int eprintf(const char *fmt, ...) {
+    flush();
+    __out_fd = 2;
+    __print(fmt, (i64 *)&fmt + 1);
+    flush();
+    __out_fd = 1;
     return 0;
 }
 
@@ -483,12 +497,24 @@ int readline(char *buf, int max) {
 /* ---- startup: split the command line and call main ---- */
 
 int main(int argc, char **argv);
-char *__argv[16];
+char *__argv[64];
 
 void __start(char *cmdline) {
     int argc = 0;
     char *p = cmdline;
-    while (*p && argc < 15) {
+    int apart = 0; /* with a byte 31 after each argument, not spaces between them? */
+    while (*p) {
+        if (*p == 31) apart = 1;
+        p++;
+    }
+    p = cmdline;
+    while (*p && argc < 63) {
+        if (apart) {
+            __argv[argc++] = p;
+            while (*p && *p != 31) p++;
+            if (*p) *p++ = 0;
+            continue;
+        }
         while (*p == ' ') *p++ = 0;
         if (!*p) break;
         __argv[argc++] = p;

@@ -7,12 +7,12 @@
 
 int main(int argc, char **argv) {
     if (argc < 4) {
-        printf("usage: udpsend <host> <port> <text>...\n");
+        eprintf("usage: udpsend <host> <port> <text>...\n");
         return 1;
     }
     unsigned char ip[4];
     if (net_resolve(argv[1], ip) != 0) {
-        printf("udpsend: cannot find the address of %s\n", argv[1]);
+        eprintf("udpsend: cannot find the address of %s\n", argv[1]);
         return 1;
     }
     char message[1024];
@@ -24,11 +24,11 @@ int main(int argc, char **argv) {
 
     int fd = udp_open(0);
     if (fd < 0) {
-        printf("udpsend: could not open a UDP port\n");
+        eprintf("udpsend: could not open a UDP port\n");
         return 1;
     }
     if (udp_sendto(fd, ip, atoi(argv[2]), message, len) < 0) {
-        printf("udpsend: could not send (is the network up?)\n");
+        eprintf("udpsend: could not send (is the network up?)\n");
         return 1;
     }
     char answer[1500];
@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
     int from_port;
     i64 n = udp_recvfrom(fd, answer, sizeof(answer) - 1, from, &from_port);
     if (n < 0) {
-        printf("udpsend: receive failed\n");
+        eprintf("udpsend: receive failed\n");
         return 1;
     }
     answer[n] = 0;

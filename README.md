@@ -16,8 +16,10 @@ What's in it:
   server are included.
 - **TLS:** TLS 1.3 and 1.2 with certificate checking (`user/tls.c`,
   `user/x509.c`).
-- **Shell:** pipes, redirection, variables, background jobs, and about 80
-  command-line programs.
+- **Shell:** scripts as in any POSIX shell (`if`, `for`, `case`, functions,
+  `$(...)`, wildcards, here-documents), aliases, `/.shrc`, and about 120
+  command-line programs, `sed`, `awk`, `diff`, `tar` and `zip` among them.
+  `tools/shtests` compares them with a real shell on the PC.
 - **Desktop:** RDX boots into a graphical desktop with:
   - a look of glass, shadows, icons and smooth text (`user/ui.h`, for any
     program to use); a picture `/Icons/NAME.png` gives a program its own icon;

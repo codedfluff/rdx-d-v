@@ -23,7 +23,11 @@ const STACK_PAGES: u64 = 256; // 1 MiB, mapped at the start
 /// when first touched (see arch::handle_exception), so deep recursion works
 /// without every program paying for a big stack.
 pub const STACK_MAX: u64 = 8 * 1024 * 1024;
-const ARG_AREA: u64 = 256;
+/// The longest command line, in bytes. It lies at the top of the first stack.
+pub const COMMAND_MAX: u64 = 128 * 1024;
+/// Between the arguments of a command line, instead of spaces, when one of them
+/// has a space or a quote in it (see _start in user/rdx.c).
+pub const SEPARATOR: char = '\x1f';
 
 fn u16_at(data: &[u8], off: usize) -> Result<u16, &'static str> {
     let b = data.get(off..off + 2).ok_or("truncated executable")?;
@@ -95,8 +99,8 @@ pub fn spawn(
     }
     let space = memory::new_address_space().ok_or("out of memory")?;
     match load(space, image, cmdline) {
-        Ok((entry, stack)) => {
-            Ok(sched::spawn_process(name, cmdline, space, entry, stack, HEAP_BASE, STACK_TOP - ARG_AREA, fds, cwd, env))
+        Ok((entry, stack, args)) => {
+            Ok(sched::spawn_process(name, &cmdline.replace(SEPARATOR, " "), space, entry, stack, HEAP_BASE, args, fds, cwd, env))
         }
         Err(e) => {
             memory::free_address_space(space);
@@ -105,7 +109,11 @@ pub fn spawn(
     }
 }
 
-fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64), &'static str> {
+/// Returns where it starts, its stack, and where its command line is.
+fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64, u64), &'static str> {
+    if cmdline.len() as u64 >= COMMAND_MAX {
+        return Err("the command line is too long");
+    }
     // DOS header -> PE signature -> COFF header -> optional header.
     if image.get(0..2) != Some(b"MZ") {
         return Err("not an executable (no MZ header)");
@@ -183,20 +191,18 @@ fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64), &'static 
         core::ptr::copy_nonoverlapping(THREAD_EXIT.as_ptr(), (page + sched::THREAD_RETURN - sched::SIGNAL_RETURN) as *mut u8, THREAD_EXIT.len());
     }
 
-    // Stack, with the command line parked in its top 256 bytes.
-    let mut top_frame = 0;
+    // Stack, with the command line at its top.
     for i in 0..STACK_PAGES {
-        top_frame = memory::map_user_page(space, STACK_TOP - (STACK_PAGES - i) * PAGE, true).ok_or("out of memory")?;
+        memory::map_user_page(space, STACK_TOP - (STACK_PAGES - i) * PAGE, true).ok_or("out of memory")?;
     }
-    let args = cmdline.as_bytes();
-    let n = args.len().min(ARG_AREA as usize - 1);
-    unsafe {
-        // The frame was zeroed, so the string is already NUL-terminated.
-        core::ptr::copy_nonoverlapping(args.as_ptr(), (top_frame + PAGE - ARG_AREA) as *mut u8, n);
+    // (The pages are zeroed, so the string is already NUL-terminated.)
+    let args = STACK_TOP - (cmdline.len() as u64 + 1).next_multiple_of(16).max(256);
+    if !memory::copy_to(space, args, cmdline.as_bytes()) {
+        return Err("out of memory");
     }
 
     // The entry point is entered like a called function: 16-byte aligned
     // stack minus a return slot, with room above for its shadow space.
-    let stack = STACK_TOP - ARG_AREA - 64 - 8;
-    Ok((base + entry_rva, stack))
+    let stack = args - 64 - 8;
+    Ok((base + entry_rva, stack, args))
 }

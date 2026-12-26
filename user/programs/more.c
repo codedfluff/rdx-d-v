@@ -6,7 +6,7 @@ int main(int argc, char **argv) {
     int count, cols, rows;
     char *data = read_all(argc > 1 ? argv[1] : NULL, NULL);
     if (!data) {
-        printf("more: %s: no such file\n", argv[1]);
+        eprintf("more: %s: no such file\n", argv[1]);
         return 1;
     }
     char **lines = split_lines(data, &count);

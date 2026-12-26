@@ -619,7 +619,7 @@ int remove(const char *path) {
 }
 int unlink(const char *path) { return remove(path); }
 int rename(const char *from, const char *to) {
-    if (file_rename(from, to) >= 0) return 0;
+    if (file_replace(from, to) >= 0) return 0;
     note_error(from);
     return -1;
 }

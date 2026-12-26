@@ -21,12 +21,12 @@ static void receive(void *arg) {
 
 int main(int argc, char **argv) {
     if (argc != 3) {
-        printf("usage: nc <host> <port>\n");
+        eprintf("usage: nc <host> <port>\n");
         return 1;
     }
     connection = tcp_connect_name(argv[1], atoi(argv[2]));
     if (connection < 0) {
-        printf("nc: could not connect to %s port %s\n", argv[1], argv[2]);
+        eprintf("nc: could not connect to %s port %s\n", argv[1], argv[2]);
         return 1;
     }
     int receiver = thread_create(receive, NULL);

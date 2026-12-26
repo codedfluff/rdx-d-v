@@ -102,6 +102,35 @@ int poll(pollfd *fds, int count, int timeout_ms) {
 int pty_open(int fds[2]) { return (int)syscall(62, (i64)fds, 0, 0); }
 int pty_resize(int fd, int cols, int rows) { return (int)syscall(63, fd, cols, rows); }
 int pty_foreground(int fd, const int *pids, int count) { return (int)syscall(70, fd, (i64)pids, count); }
+char *join_args(char *const argv[]) {
+    size_t n = 1;
+    int plain = 1, count = 0;
+    for (; argv[count]; count++) {
+        const char *a = argv[count];
+        n += strlen(a) + 1;
+        if (!*a) plain = 0;
+        for (; *a; a++) plain &= *a > ' ' && *a != '"';
+    }
+    char *line = malloc(n + 1), *p = line;
+    if (!line) return NULL;
+    for (int i = 0; i < count; i++) {
+        size_t k = strlen(argv[i]);
+        memcpy(p, argv[i], k);
+        p += k;
+        if (!plain || i + 1 < count) *p++ = plain ? ' ' : ARG_SEPARATOR; /* (after every one: an empty last one counts) */
+    }
+    *p = 0;
+    return line;
+}
+
+int spawn_args(char *const argv[], int stdin_fd, int stdout_fd, int stderr_fd) {
+    char *line = join_args(argv);
+    if (!line) return SPAWN_FAILED;
+    int pid = spawn_fds(line, stdin_fd, stdout_fd, stderr_fd);
+    free(line);
+    return pid;
+}
+
 int spawn_fds(const char *cmdline, int stdin_fd, int stdout_fd, int stderr_fd) {
     return (int)syscall5(64, (i64)cmdline, stdin_fd, stdout_fd, stderr_fd, 0);
 }
@@ -299,6 +328,8 @@ canvas screen_canvas(const display_info *screen) {
 int ping_send(const unsigned char ip[4], int sequence) { return (int)syscall(59, (i64)ip, sequence, 0); }
 i64 ping_reply(int sequence) { return syscall(60, sequence, 0, 0); }
 int file_rename(const char *from, const char *to) { return (int)syscall(73, (i64)from, (i64)to, 0); }
+int file_replace(const char *from, const char *to) { return (int)syscall(73, (i64)from, (i64)to, 1); }
+int file_set_time(const char *path, u64 when) { return (int)syscall(73, (i64)path, (i64)when, 2); }
 
 i64 proc_read(int pid, u64 address, void *buf, size_t len) {
     size_t done = 0; /* (the kernel does at most 1 MiB at a time) */
@@ -1049,8 +1080,17 @@ int kill(int pid, int number) { return (int)syscall(45, pid, number, 0); }
 /* ---------------------------------------------------------------- environment, time, system */
 
 char *getenv(const char *name) {
-    static char value[1024];
-    return syscall(46, (i64)name, (i64)value, sizeof(value)) < 0 ? NULL : value;
+    static char value[1024], *big;
+    static i64 room;
+    i64 n = syscall(46, (i64)name, (i64)value, sizeof(value));
+    if (n < (i64)sizeof(value)) return n < 0 ? NULL : value;
+    if (n >= room) {
+        free(big);
+        big = malloc((size_t)n + 1);
+        room = big ? n + 1 : 0;
+        if (!big) return value; /* (the beginning of it) */
+    }
+    return syscall(46, (i64)name, (i64)big, room) < 0 ? NULL : big;
 }
 
 int setenv(const char *name, const char *value) { return (int)syscall(47, (i64)name, (i64)(value ? value : ""), 0); }
@@ -1197,8 +1237,32 @@ static void print_number(Sink *o, Spec *s, u64 value, unsigned base, int negativ
 }
 
 /* %f, and for sizes it is not good for, %e. (Right to about 15 digits.) */
+/* The digits of a whole number too large for 64 bits; how many. */
+static int large_digits(double v, char *text) {
+    union { double d; u64 bits; } u = {v};
+    unsigned part[36] = {0}; /* nine digits in each, the last ones first */
+    u64 m = (u.bits & 0xFFFFFFFFFFFFFull) | 1ull << 52;
+    int parts = 0, n = 0;
+    for (; m; m /= 1000000000) part[parts++] = (unsigned)(m % 1000000000);
+    for (int twice = (int)(u.bits >> 52 & 0x7FF) - 1075; twice > 0; twice--) {
+        unsigned over = 0;
+        for (int i = 0; i < parts; i++) {
+            unsigned x = part[i] * 2 + over;
+            over = x >= 1000000000;
+            part[i] = over ? x - 1000000000 : x;
+        }
+        if (over) part[parts++] = over;
+    }
+    for (int i = parts; i-- > 0;)
+        for (unsigned unit = 100000000; unit; unit /= 10) {
+            char c = (char)('0' + part[i] / unit % 10);
+            if (n || c != '0') text[n++] = c;
+        }
+    return n;
+}
+
 static void print_real(Sink *o, Spec *s, double v, int kind) {
-    char text[80], before[2] = {0, 0};
+    char text[360], before[2] = {0, 0};
     union { double d; u64 bits; } u = {v};
     int n = 0, places = s->precision < 0 ? 6 : s->precision > 17 ? 17 : s->precision, trim = 0, e = 0;
     if (u.bits >> 63) {
@@ -1211,7 +1275,11 @@ static void print_real(Sink *o, Spec *s, double v, int kind) {
         print_piece(o, s, before, (u.bits << 12) ? "nan" : "inf", 3, 0);
         return;
     }
-    if ((kind | 32) != 'f' || v >= 1e18) { /* its power of ten */
+    if ((kind | 32) == 'f' && v >= 1e18) {
+        n = large_digits(v, text);
+        v = 0;
+    }
+    if ((kind | 32) != 'f') { /* its power of ten */
         double w = v;
         if (w > 0) {
             while (w >= 1e16) w /= 1e16, e += 16;
@@ -1247,7 +1315,8 @@ static void print_real(Sink *o, Spec *s, double v, int kind) {
     if (kind == 'e' && whole >= 10) whole = 1, e++;
     char digits[24];
     int d = 0;
-    do digits[d++] = (char)('0' + whole % 10); while (whole /= 10);
+    if (!n)
+        do digits[d++] = (char)('0' + whole % 10); while (whole /= 10);
     while (d) text[n++] = digits[--d];
     if (places || s->hash) text[n++] = '.';
     for (int i = places; i-- > 0; part /= 10) text[n + i] = (char)('0' + part % 10);
@@ -1400,6 +1469,26 @@ int printf(const char *fmt, ...) {
     return 0;
 }
 
+int eprintf(const char *fmt, ...) {
+    char small[512], *text = small;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(small, sizeof(small), fmt, ap);
+    va_end(ap);
+    if (n >= (int)sizeof(small) && (text = malloc((size_t)n + 1)) != NULL) {
+        va_start(ap, fmt);
+        vsnprintf(text, (size_t)n + 1, fmt, ap);
+        va_end(ap);
+    } else if (n >= (int)sizeof(small)) {
+        text = small;
+        n = sizeof(small) - 1;
+    }
+    flush(); /* (what was printed before comes before) */
+    fd_write(2, text, (size_t)n);
+    if (text != small) free(text);
+    return n;
+}
+
 int readline(char *buf, int max) {
     int n = 0;
     for (;;) {
@@ -1439,7 +1528,7 @@ int print_file(const char *path) {
 
 int main(int argc, char **argv);
 
-static char tail_text[256];
+static char *tail_text = "";
 
 const char *command_tail(void) { return tail_text; }
 
@@ -1464,16 +1553,32 @@ __attribute__((no_stack_protector)) void __security_check_cookie(u64 found) {
 __attribute__((no_stack_protector)) void _start(char *cmdline) {
     getrandom(&__security_cookie, sizeof(__security_cookie));
     __security_cookie &= 0xFFFFFFFFFFFFull << 8; /* (a zero byte first: text that runs over stops there) */
-    static char *argv[16];
+    static char *few[64];
+    char **argv = few, *p = cmdline;
     int argc = 0;
-    char *p = cmdline;
+    size_t length = strlen(cmdline), most = 1;
+    for (size_t i = 0; i < length; i++) most += p[i] == ' ' || p[i] == ARG_SEPARATOR || p[i] == '"';
+    if (most + 2 > 64) argv = malloc((most + 2) * sizeof(char *));
+    tail_text = malloc(length + 1);
+    if (!argv || !tail_text) exit(1);
+    if (strchr(cmdline, ARG_SEPARATOR)) { /* one argument up to each separator, whatever is in it (spawn_args) */
+        strcpy(tail_text, cmdline);
+        while (*p) {
+            argv[argc++] = p;
+            while (*p && *p != ARG_SEPARATOR) p++;
+            if (*p) *p++ = 0;
+        }
+        for (size_t i = 0; i < length; i++)
+            if (tail_text[i] == ARG_SEPARATOR) tail_text[i] = i + 1 < length ? ' ' : 0;
+        tail_text += strlen(argv[0]) + (argc > 1);
+        p = cmdline + length;
+    }
     /* Keep an untouched copy of what follows the program's name. */
     while (*p == ' ') p++;
     while (*p && *p != ' ') p++;
     while (*p == ' ') p++;
-    for (size_t i = 0; p[i] && i < sizeof(tail_text) - 1; i++) tail_text[i] = p[i];
-    p = cmdline;
-    while (*p && argc < 15) {
+    if (!argc) strcpy(tail_text, p), p = cmdline;
+    while (*p) {
         while (*p == ' ') *p++ = 0;
         if (!*p) break;
         if (*p == '"' && strchr(p + 1, '"')) { /* "a name with spaces" is one argument */
@@ -1493,5 +1598,6 @@ __attribute__((no_stack_protector)) void _start(char *cmdline) {
         if (n > sizeof(own_name) - 1) n = sizeof(own_name) - 1;
         memcpy(own_name, base, n);
     }
+    argv[argc] = NULL;
     exit(main(argc, argv));
 }

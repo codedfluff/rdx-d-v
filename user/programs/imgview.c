@@ -265,12 +265,12 @@ int main(int argc, char **argv) {
         path = asked;
     }
     if (!path) {
-        printf("usage: imgview <picture file>\n");
+        eprintf("usage: imgview <picture file>\n");
         return 1;
     }
     u64 started = uptime_ms();
     if (load(path) != 0 && (info || strcmp(error, "no such file") == 0)) {
-        printf("imgview: %s: %s\n", path, error);
+        eprintf("imgview: %s: %s\n", path, error);
         return 1;
     }
     u64 took = uptime_ms() - started;
@@ -315,7 +315,7 @@ int main(int argc, char **argv) {
     }
 
     if (gui_connect() < 0) {
-        printf("imgview: the desktop is not running (start it with: desktop)\n");
+        eprintf("imgview: the desktop is not running (start it with: desktop)\n");
         return 1;
     }
     settle(path);

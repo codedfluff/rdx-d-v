@@ -15,29 +15,24 @@ static int ends_with(const char *s, const char *tail) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        printf("usage: open <program or file> [arguments]\n");
+        eprintf("usage: open <program or file> [arguments]\n");
         return 1;
     }
     if (gui_connect() < 0) {
-        printf("open: the desktop is not running (start it with: desktop)\n");
+        eprintf("open: the desktop is not running (start it with: desktop)\n");
         return 1;
     }
-    char command[256];
     const char *target = argv[1];
     if (file_stat(target, NULL, NULL) >= 0 && !ends_with(target, ".exe")) {
         if (gui_open(target) >= 0) return 0;
-        printf("open: %s could not be opened\n", target);
+        eprintf("open: %s could not be opened\n", target);
         return 1;
     }
-    command[0] = 0;
-    if (strncasecmp(target, "http://", 7) == 0 || strncasecmp(target, "https://", 8) == 0) strcpy(command, "browser ");
-    size_t n = strlen(command);
-    const char *rest = command_tail();
-    for (size_t i = 0; rest[i] && n < sizeof(command) - 1; i++) command[n++] = rest[i];
-    command[n] = 0;
-    int pid = gui_launch(command);
+    char *page[] = {"browser", argv[1], NULL};
+    int web = strncasecmp(target, "http://", 7) == 0 || strncasecmp(target, "https://", 8) == 0;
+    int pid = gui_launch(web ? join_args(page) : argc > 2 ? join_args(argv + 1) : target);
     if (pid < 0) {
-        printf("open: %s: no such program or file\n", target);
+        eprintf("open: %s: no such program or file\n", target);
         return 1;
     }
     return 0;

@@ -2218,7 +2218,7 @@ int main(int argc, char **argv) {
             return 0;
         }
     }
-    if (!itself && !again) return watch_over(command_tail()); /* (again.c) */
+    if (!itself && !again) return watch_over(argv, argc); /* (again.c) */
     int listener = local_listen(GUI_SERVICE);
     if (listener < 0) {
         if (!boot) printf("desktop: %s\n", last_error());

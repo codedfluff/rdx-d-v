@@ -42,7 +42,7 @@ static i64 walk(const char *path) {
 int main(int argc, char **argv) {
     const char *start = argc > 1 ? argv[1] : ".";
     if (chdir(start) != 0) {
-        printf("du: %s: no such directory\n", start);
+        eprintf("du: %s: no such directory\n", start);
         return 1;
     }
     walk(start);

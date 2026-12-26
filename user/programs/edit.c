@@ -175,7 +175,7 @@ static void on_interrupt(int number) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        printf("usage: edit <file>\n");
+        eprintf("usage: edit <file>\n");
         return 1;
     }
     signal(SIGINT, on_interrupt);

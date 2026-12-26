@@ -1,0 +1,913 @@
+### words
+echo a   b    c
+echo "a   b" 'c   d' e\ \ f
+echo "it's" 'say "hi"' \"x\" a"b"c'd'e
+echo "" x '' y
+echo a#b # comment
+echo '#' \# "a # b"
+### words-count
+f() { echo $#; }
+f
+f ""
+f a "b c" d
+f $EMPTY
+f "$EMPTY"
+f $EMPTY"" x
+### continue-line
+echo one \
+  two
+echo "three \
+four"
+echo 'five \
+six'
+### backslash-in-double
+echo "\$x \" \\ \`"
+printf '%s\n' "a\zb" "\\\\"
+### variables
+x=5 y="a b"
+echo $x $y "$y" ${x}7 "${y}c" $x$y
+z=$x$y
+echo "$z"
+x=
+echo "[$x]" [$nothing]
+a=1 b=$a c=$b
+echo $a $b $c
+### default-values
+unset u; e=; v=val
+echo "${u-1}" "${e-2}" "${v-3}"
+echo "${u:-1}" "${e:-2}" "${v:-3}"
+echo "${u+1}" "${e+2}" "${v+3}"
+echo "${u:+1}" "${e:+2}" "${v:+3}"
+echo "${u:=new}" "$u" "${e:=other}" "$e"
+echo ${w-a b  c} "${w-a b  c}"
+echo "${w-"x y"}" ${w-'q  r'}
+### error-if-unset
+( echo before; : ${nope?gone}; echo after ) 2>/dev/null
+[ $? -ne 0 ] && echo failed
+( e=; : ${e:?empty}; echo after ) 2>/dev/null
+[ $? -ne 0 ] && echo failed
+### lengths
+x=hello; e=
+echo ${#x} ${#e} ${#nothing}
+set -- a bb ccc
+echo ${#} $# ${#2} ${#3}
+### cut-front-back
+p=/usr/local/lib/x.tar.gz
+echo ${p#*/} ${p##*/} ${p%.*} ${p%%.*}
+echo ${p%/*} ${p#/usr} ${p#nothing}
+x='a*b*c'
+echo "${x#*'*'}" "${x%'*'*}" "${x%%\**}"
+pat='*.'
+echo "${p#$pat}" "${p#"$pat"}"
+### split
+x="  a  b c "
+for w in $x; do echo "[$w]"; done
+for w in "$x"; do echo "[$w]"; done
+### split-ifs
+IFS=:
+x=a:b::c:
+for w in $x; do echo "[$w]"; done
+IFS=' ,'
+y="a , b,,c ,"
+for w in $y; do echo "[$w]"; done
+IFS=
+for w in $x$y; do echo "[$w]"; done
+### split-join
+set -- 'a b' c 'd  e'
+echo $*
+echo "$*"
+echo "$@"
+for w in $*; do echo "[$w]"; done
+for w in "$@"; do echo "[$w]"; done
+for w in "x$@y"; do echo "[$w]"; done
+IFS=-
+echo "$*"
+echo $*
+### arguments
+set -- one two three four
+echo $1 $4 $# $5
+shift
+echo $1 $#
+shift 2
+echo $1 $#
+set --
+echo $# "$@" end
+set -- -x --y
+echo $1 $2
+### ten-arguments
+set -- 1 2 3 4 5 6 7 8 9 ten eleven
+echo $10 ${10} ${11} $#
+### empty-arguments
+c() { echo $#; }
+set --
+c "$@"
+c "$@" "$@"
+c "" "$@"
+c "$*"
+c $@
+set -- ""
+c "$@"
+c $@
+### sums
+echo $((1+2*3)) $(((1+2)*3)) $((7/2)) $((7%3)) $((-7/2)) $((-7%3))
+echo $((1<2)) $((2<=2)) $((3==4)) $((3!=4)) $((!5)) $((~5))
+echo $((1<<4)) $((256>>3)) $((6&3)) $((6|3)) $((6^3))
+echo $((1&&0)) $((1||0)) $((0||0)) $((1?2:3)) $((0?2:3))
+echo $((0x1f)) $((010)) $((1 - - 1))
+### sums-variables
+x=5
+echo $((x+1)) $(($x+1)) $((nothing+1))
+echo $((x=7)) $x $((x+=3)) $x $((x*=2)) $x
+echo $((x-=1)) $((x/=3)) $((x%=4)) $((x<<=2)) $((x|=1))
+i=0
+while [ $i -lt 5 ]; do i=$((i+1)); printf '%d ' $i; done; echo
+### sums-no-side-effects
+x=1
+echo $((0 && (x=5))) $x $((1 || (x=6))) $x
+echo $((1 ? 3 : (x=9))) $x
+### sums-big
+echo $((9223372036854775807)) $((2147483647+1)) $((-2147483648*2))
+echo $((1000000*1000000))
+### substitution
+echo $(echo hi) "$(echo 'a  b')" $(echo 'a  b')
+x=$(printf 'one\ntwo\n\n\n')
+echo "$x" end
+echo "$(echo "$(echo "nested \"quotes\"")")"
+echo `echo old` `echo \`echo inner\``
+echo "a$(echo b)c$(echo d)"
+### substitution-status
+x=$(exit 3); echo $?
+x=$(true); echo $?
+echo $(exit 4); echo $?
+x=$(echo out; exit 5); echo $? $x
+### substitution-loop
+x=$(for i in 1 2 3; do echo "n$i"; done)
+echo $x
+y=$(case b in (a) echo A;; b) echo B;; esac)
+echo $y
+z=$(if true; then echo yes; fi | cat)
+echo $z
+### substitution-keeps-variables
+a=1
+b=$(a=2; echo $a)
+echo $a $b
+f() { echo "from f $1 $a"; }
+echo "$(f x)"
+echo "$(f y | cat)"
+### subshell
+x=1
+(x=2; echo $x)
+echo $x
+(cd /; exit 7)
+echo $?
+(echo a; echo b) | cat
+### group
+{ echo a; echo b; } | sort -r
+{ x=5; }
+echo $x
+{ echo in; } > group.tmp
+cat group.tmp
+rm group.tmp
+### if
+if true; then echo 1; fi
+if false; then echo 2; else echo 3; fi
+if false; then echo 4; elif true; then echo 5; else echo 6; fi
+if false; then echo 7; elif false; then echo 8; fi
+echo $?
+if ! false; then echo 9; fi
+if true && false || true; then echo 10; fi
+### if-on-lines
+if
+  [ 1 = 1 ]
+then
+  echo yes
+else
+  echo no
+fi
+### for
+for i in a b c; do echo $i; done
+for i in; do echo never; done
+echo "after $i"
+set -- x y
+for i; do echo $i; done
+for i do echo $i; done
+for i in 1 2 3
+do
+  echo $i
+done
+### while-until
+i=0
+while [ $i -lt 3 ]; do echo $i; i=$((i+1)); done
+until [ $i -eq 0 ]; do i=$((i-1)); echo $i; done
+while false; do :; done
+echo $?
+### break-continue
+for i in 1 2 3 4 5; do
+  if [ $i = 2 ]; then continue; fi
+  if [ $i = 4 ]; then break; fi
+  echo $i
+done
+for i in 1 2 3; do for j in a b c; do
+  [ $j = b ] && continue 2
+  [ $i = 3 ] && break 2
+  echo $i$j
+done; done
+echo out
+### case
+for x in apple banana cherry '' 'a b' '*' 42; do
+  case $x in
+    a*e) echo "$x: a..e";;
+    b* | c*) echo "$x: b or c";;
+    '') echo empty;;
+    'a b') echo spaced;;
+    \*) echo star;;
+    [0-9][0-9]) echo number;;
+  esac
+done
+### case-quoted
+p='a*'
+case abc in "$p") echo quoted;; $p) echo pattern;; esac
+case 'a*' in "$p") echo quoted;; esac
+case x in y) echo y;; *) echo other; esac
+case x in (x) echo paren;; esac
+case a in a) ;; b) echo b;; esac
+echo $?
+### case-sets
+for c in a Z 5 - ] '!' _; do
+  case $c in
+    [[:lower:]]) echo "$c lower";;
+    [[:upper:]]) echo "$c upper";;
+    [[:digit:]]) echo "$c digit";;
+    [!a-z]) echo "$c not a-z";;
+  esac
+done
+case ] in []]) echo bracket;; esac
+case - in [a-]) echo dash;; esac
+case b in [!b]) echo no;; [a-c]) echo range;; esac
+### functions
+f() { echo "f: $1 $2 $#"; }
+f a b
+f "a b"
+g() { return 3; }
+g; echo $?
+h() { echo first; return; echo never; }
+h; echo $?
+f
+### function-arguments-restored
+set -- outer
+f() { echo $1; set -- x y; echo $1 $#; }
+f inner
+echo $1 $#
+### function-recursive
+fact() {
+  if [ $1 -le 1 ]; then echo 1
+  else echo $(( $1 * $(fact $(( $1 - 1 ))) )); fi
+}
+fact 6
+down() { [ $1 -eq 0 ] && return; echo $1; down $(($1-1)); }
+down 3
+### function-variables
+x=1
+f() { x=2; y=3; }
+f
+echo $x $y
+g() { local x=9; echo $x; }
+g
+echo $x
+### function-redirect
+f() { echo out; } > func.tmp
+f
+cat func.tmp
+rm func.tmp
+### function-forms
+f ( ) { echo f; }
+g()
+{
+  echo g
+}
+h() ( x=7; echo $x )
+i() if true; then echo i; fi
+f; g; x=1; h; echo $x; i
+### and-or
+true && echo 1
+false && echo 2
+true || echo 3
+false || echo 4
+false && echo 5 || echo 6
+true || echo 7 && echo 8
+false; echo $?
+! true; echo $?
+! false; echo $?
+### pipes
+echo hello | cat | cat
+printf 'c\na\nb\n' | sort
+printf 'a\nb\n' | while read x; do echo "<$x>"; done
+echo x | { read y; echo $y; }
+true | false; echo $?
+false | true; echo $?
+! true | false; echo $?
+### pipe-into-loop
+i=0
+printf '1\n2\n3\n' | while read n; do i=$((i+n)); echo $i; done
+echo $i
+for i in 3 1 2; do echo $i; done | sort
+### redirect
+echo one > r.tmp
+echo two >> r.tmp
+cat < r.tmp
+cat < r.tmp > r2.tmp
+cat r2.tmp
+> r.tmp
+cat r.tmp
+echo end
+rm r.tmp r2.tmp
+### redirect-order
+echo a >r3.tmp b
+cat r3.tmp
+>r3.tmp echo c
+cat r3.tmp
+f=r3.tmp; echo d > "$f"; cat $f
+rm r3.tmp
+### redirect-errors
+{ echo out; echo err >&2; } 2>/dev/null
+{ echo out; echo err >&2; } >/dev/null 2>&1
+{ echo out; echo err >&2; } 2>&1 | sort
+{ echo err >&2; } 2>e.tmp
+cat e.tmp
+rm e.tmp
+### redirect-loop
+for i in 1 2 3; do echo $i; done > l.tmp
+while read x; do echo "[$x]"; done < l.tmp
+if true; then echo in; fi >> l.tmp
+cat l.tmp
+rm l.tmp
+### redirect-descriptors
+exec 3>d.tmp
+echo to3 >&3
+echo more >&3
+exec 3>&-
+cat d.tmp
+exec 4<d.tmp
+read a <&4
+read b <&4
+exec 4<&-
+echo "$a $b"
+rm d.tmp
+### redirect-swap
+{ echo out; echo err >&2; } 3>&1 1>&2 2>&3 3>&- | cat
+### here-document
+x=5
+cat <<END
+plain $x "$x" '$x' \$x \\ \a
+$(echo sub) $((x+1)) `echo back`
+END
+cat <<'END'
+raw $x $(echo no) \$ \\
+END
+cat <<-END
+	tabs gone
+	  spaces stay
+	END
+echo after
+### here-document-two
+cat <<A; cat <<B
+first
+A
+second
+B
+cat <<A | sort
+z
+y
+A
+### here-document-empty
+cat <<E
+E
+echo x
+cat <<E
+
+E
+### here-document-in-function
+f() {
+  cat <<E
+arg $1
+it's "quoted" ${1:-"x"}
+E
+}
+f one
+f two
+for i in 1 2; do cat <<E
+loop $i
+E
+done
+### here-document-read
+while read a b; do echo "$b $a"; done <<E
+1 one
+2 two three
+E
+### read
+echo 'a b c d' | { read x y; echo "$x|$y"; }
+echo '  a  b  ' | { read x; echo "[$x]"; }
+printf '%s\n' 'a\b' | { read x; echo "$x"; }
+printf '%s\n' 'a\b' | { read -r x; printf '%s\n' "$x"; }
+echo 'a:b:c' | { IFS=: read x y; echo "$x|$y"; }
+printf 'no newline' | { read x; echo "$? $x"; }
+printf '' | { read x; echo "$? [$x]"; }
+printf 'a\\\nb\n' | { read x; echo "$x"; }
+### read-ifs
+echo 'a,b,,c' | { IFS=, read p q r s; echo "[$p][$q][$r][$s]"; }
+echo 'a,b,' | { IFS=, read p q; echo "[$p][$q]"; }
+echo ' a , b ' | { IFS=' ,' read p q; echo "[$p][$q]"; }
+### test-strings
+[ a = a ] && echo 1
+[ a = b ] || echo 2
+[ a != b ] && echo 3
+[ -n a ] && echo 4
+[ -z "" ] && echo 5
+[ a ] && echo 6
+[ "" ] || echo 7
+[ ! a = b ] && echo 8
+[ ] || echo 9
+test -n "" || echo 10
+[ = = = ] && echo 11
+[ -n = -n ] && echo 12
+### test-numbers
+[ 1 -eq 1 ] && echo 1
+[ 1 -ne 2 ] && echo 2
+[ 1 -lt 2 ] && echo 3
+[ 2 -le 2 ] && echo 4
+[ 3 -gt 2 ] && echo 5
+[ 2 -ge 3 ] || echo 6
+[ -5 -lt 3 ] && echo 7
+[ 010 -eq 10 ] && echo 8
+[ 1 -eq 1 -a 2 -eq 3 ] || echo 9
+[ 1 -eq 2 -o 3 -eq 3 ] && echo 10
+### test-files
+echo x > t.tmp
+mkdir tdir.tmp
+[ -e t.tmp ] && echo 1
+[ -f t.tmp ] && echo 2
+[ -d t.tmp ] || echo 3
+[ -d tdir.tmp ] && echo 4
+[ -f tdir.tmp ] || echo 5
+[ -s t.tmp ] && echo 6
+> t.tmp
+[ -s t.tmp ] || echo 7
+[ -e nope.tmp ] || echo 8
+rm t.tmp; rmdir tdir.tmp
+### files
+mkdir g.tmp; cd g.tmp
+> b.c; > a.c; > a.h; > .hidden; > 'x y'
+echo *
+echo *.c
+echo a.?
+echo [ab].c [!a].c
+echo "*.c" '*.c' \*.c
+echo *.none
+x='*.c'; echo $x "$x"
+for f in *; do echo "[$f]"; done
+echo .h*
+cd ..; echo g.tmp/*.c ./g.tmp/a.*
+rm -r g.tmp
+### files-folders
+mkdir f.tmp f.tmp/one f.tmp/two
+> f.tmp/one/a; > f.tmp/two/a; > f.tmp/two/b
+cd f.tmp
+echo */a
+echo */
+echo t*/*
+cd ..
+rm -r f.tmp
+### noglob
+mkdir n.tmp; cd n.tmp; > a; > b
+set -f; echo *; set +f; echo *
+cd ..; rm -r n.tmp
+### printf
+printf 'a\tb\n'
+printf '%s-%s\n' a b c d
+printf '%d %i %5d|%-5d|%05d\n' 1 2 3 4 5
+printf '%x %X %o %u\n' 255 255 8 7
+printf '%c%c\n' hello world
+printf '%5s|%-5s|%.2s\n' ab ab abcdef
+printf '%%\n'
+printf 'no newline'; echo
+printf '%b\n' 'x\ty'
+printf '%s\n'
+printf '%s,' a b c; echo
+printf '\101\102\n'
+printf '%d\n' 0x10 010 "'A"
+### eval
+x='echo hi'
+eval $x
+eval "y=5; echo \$y"
+n=y; eval "echo \$$n"
+eval 'for i in 1 2; do echo $i; done'
+eval false; echo $?
+eval; echo $?
+### set-e
+( set -e; echo a; false; echo b ); echo $?
+( set -e; false || true; echo c ); echo $?
+( set -e; if false; then :; fi; echo d ); echo $?
+( set -e; ! true; echo e ); echo $?
+( set -e; false && true; echo f ); echo $?
+### set-u
+( set -u; echo ${x-ok}; echo $x; echo never ) 2>/dev/null; [ $? -ne 0 ] && echo failed
+### exit-status
+true; echo $?
+false; echo $?
+(exit 42); echo $?
+x=1; echo $?
+nosuchprogram_ 2>/dev/null; echo $?
+### trap-exit
+( trap 'echo bye' EXIT; echo hi )
+( trap 'echo bye $?' 0; exit 3 ); echo $?
+trap 'echo end of script' EXIT
+echo last
+### assignment-for-command
+x=1
+x=2 true
+echo $x
+x=3 sh -c 'echo $x'
+echo $x
+y=5 sh -c 'echo "[$y]"'
+echo "[$y]"
+### export
+a=1; export b=2; c=3; export c
+sh -c 'echo "[$a][$b][$c]"'
+b=9; sh -c 'echo $b'
+unset b; sh -c 'echo "[$b]"'
+### readonly
+readonly r=5
+echo $r
+( r=6; echo never ) 2>/dev/null
+echo $r
+### unset
+x=1; unset x; echo "[$x]"
+f() { echo f; }; unset -f f; f 2>/dev/null || echo gone
+x=2; unset nothing; echo $x
+### sh-c
+sh -c 'echo $0 $1 $2 $#' name a b
+sh -c 'exit 9'; echo $?
+sh -c 'echo "$@"' x 'a b' c
+echo 'echo from stdin $1' | sh -s arg
+### script-file
+echo 'echo "script $1 $#"; exit 4' > s.tmp
+sh s.tmp x y; echo $?
+sh ./s.tmp; echo $?
+rm s.tmp
+### dot
+echo 'v=set; echo "in dot"; return 2; echo never' > dot.tmp
+. ./dot.tmp; echo $? $v
+rm dot.tmp
+### getopts
+o() {
+  OPTIND=1
+  while getopts ab:c x "$@"; do
+    case $x in a) echo a;; b) echo "b=$OPTARG";; c) echo c;; *) echo bad;; esac
+  done
+  shift $((OPTIND-1)); echo "rest: $*"
+}
+o -a -b val -c x y
+o -ac -bval z
+o -a -- -b
+o plain
+o -x 2>/dev/null
+### getopts-quiet
+g() { OPTIND=1; while getopts :ab: x "$@"; do echo "$x $OPTARG"; done; }
+g -a -z -b
+### keywords-as-words
+echo if then else fi do done case esac while for in { } !
+for in in in; do echo $in; done
+### semicolons
+echo a; echo b;echo c
+true;echo $?
+{ echo d;echo e;}
+### newlines-in-quotes
+x="line one
+line two"
+echo "$x"
+echo $x
+echo 'a
+b' c
+### comments
+# whole line
+echo a # rest
+echo a#b
+#
+if true # comment
+then # another
+  echo c
+fi
+### long-if-chain
+for n in 1 15 3 5 7; do
+  if [ $((n%15)) -eq 0 ]; then echo FizzBuzz
+  elif [ $((n%3)) -eq 0 ]; then echo Fizz
+  elif [ $((n%5)) -eq 0 ]; then echo Buzz
+  else echo $n; fi
+done
+### primes
+n=2; out=
+while [ $n -lt 40 ]; do
+  d=2; p=1
+  while [ $((d*d)) -le $n ]; do
+    if [ $((n%d)) -eq 0 ]; then p=0; break; fi
+    d=$((d+1))
+  done
+  [ $p = 1 ] && out="$out $n"
+  n=$((n+1))
+done
+echo $out
+### string-walk
+s=hello; r=
+while [ -n "$s" ]; do
+  rest=${s#?}; c=${s%"$rest"}; r=$c$r; s=$rest
+done
+echo $r
+### path-split
+p=/bin:/usr/bin::/opt
+IFS=:; set -- $p; unset IFS
+echo $#
+for d; do echo "[$d]"; done
+### indirect
+one=first two=second
+for n in one two; do eval "v=\$$n"; echo "$n is $v"; done
+### stack
+push() { eval "s$top=\$1"; top=$((top+1)); }
+pop() { top=$((top-1)); eval "echo \$s$top"; }
+top=0
+push a; push 'b c'; push d
+pop; pop; pop; echo $top
+### quoting-round-trip
+q() { printf "'%s'" "$(printf %s "$1")"; }
+v=$(q 'a b $x "y"')
+eval "echo $v"
+### nested-everything
+for i in 1 2; do
+  case $i in
+    1) if true; then while :; do echo one; break; done; fi;;
+    2) (for j in x y; do echo $i$j; done) | sort -r;;
+  esac
+done
+### tilde
+HOME=/some/where
+echo ~ ~/x "~" \~ a~b x=~
+y=~/z; echo $y
+### ops-without-spaces
+true&&echo 1;false||echo 2
+echo a|cat;echo b
+(echo c)|cat
+{ echo d; }|cat
+### true-loop
+i=0
+while :; do
+  i=$((i+1))
+  [ $i -gt 200 ] && break
+done
+echo $i
+### dollar-alone
+echo $ "$" a$ "a$" '$x' $.
+echo "$ x"
+### special-variables
+[ $$ -gt 0 ] && echo pid
+x=$$; y=$(echo $$); [ $x = $y ] && echo same
+sleep 0 & [ $! -gt 0 ] && echo background
+wait $!; echo $?
+### wait
+(exit 3) & p=$!
+wait $p; echo $?
+(exit 0) & wait; echo $?
+### command
+command echo hi
+f() { echo function; }
+echo() { command echo "mine: $*"; }
+echo x
+unset -f echo
+command -v cd
+command -v nosuchthing_ || echo none
+### alias-off-in-function-name
+name=val
+name() { echo "$name"; }
+name
+### command-in-variable
+c='echo a b'
+$c
+$nothing echo empty first
+"echo" quoted
+e=ech; ${e}o joined
+### assignments-only
+x=$(echo a) y=$x
+echo $y
+x=a; x=${x}b; x=${x}c; echo $x
+x='a  b'; y=$x; echo "$y"
+### last-line-without-newline
+echo no newline at end
+### subshell-functions
+f() { echo f $1; }
+(f a)
+x=$(f b); echo $x
+f c | cat
+(f() { echo inner; }; f)
+f d
+### dash-arguments
+f() { for a; do echo "<$a>"; done; }
+f -- -a --long=x '' - 
+echo - -- x
+### arithmetic-in-tests
+a=3 b=4
+if [ $((a*a+b*b)) -eq $((5*5)) ]; then echo right; fi
+[ "$((a>b))" = 0 ] && echo smaller
+### colon-equals
+: ${a:=1} ${b=2}
+echo $a $b
+: ${a:=9}; echo $a
+### sorting-numbers
+for n in 3 1 2; do echo $n; done | sort | while read n; do printf '%s ' $n; done
+echo
+### multi-line-pipe
+echo b |
+  cat |
+  cat
+true &&
+  echo yes ||
+  echo no
+### unquoted-newline-split
+x=$(printf 'a b\nc\n')
+set -- $x; echo $#
+set -- "$x"; echo $#
+### case-in-loop-with-shift
+set -- -v --file=abc -n 5 rest more
+while [ $# -gt 0 ]; do
+  case $1 in
+    -v) echo verbose;;
+    --file=*) echo "file ${1#--file=}";;
+    -n) echo "n $2"; shift;;
+    -*) echo "unknown $1";;
+    *) break;;
+  esac
+  shift
+done
+echo "$@"
+### tool-cut
+printf 'a:b:c\nno mark\n1:2:3:4\n' > c.tmp
+cut -d: -f2 c.tmp; cut -d : -f 1,3- c.tmp; cut -s -d: -f1 c.tmp
+cut -c1-3 c.tmp; cut -c 2 c.tmp; cut -c-2,5- c.tmp
+rm c.tmp
+### tool-tr
+echo hello | tr a-z A-Z
+echo 'a  b   c' | tr -s ' '
+echo 'a1b2' | tr -d 0-9
+echo 'a b c' | tr ' ' '\n'
+echo 'Hello, World' | tr -cd '[:alpha:]\n'
+echo hello | tr el ip
+echo 'aabbcc' | tr -s a-b x
+echo 'one two' | tr -cs '[:alnum:]' '\n'
+echo 'abc' | tr abc x
+### tool-names
+basename /a/b/c.txt; basename /a/b/c.txt .txt; basename c; basename /a/b/; basename /
+dirname /a/b/c.txt; dirname c; dirname /a; dirname a/b/; dirname / a//b
+### tool-expr
+expr 1 + 2; expr 7 / 2; expr 7 % 3; expr 2 '*' 3 + 4; expr '(' 1 + 2 ')' '*' 3
+expr abc : 'a\(.*\)'; expr abcdef : 'abc'; expr abc = abc; expr 3 '<' 10; expr b '>' a
+expr length hello; expr substr hello 2 3; expr index hello l
+expr 0; echo $?; expr '' '|' x; expr 5 '&' 0; echo $?; expr a : b; echo $?
+### tool-xargs
+echo a b c | xargs echo x
+printf 'a b\nc d\n' | xargs -n 1 echo
+printf 'a b\nc d\n' | xargs -I {} echo '[{}]' '{}{}'
+echo "'one two' three" | xargs -n1 echo
+printf 'a\0b c\0' | xargs -0 -n1 echo
+echo a | xargs false; echo $?
+printf '' | xargs -r echo never
+printf '' | xargs echo once
+### tool-grep
+printf 'apple\nBanana\ncherry pie\na.b\naxb\n' > g.tmp
+grep an g.tmp; grep -i APPLE g.tmp; grep -v a g.tmp; grep -c a g.tmp; grep -n e g.tmp
+grep 'a.b' g.tmp; grep -F 'a.b' g.tmp; grep '^a' g.tmp; grep 'e$' g.tmp; grep '[A-Z]' g.tmp
+grep -E 'pie|xb' g.tmp; grep 'pie\|xb' g.tmp; grep -E '(an){2}' g.tmp; grep 'p\{2\}' g.tmp
+grep -o 'a[a-z]' g.tmp; grep -w pie g.tmp; grep -w pi g.tmp; echo $?; grep -x apple g.tmp
+grep -q apple g.tmp; echo $?; grep -q nothing g.tmp; echo $?; grep -l a g.tmp
+grep -e apple -e cherry g.tmp; grep -E '\<c[a-z]+' g.tmp; grep '\(.\)\1' g.tmp
+rm g.tmp
+### tool-grep-files
+mkdir gd.tmp gd.tmp/in; echo needle > gd.tmp/a; echo hay > gd.tmp/b; echo a needle > gd.tmp/in/c
+grep needle gd.tmp/a gd.tmp/b; grep -h needle gd.tmp/a gd.tmp/b; grep -r needle gd.tmp | sort; grep -rl needle gd.tmp | sort; grep -c needle gd.tmp/a gd.tmp/b
+rm -r gd.tmp
+### tool-sed-s
+echo 'one two one' | sed 's/one/1/'; echo 'one two one' | sed 's/one/1/g'; echo 'one two one' | sed 's/one/1/2'
+echo 'hello world' | sed 's/\(h[a-z]*\) \(w[a-z]*\)/\2 \1/'; echo 'hello' | sed -E 's/(l+)/[\1]/'; echo abc | sed 's/b/[&]/;s/c/\&/'
+echo '/a/b' | sed 's|/|:|g'; echo aaa | sed 's/a*/x/g'; echo baaac | sed 's/a*/x/g'; echo Hello | sed 's/hello/yes/I'
+printf 'a\nb\n' | sed -n 's/a/A/p'; echo 'a.b' | sed 's/\./-/'; echo abc | sed 's/x*/-/g'
+echo 'hello world' | sed 's/\w\+/\u&/g'; echo a,b,c | sed 's/,/\n/g'
+### tool-sed-lines
+seq 10 > s.tmp
+sed -n 3p s.tmp; sed -n '2,4p' s.tmp; sed '3,$d' s.tmp; sed -n '$p' s.tmp; sed '/5/,/7/d' s.tmp; sed -n '/9/,$p' s.tmp
+sed 2q s.tmp; sed -n '2!p' s.tmp | head -2; sed '1~2d' s.tmp; sed -n '8,+1p' s.tmp; sed '2,9d;s/1/one/' s.tmp; sed -n '$=' s.tmp
+sed -n '/3/{s/3/three/;p;}' s.tmp; sed -e 3d -e '4,$d' s.tmp
+rm s.tmp
+### tool-sed-more
+printf 'a\nb\nc\n' | sed '2i\
+before' ; printf 'a\nb\n' | sed '1a after'; printf 'a\nb\n' | sed '2c changed'
+printf '1\n2\n3\n4\n' | sed 'N;s/\n/+/'; printf '1\n2\n3\n' | sed -n '1!G;h;$p'; printf 'a\n\n\nb\n' | sed '/^$/d'
+printf 'x\ny\n' | sed 'y/xy/ab/'; printf 'a\nb\nc\n' | sed ':a;N;$!ba;s/\n/,/g'; printf 'a-b-c\n' | sed ':x;s/-/+/;tx'
+printf 'one\ntwo\n' | sed '='; printf 'no newline' | sed 's/no/a/'; echo; printf 'a\tb\n' | sed -n l
+printf '1\n2\n3\n' | sed '$!d'; printf '1\n2\n3\n' | sed 'n;d'; printf 'k=v\n' | sed 's/=.*//'
+### tool-sed-in-place
+printf 'a\nb\n' > i.tmp; sed -i 's/a/x/' i.tmp; cat i.tmp
+printf 's/x/y/\n/b/d\n' > p.tmp; sed -f p.tmp i.tmp
+sed -n 'w w.tmp' i.tmp; cat w.tmp
+rm i.tmp p.tmp w.tmp
+### tool-sort
+printf 'b 2\na 10\nc 1\na 9\n' > o.tmp
+sort o.tmp; sort -r o.tmp; sort -k2 -n o.tmp; sort -k1,1 -k2,2n o.tmp; sort -k 2,2nr o.tmp
+printf '10\n9\n-1\n2.5\n' | sort -n; printf 'a\nb\na\n' | sort -u; printf 'x:3\ny:1\n' | sort -t: -k2; printf 'b\nA\nc\n' | sort -f
+sort -o o.tmp o.tmp; cat o.tmp; sort -c o.tmp; echo $?
+rm o.tmp
+### tool-uniq
+printf 'a\na\nb\nc\nc\nc\n' | uniq; printf 'a\na\nb\n' | uniq -c; printf 'a\na\nb\n' | uniq -d; printf 'a\na\nb\n' | uniq -u
+### tool-diff
+printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n' > a.tmp; printf '1\n2\nthree\n4\n5\n6\n7\n9\n10\n' > b.tmp
+diff a.tmp b.tmp; echo $?; diff a.tmp a.tmp; echo $?; diff -u a.tmp b.tmp | tail -n +3; diff -q a.tmp b.tmp
+diff -U 1 a.tmp b.tmp | tail -n +3; printf '' > e.tmp; diff e.tmp a.tmp; diff a.tmp e.tmp | head -2; printf 'a B' > c.tmp; printf 'a  b\n' > d.tmp; diff c.tmp d.tmp; diff -i -w c.tmp d.tmp; echo $?
+rm a.tmp b.tmp c.tmp d.tmp e.tmp
+### tool-diff-folders
+mkdir x.tmp y.tmp x.tmp/s y.tmp/s; echo 1 > x.tmp/a; echo 2 > y.tmp/a; echo 1 > x.tmp/only; echo q > x.tmp/s/b; echo r > y.tmp/s/b
+diff -r x.tmp y.tmp; diff -rq x.tmp y.tmp
+rm -r x.tmp y.tmp
+### tool-patch
+seq 30 > a.tmp; sed -e '3s/$/ changed/' -e '20d' -e '29a new' a.tmp > b.tmp
+diff -u a.tmp b.tmp > u.tmp; diff a.tmp b.tmp > n.tmp
+cp a.tmp c.tmp; patch -s c.tmp u.tmp; echo $?; cmp b.tmp c.tmp && echo same
+cp a.tmp c.tmp; patch -s c.tmp n.tmp; cmp b.tmp c.tmp && echo same
+patch -s -R c.tmp u.tmp; cmp a.tmp c.tmp && echo back
+(echo 0; echo 0; cat a.tmp) > c.tmp; patch -s c.tmp u.tmp; head -5 c.tmp; tail -n 3 c.tmp
+rm a.tmp b.tmp c.tmp u.tmp n.tmp
+### tool-awk-fields
+printf 'a 1 x\nb 2 y\nc 3 z\n' > w.tmp
+awk '{ print $2 }' w.tmp; awk '{ print $1, $3 }' w.tmp; awk '{ print $NF, NF, NR }' w.tmp; awk '$2 > 1' w.tmp; awk '/b/' w.tmp
+awk '{ s += $2 } END { print s, s / NR }' w.tmp; awk 'NR == 2, NR == 3 { print "r" $0 }' w.tmp; awk '{ $2 = "-"; print }' w.tmp
+awk 'BEGIN { OFS = ":" } { $1 = $1; print }' w.tmp; awk '{ $5 = "five"; print; print NF }' w.tmp; awk '{ NF = 2; print }' w.tmp
+awk '{ print $1 > "wo.tmp" } END { close("wo.tmp"); while ((getline l < "wo.tmp") > 0) print "got " l }' w.tmp
+rm w.tmp wo.tmp
+### tool-awk-separators
+printf 'a:b::c\n' | awk -F: '{ print NF; for (i = 1; i <= NF; i++) print i "[" $i "]" }'
+echo 'a1b22c' | awk -F'[0-9]+' '{ print $1 $2 $3 }'; echo 'a b,c d,e' | awk 'BEGIN { RS = "," } { print NR ": " $1 }'
+printf 'a\nb\n\nc\nd\n' | awk 'BEGIN { RS = "" } { print NR ": " $1 "+" $2 }'; echo 'a|b' | awk -F'|' '{ print $2 }'
+printf 'x\n' | awk 'BEGIN { ORS = "!\n"; print "a", "b"; OFS = "-"; print "a", "b" } { print }'
+### tool-awk-language
+awk 'BEGIN { for (i = 0; i < 5; i++) { if (i == 1) continue; if (i == 4) break; print i }; while (i > 2) i--; print i; do i++; while (i < 7); print i }'
+awk 'BEGIN { print 1 + 2 * 3, 2 ^ 10, 2 ** 3, 7 % 3, -3 % 2, 1 / 4, 1e6, 1e20, 0.1 + 0.2, 100000 * 100000, 3 / 1 }'
+awk 'BEGIN { x = 5; x += 2; x *= 3; print x, x++, x, ++x, x--, --x; print 1 == 1.0, "a" < "b", "10" < "9", 10 < 9, !0, !"a", 1 && 0, 1 || 0; print (1 > 2 ? "yes" : "no") }'
+awk 'BEGIN { print length("hello"), substr("hello", 2, 3), index("hello", "l"), toupper("abc") tolower("DEF"), substr("hello", 4) }'
+awk 'function f(n) { return n <= 1 ? 1 : n * f(n - 1) } BEGIN { print f(10); print f(20) }'
+awk 'function add(t, k) { t[k]++ } BEGIN { add(a, "x"); add(a, "x"); print a["x"], ("x" in a), ("y" in a), length(a); delete a["x"]; print length(a) }'
+awk 'BEGIN { if (!(3 in a)) print "no"; a[1, 2] = 5; for (k in a) { split(k, p, SUBSEP); print p[1], p[2] } if ((1, 2) in a) print "in" }'
+awk 'BEGIN { print -1 " " -1; print 1 " " 2, 3; print "a" "b" == "ab"; $0 = "x y"; print $2, NF; print substr("abc", 2) }'
+### tool-awk-text
+awk 'BEGIN { s = "aaa"; n = gsub(/a/, "b&", s); print n, s; t = "hello"; sub(/l+/, "[&]", t); print t; u = "a.b.c"; gsub(/\./, "\\&", u); print u }'
+awk 'BEGIN { n = split("a b  c", p); print n, p[1], p[3]; n = split("1,2,3", q, ","); print n, q[2]; print split("", r); print match("foobar", /o+/), RSTART, RLENGTH }'
+awk 'BEGIN { printf "%d %5.2f|%-5s|%05d|%x|%c%c|%s|%%|%e\n", 3.9, 3.14159, "ab", 42, 255, "hello", 65, "s", 12345.678; print sprintf("%3d|%-3d|%+d", 5, 5, 5) }'
+awk 'BEGIN { print int(3.9), int(-3.9), sqrt(16), exp(0), log(1), sin(0), cos(0), atan2(0, -1); x = "3abc"; print x + 1, "" + 0, "0x10" + 0 }'
+echo 'x 5' | awk '{ if ($2 == 5) print "num"; if ($2 == "5") print "str"; if ($1 ~ /^x$/) print "fits"; if ($1 !~ "y") print "not" }'
+awk 'BEGIN { "echo hi" | getline v; print v; print "b\na" | "sort"; close("sort"); r = system("exit 3"); print r; exit 4 } END { print "end" }'; echo $?
+awk -v 'n=3' 'BEGIN { print n * 2; print ENVIRON["HOME"] == "" ? "no" : "yes"; print ARGC, ARGV[1] }' x y
+### tool-awk-programs
+printf 'the cat the dog\na cat\n' | awk '{ for (i = 1; i <= NF; i++) n[$i]++ } END { for (w in n) print n[w], w }' | sort
+seq 20 | awk 'NR % 5 == 0 { print; next } { s += $1 } END { print "s=" s }'
+printf 'a\nb\nc\n' | awk '{ l[NR] = $0 } END { for (i = NR; i; i--) printf "%s%s", l[i], (i > 1 ? " " : "\n") }'
+seq 100 | awk '{ p = $1 > 1; for (d = 2; d * d <= $1; d++) if ($1 % d == 0) { p = 0; break } if (p) o = o " " $1 } END { print o }'
+printf '# c\nk = v\n' > f.tmp; printf '/^#/ { next }\n# comment\n{ print $1 ";" $3 } # more\n' > p.tmp; awk -f p.tmp f.tmp; rm f.tmp p.tmp
+### tool-sums
+printf 'hello\n' > h.tmp; sha256sum h.tmp | cut -c1-64; base64 h.tmp; base64 h.tmp | base64 -d; sha256sum h.tmp > l.tmp; sha256sum -c l.tmp
+seq 200 | base64 | sha256sum | cut -c1-64; cp h.tmp k.tmp; cmp h.tmp k.tmp; echo $?; printf 'help\n' > k.tmp; cmp h.tmp k.tmp; echo $?
+rm h.tmp k.tmp l.tmp
+### tool-gzip
+seq 5000 > z.tmp; sha256sum < z.tmp | cut -c1-64; gzip z.tmp; [ -e z.tmp ] || echo gone; gzip -dc z.tmp.gz | sha256sum | cut -c1-64; gzip -d z.tmp.gz; sha256sum < z.tmp | cut -c1-64
+cat z.tmp | gzip -9 | gzip -d | tail -n 1; printf '' | gzip | gzip -d | wc -c | tr -d ' '
+rm z.tmp
+### tool-tar
+mkdir t.tmp t.tmp/in; echo one > t.tmp/a; echo two > t.tmp/in/b; > t.tmp/empty
+tar -cf t.tar t.tmp; tar -tf t.tar | sort; rm -r t.tmp; tar -xf t.tar; cat t.tmp/a t.tmp/in/b; [ -e t.tmp/empty ] && echo there
+tar -czf t.tgz -C t.tmp a in; mkdir u.tmp; tar -xzf t.tgz -C u.tmp; cat u.tmp/in/b; tar -xOf t.tar t.tmp/a
+rm -r t.tmp u.tmp; rm t.tar t.tgz
+### tool-split
+seq 10 > q.tmp; split -l 4 q.tmp q_; cat q_ab; cat q_aa q_ab q_ac | cmp - q.tmp && echo same; rm q.tmp q_aa q_ab q_ac
+### tool-time-out
+timeout 5 echo quick; echo $?; timeout 1 sleep 100000; echo $?
+### tool-tail-head
+seq 10 | tail -n 2; seq 10 | tail -n +9; seq 10 | head -n 2; seq 10 | head -2; seq 10 > n.tmp; tail -2 n.tmp; tail -n +10 n.tmp; rm n.tmp
+### tool-files
+mkdir -p d.tmp/a/b/c; mkdir -p d.tmp/a; echo $?; echo 1 > d.tmp/a/x; echo 2 > d.tmp/a/b/y; cp -r d.tmp/a d.tmp/k; cat d.tmp/k/b/y
+cp d.tmp/a/x d.tmp/a/b/y d.tmp/k/b/c; ls d.tmp/k/b/c; mv d.tmp/a/x d.tmp/a/b/y d.tmp; ls d.tmp; ls d.tmp/a
+echo old > d.tmp/x; mv d.tmp/y d.tmp/x; cat d.tmp/x; ls d.tmp; rm -f nothing.tmp; echo $?; rm nothing.tmp 2>/dev/null; echo $?
+touch -d @1000000000 d.tmp/x 2>/dev/null; [ d.tmp/x -ot d.tmp/k/x ] && echo older; rm -rf d.tmp nothing.tmp; [ -e d.tmp ] || echo gone
+### tool-find
+mkdir -p f.tmp/a/b f.tmp/c; echo 1 > f.tmp/one.txt; echo 22222 > f.tmp/a/two.txt; > f.tmp/a/b/three.c; echo 4 > f.tmp/.hid
+find f.tmp | sort; find f.tmp -name '*.txt' | sort; find f.tmp -type d | sort; find f.tmp -type f -empty; find f.tmp -name '*.c' -o -name 'c' | sort
+find f.tmp -maxdepth 1 -type f | sort; find f.tmp ! -name '*.txt' -type f | sort; find f.tmp -size +2c -type f; find f.tmp -name 't*' -exec echo got {} \; | sort
+find f.tmp -name '*.txt' -exec cat {} + | sort; find f.tmp \( -name a -prune \) -o -type f -print | sort; find f.tmp -name '*.txt' -print0 | xargs -0 cat | sort
+find f.tmp -name '*.txt' -delete; find f.tmp -type f | sort; (cd f.tmp; find . -name '*.c'; find -type d | sort); rm -r f.tmp
+### tool-seq-date-wc
+seq 3; seq 2 4; seq 1 3 10; seq 5 -2 0; seq -s , 4; seq -w 8 10
+date -u -d @1000000000 '+%Y-%m-%d %H:%M:%S %j %a %b %A %B %y %e %I%p %u %w %s %%'; date -u -d @1709251199 +%F_%T_%j
+printf 'a b\nc\n' | wc -l | tr -d ' '; printf 'a b\nc\n' > w.tmp; wc w.tmp | tr -s ' ' | sed 's/^ //'; wc -l w.tmp; wc -c < w.tmp | tr -d ' '; rm w.tmp
+echo x | tee t1.tmp t2.tmp; echo y | tee -a t1.tmp; cat t1.tmp t2.tmp; cat -n t1.tmp; echo in | cat t2.tmp -; rm t1.tmp t2.tmp; seq 5 | head -n -2; seq 5 | head -c 3; seq 5 | tail -c 4
+env A=1 sh -c 'echo $A'; A=1 env -u A sh -c 'echo [$A]'

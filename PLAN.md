@@ -15,7 +15,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 | Memory | Files mapped, shared pages, swap | A heap that grows, shared memory blocks; no mapping, no swap | 3 |
 | Programs | Priorities, limits, services that restart | Fair turns for all; nothing restarts by itself | 3 |
 | People | Accounts, permissions, administrator | One user who may do everything | 4 |
-| Shell | Scripts with if/for/functions, `*.txt` | Pipes, variables, `&&`; no loops or wildcards; 250 characters a line | 5 |
+| Shell | Scripts with if/for/functions, `*.txt` | Scripts as in a POSIX shell, about 120 tools; no job control or history search yet | 5 |
 | Text | Every language | Programs draw and type ASCII; only the browser knows Unicode | 6 |
 | Network | IPv4 and IPv6, firewall, sharing | IPv4, TCP, UDP, TLS 1.3; early packets are dropped, no congestion control | 7 |
 | Software | Package manager, signed updates | Programs are fixed when RDX is built | 8 |
@@ -99,7 +99,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 3.6 Limits per program: memory, processor, open files (M)
 - [ ] 3.7 Waiting without polling: a futex, and one call that waits for files, sockets, timers, processes and windows (M)
 - [ ] 3.8 All network and local calls sleep until woken instead of retrying (M)
-- [ ] 3.9 Timers finer than 10 ms; no ticking when idle, so that an idle RDX uses next to no processor (M)
+- [x] 3.9 Timers finer than 10 ms; no ticking when idle, so that an idle RDX uses next to no processor (M)
 - [ ] 3.10 Services: described in files, started in order, restarted when they die, `service` and a Control panel page (M)
 - [ ] 3.11 Tasks at set times (cron) (S)
 - [ ] 3.12 Shared libraries: one copy of `gui`, `ui` and `tls` for all programs (L)
@@ -126,15 +126,15 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 
 ## Wave 5: shell and tools
 
-- [ ] 5.1 Wildcards `*`, `?`, `[a-z]`, `{a,b}`, `~` (S)
-- [ ] 5.2 `if`, `for`, `while`, `case`, functions, `$(...)`, `$((1+2))`, arguments, single quotes, here-documents (L)
-- [ ] 5.3 Command lines of any length (now 250 characters) (S)
+- [x] 5.1 Wildcards `*`, `?`, `[a-z]`, `{a,b}`, `~` (S)
+- [x] 5.2 `if`, `for`, `while`, `case`, functions, `$(...)`, `$((1+2))`, arguments, single quotes, here-documents (L)
+- [x] 5.3 Command lines of any length (now 250 characters) (S)
 - [ ] 5.4 Job control: Ctrl+Z, `jobs`, `fg`, `bg` (M)
 - [ ] 5.5 History kept across restarts, Ctrl+R search, grey suggestions, colours as you type, Tab for options (M)
-- [ ] 5.6 Aliases, `~/.shrc`, a prompt you can change (S)
-- [ ] 5.7 `2>`, `2>&1`, `|&` (S)
-- [ ] 5.8 Missing tools: `ln`, `chmod`, `stat`, `file`, `diff`, `patch`, `cut`, `tr`, `sed`, `awk`, `xargs`, `basename`, `dirname`, `test`, `expr`, `bc`, `cal`, `which`, `time`, `watch`, `timeout`, `split`, `cmp`, `sha256sum`, `base64`, `strings`, `mktemp`, `nice`, `pgrep`, `pkill`, `lsof` (L together)
-- [ ] 5.9 `tar`, `zip`, `unzip`, `gzip` (M)
+- [x] 5.6 Aliases, `~/.shrc`, a prompt you can change (S)
+- [x] 5.7 `2>`, `2>&1`, `|&` (S)
+- [~] 5.8 (all but `ln` and `chmod`, which need 2.7, `nice`, which needs 3.7, and `lsof`) Missing tools: `ln`, `chmod`, `stat`, `file`, `diff`, `patch`, `cut`, `tr`, `sed`, `awk`, `xargs`, `basename`, `dirname`, `test`, `expr`, `bc`, `cal`, `which`, `time`, `watch`, `timeout`, `split`, `cmp`, `sha256sum`, `base64`, `strings`, `mktemp`, `nice`, `pgrep`, `pkill`, `lsof` (L together)
+- [x] 5.9 `tar`, `zip`, `unzip`, `gzip` (M)
 - [ ] 5.10 A `less` with search, and `man` pages for every program, also as a help app (M)
 - [ ] 5.11 Terminal: tabs, split panes, a long history to scroll and search, links to click, all the usual escape codes (M)
 - [ ] 5.12 `ssh` and `scp`, and an SSH server (off unless switched on) (L)
@@ -296,18 +296,18 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 If it has a screen and does not run Doom, it does not count as a computer.
 "Runs" means a person can play all of it, not that a title picture appears.
 
-- [ ] 14.1 Keys as they go down and up, several at once, for programs in windows and with the whole screen (now they only get typed characters): walk, turn and shoot together (M)
-- [ ] 14.2 The mouse kept by a window: movement without end, pointer hidden, Esc gives it back (S)
-- [ ] 14.3 The C library parts it needs: files read at a place in them, `sscanf`, `qsort`, `atexit` and the like, a header with the usual names (13.1 begins here) (M)
-- [ ] 14.4 A timer good for 35 steps a second without drift (with 3.9), and pictures that never tear (S)
-- [ ] 14.5 Doom itself: the published source (GPL), kept in its own folder with its licence, with only the screen, keys, sound and clock written for RDX. **Asked for first**: the download, and which version (M)
-- [ ] 14.6 The game data: the free Freedoom levels, or the user's own `DOOM.WAD` dropped into Files. **Asked for first** (S)
-- [ ] 14.7 A window that can be any size, sharp and in the right shape; F11 for the whole screen (S)
-- [ ] 14.8 Sound effects: 8 at once, louder when near, from the correct side (S)
-- [ ] 14.9 Music: the game's scores played by a synthesizer of our own (M)
-- [ ] 14.10 Saved games and settings that are there after a restart (S)
+- [x] 14.1 Keys as they go down and up, several at once, for programs in windows and with the whole screen (now they only get typed characters): walk, turn and shoot together (M)
+- [x] 14.2 The mouse kept by a window: movement without end, pointer hidden, Esc gives it back (S)
+- [x] 14.3 The C library parts it needs: files read at a place in them, `sscanf`, `qsort`, `atexit` and the like, a header with the usual names (13.1 begins here) (M)
+- [x] 14.4 A timer good for 35 steps a second without drift (with 3.9), and pictures that never tear (S)
+- [x] 14.5 Doom itself: the published source (GPL), kept in its own folder with its licence, with only the screen, keys, sound and clock written for RDX. **Asked for first**: the download, and which version (M)
+- [x] 14.6 The game data: the free Freedoom levels, or the user's own `DOOM.WAD` dropped into Files. **Asked for first** (S)
+- [x] 14.7 A window that can be any size, sharp and in the right shape; F11 for the whole screen (S)
+- [x] 14.8 Sound effects: 8 at once, louder when near, from the correct side (S)
+- [x] 14.9 Music: the game's scores played by a synthesizer of our own (M)
+- [x] 14.10 Saved games and settings that are there after a restart (S)
 - [ ] 14.11 Two players over the network, on two machines running RDX (M)
-- [ ] 14.12 An icon, a place in the start menu, a file type for `.wad`, a page in Help (S)
+- [x] 14.12 An icon, a place in the start menu, a file type for `.wad`, a page in Help (S)
 
 **Check:** the game's own recorded demos play to the end with the same result as on other systems (that proves all of the game's rules, step by step); 35 pictures a second at 1280x800 with a core to spare; a level finished by keys sent from a test; saved, restarted, loaded, still there; an hour of demos leaves memory where it was.
 
@@ -319,8 +319,8 @@ Waves 1 and 2 come first: nearly everything else stands on them. After that
 the waves are mixed, so that each stretch has something to see as well:
 
 1. **Solid:** 1.1-1.4, 1.6-1.8, 1.11 (done)
-2. **Disk:** 2.1-2.6, 2.12, then 3.13
-3. **Doom:** 14.1-14.10, 14.12 (with 3.9)
+2. **Disk:** 2.1-2.6, 2.12, then 3.13 (done)
+3. **Doom:** 14.1-14.10, 14.12 (with 3.9) (done)
 4. **Handy:** 5.1-5.3, 5.6-5.9, 9.4, 9.20, 11.5
 5. **Quick:** 3.1, 3.5, 3.7-3.9, 11.1, 11.3, 11.4
 6. **Safe:** 1.9, 1.10, 1.12, 2.7, 4.1-4.4
@@ -337,3 +337,5 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-26: 1.1, 1.2, 1.3, 1.8, 1.11, 1.15 (part of Solid): full smoke passes with 1 and 4 processors, the network part also with 8; `primes` and `pingpong` as fast as before. Not tried on a real PC.
 - 2026-12-26: **Solid finished** with 1.4, 1.6, 1.7: the desktop is back within a second of a crash, windows and unsaved text as they were, a locked screen still locked; a stuck window is greyed after 5 s; with all 512 MB taken new programs still open. Not tested: a real PC, a crash of the desktop while the browser plays a video.
 - 2026-12-26: **Disk finished** (2.1-2.6, 2.12, 3.13): 3 GB written, copied and read back with 512 MB of memory (98 MB/s written, 260 MB/s read, in QEMU); 1,504 + 1,200 power cuts on a pretended disk that loses and reorders writes (`tools/fstest`), 318 more while moving over from the old format, no damage; 500 of 500 sudden stops of the whole machine in QEMU while it wrote, every file whole; a copy of a real old disk moved over with all files, as it was and made 8 GB. Smoke has a sixth part, `disk` (`RDX_CUTS=500`, `RDX_BIG=1` for the long runs). Repairing brings back what can still be read, not everything. Not tested: a real PC, disks over 8 GB, a program that ignores being asked to end.
+- 2026-12-26: **Doom finished** (14.1-14.10, 14.12, 3.9): the four recorded demos of Freedoom play to their ends (95-157 pictures a second when not held back), a level is finished by keys sent from a test, 35 pictures a second over the whole screen with the processor busy 9 % of the time; an hour of demos: memory 300.8 MiB at its start and at its end, no gaps in the sound, still answers. A demo that ends as recorded shows that the rules are followed, but the same demos were not played by another Doom for comparison: nothing from the downloads was run on the PC. Not there: two players, `-merge`, most of DEHACKED (only texts and frames). Not tested: a real PC, real loudspeakers, the original `DOOM.WAD`.
+- 2026-12-26: 5.1, 5.2, 5.3, 5.6, 5.7, 5.9 and nearly all of 5.8 (part of Handy): 137 shell scripts print in RDX exactly what they print under dash with the GNU tools (`tools/shtests`). `sleep` counts seconds now, `mv` replaces a file in one step (1,504 more pretended power cuts, no damage), `setjmp` is in the C library. `bc`, `zip`, `watch`, `cal` and `file` were only checked by a few examples each.

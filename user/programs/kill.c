@@ -11,19 +11,19 @@ int main(int argc, char **argv) {
         if (argv[i][0] == '-') {
             number = atoi(argv[i] + 1);
             if (number < 1 || number > 31) {
-                printf("kill: %s is not a signal (use 2, 9 or 15)\n", argv[i]);
+                eprintf("kill: %s is not a signal (use 2, 9 or 15)\n", argv[i]);
                 return 1;
             }
             continue;
         }
         targets++;
         if (kill(atoi(argv[i]), number) != 0) {
-            printf("kill: no process %s\n", argv[i]);
+            eprintf("kill: no process %s\n", argv[i]);
             failed = 1;
         }
     }
     if (!targets) {
-        printf("usage: kill [-signal] <pid>...   (signals: 2 interrupt, 15 terminate, 9 kill)\n");
+        eprintf("usage: kill [-signal] <pid>...   (signals: 2 interrupt, 15 terminate, 9 kill)\n");
         return 1;
     }
     return failed;

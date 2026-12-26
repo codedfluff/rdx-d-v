@@ -97,12 +97,12 @@ static int window_again(int client, const gui_message *m) {
 }
 
 /* Watch over the real desktop. Its exit code, once it is really over. */
-static int watch_over(const char *arguments) {
-    char line[300];
+static int watch_over(char **argv, int argc) {
+    char *all[40] = {"desktop", "--itself"};
     u64 crashed[3] = {0};
-    snprintf(line, sizeof(line), "desktop --itself %s", arguments);
+    for (int i = 1; i < argc && i < 37; i++) all[i + 1] = argv[i];
     for (;;) {
-        int pid = spawn(line, -1, -1);
+        int pid = spawn_args(all, -1, -1, -1);
         if (pid < 0) {
             printf("desktop: %s\n", last_error());
             return 1;
@@ -124,7 +124,8 @@ static int watch_over(const char *arguments) {
             }
             sleep_ms(3000);
         }
-        strcpy(line, "desktop --again");
+        all[1] = "--again";
+        all[2] = NULL;
     }
 }
 

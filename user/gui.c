@@ -95,7 +95,7 @@ int gui_is_graphical(const char *name) {
 int gui_launch(const char *cmdline) {
     char name[64];
     size_t n = 0;
-    while (cmdline[n] && cmdline[n] != ' ' && n < sizeof(name) - 1) {
+    while (cmdline[n] && cmdline[n] != ' ' && cmdline[n] != ARG_SEPARATOR && n < sizeof(name) - 1) {
         name[n] = cmdline[n];
         n++;
     }
@@ -103,11 +103,14 @@ int gui_launch(const char *cmdline) {
     int graphical = gui_is_graphical(name);
     if (graphical < 0) return -1;
     if (graphical) return spawn(cmdline, -1, -1);
-    char line[256] = "terminal ";
-    size_t at = strlen(line);
-    for (const char *p = cmdline; *p && at < sizeof(line) - 1; p++) line[at++] = *p;
-    line[at] = 0;
-    return spawn(line, -1, -1);
+    char *line = malloc(strlen(cmdline) + 16);
+    if (!line) return -1;
+    strcpy(line, "terminal ");
+    if (strchr(cmdline, ARG_SEPARATOR)) line[8] = ARG_SEPARATOR;
+    strcat(line, cmdline);
+    int pid = spawn(line, -1, -1);
+    free(line);
+    return pid;
 }
 
 static int send_message(const gui_message *m) {

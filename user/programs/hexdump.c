@@ -5,7 +5,7 @@ int main(int argc, char **argv) {
     size_t len;
     unsigned char *data = (unsigned char *)read_all(argc > 1 ? argv[1] : NULL, &len);
     if (!data) {
-        printf("hexdump: %s: no such file\n", argv[1]);
+        eprintf("hexdump: %s: no such file\n", argv[1]);
         return 1;
     }
     for (size_t row = 0; row < len; row += 16) {

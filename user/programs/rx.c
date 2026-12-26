@@ -1285,7 +1285,7 @@ int main(int argc, char **argv) {
         size = file_read(name, NULL, 0);
     }
     if (size < 0) {
-        printf("rx: cannot find %s\n", argv[1]);
+        eprintf("rx: cannot find %s\n", argv[1]);
         return 1;
     }
     char *source = malloc((size_t)size + 1);

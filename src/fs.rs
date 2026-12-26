@@ -543,7 +543,8 @@ pub fn remove(key: &str) -> bool {
 
 /// Give a file or directory (with everything in it) another name or place.
 /// Nothing may be at the new path yet.
-pub fn rename(from: &str, to: &str) -> Result<(), &'static str> {
+/// With `replace` a file that is there already is replaced, in one step.
+pub fn rename(from: &str, to: &str, replace: bool) -> Result<(), &'static str> {
     if in_proc(from) || in_proc(to) {
         return Err(PROC_READ_ONLY);
     }
@@ -551,8 +552,13 @@ pub fn rename(from: &str, to: &str) -> Result<(), &'static str> {
         return Err("that is not a usable name");
     }
     run(|s| {
-        if !matches!(s.find(to)?, Found::Nothing) {
-            return s.fail("something with the new name already exists");
+        if from == to && replace {
+            return Ok(());
+        }
+        match s.find(to)? {
+            Found::Nothing => {}
+            Found::File(_) | Found::Boot(_) if replace => {}
+            _ => return s.fail("something with the new name already exists"),
         }
         if to.strip_prefix(from).is_some_and(|rest| rest.starts_with('/')) {
             return s.fail("a directory cannot be moved into itself");
@@ -565,15 +571,30 @@ pub fn rename(from: &str, to: &str) -> Result<(), &'static str> {
                 s.room(data.len() as u64)?;
                 s.v.write_whole(to_dir, to_name, &data, clock::now())?;
                 s.forget_boot(from);
+                s.forget_boot(to);
                 Ok(())
             }
             _ if from.is_empty() => s.fail("the root directory cannot be moved"),
             _ => {
                 let (parent, name) = split_parent(from);
                 let dir = s.existing_folder(parent, "no such directory")?;
-                s.v.rename((dir, name), (to_dir, to_name), clock::now())
+                s.v.rename((dir, name), (to_dir, to_name), replace, clock::now())?;
+                s.forget_boot(to);
+                Ok(())
             }
         }
+    })
+}
+
+/// Say when a file or directory was last changed.
+pub fn set_time(key: &str, when: u64) -> Result<(), &'static str> {
+    if in_proc(key) {
+        return Err(PROC_READ_ONLY);
+    }
+    run(|s| match s.find(key)? {
+        Found::Nothing => s.fail("no such file or directory"),
+        Found::Boot(_) => Ok(()), // (it has the time of the boot disk)
+        Found::File(file) | Found::Dir(file) => s.v.set_time(file, when),
     })
 }
 

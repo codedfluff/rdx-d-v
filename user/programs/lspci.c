@@ -17,7 +17,7 @@ int main(int argc, char **argv) {
     size_t len = 0;
     char *text = read_all("/proc/pci", &len);
     if (!text) {
-        printf("lspci: cannot read /proc/pci\n");
+        eprintf("lspci: cannot read /proc/pci\n");
         return 1;
     }
     for (char *line = text; *line;) {

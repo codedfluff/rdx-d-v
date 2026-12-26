@@ -435,14 +435,14 @@ static void type_names(int master) {
 
 int main(int argc, char **argv) {
     GUI_PROGRAM();
-    char command[256];
-    strcpy(command, argc > 1 ? command_tail() : "sh");
+    /* One argument may be a whole command line: terminal "ls -l". */
+    char *command = argc > 2 ? join_args(argv + 1) : argc > 1 ? argv[1] : "sh";
     int for_program = argc > 1;
     if (for_program) {
         /* The program's name, as the title: "Terminal - name.exe". */
         char name[48];
         size_t n = 0;
-        while (argv[1][n] && n < 40) {
+        while (argv[1][n] && argv[1][n] != ' ' && n < 40) {
             name[n] = argv[1][n];
             n++;
         }

@@ -36,7 +36,7 @@ int main(void) {
 
     /* Another program writes after a delay: poll wakes when it does, not
        at the time limit. */
-    int child = spawn("sleep 200", -1, -1);
+    int child = spawn("sleep 0.2", -1, -1);
     int helper = spawn("echo late", -1, a[1]);
     started = uptime_ms();
     n = poll(p, 2, 5000);

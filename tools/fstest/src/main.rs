@@ -288,13 +288,15 @@ fn work(d: &mut Disk, v: &mut Volume, m: &mut Model, rng: &mut Rng, large: u64, 
             let Some(p) = known else { return Ok(()) };
             let (from, to) = (dir_of(d, v, &p)?, dir_of(d, v, &path)?);
             let last = split(&p).1.to_string();
-            match ask(d, v, |v| v.rename((from, &last), (to, &name), clock)) {
-                Err(Error::Exists) => assert!(m.contains_key(&path)),
+            let replace = rng.below(2) == 0;
+            match ask(d, v, |v| v.rename((from, &last), (to, &name), replace, clock)) {
+                Err(Error::Exists) => assert!(m.contains_key(&path) && !(replace && m[&path] != Thing::Dir)),
                 Err(Error::Full) => {}
                 other => {
                     other?;
                     let what = m.remove(&p).unwrap();
-                    assert_eq!(m.insert(path, what), None);
+                    let was = m.insert(path.clone(), what);
+                    assert!(was.is_none() || (replace && path != p && was != Some(Thing::Dir)));
                 }
             }
         }

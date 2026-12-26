@@ -334,7 +334,7 @@ static int key(int k) {
 int main(void) {
     GUI_PROGRAM();
     if (gui_connect() < 0) {
-        printf("calc: the desktop is not running (start it with: desktop)\n");
+        eprintf("calc: the desktop is not running (start it with: desktop)\n");
         return 1;
     }
     win = gui_window_new(W, H, "Calculator");

@@ -116,7 +116,7 @@ def chrome_boxes():
 def rdx_boxes():
     env = dict(os.environ, TRY_MEM="1G", TRY_TIMEOUT=str(int(60 + WAIT * 2)),
                TRY_EXTRA="-smp 2 -netdev user,id=n0 -device e1000,netdev=n0")
-    out = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "try.py"), "sleep 5000", "set BROWSER_BOXES=1", f"set BROWSER_WIDTH={WIDTH}", "set BROWSER_HEIGHT=800",
+    out = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "try.py"), "sleep 5", "set BROWSER_BOXES=1", f"set BROWSER_WIDTH={WIDTH}", "set BROWSER_HEIGHT=800",
                           f"set BROWSER_WAIT={int(WAIT * 1000)}", f"browser --dump {RDX_URL}"],
                          capture_output=True, encoding="utf-8", errors="replace", env=env, cwd=ROOT).stdout
     boxes = []

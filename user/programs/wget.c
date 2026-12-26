@@ -17,7 +17,7 @@ static i64 find(const char *data, size_t len, const char *needle) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        printf("usage: wget <url> [file]\n");
+        eprintf("usage: wget <url> [file]\n");
         return 1;
     }
     /* Pull the URL apart: http(s)://host[:port]/path */
@@ -37,12 +37,12 @@ int main(int argc, char **argv) {
 
     unsigned char ip[4];
     if (net_resolve(host, ip) != 0) {
-        printf("wget: cannot find the address of %s\n", host);
+        eprintf("wget: cannot find the address of %s\n", host);
         return 1;
     }
     int fd = tcp_connect(ip, port);
     if (fd < 0) {
-        printf("wget: could not connect to %s (%d.%d.%d.%d) port %d\n", host, ip[0], ip[1], ip[2], ip[3], port);
+        eprintf("wget: could not connect to %s (%d.%d.%d.%d) port %d\n", host, ip[0], ip[1], ip[2], ip[3], port);
         return 1;
     }
     tls_session *tls = NULL;
@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
         char why[160];
         tls = tls_connect(fd, host, why);
         if (!tls) {
-            printf("wget: the secure connection failed: %s\n", why);
+            eprintf("wget: the secure connection failed: %s\n", why);
             if (strstr(why, "untrusted certificate"))
                 printf("      (to download anyway, without knowing who you are talking to: set TLS_INSECURE=1)\n");
             return 1;
@@ -68,7 +68,7 @@ int main(int argc, char **argv) {
     }
     size_t request_len = (size_t)(r - request);
     if (tls ? tls_write(tls, request, request_len) != 0 : fd_write(fd, request, request_len) < 0) {
-        printf("wget: the connection was lost while sending the request\n");
+        eprintf("wget: the connection was lost while sending the request\n");
         return 1;
     }
 
@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
     for (;;) {
         if (len + 16384 > cap) reply = realloc(reply, cap *= 2);
         if (!reply) {
-            printf("wget: out of memory\n");
+            eprintf("wget: out of memory\n");
             return 1;
         }
         i64 got = tls ? tls_read(tls, reply + len, 16384, 15000) : read(fd, reply + len, 16384);
@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
     /* Headers end at the first blank line; the rest is the content. */
     i64 split = find(reply, len, "\r\n\r\n");
     if (split < 0 || len < 12 || memcmp(reply, "HTTP/", 5) != 0) {
-        printf("wget: the server did not send a valid HTTP reply (%d bytes received)\n", (int)len);
+        eprintf("wget: the server did not send a valid HTTP reply (%d bytes received)\n", (int)len);
         return 1;
     }
     char *body = reply + split + 4;
@@ -109,7 +109,7 @@ int main(int argc, char **argv) {
         if (security[0]) printf("connection: %s\n", security);
         if (code != 200) return 1;
         if (file_write(argv[2], body, body_len) != 0) {
-            printf("wget: could not save %s: %s\n", argv[2], last_error());
+            eprintf("wget: could not save %s: %s\n", argv[2], last_error());
             return 1;
         }
         printf("saved %d bytes as %s\n", (int)body_len, argv[2]);

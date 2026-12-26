@@ -2132,7 +2132,7 @@ int main(int argc, char **argv) {
         }
     }
     if (!source) {
-        printf("usage: c-comp <file.c> [-o output.exe]\n");
+        eprintf("usage: c-comp <file.c> [-o output.exe]\n");
         return 1;
     }
 

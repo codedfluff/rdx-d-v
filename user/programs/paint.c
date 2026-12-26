@@ -540,13 +540,13 @@ int main(int argc, char **argv) {
     if (!(argc > 1 && strcmp(argv[1], "--screen") == 0) && gui_connect() >= 0) return run_in_window(argc > 1 ? argv[1] : NULL);
     int events = display_open(&screen);
     if (events < 0) {
-        printf("paint: cannot use the display: %s\n", last_error());
+        eprintf("paint: cannot use the display: %s\n", last_error());
         return 1;
     }
     view = canvas_new(screen.width, screen.height);
     if (!view.pixels || !paper_fits(screen.width, screen.height - TOOLBAR)) {
         close(events);
-        printf("paint: not enough memory for a %dx%d picture\n", screen.width, screen.height);
+        eprintf("paint: not enough memory for a %dx%d picture\n", screen.width, screen.height);
         return 1;
     }
     touched_all();
@@ -582,7 +582,7 @@ int main(int argc, char **argv) {
         }
     }
     close(events); /* the console takes the screen back */
-    printf("paint: %d stroke(s), %d mouse event(s), %d click(s), pointer ended at %d,%d\n", strokes, moves, clicks,
+    eprintf("paint: %d stroke(s), %d mouse event(s), %d click(s), pointer ended at %d,%d\n", strokes, moves, clicks,
            x, y);
     return 0;
 }

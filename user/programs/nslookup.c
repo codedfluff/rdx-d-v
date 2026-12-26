@@ -9,7 +9,7 @@ int main(int argc, char **argv) {
             printf("the network is not configured (see: net)\n");
             return 1;
         }
-        printf("usage: nslookup <name>...   (asking the DNS server at %d.%d.%d.%d)\n", c[12], c[13], c[14], c[15]);
+        eprintf("usage: nslookup <name>...   (asking the DNS server at %d.%d.%d.%d)\n", c[12], c[13], c[14], c[15]);
         return 1;
     }
     int status = 0;

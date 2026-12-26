@@ -216,6 +216,8 @@ pub enum Fd {
     Stream { rx: Arc<Pipe>, tx: Arc<Pipe> },
     /// A name a server is listening on; reading is done with local_accept.
     Listener(Arc<crate::local::Listener>),
+    /// /dev/null: takes everything, has nothing.
+    Null,
 }
 
 impl Fd {
@@ -227,6 +229,9 @@ impl Fd {
     }
 
     pub fn open(name: &str, mode: fs::Mode) -> Result<Fd, &'static str> {
+        if name == "dev/null" {
+            return Ok(Fd::Null);
+        }
         if mode != fs::Mode::Read && crate::procfs::entry(name).is_some_and(crate::procfs::writable) {
             return Ok(Fd::ProcWrite(Arc::new(ProcSink { name: String::from(name), data: IrqLock::new(Vec::new()) })));
         }
@@ -259,7 +264,7 @@ impl Fd {
             Fd::Console => (input::available(), true, false),
             Fd::PipeRead(pipe) => pipe.read_ready(),
             Fd::PipeWrite(pipe) => pipe.write_ready(),
-            Fd::File(_) | Fd::Data { .. } | Fd::ProcWrite(_) => (true, true, false),
+            Fd::File(_) | Fd::Data { .. } | Fd::ProcWrite(_) | Fd::Null => (true, true, false),
             Fd::Socket(socket) => net::readiness(socket.id()),
             Fd::PtyMaster(pty) => pty.master_ready(),
             Fd::PtySlave(pty) => pty.slave_ready(),
@@ -342,6 +347,7 @@ impl Fd {
     pub fn write(&mut self, data: &[u8]) -> Transfer {
         match self {
             Fd::PipeWrite(pipe) => pipe.write(data),
+            Fd::Null => Transfer::Done(data.len()),
             Fd::File(file) => match file.write(data) {
                 Ok(()) => Transfer::Done(data.len()),
                 Err(_) if fs::waiting() => Transfer::WouldBlock,
@@ -395,6 +401,7 @@ impl Clone for Fd {
             Fd::Display(handle) => Fd::Display(handle.clone()),
             Fd::Stream { rx, tx } => Fd::stream(rx.clone(), tx.clone()),
             Fd::Listener(listener) => Fd::Listener(listener.clone()),
+            Fd::Null => Fd::Null,
         }
     }
 }

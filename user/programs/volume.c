@@ -24,12 +24,12 @@ int main(int argc, char **argv) {
         char line[64];
         snprintf(line, sizeof(line), "sound.volume=%d\nsound.muted=%d\n", volume, muted);
         if (argc == 2 && file_write("/proc/settings", line, strlen(line)) < 0) {
-            printf("volume: could not change it\n");
+            eprintf("volume: could not change it\n");
             return 1;
         }
     }
     if (argc > 2) {
-        printf("usage: volume [0-100 | +N | -N | mute | unmute]\n");
+        eprintf("usage: volume [0-100 | +N | -N | mute | unmute]\n");
         return 1;
     }
     printf("volume %d%%%s\n", volume, muted ? ", muted" : "");

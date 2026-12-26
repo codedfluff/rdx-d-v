@@ -274,7 +274,7 @@ static void draw(void) {
 int main(void) {
     GUI_PROGRAM();
     if (gui_connect() < 0) {
-        printf("blocks: the desktop is not running (start it with: desktop)\n");
+        eprintf("blocks: the desktop is not running (start it with: desktop)\n");
         return 1;
     }
     win = gui_window_new(W, H, "Blocks");

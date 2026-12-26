@@ -25,12 +25,12 @@ static void finish(int card) {
 
 static int tone(int hz, int ms) {
     if (hz < 20 || hz > 20000 || ms < 1 || ms > 60000) {
-        printf("play: a tone is 20 to 20000 Hz, for 1 to 60000 ms\n");
+        eprintf("play: a tone is 20 to 20000 Hz, for 1 to 60000 ms\n");
         return 1;
     }
     int card = sound_open(48000);
     if (card < 0) {
-        printf("play: there is no sound card RDX can use (cat /proc/sound)\n");
+        eprintf("play: there is no sound card RDX can use (cat /proc/sound)\n");
         return 1;
     }
     /* A sine by rotation: each step turns (x, y) by the same small angle. */
@@ -70,14 +70,14 @@ static unsigned le(const unsigned char *p, int bytes) {
 }
 
 static int wrong(const char *path, const char *why) {
-    printf("play: %s: %s\n", path, why);
+    eprintf("play: %s: %s\n", path, why);
     return 1;
 }
 
 int main(int argc, char **argv) {
     if (argc == 4 && !strcmp(argv[1], "-tone")) return tone(atoi(argv[2]), atoi(argv[3]));
     if (argc != 2) {
-        printf("usage: play <file.wav>\n       play -tone <hz> <milliseconds>\n");
+        eprintf("usage: play <file.wav>\n       play -tone <hz> <milliseconds>\n");
         return 1;
     }
     size_t len;

@@ -115,17 +115,25 @@ fn copy_to_user(addr: u64, data: &[u8]) -> bool {
 /// Read a NUL-terminated string of at most `max` bytes from the caller.
 fn user_string(addr: u64, max: u64) -> Option<String> {
     let space = memory::current_address_space();
-    let mut text = String::new();
-    for i in 0..max {
-        let mut b = [0u8];
-        if !memory::copy_from(space, addr.checked_add(i)?, &mut b) {
+    let mut bytes = Vec::new();
+    // Up to the end of each piece of 256: the string may end just before
+    // memory that is not the program's.
+    while (bytes.len() as u64) < max {
+        let at = addr.checked_add(bytes.len() as u64)?;
+        let mut piece = [0u8; 256];
+        let n = ((256 - at % 256).min(max - bytes.len() as u64)) as usize;
+        if !memory::copy_from(space, at, &mut piece[..n]) {
             return None;
         }
-        let b = b[0];
-        if b == 0 {
-            return if text.is_empty() { None } else { Some(text) };
+        if let Some(end) = piece[..n].iter().position(|&b| b == 0) {
+            bytes.extend_from_slice(&piece[..end]);
+            if bytes.is_empty() {
+                return None;
+            }
+            // (Not UTF-8: taken as Latin-1, so that nothing is lost.)
+            return Some(String::from_utf8(bytes).unwrap_or_else(|e| e.as_bytes().iter().map(|&b| b as char).collect()));
         }
-        text.push(b as char);
+        bytes.extend_from_slice(&piece[..n]);
     }
     None
 }
@@ -332,7 +340,7 @@ fn fail(reason: &'static str) -> u64 {
 fn spawn(cmdline: &str, stdin_fd: i64, stdout_fd: i64, stderr_fd: i64) -> u64 {
     const NOT_RUNNABLE: u64 = (-2i64) as u64;
     let Some(process) = sched::current_process() else { return ERROR };
-    let Some(program) = cmdline.split_whitespace().next() else { return fail("there is no command") };
+    let Some(program) = cmdline.split(|c: char| c.is_whitespace() || c == exec::SEPARATOR).find(|w| !w.is_empty()) else { return fail("there is no command") };
     let working = process.cwd.lock().clone();
     let env = process.env.lock().clone();
     let path = String::from(exec::env_get(&env, "PATH").unwrap_or(exec::DEFAULT_PATH));
@@ -724,7 +732,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             None => ERROR,
         },
         // spawn: start another program; returns its process ID
-        21 => match user_string(a, 256) {
+        21 => match user_string(a, exec::COMMAND_MAX) {
             Some(cmdline) => spawn(&cmdline, b as i64, c as i64, -1),
             None => ERROR,
         },
@@ -948,7 +956,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // from now on. A null value removes the variable.
         47 => match (user_name(a), sched::current_process()) {
             (Some(name), Some(process)) if !name.contains('=') => {
-                let value = if b == 0 { None } else { Some(user_string(b, 1024).unwrap_or_default()) };
+                let value = if b == 0 { None } else { Some(user_string(b, 65536).unwrap_or_default()) };
                 let mut env = process.env.lock();
                 env.retain(|(n, _)| *n != name);
                 match value {
@@ -1276,7 +1284,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             if copy_to_user(a, &bytes) { bytes.len() as u64 } else { ERROR }
         }
         // spawn_fds(cmdline, in, out, err): spawn, also choosing standard error
-        64 => match user_string(a, 256) {
+        64 => match user_string(a, exec::COMMAND_MAX) {
             Some(cmdline) => spawn(&cmdline, b as i64, c as i64, d as i64),
             None => ERROR,
         },
@@ -1319,9 +1327,14 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             };
             answer.unwrap_or_else(fail)
         }
-        // rename(from, to): files and directories; nothing may be at `to`
+        // rename(from, to, how): files and directories. 0: nothing may be at
+        // `to`; 1: a file there is replaced; 2: set_time(path, seconds)
+        73 if c == 2 => match resolve_user(a) {
+            Some(path) => fs::set_time(&path, b).map_or_else(fail, |_| 0),
+            None => fail("bad file name"),
+        },
         73 => match (resolve_user(a), resolve_user(b)) {
-            (Some(from), Some(to)) => match fs::rename(&from, &to) {
+            (Some(from), Some(to)) => match fs::rename(&from, &to, c == 1) {
                 Ok(()) => 0,
                 Err(reason) => fail(reason),
             },
