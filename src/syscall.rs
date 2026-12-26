@@ -133,6 +133,7 @@ fn user_name(addr: u64) -> Option<String> {
 
 fn sbrk(increment: i64) -> u64 {
     const BIG: u64 = 2 * 1024 * 1024; // (memory::map_user_big)
+    const SMALL: u64 = 6 * 1024 * 1024; // (memory::room_for)
     let Some(process) = sched::current_process() else { return ERROR };
     // Held throughout, so two threads growing the heap at once take turns.
     let mut brk = process.brk.lock();
@@ -140,6 +141,9 @@ fn sbrk(increment: i64) -> u64 {
     let Some(new) = old.checked_add_signed(increment) else { return ERROR };
     if new < HEAP_BASE || new > HEAP_BASE + HEAP_MAX {
         return ERROR;
+    }
+    if increment > 0 && !memory::room_for(increment as u64, new - HEAP_BASE <= SMALL) {
+        return fail("there is not enough memory free");
     }
     // Map any pages the heap grew into. (Shrinking keeps the pages mapped.)
     let mut page = (old + PAGE - 1) & !(PAGE - 1);

@@ -58,6 +58,9 @@ pub fn give(pid: u64, len: u64, rights: u64) -> Answer {
     if len == 0 || len > VIEW_MOST {
         return Err("a piece can be 1 byte to 256 MiB");
     }
+    if !memory::room_for(len, false) {
+        return Err("there is not enough memory free");
+    }
     let address = place(&target, len)?;
     for at in (0..len).step_by(PAGE as usize) {
         if memory::map_user_page(target.space, address + at, true).is_none() {

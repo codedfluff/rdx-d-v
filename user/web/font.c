@@ -685,7 +685,11 @@ static GlyphSlot glyph_slots[GLYPH_SLOTS];
 static int glyph_slots_used;
 static unsigned char *glyph_store;
 static int glyph_store_used;
-#define GLYPH_STORE (3 << 20)
+/* (just under powers of two, as malloc's blocks are; most programs never
+   fill the small one) */
+#define GLYPH_STORE ((1 << 20) - 64)
+#define GLYPH_STORE_BIG ((4 << 20) - 64)
+static int glyph_store_size;
 
 static unsigned glyph_hash(unsigned key, unsigned g) { return (key * 2654435761u ^ g * 40503u) & (GLYPH_SLOTS - 1); }
 
@@ -696,7 +700,7 @@ static GlyphSlot *font_render(int font_index, const Font *f, unsigned g, int siz
         if (slot->key == key && slot->glyph == g) return slot;
         if (!slot->key) break;
     }
-    if (!glyph_store) glyph_store = malloc(GLYPH_STORE);
+    if (!glyph_store) glyph_store = malloc((size_t)(glyph_store_size = GLYPH_STORE));
     if (!glyph_store) return NULL;
     GlyphSlot made = {key, g, 0, 0, 0, 0, -1};
     unsigned char *bits = NULL;
@@ -755,12 +759,20 @@ static GlyphSlot *font_render(int font_index, const Font *f, unsigned g, int siz
         }
     }
     int need = bits ? made.w * made.h : 0;
-    if (glyph_slots_used >= GLYPH_SLOTS * 3 / 4 || glyph_store_used + need > GLYPH_STORE) { /* full: start over */
+    if (glyph_slots_used >= GLYPH_SLOTS * 3 / 4 || glyph_store_used + need > glyph_store_size) { /* full: start over */
+        if (glyph_store_size < GLYPH_STORE_BIG) {
+            unsigned char *bigger = malloc(GLYPH_STORE_BIG);
+            if (bigger) {
+                free(glyph_store);
+                glyph_store = bigger;
+                glyph_store_size = GLYPH_STORE_BIG;
+            }
+        }
         memset(glyph_slots, 0, sizeof(glyph_slots));
         glyph_slots_used = 0;
         glyph_store_used = 0;
     }
-    if (bits && need <= GLYPH_STORE) {
+    if (bits && need <= glyph_store_size) {
         memcpy(glyph_store + glyph_store_used, bits, (size_t)need);
         made.at = glyph_store_used;
         glyph_store_used += need;

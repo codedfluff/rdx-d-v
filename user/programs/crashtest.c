@@ -1,8 +1,12 @@
 /* crashtest - crash on purpose, in the way asked for: to see that RDX stops
    the program, that everything else goes on, and that the report in
    /crashes says what happened.
-   Usage: crashtest null | stack | smash | data | code | divide | thread */
-#include "rdx.h"
+   Usage: crashtest null | stack | smash | data | code | divide | thread
+          crashtest in PROGRAM        crash that one, from inside it
+          crashtest memory [SECONDS]  take all there is, and keep it that long
+          crashtest window [SECONDS]  a window that stops answering for that
+                                      long at a key press (0: for good) */
+#include "gui.h"
 
 /* (volatile and noinline: the compiler must not see through any of it) */
 static volatile int zero;
@@ -64,8 +68,43 @@ int main(int argc, char **argv) {
         printf("CODE WAS CHANGED\n");
     } else if (!strcmp(how, "thread")) {
         thread_join(thread_create(in_a_thread, &arg));
+    } else if (!strcmp(how, "in") && argc > 2) {
+        static const unsigned char bad[] = {0x31, 0xC0, 0x89, 0x00}; /* xor eax, eax; mov [rax], eax */
+        proc_info p;
+        int pid = -1;
+        for (int i = 0; proc_list(i, &p) == 0; i++) /* (the last one: of two desktops, the real one) */
+            if (p.user && !strncmp(p.name, argv[2], strlen(argv[2]))) pid = (int)p.pid;
+        u64 there = proc_alloc(pid, sizeof(bad), MEM_WRITE | MEM_RUN);
+        if (pid < 0 || !there || proc_write(pid, there, bad, sizeof(bad)) < 0 || proc_thread(pid, there, 0) < 0) {
+            printf("crashtest: %s\n", last_error());
+            return 1;
+        }
+        return 0;
+    } else if (!strcmp(how, "memory")) {
+        int mb = 0, window = argc > 3;
+        gui_window *w = window ? gui_window_new(200, 80, "Hoarder") : NULL;
+        for (char *piece; (piece = malloc(1 << 20)) != NULL; mb++) memset(piece, 1, 1 << 20);
+        printf("got %d MB, then no more: %s\n", mb, last_error());
+        gui_message m;
+        for (u64 until = uptime_ms() + (u64)(argc > 2 ? atoi(argv[2]) : 0) * 1000; uptime_ms() < until;)
+            if (w) gui_next(&m, 200);
+            else sleep_ms(50);
+        return 0;
+    } else if (!strcmp(how, "window")) {
+        gui_window *w = gui_window_new(320, 160, "Crashtest");
+        gui_message m;
+        int seconds = argc > 2 ? atoi(argv[2]) : 0;
+        if (!w) return 1;
+        fill_rect(&w->pixels, 0, 0, 320, 160, 0x8FC0E8);
+        gui_update(w, 0, 0, 320, 160);
+        while (gui_next(&m, -1) >= 0) {
+            if (m.type == MSG_CLOSE) return 0;
+            if (m.type != MSG_KEY) continue;
+            for (u64 until = uptime_ms() + (u64)seconds * 1000; !seconds || uptime_ms() < until;) sleep_ms(20);
+        }
+        return 0;
     } else {
-        printf("usage: crashtest null | stack | smash | data [heap | stack] | code | divide | thread\n");
+        printf("usage: crashtest null | stack | smash | data [heap | stack] | code | divide | thread | in PROGRAM | memory [SECONDS] | window [SECONDS]\n");
         return 1;
     }
     printf("NOT STOPPED\n");

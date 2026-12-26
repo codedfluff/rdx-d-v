@@ -1211,6 +1211,22 @@ pub fn init(boot: &BootInfo) {
     *MAPPED_GIB.lock() = gibs;
 }
 
+/// Memory kept back for the kernel, and for starting what is needed to put
+/// things right (a shell, the system monitor): programs that ask for more
+/// do not get it (see syscall::sbrk).
+pub fn reserve() -> u64 {
+    (FRAMES.lock().total * PAGE / 24).clamp(12 * MIB, 96 * MIB)
+}
+
+/// Can a program have this many bytes more? `small`: it has little so far,
+/// and gets some of what is kept back, so that one that takes everything
+/// does not keep the others from starting.
+pub fn room_for(bytes: u64, small: bool) -> bool {
+    let s = stats();
+    let kept = if small { reserve() / 3 } else { reserve() };
+    s.total_bytes.saturating_sub(s.used_bytes) >= bytes.saturating_add(kept)
+}
+
 pub fn stats() -> Stats {
     let stock = {
         let big = BIG.lock();

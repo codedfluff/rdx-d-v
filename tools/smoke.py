@@ -575,6 +575,9 @@ try:
         check("a program broken from outside says who had changed it",
               run("grep Changed /crashes/" + name, "memtest.exe (process ") and wait_for("rdx> ", 5))
         run("rm -r /crashes", "rdx> ")
+        ok = run("crashtest memory", "then no more: there is not enough memory free", 60) and wait_for("rdx> ", 10)
+        check("a program that takes all memory is refused more, and nothing else suffers", ok
+              and run("hello", "Hello from ring 3", 10) and wait_for("rdx> ", 5) and run("crashtest memory", "then no more", 60) and wait_for("rdx> ", 10))
         check("poke lists a program's memory", run("poke sh", "KB in all") and wait_for("rdx> ", 5)
               and "KB  code" in log[log.rindex("poke sh"):])
 
@@ -908,8 +911,8 @@ try:
         type_keys("open monitor\r")
         time.sleep(1.5)
         click_at(214, 306)                  # sort by name: desktop.exe, files.exe, ...
-        for key in [b"\x81", b"\x81", b"\x88"]:
-            send(key)                       # down to files.exe, Delete: end it
+        for key in [b"\x81", b"\x81", b"\x81", b"\x88"]:
+            send(key)                       # (desktop.exe is there twice) down to files.exe, Delete: end it
             time.sleep(0.5)
         time.sleep(1.5)
         click_at(135, 300)
@@ -971,6 +974,45 @@ try:
         check("the desktop's own programs are there (editor, calculator, settings)",
               all(run(f"ls | grep {name}", f"{name}.exe\r\n") and wait_for("rdx> ", 5)
                   for name in ["notepad", "calc", "settings", "paint"]))
+        # A third: the desktop crashes, and a program stops answering.
+        run("desktop terminal", "desktop: running on a", 15)
+        time.sleep(2.0)
+        type_keys("open notepad\r")
+        time.sleep(1.0)
+        type_keys("written before")
+        click_at(135, 300)                  # the terminal
+        type_keys("crashtest in desktop\r")
+        check("the desktop comes back after it crashed", wait_for("desktop.exe) crashed in user mode", 10)
+              and wait_for("desktop: running on a", 10))
+        time.sleep(2.0)
+        type_keys("echo typed-after > after.txt\r")  # (the terminal has the keyboard, as before)
+        click_at(800, 560)                  # the editor, where it was
+        type_keys(" and after")
+        type_keys("\x13")
+        time.sleep(1.0)
+        type_keys("/kept.txt\r")
+        time.sleep(0.5)
+        click_at(135, 300)
+        type_keys("open crashtest window\r")
+        time.sleep(1.5)
+        type_keys("x")                      # it stops answering
+        time.sleep(6.0)
+        click_at(135, 300)
+        type_keys("ps > stuck.txt\r")
+        type_keys("crashlog --stuck 99999 none\r")  # (the window that offers to end it goes away with the program)
+        type_keys("ps > stuck2.txt\r")
+        click_at(38, 783)
+        type_keys("log out\r")
+        check("logging out still works after that", wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5))
+        check("the programs that were open went on after the desktop's crash",
+              run("cat after.txt", "typed-after") and wait_for("rdx> ", 5)
+              and run("cat kept.txt", "written before and after") and wait_for("rdx> ", 5))
+        check("the desktop's crash has a report that says who did it",
+              run("ls /crashes", "_desktop.txt") and wait_for("rdx> ", 5))
+        run("cat stuck2.txt", "NAME")
+        wait_for("rdx> ", 5)
+        listing = log[log.rindex("cat stuck2.txt"):]
+        check("a stuck program does not hold up the others", "crashtest.exe" in listing and "crashlog.exe" not in listing)
         if ALONE:
             stop_qemu()
 

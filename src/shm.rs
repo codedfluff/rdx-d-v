@@ -43,9 +43,13 @@ static OBJECTS: IrqLock<BTreeMap<String, Arc<Shm>>> = IrqLock::new(BTreeMap::new
 pub fn open(name: &str, size: u64) -> Option<Arc<Shm>> {
     let mut objects = OBJECTS.lock();
     if let Some(existing) = objects.get(name) {
-        return Some(existing.clone());
+        // (One that is smaller than asked for would be used past its end.)
+        return (size <= existing.size()).then(|| existing.clone());
     }
     if size == 0 || size > MAX_SIZE {
+        return None;
+    }
+    if !memory::room_for(size, true) {
         return None;
     }
     let mut frames = Vec::new();

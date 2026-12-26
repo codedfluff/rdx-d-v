@@ -52,10 +52,10 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 1.1 Crash window: which program, what happened in plain words, "Open again", details to copy (S)
 - [x] 1.2 Crash reports kept in `/crashes`: registers, a list of calls with function names, the last log lines (M)
 - [x] 1.3 The build writes a symbol file per program, so addresses become names (S)
-- [ ] 1.4 The desktop itself comes back after a crash, with the programs still open (M)
+- [x] 1.4 The desktop itself comes back after a crash, with the programs still open (M)
 - [ ] 1.5 Browser: a tab that crashes shows "this page crashed", other tabs live on (one process per tab) (L)
-- [ ] 1.6 "Not responding": a stuck window is greyed and can be ended (S)
-- [ ] 1.7 Memory running low: a warning, then the biggest program is asked and only then ended; never a frozen machine (M)
+- [x] 1.6 "Not responding": a stuck window is greyed and can be ended (S)
+- [x] 1.7 Memory running low: a warning, then ending the biggest program is offered (never done unasked: there may be work in it); never a frozen machine (M)
 - [x] 1.8 Data cannot run as code (NX), code cannot be written (M)
 - [ ] 1.9 The kernel cannot run or touch program memory by accident (SMEP, SMAP): all system calls copy through checked helpers (L)
 - [ ] 1.10 Programs, their stacks and heaps at random addresses (ASLR) (M)
@@ -318,7 +318,7 @@ If it has a screen and does not run Doom, it does not count as a computer.
 Waves 1 and 2 come first: nearly everything else stands on them. After that
 the waves are mixed, so that each stretch has something to see as well:
 
-1. **Solid:** 1.1-1.4, 1.6-1.8, 1.11
+1. **Solid:** 1.1-1.4, 1.6-1.8, 1.11 (done)
 2. **Disk:** 2.1-2.6, 2.12, then 3.13
 3. **Doom:** 14.1-14.10, 14.12 (with 3.9)
 4. **Handy:** 5.1-5.3, 5.6-5.9, 9.4, 9.20, 11.5
@@ -335,3 +335,4 @@ One line per finished stretch: date, what, numbers, what was not tested.
 
 - 2026-12-26: plan written.
 - 2026-12-26: 1.1, 1.2, 1.3, 1.8, 1.11, 1.15 (part of Solid): full smoke passes with 1 and 4 processors, the network part also with 8; `primes` and `pingpong` as fast as before. Not tried on a real PC.
+- 2026-12-26: **Solid finished** with 1.4, 1.6, 1.7: the desktop is back within a second of a crash, windows and unsaved text as they were, a locked screen still locked; a stuck window is greyed after 5 s; with all 512 MB taken new programs still open. Not tested: a real PC, a crash of the desktop while the browser plays a video.

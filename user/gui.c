@@ -15,11 +15,15 @@ static int queue_head, queue_count;
 static unsigned char partial[sizeof(gui_message)];
 static int partial_have;
 
+static gui_window *all_windows;
+static int bye; /* the desktop has closed */
+
 int gui_connect(void) {
     if (connection < 0 && (connection = local_connect(GUI_SERVICE)) >= 0) {
         gui_message m;
         memset(&m, 0, sizeof(m));
         m.type = MSG_PROGRAM;
+        m.a = getpid();
         strncpy(m.text, program_name(), sizeof(m.text) - 1);
         fd_write(connection, &m, sizeof(m));
     }
@@ -125,7 +129,8 @@ static int was_closed(unsigned id) {
 /* Read whatever is available and complete a message if possible.
    Returns 1 with a message, 0 if none is complete yet, -1 if the
    connection has closed. With `wait`, blocks until some bytes come. */
-static int receive(gui_message *m, int wait) {
+static int fetch(gui_message *m, int wait) {
+    if (bye || connection < 0) return -1;
     for (;;) {
         if (!wait) {
             pollfd p = {connection, POLLIN, 0};
@@ -138,6 +143,16 @@ static int receive(gui_message *m, int wait) {
         if (partial_have == (int)sizeof(partial)) {
             memcpy(m, partial, sizeof(*m));
             partial_have = 0;
+            if (m->type == MSG_BYE) {
+                bye = 1;
+                return -1;
+            }
+            if (m->type == MSG_PING) {
+                m->type = MSG_PONG;
+                send_message(m);
+                if (wait) return 0;
+                continue;
+            }
             if (was_closed(m->window)) { /* sent before the desktop knew */
                 if (wait) return 0;
                 continue;
@@ -157,6 +172,97 @@ static void remember(const gui_message *m) {
     queue_count++;
 }
 
+static char session[196]; /* what the program has open (gui_session) */
+static void send_session(void);
+
+static void tell(unsigned type, unsigned window, int a, const char *text) {
+    gui_message m;
+    memset(&m, 0, sizeof(m));
+    m.type = type;
+    m.window = window;
+    m.a = a;
+    if (text) strncpy(m.text, text, sizeof(m.text) - 1);
+    send_message(&m);
+}
+
+/* One window on the new connection, with the pixels it has. */
+static int window_back(gui_window *w) {
+    gui_message m;
+    memset(&m, 0, sizeof(m));
+    m.type = MSG_CREATE;
+    m.a = w->width;
+    m.b = w->height;
+    m.c = w->resizable;
+    m.d = (int)w->id;
+    strcpy(m.text, w->shm_name);
+    if (send_message(&m) != 0) return -1;
+    for (;;) {
+        int got = fetch(&m, 1);
+        if (got < 0) return -1;
+        if (got && m.type == MSG_CREATED) break;
+        if (got) remember(&m);
+    }
+    w->id = m.window;
+    m.text[39] = 0;
+    unsigned *pixels = m.a == w->width && m.b == w->height ? shm_open(m.text, (size_t)w->width * (size_t)w->height * 4) : NULL;
+    if (pixels) {
+        /* Usually the same memory. If not, what was in it goes along. */
+        volatile unsigned *there = pixels, *here = w->pixels.pixels;
+        unsigned was = *here;
+        *there = was ^ 1;
+        int same = *here == (was ^ 1);
+        *there = was;
+        if (same) {
+            shm_close(pixels);
+        } else {
+            memcpy(pixels, w->pixels.pixels, (size_t)w->width * (size_t)w->height * 4);
+            shm_close(w->pixels.pixels);
+            w->pixels.pixels = pixels;
+            strcpy(w->shm_name, m.text);
+        }
+    } else { /* another size: the program draws it anew */
+        m.type = MSG_RESIZED;
+        remember(&m);
+    }
+    tell(MSG_TITLE, w->id, 0, w->title);
+    if (w->hover) tell(MSG_HOVER, w->id, 0, NULL);
+    if (w->takes[0]) tell(MSG_WANT_FILES, w->id, 0, w->takes);
+    if (w->unsaved) tell(MSG_UNSAVED, w->id, 1, NULL);
+    if (w->progress) tell(MSG_PROGRESS, w->id, w->progress - 1, NULL);
+    gui_update(w, 0, 0, w->width, w->height);
+    return 0;
+}
+
+/* The connection is gone, and not because the desktop closed: it crashed
+   and is being started again. Wait for it, then go on as if nothing had
+   been. */
+#define COME_BACK_MS 10000
+static int come_back(void) {
+    u64 until = uptime_ms() + COME_BACK_MS;
+    if (bye || connection < 0) return -1;
+    do {
+        close(connection);
+        connection = -1;
+        partial_have = 0;
+        if (gui_connect() < 0) {
+            sleep_ms(50);
+            continue;
+        }
+        send_session();
+        int good = 1;
+        for (gui_window *w = all_windows; w && good; w = w->next) good = window_back(w) == 0;
+        if (good) return 0;
+        if (bye) break;
+    } while (uptime_ms() < until);
+    bye = 1;
+    return -1;
+}
+
+static int receive(gui_message *m, int wait) {
+    int got = fetch(m, wait);
+    return got < 0 ? come_back() : got; /* (back: 0, nothing has come yet) */
+}
+
 int gui_poll(gui_message *m) {
     while (queue_count) {
         *m = queue[queue_head];
@@ -169,8 +275,11 @@ int gui_poll(gui_message *m) {
 }
 
 int gui_waiting(void) {
-    pollfd p = {connection, POLLIN, 0};
-    return queue_count > 0 || (connection >= 0 && poll(&p, 1, 0) > 0);
+    if (queue_count) return 1;
+    gui_message m;
+    int got = connection < 0 ? 0 : receive(&m, 0);
+    if (got > 0) remember(&m);
+    return got != 0;
 }
 
 void gui_put_back(const gui_message *m) { remember(m); }
@@ -178,15 +287,16 @@ void gui_put_back(const gui_message *m) { remember(m); }
 int gui_next(gui_message *m, int timeout_ms) {
     int got = gui_poll(m);
     if (got != 0) return got;
-    pollfd p = {connection, POLLIN, 0};
     u64 deadline = uptime_ms() + (u64)(timeout_ms < 0 ? 0 : timeout_ms);
     for (;;) {
         int left = timeout_ms < 0 ? -1 : (int)(deadline > uptime_ms() ? deadline - uptime_ms() : 0);
+        pollfd p = {connection, POLLIN, 0};
         int ready = poll(&p, 1, left);
         if (ready == EINTR) return 0;
         if (ready <= 0) return 0;
         got = receive(m, 1);
         if (got != 0) return got;
+        if (queue_count) return gui_poll(m); /* (it came back, with news) */
         if (timeout_ms >= 0 && uptime_ms() >= deadline) return 0;
     }
 }
@@ -194,23 +304,26 @@ int gui_next(gui_message *m, int timeout_ms) {
 static gui_window *new_window(int width, int height, const char *title, int resizable) {
     if (gui_connect() < 0 || width <= 0 || height <= 0) return NULL;
     gui_message m;
-    memset(&m, 0, sizeof(m));
-    m.type = MSG_CREATE;
-    m.a = width;
-    m.b = height;
-    m.c = resizable;
-    for (int i = 0; title[i] && i < 39; i++) m.text[i] = title[i];
-    if (send_message(&m) != 0) return NULL;
-    /* Wait for the answer, keeping anything else for later. */
-    for (;;) {
-        int got = receive(&m, 1);
-        if (got < 0) return NULL;
-        if (got == 0) continue;
-        if (m.type == MSG_CREATED) break;
-        remember(&m);
+    for (int got = -1; got < 0;) {
+        memset(&m, 0, sizeof(m));
+        m.type = MSG_CREATE;
+        m.a = width;
+        m.b = height;
+        m.c = resizable;
+        for (int i = 0; title[i] && i < 39; i++) m.text[i] = title[i];
+        got = send_message(&m);
+        /* Wait for the answer, keeping anything else for later. */
+        while (got >= 0 && (got = fetch(&m, 1)) >= 0) {
+            if (got && m.type == MSG_CREATED) break;
+            if (got) remember(&m);
+        }
+        if (got < 0 && come_back() < 0) return NULL; /* (else: once more) */
     }
     gui_window *w = malloc(sizeof(gui_window));
     if (!w) return NULL;
+    memset(w, 0, sizeof(*w));
+    strncpy(w->title, title, sizeof(w->title) - 1);
+    w->resizable = resizable;
     w->id = m.window;
     w->width = m.a;
     w->height = m.b;
@@ -224,6 +337,8 @@ static gui_window *new_window(int width, int height, const char *title, int resi
     w->pixels.pixels = pixels;
     w->pixels.width = w->pixels.stride = w->width;
     w->pixels.height = w->height;
+    w->next = all_windows;
+    all_windows = w;
     return w;
 }
 
@@ -261,6 +376,8 @@ void gui_update(gui_window *w, int x, int y, int width, int height) {
 }
 
 void gui_set_title(gui_window *w, const char *title) {
+    memset(w->title, 0, sizeof(w->title));
+    strncpy(w->title, title, sizeof(w->title) - 1);
     gui_message m;
     memset(&m, 0, sizeof(m));
     m.type = MSG_TITLE;
@@ -270,6 +387,7 @@ void gui_set_title(gui_window *w, const char *title) {
 }
 
 void gui_progress(gui_window *w, int percent) {
+    w->progress = percent < 0 ? 0 : percent + 1;
     gui_message m;
     memset(&m, 0, sizeof(m));
     m.type = MSG_PROGRESS;
@@ -309,6 +427,7 @@ void gui_recent_add(const char *path) {
 }
 
 void gui_want_hover(gui_window *w) {
+    w->hover = 1;
     gui_message m;
     memset(&m, 0, sizeof(m));
     m.type = MSG_HOVER;
@@ -375,6 +494,7 @@ void gui_want_files(gui_window *w, const char *does) {
     m.type = MSG_WANT_FILES;
     m.window = w->id;
     strncpy(m.text, does, sizeof(m.text) - 1);
+    strcpy(w->takes, m.text);
     send_message(&m);
 }
 
@@ -425,6 +545,7 @@ void gui_unsaved(gui_window *w, int on) {
     if (told_window == (int)w->id ? told == !!on : !on) return;
     told_window = (int)w->id;
     told = !!on;
+    w->unsaved = told;
     gui_message m;
     memset(&m, 0, sizeof(m));
     m.type = MSG_UNSAVED;
@@ -434,18 +555,21 @@ void gui_unsaved(gui_window *w, int on) {
 }
 
 void gui_session(const char *what) {
-    static char told[196];
-    int len = (int)strlen(what);
-    if (len >= (int)sizeof(told) || strchr(what, '"') || strchr(what, '\n') || strchr(what, '\t')) what = "", len = 0;
-    if (connection < 0 || !strcmp(told, what)) return;
-    strcpy(told, what);
+    if (strlen(what) >= sizeof(session) || strchr(what, '"') || strchr(what, '\n') || strchr(what, '\t')) what = "";
+    if (connection < 0 || !strcmp(session, what)) return;
+    strcpy(session, what);
+    send_session();
+}
+
+static void send_session(void) {
+    int len = (int)strlen(session);
     for (int i = 0; i == 0 || i * 39 < len; i++) {
         gui_message m;
         memset(&m, 0, sizeof(m));
         m.type = MSG_SESSION;
         m.a = i;
         int n = len - i * 39;
-        memcpy(m.text, what + i * 39, (size_t)(n > 39 ? 39 : n));
+        memcpy(m.text, session + i * 39, (size_t)(n > 39 ? 39 : n));
         send_message(&m);
     }
 }
@@ -692,6 +816,11 @@ void gui_window_close(gui_window *w) {
     send_message(&m);
     closed[closed_at] = w->id;
     closed_at = (closed_at + 1) % 8;
+    for (gui_window **p = &all_windows; *p; p = &(*p)->next)
+        if (*p == w) {
+            *p = w->next;
+            break;
+        }
     shm_close(w->pixels.pixels);
     free(w);
 }

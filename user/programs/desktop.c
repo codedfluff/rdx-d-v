@@ -19,6 +19,8 @@
        fill that half; its buttons minimise, maximise and close it; windows
        that can change size do so by any edge (snap.c);
      * Print Screen saves a picture; Super and / lists the keys (shot.c);
+     * it comes back by itself if it crashes, with the programs still open,
+       and offers to end a program that does not answer (again.c);
      * with no window selected (click the background), keys work as
        shortcuts: t terminal, f files, b browser, e editor, p paint,
        c calculator, g mines, m monitor, s settings, q log out.
@@ -51,6 +53,7 @@ typedef struct {
     int resizable;
     int hover; /* it wants to know where the pointer is with no button held */
     int minimized;
+    int z;        /* (after a crash: how far in front it was) */
     int unsaved;  /* it has work that is not saved (MSG_UNSAVED) */
     int progress; /* how far its work is, plus 1 (MSG_PROGRESS); 0: none */
     int desk;    /* the desktop it is on */
@@ -69,6 +72,9 @@ typedef struct {
     int have;
     char program[32]; /* its name (MSG_PROGRAM), or "" */
     char session[200]; /* what it has open (MSG_SESSION) */
+    int pid;           /* its process, or 0 */
+    u64 asked, asked_last, end_offered; /* when it was asked for a sign of life (again.c); 0: it is not being */
+    int stuck, close_asked;
 } Client;
 
 static Window windows[MAX_WINDOWS];
@@ -275,6 +281,10 @@ static int window_at(int px, int py) {
 
 /* ---------------------------------------------------------------- talking to programs */
 
+static void want_answer(int client, unsigned type, int held); /* (again.c) */
+static void answered(int client);
+static int window_again(int client, const gui_message *m);
+
 static void send_to(int client, unsigned type, unsigned window, int a, int b, int c, const char *text) {
     if (client < 0 || clients[client].fd < 0) return;
     gui_message m;
@@ -292,6 +302,7 @@ static void send_to(int client, unsigned type, unsigned window, int a, int b, in
        its connection is full, the message is dropped. */
     pollfd p = {clients[client].fd, POLLOUT, 0};
     if (poll(&p, 1, 0) == 1 && (p.revents & POLLOUT)) fd_write(clients[client].fd, &m, sizeof(m));
+    want_answer(client, type, c);
 }
 
 static int top_visible(void) {
@@ -670,7 +681,7 @@ static void handle_message(int client, const gui_message *m) {
     int slot = m->type == MSG_CREATE ? -1 : find_window(client, m->window);
     switch (m->type) {
     case MSG_CREATE:
-        create_window(client, m);
+        if (!m->d || !window_again(client, m)) create_window(client, m);
         break;
     case MSG_UPDATE:
         if (slot >= 0 && shown(&windows[slot])) touched(windows[slot].x + m->a, windows[slot].y + m->b, m->c, m->d);
@@ -678,6 +689,10 @@ static void handle_message(int client, const gui_message *m) {
     case MSG_PROGRAM:
         memcpy(clients[client].program, m->text, sizeof(clients[client].program));
         clients[client].program[sizeof(clients[client].program) - 1] = 0;
+        clients[client].pid = m->a;
+        break;
+    case MSG_PONG:
+        answered(client);
         break;
     case MSG_UNSAVED:
         if (slot >= 0) windows[slot].unsaved = m->a != 0;
@@ -1125,17 +1140,19 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
     ui_frame(v, x + 1 + ox, y + 1 + oy, width - 2, height - 2, r ? r - 1 : 0, gloss(0x60FFFFFF));
     draw_rect(v, w->x - 1 + ox, w->y - 1 + oy, w->w + 2, w->h + 2, ui_theme(active ? 0x5F83AC : 0x93A5BA));
     /* Its icon and title, with some white behind to read it by. */
-    int ty = w->y - TITLE_H + (TITLE_H - 16) / 2 - 1 + oy, room = title_room(w);
+    int ty = w->y - TITLE_H + (TITLE_H - 16) / 2 - 1 + oy, room = title_room(w), stuck = clients[w->client].stuck;
+    char name[64];
+    snprintf(name, sizeof(name), stuck ? "%s (Not responding)" : "%s", w->title);
     ui_icon(v, w->x + 3 + ox, ty, 16, window_icon(w));
     if (room > 20) {
         if (glass_clear > 50) { /* (clearer glass: more behind the title) */
-            int tw = ui_text_width(w->title, UI_SIZE, 0);
+            int tw = ui_text_width(name, UI_SIZE, 0);
             for (int k = 0; k < 3; k++)
                 ui_box(v, w->x + 21 + k + ox, ty - 1 + k, (tw < room ? tw : room) + 8 - 2 * k, 18 - 2 * k, 7 - k, ui_theme((unsigned)(280 - glass_clear) << 24 | 0xFFFFFF), ui_theme((unsigned)(280 - glass_clear) << 24 | 0xFFFFFF));
         }
         for (int k = 0; k < 4; k++)
-            ui_text_fit(v, w->x + 25 + (k == 0) - (k == 1) + ox, ty + (k == 2) - (k == 3), room, w->title, UI_SIZE, 0, ui_theme(0x90FFFFFF));
-        ui_text_fit(v, w->x + 25 + ox, ty, room, w->title, UI_SIZE, 0, ui_theme(active ? 0x0B1E36 : 0x4C5D73));
+            ui_text_fit(v, w->x + 25 + (k == 0) - (k == 1) + ox, ty + (k == 2) - (k == 3), room, name, UI_SIZE, 0, ui_theme(0x90FFFFFF));
+        ui_text_fit(v, w->x + 25 + ox, ty, room, name, UI_SIZE, 0, ui_theme(active ? 0x0B1E36 : 0x4C5D73));
     }
     for (int b = 2; b >= 0; b--) {
         int bx, by, bw, bh;
@@ -1155,6 +1172,7 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
         draw_button_glyph(v, bx + (bw - 17) / 2 + ox, by + 1 + oy, 17, b, 0xFFFFFF);
     }
     blit(v, w->x + ox, w->y + oy, &w->content, 0, 0, w->w, w->h);
+    if (stuck) ui_box(v, w->x + ox, w->y + oy, w->w, w->h, 0, 0x60FFFFFF, 0x60FFFFFF); /* (what is there may be old) */
     if (w->resizable && !w->maximized) { /* the grip: three short diagonals */
         int gx = w->x + w->w - GRIP + ox, gy = w->y + w->h - GRIP + oy;
         for (int k = 0; k < 3; k++)
@@ -1643,6 +1661,7 @@ static void draw_lock(canvas *v, int ox, int oy) {
 #include "desktop/tips.c"
 #include "desktop/layouts.c"
 #include "desktop/session.c"
+#include "desktop/again.c"
 #include "desktop/drop.c"
 
 static int locked_now(void) { return locked; }
@@ -2141,6 +2160,8 @@ static int boot_says_text(void) {
 }
 
 int main(int argc, char **argv) {
+    int itself = argc > 1 && !strcmp(argv[1], "--itself"), again = argc > 1 && !strcmp(argv[1], "--again");
+    if (itself) argc--, argv++;
     int boot = argc > 1 && strcmp(argv[1], "--boot") == 0;
     if (boot) {
         if (boot_says_text()) return 0;
@@ -2150,6 +2171,7 @@ int main(int argc, char **argv) {
             return 0;
         }
     }
+    if (!itself && !again) return watch_over(command_tail()); /* (again.c) */
     int listener = local_listen(GUI_SERVICE);
     if (listener < 0) {
         if (!boot) printf("desktop: %s\n", last_error());
@@ -2178,7 +2200,8 @@ int main(int argc, char **argv) {
     pointer_y = screen.mouse_y;
     touched(0, 0, screen.width, screen.height);
     printf("desktop: running on a %dx%d screen\n", screen.width, screen.height);
-    for (int i = boot ? 2 : 1; i < argc; i++) launch(argv[i]);
+    places_begin(again);
+    for (int i = boot || again ? 2 : 1; i < argc; i++) launch(argv[i]);
     /* Started at boot with a password set: it has to be typed first. */
     if (boot && gui_lock_has_password()) lock_screen();
     last_input_ms = uptime_ms();
@@ -2194,6 +2217,7 @@ int main(int argc, char **argv) {
             draw_pointer();
         }
 
+        places_note();
         pollfd watch[2 + MAX_CLIENTS];
         int who[2 + MAX_CLIENTS];
         int n = 0;
@@ -2216,6 +2240,7 @@ int main(int argc, char **argv) {
         if (second != last_second) {
             last_second = second;
             gadgets_second();
+            memory_tick();
             static char shown_time[12];
             char text[12];
             clock_text(text, sizeof(text), 0);
@@ -2244,6 +2269,8 @@ int main(int argc, char **argv) {
         }
         clips_look();
         expire_toasts();
+        places_tick();
+        stuck_tick();
         peek_tick();
         files_tick();
         tip_tick();
@@ -2273,10 +2300,8 @@ int main(int argc, char **argv) {
                     if (clients[k].fd < 0) slot = k;
                 }
                 if (fd >= 0 && slot >= 0) {
+                    memset(&clients[slot], 0, sizeof(clients[slot]));
                     clients[slot].fd = fd;
-                    clients[slot].have = 0;
-                    clients[slot].program[0] = 0;
-                    clients[slot].session[0] = 0;
                 } else if (fd >= 0) {
                     close(fd); /* too many programs */
                 }
@@ -2291,8 +2316,11 @@ int main(int argc, char **argv) {
     /* Log out: every program loses its connection (and so its windows and
        usually itself), and the console gets the screen back. */
     for (int i = 0; i < MAX_CLIENTS; i++) {
-        if (clients[i].fd >= 0) drop_client(i);
+        if (clients[i].fd < 0) continue;
+        send_to(i, MSG_BYE, 0, 0, 0, 0, NULL); /* (or it would wait for the desktop to come back) */
+        drop_client(i);
     }
+    shm_unlink(PLACES);
     close(listener);
     close(events);
     unsetenv("RDX_DESKTOP");

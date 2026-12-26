@@ -33,7 +33,8 @@ typedef struct {
 } gui_message;
 
 /* Program -> desktop */
-#define MSG_CREATE 1  /* a = width, b = height, c = 1 if it may change size, text = title */
+#define MSG_CREATE 1  /* a = width, b = height, c = 1 if it may change size, text = title;
+                         after a crash of the desktop: d = its number, text = its pixels' name */
 #define MSG_UPDATE 2  /* a, b, c, d = x, y, width, height that changed */
 #define MSG_TITLE 3   /* text = new title */
 #define MSG_DESTROY 4 /* the window is no longer wanted */
@@ -51,7 +52,7 @@ typedef struct {
 #define DESKTOP_BACKGROUNDS 7
 #define DESKTOP_BACKGROUND_FIRST 6 /* the one used until another is chosen */
 #define MSG_HOVER 8    /* send this window MSG_MOUSE while no button is held, too */
-#define MSG_PROGRAM 9  /* text = the program's name (sent once, by gui_connect): its windows share a taskbar button */
+#define MSG_PROGRAM 9  /* a = its process, text = the program's name (sent once, by gui_connect): its windows share a taskbar button */
 #define MSG_PROGRESS 10 /* a = how far this window's work is, 0 to 100 (-1: none), on its taskbar button */
 /* Desktop -> program */
 #define MSG_DRAG 11    /* the files in gui_drag_files are being dragged: a = how many, b = icon */
@@ -67,13 +68,20 @@ typedef struct {
 #define MSG_RESIZED 21 /* a = width, b = height, text = its new pixels' name: call gui_resized, then draw it all */
 #define MSG_THEME 23   /* other colours were chosen (ui.h, themes): draw everything again */
 #define MSG_DROP 24    /* files were dropped at a, b (c = how many, d = MOD_ bits held): see gui_dropped_files */
+#define MSG_BYE 25     /* (inside the library) the desktop is closing: not a crash, do not wait for it */
+#define MSG_PING 26    /* (inside the library) is the program still there? The answer is MSG_PONG */
+#define MSG_PONG 27
 #define MSG_WHEEL 22   /* a, b = x, y inside the window; c = steps the wheel turned (> 0: scroll down) */
 
-typedef struct {
+typedef struct gui_window {
     unsigned id;
     canvas pixels;       /* draw here, then gui_update */
     int width, height;
     char shm_name[40];
+    /* (for having it again after the desktop crashed) */
+    char title[40], takes[40];
+    int resizable, hover, unsaved, progress;
+    struct gui_window *next;
 } gui_window;
 
 /* Connect to the desktop. Returns the connection's descriptor (for poll),

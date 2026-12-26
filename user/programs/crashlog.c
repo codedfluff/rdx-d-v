@@ -406,8 +406,11 @@ static void button_place(int i, int *x, int *w) { /* from the right: Close, Show
     *w = widths[i];
 }
 
+static int stuck; /* the process that does not answer (--stuck), or 0 */
+
 static void draw(void) {
-    static const char *const LABELS[3] = {"Close", "Show details", "Open again"};
+    static const char *const CRASH_LABELS[3] = {"Close", "Show details", "Open again"}, *const STUCK_LABELS[2] = {"Wait", "End program"};
+    const char *const *LABELS = stuck ? STUCK_LABELS : CRASH_LABELS;
     canvas *c = &win->pixels;
     fill_rect(c, 0, 0, win->width, win->height, UI_PAPER);
     ui_icon(c, 20, 22, 48, ICON_WARNING);
@@ -442,10 +445,16 @@ static void report_line(const char *text, const char *name, char *out, size_t ma
 }
 
 static int press(int i) {
+    if (stuck) {
+        if (i == 1) kill(stuck, SIGKILL);
+        return i >= 0;
+    }
     if (i == 1) gui_open_with("notepad", report);
     if (i == 2) gui_launch(again);
     return i >= 0;
 }
+
+static int talk(void);
 
 static int show(const char *path) {
     char *text = read_all(path, NULL), program[64];
@@ -460,13 +469,33 @@ static int show(const char *path) {
     if (program[0] >= 'a' && program[0] <= 'z') program[0] = (char)(program[0] - 32);
     snprintf(title, sizeof(title), "%s has stopped working", program);
     snprintf(what + strlen(what), sizeof(what) - strlen(what), "\n%s", changed[0] ? changed : "The other programs are not affected.");
+    return talk();
+}
+
+static int show_stuck(int pid, const char *program, const char *has) { /* has: how many MB, if it is about that */
+    char name[64];
+    snprintf(name, sizeof(name), "%s", program);
+    if (name[0] >= 'a' && name[0] <= 'z') name[0] = (char)(name[0] - 32);
+    stuck = pid;
+    buttons = 2;
+    snprintf(title, sizeof(title), "%s is not responding", name);
+    if (has) snprintf(title, sizeof(title), "There is no memory left");
+    snprintf(what, sizeof(what), "You can wait for it, or end it now.\nWhat is not saved in it is lost if you end it.");
+    if (has) snprintf(what, sizeof(what), "%s has the most: %s MB. You can end it, or close something else.\nWhat is not saved in it is lost if you end it.", name, has);
+    return talk();
+}
+
+/* Show the window until it is dealt with. */
+static int talk(void) {
     win_h = 172 + 14 * ui_text_size();
     win = gui_window_new(WINDOW_W, win_h, title);
     if (!win) return 1;
     gui_want_hover(win);
     draw();
     gui_message m;
-    while (gui_next(&m, -1) >= 0) {
+    for (int got; (got = gui_next(&m, stuck ? 500 : -1)) >= 0;) {
+        if (stuck && proc_memory(stuck) < 0) break; /* (it is over) */
+        if (!got) continue;
         if (m.type == MSG_CLOSE) break;
         if (m.type == MSG_KEY && (m.a == 27 || m.a == '\n' || m.a == '\r')) break;
         if (m.type == MSG_THEME) draw();
@@ -490,6 +519,8 @@ static int show(const char *path) {
 int main(int argc, char **argv) {
     GUI_PROGRAM();
     if (argc == 3 && !strcmp(argv[1], "--show")) return show(argv[2]);
+    if (argc >= 4 && !strcmp(argv[1], "--stuck")) return show_stuck(atoi(argv[2]), argv[3], NULL);
+    if (argc >= 5 && !strcmp(argv[1], "--full")) return show_stuck(atoi(argv[2]), argv[3], argv[4]);
     if (argc != 2) {
         printf("usage: crashlog <number>, or crashlog --show <report>\n");
         return 1;
