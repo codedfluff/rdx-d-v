@@ -6,6 +6,9 @@ of the desktop, then the full `tools/smoke.py`) before it is committed.
 
 Status marks: [x] done, [~] in progress, [ ] planned.
 
+What comes next, in order, is in [PLAN.md](PLAN.md); this file keeps how the
+finished parts were built.
+
 ## 1. Control panel
 
 One app, `control`, with a page per topic down the left side. It takes over

@@ -1,0 +1,313 @@
+# The big plan: what Windows and Linux have, and RDX needs
+
+`ROADMAP.md` tells what was built and how. This file is the work list from
+here on: what a grown-up OS has that RDX lacks, in the order to build it.
+
+Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
+**M** medium, **L** large, **XL** a project of its own.
+
+## Where RDX stands
+
+| | Windows / Linux | RDX today | Wave |
+|---|---|---|---|
+| Files on disk | Huge disks, only what is needed is read | Every file lives in memory; each save writes all of them; a 16 MiB disk holds under 8 MiB; 64 MiB a file | 2 |
+| Memory protection | Data cannot run as code, random addresses, kernel kept out of program memory | Programs are apart from each other and the kernel, but none of these three | 1 |
+| Memory | Files mapped, shared pages, swap | A heap that grows, shared memory blocks; no mapping, no swap | 3 |
+| Programs | Priorities, limits, services that restart | Fair turns for all; nothing restarts by itself | 3 |
+| People | Accounts, permissions, administrator | One user who may do everything | 4 |
+| Shell | Scripts with if/for/functions, `*.txt` | Pipes, variables, `&&`; no loops or wildcards; 250 characters a line | 5 |
+| Text | Every language | Programs draw and type ASCII; only the browser knows Unicode | 6 |
+| Network | IPv4 and IPv6, firewall, sharing | IPv4, TCP, UDP, TLS 1.3; early packets are dropped, no congestion control | 7 |
+| Software | Package manager, signed updates | Programs are fixed when RDX is built | 8 |
+| Desktop | Decades of comfort | Glass, search, snapping, overview, themes done; see wave 9 for the rest | 9 |
+| Apps | Mail, office, PDF, archives | About 80 small programs, a browser, a media player | 10 |
+| Hardware | Nearly everything | SATA, Intel network, HD Audio, USB keyboard/mouse/drives | 12 |
+| Developing | Compilers, debuggers | A small C compiler, an editor with colours | 13 |
+
+## Rules while working
+
+1. Build and test in the scratch copy: RDX may be running from `build/`.
+2. A step is **done** when its own check passes, the full `tools/smoke.py`
+   passes, anything visible has been looked at in a screenshot, and it is
+   ticked here, committed and pushed.
+3. Every step adds a check to `tools/smoke.py` or a page to `tools/webtests`,
+   so it stays working.
+4. Only disks marked as RDX's own are ever written. **Never** change
+   `build/disk.img` while testing; tests use scratch disks.
+5. A new disk format keeps the old one readable, and keeps the old data until
+   the new copy has been read back and compared.
+6. Kernel changes are tried with 1, 4 and 8 processors.
+7. Speed is measured before and after; a step that makes RDX slower is not done.
+8. Stuck on a step after three honest tries: write down why here, go on with
+   the next, come back later.
+9. Ask first: downloading other people's code, anything that touches a real
+   PC's disks, anything that costs money or needs an account.
+
+---
+
+## Wave 1: it does not fall over
+
+*Goal: a crash is contained, explained and recovered from.*
+
+- [ ] 1.1 Crash window: which program, what happened in plain words, "Open again", details to copy (S)
+- [ ] 1.2 Crash reports kept in `/crashes`: registers, a list of calls with function names, the last log lines (M)
+- [ ] 1.3 The build writes a symbol file per program, so addresses become names (S)
+- [ ] 1.4 The desktop itself comes back after a crash, with the programs still open (M)
+- [ ] 1.5 Browser: a tab that crashes shows "this page crashed", other tabs live on (one process per tab) (L)
+- [ ] 1.6 "Not responding": a stuck window is greyed and can be ended (S)
+- [ ] 1.7 Memory running low: a warning, then the biggest program is asked and only then ended; never a frozen machine (M)
+- [ ] 1.8 Data cannot run as code (NX), code cannot be written (M)
+- [ ] 1.9 The kernel cannot run or touch program memory by accident (SMEP, SMAP): all system calls copy through checked helpers (L)
+- [ ] 1.10 Programs, their stacks and heaps at random addresses (ASLR) (M)
+- [ ] 1.11 Guard pages under every kernel and thread stack; stack protector in programs (S)
+- [ ] 1.12 Random-input tests for each parser: PNG, JPEG, fonts, SVG, HTML, CSS, JS, MP4, certificates, each system call (L)
+- [ ] 1.13 A soak test: open, use and close every program for an hour; memory must return to where it was (M)
+
+**Check:** `crash`, `evil` and a program filling all memory leave the desktop usable; the random-input tests run clean.
+
+## Wave 2: a real filesystem
+
+*Goal: big disks, big files, instant saves. The biggest gap of all.*
+
+- [ ] 2.1 RDXFS: blocks, directories as trees, files in extents, checksums; written up in `docs/rdxfs.md` first (L)
+- [ ] 2.2 A journal, so that power loss at any moment leaves a sound disk; tested by cutting power at hundreds of random writes (L)
+- [ ] 2.3 A page cache: only what is used is in memory; written back in the background; `sync` (L)
+- [ ] 2.4 Files opened and read in pieces everywhere (seek, append, cut short), up to terabytes; the 64 MiB limit goes (M)
+- [ ] 2.5 Moving over from the snapshot format, by rule 5, with the old disk kept (M)
+- [ ] 2.6 `build.cmd` makes a larger disk (a sparse 8 GB file) for new set-ups; "Make this disk bigger" for old ones (S)
+- [ ] 2.7 Owner, group and permissions on each file (used in wave 4); symbolic links (M)
+- [ ] 2.8 Mounting: several disks in one tree, `/disks/NAME`, `mount`, `umount` (M)
+- [ ] 2.9 GPT partitions; FAT32 and exFAT, reading first, then writing on USB sticks only when the user says so (L)
+- [ ] 2.10 ext4 and NTFS, reading only (L each)
+- [ ] 2.11 ISO files opened like folders (S)
+- [ ] 2.12 `fsck`: check and repair, run after an unclean stop (M)
+- [ ] 2.13 Programs are told when a folder changes (file watching); Files updates by itself (M)
+- [ ] 2.14 Restore points: snapshots of the whole tree, cheap because blocks are shared; earlier versions of a file in Files (L)
+- [ ] 2.15 Locks on files, so two programs do not spoil one another's work (S)
+
+**Check:** a 3 GB file is copied on a machine with 512 MB of memory; 500 power cuts, no damage.
+
+## Wave 3: processes and memory like the big ones
+
+- [ ] 3.1 Pages given when first touched, for heaps and stacks (M)
+- [ ] 3.2 `mmap`: files and plain memory; programs loaded this way and shared between copies (L)
+- [ ] 3.3 Copy on write; `fork` for programs carried over from Unix (L)
+- [ ] 3.4 Swap: compressed in memory first, then on the RDX disk (L)
+- [ ] 3.5 Priorities: what the user looks at first, background work last; `nice` (M)
+- [ ] 3.6 Limits per program: memory, processor, open files (M)
+- [ ] 3.7 Waiting without polling: a futex, and one call that waits for files, sockets, timers, processes and windows (M)
+- [ ] 3.8 All network and local calls sleep until woken instead of retrying (M)
+- [ ] 3.9 Timers finer than 10 ms; no ticking when idle, so that an idle RDX uses next to no processor (M)
+- [ ] 3.10 Services: described in files, started in order, restarted when they die, `service` and a Control panel page (M)
+- [ ] 3.11 Tasks at set times (cron) (S)
+- [ ] 3.12 Shared libraries: one copy of `gui`, `ui` and `tls` for all programs (L)
+- [ ] 3.13 Clean shutdown: programs are asked to save, files are written, then off (S)
+- [ ] 3.14 Faster start: measure each boot step, do the slow ones side by side (M)
+
+**Check:** the browser scrolls smoothly while `primes` keeps every core busy; idle use under 1 % of one core.
+
+## Wave 4: people and safety
+
+- [ ] 4.1 Accounts: a login screen with pictures, home folders `/home/NAME`, a guest (L)
+- [ ] 4.2 Passwords stored with a slow salted hash (Argon2id) (M)
+- [ ] 4.3 File permissions enforced in the kernel; `chmod`, `chown`, a Permissions page in Files (M)
+- [ ] 4.4 An administrator prompt for system changes, on a dimmed screen other programs cannot draw on or type into; `sudo` (M)
+- [ ] 4.5 App permissions: files, network, screen, microphone, asked for at first use, listed in the Control panel (L)
+- [ ] 4.6 Sandboxes: a program can give up rights for good; the browser's pages, image and video decoders use it (M)
+- [ ] 4.7 Firewall: rules per program and port, asks when a program starts to listen (M)
+- [ ] 4.8 A key store for passwords and certificates, opened by login; the browser saves passwords in it (M)
+- [ ] 4.9 Encrypted home folders (AES-XTS), later the whole disk (L)
+- [ ] 4.10 A security log: logins, refused access, changes of settings (S)
+- [ ] 4.11 Switch user without closing programs (M)
+
+**Check:** a guest cannot read another's files, by any system call, tried by a test that goes through them all.
+
+## Wave 5: shell and tools
+
+- [ ] 5.1 Wildcards `*`, `?`, `[a-z]`, `{a,b}`, `~` (S)
+- [ ] 5.2 `if`, `for`, `while`, `case`, functions, `$(...)`, `$((1+2))`, arguments, single quotes, here-documents (L)
+- [ ] 5.3 Command lines of any length (now 250 characters) (S)
+- [ ] 5.4 Job control: Ctrl+Z, `jobs`, `fg`, `bg` (M)
+- [ ] 5.5 History kept across restarts, Ctrl+R search, grey suggestions, colours as you type, Tab for options (M)
+- [ ] 5.6 Aliases, `~/.shrc`, a prompt you can change (S)
+- [ ] 5.7 `2>`, `2>&1`, `|&` (S)
+- [ ] 5.8 Missing tools: `ln`, `chmod`, `stat`, `file`, `diff`, `patch`, `cut`, `tr`, `sed`, `awk`, `xargs`, `basename`, `dirname`, `test`, `expr`, `bc`, `cal`, `which`, `time`, `watch`, `timeout`, `split`, `cmp`, `sha256sum`, `base64`, `strings`, `mktemp`, `nice`, `pgrep`, `pkill`, `lsof` (L together)
+- [ ] 5.9 `tar`, `zip`, `unzip`, `gzip` (M)
+- [ ] 5.10 A `less` with search, and `man` pages for every program, also as a help app (M)
+- [ ] 5.11 Terminal: tabs, split panes, a long history to scroll and search, links to click, all the usual escape codes (M)
+- [ ] 5.12 `ssh` and `scp`, and an SSH server (off unless switched on) (L)
+- [ ] 5.13 An editor for the terminal with vi keys (M)
+
+**Check:** a set of 100 shell scripts gives the same output as under a POSIX shell.
+
+## Wave 6: every language, everyone
+
+- [ ] 6.1 UTF-8 in all programs, file names and the terminal (L)
+- [ ] 6.2 Text drawing shared with the browser: any font, missing letters taken from another font, emoji (L)
+- [ ] 6.3 Arabic and Hebrew right to left; joined letters; Indic scripts (L)
+- [ ] 6.4 Keyboards: more layouts with accents and dead keys, AltGr, a switcher by the clock (M)
+- [ ] 6.5 Typing Chinese, Japanese and Korean (L)
+- [ ] 6.6 An emoji and symbol picker (Super+.) (S)
+- [ ] 6.7 RDX itself in other languages; dates, numbers and money by region (M)
+- [ ] 6.8 A tree that describes what is on screen, and a screen reader using it (L)
+- [ ] 6.9 Every program usable by keyboard alone; high contrast; sticky and slow keys; less movement (M)
+- [ ] 6.10 Spelling checks in every text box (M)
+
+**Check:** a file named `žluťoučký_日本語_🎉.txt` can be made, renamed, searched, edited and shown everywhere.
+
+## Wave 7: network
+
+- [ ] 7.1 TCP: early packets kept, congestion control (CUBIC), selective acknowledgements; measured on a line with 2 % loss (L)
+- [ ] 7.2 DHCP renewal, a DNS cache, several DNS servers, `/etc/hosts` (S)
+- [ ] 7.3 IPv6 (L)
+- [ ] 7.4 Encrypted DNS (over HTTPS), as a choice (S)
+- [ ] 7.5 `netstat`, `traceroute`, a packet log with a window, a speed graph per program (M)
+- [ ] 7.6 HTTP/2 everywhere it is offered, then HTTP/3 with QUIC (L, XL)
+- [ ] 7.7 WebSocket for programs and pages, if any part is missing (S)
+- [ ] 7.8 Shared folders: SMB client (Windows shares), then a server (L each)
+- [ ] 7.9 Other machines found by name (mDNS) (M)
+- [ ] 7.10 VPN with WireGuard (L)
+- [ ] 7.11 Remote desktop: see and use RDX from another machine (VNC), off by default (M)
+- [ ] 7.12 Loopback and several adapters at once (M)
+
+**Check:** downloads as fast as the host's line allows, and half that at 2 % loss.
+
+## Wave 8: getting and keeping software
+
+- [ ] 8.1 The `.rdxapp` package: program, icon, help, permissions, version, signature (M)
+- [ ] 8.2 `pkg install`, `remove`, `list`, `upgrade`, `search`, with needed packages (M)
+- [ ] 8.3 An app store window, from a signed list at an address of the user's choosing (M)
+- [ ] 8.4 Uninstall page in the Control panel, with sizes (S)
+- [ ] 8.5 System updates: signed, two copies of the system, back to the old one if the new does not start (L)
+- [ ] 8.6 The existing programs split into "system" and "can be removed" (S)
+- [ ] 8.7 Backup and restore of a home folder, to a USB drive or a share (M)
+- [ ] 8.8 Recovery screen at start: safe mode, restore point, check the disk, reset (M)
+
+**Check:** an update cut off halfway starts the old version; a changed package is refused.
+
+## Wave 9: the desktop, finished
+
+- [ ] 9.1 Every window drawn at once by several processors, only what changed; 60 pictures a second at 4K (L)
+- [ ] 9.2 Several screens, each with its size, scale and place (L)
+- [ ] 9.3 Sharp scaling from 100 to 300 %, per program (M)
+- [ ] 9.4 The first-start tour and a help app (S)
+- [ ] 9.5 Notifications grouped by program, with buttons and answers; a calendar in the clock's panel (M)
+- [ ] 9.6 Search inside files: an index kept up to date by 2.13 (L)
+- [ ] 9.7 Clipboard: pictures and formatted text, history kept, pinned entries (M)
+- [ ] 9.8 Screenshot tool: part, window, delay, draw on it; screen recording to video (M)
+- [ ] 9.9 Pointer themes and pointers for sizing, text and links (S)
+- [ ] 9.10 Slide show, a different picture per desktop, living backgrounds (S)
+- [ ] 9.11 Taskbar at any side, small icons, hides by itself (S)
+- [ ] 9.12 Tiling mode, as in i3 and Hyprland, per desktop (M)
+- [ ] 9.13 Shortcuts you can change; a list of them on Super+/ (M)
+- [ ] 9.14 Sheets that slide down for "Save?", a common colour and font chooser, a print window (M)
+- [ ] 9.15 Undo in Files; copying with pause, speed graph and "replace or keep both?" (M)
+- [ ] 9.16 Files: tabs, two panes, tags, picture and document previews, bulk rename (M)
+- [ ] 9.17 Picture in picture, always on top, window rules (S)
+- [ ] 9.18 Touch and touchpad gestures (M)
+- [ ] 9.19 Focus time, and how long each program was used (S)
+- [ ] 9.20 Run box (Super+R), Super+X menu, Super+I settings, Super+L lock: every well-known key does what people expect (S)
+
+**Check:** a person who knows Windows finds each of 40 everyday tasks without help.
+
+## Wave 10: apps
+
+- [ ] 10.1 Archives opened like folders in Files (M)
+- [ ] 10.2 Text editor: tabs, find in files, several cursors, automatic recovery (M)
+- [ ] 10.3 PDF viewer; printing to PDF from every program (L)
+- [ ] 10.4 Word processor: formatted text, pictures, `.docx` in and out (XL)
+- [ ] 10.5 Spreadsheet: formulas, charts, `.csv` and `.xlsx` (XL)
+- [ ] 10.6 Mail: IMAP and SMTP, several accounts (L)
+- [ ] 10.7 Calendar and contacts, with reminders (M)
+- [ ] 10.8 Photos: library, crop, colours, albums (M)
+- [ ] 10.9 Paint: layers, shapes, text, selections, transparency (M)
+- [ ] 10.10 Music: library, playlists, covers, equalizer; MP3, FLAC, Ogg/Opus (L)
+- [ ] 10.11 Video: subtitles, speed, more formats (VP9, AV1) (L)
+- [ ] 10.12 Sound recorder; a mixer with a slider per program (M)
+- [ ] 10.13 Notes with check lists; sticky notes on the desktop (S)
+- [ ] 10.14 Calculator: scientific, programmer's, graphs, units (S)
+- [ ] 10.15 Password manager on top of 4.8 (M)
+- [ ] 10.16 Disk manager: what takes the space, health, formatting of marked RDX disks (M)
+- [ ] 10.17 Games: Snake, Minesweeper with sizes, Chess, 2048, FreeCell (S each)
+- [ ] 10.18 3D: a software OpenGL subset with a demo and a game (L)
+
+**Check:** each app opens, edits, saves and reopens its files, tested by a script.
+
+## Wave 11: the browser
+
+- [ ] 11.1 The last long pauses on heavy pages: scripts parsed in the background and only when needed; no turn over 100 ms (L)
+- [ ] 11.2 A bytecode engine for JavaScript, then a compiler for hot functions (XL)
+- [ ] 11.3 New style sheets add to the rules instead of reading all again (M)
+- [ ] 11.4 A cache on disk for pages, pictures and scripts (M)
+- [ ] 11.5 Bookmarks, history, address suggestions, tabs back after a restart (M)
+- [ ] 11.6 Find in page, zoom, reader view, print, save page (M)
+- [ ] 11.7 Private windows, settings per site, clearing of data (M)
+- [ ] 11.8 Developer tools: elements, console, network, script stepping (L)
+- [ ] 11.9 Canvas complete, WebGL in software, WebAssembly (XL)
+- [ ] 11.10 Media in pages with sound and video in step (L)
+- [ ] 11.11 Service workers, IndexedDB, notifications, clipboard, drag and drop (L)
+- [ ] 11.12 test262 from 86 % to 95 %; a chosen set of web-platform tests (L)
+- [ ] 11.13 Extensions; a content blocker built in (L)
+- [ ] 11.14 Twenty well-known sites compared with a big browser by picture, every week (M)
+
+**Check:** the 20 sites open without a pause over 100 ms and look right.
+
+## Wave 12: hardware
+
+- [ ] 12.1 virtio: disk, network, graphics, for speed in virtual machines (M each)
+- [ ] 12.2 NVMe disks (M)
+- [ ] 12.3 Interrupts by message (MSI-X) for all drivers, instead of polling (M)
+- [ ] 12.4 USB: hubs, headsets, gamepads, webcams, network sticks, printers (L)
+- [ ] 12.5 Network cards: Realtek 8139/8168, Intel e1000e/igc (L)
+- [ ] 12.6 ACPI's AML: battery, lid, brightness, temperature, fans (XL)
+- [ ] 12.7 Sleep and wake; processor speeds and deep idle (L)
+- [ ] 12.8 Laptop touchpads and keyboards over I2C-HID (L)
+- [ ] 12.9 Bluetooth: mouse, keyboard, sound (XL)
+- [ ] 12.10 Wi-Fi for one common chip (XL; needs the maker's firmware file: ask first)
+- [ ] 12.11 Graphics: modes and a second screen on Intel chips; 3D much later (XL)
+- [ ] 12.12 Printing over the network (IPP) (M)
+- [ ] 12.13 Kernel drivers that can be loaded, or run as programs that can be restarted (L)
+- [ ] 12.14 RDX on a USB stick for real PCs, touching no other disk; a list of tested machines (M; the user tries it)
+- [ ] 12.15 An installer beside another system (L; only after 2.2, 2.12 and 12.14, and only with the user's yes)
+
+**Check:** smoke passes with each virtual device; real PCs are the user's to try.
+
+## Wave 13: made for making things
+
+- [ ] 13.1 A full C library (stdio, math, locale, time, pthreads, sockets with the usual names) (L)
+- [ ] 13.2 `c-comp`: all of C11, faster output, several files, libraries, assembler, linker (XL)
+- [ ] 13.3 `make` and `git` (L each)
+- [ ] 13.4 Build and run from the editor, click an error to go there (M)
+- [ ] 13.5 Debugger: breakpoints, stepping, variables (L)
+- [ ] 13.6 Profiler with a flame graph; `strace` (M)
+- [ ] 13.7 A scripting language with windows and files: grow `rx`, or carry over Lua (M)
+- [ ] 13.8 Known programs carried over, each asked for first: SQLite, Lua, zlib, Doom (M each)
+- [ ] 13.9 Linux programs run directly: static ones, then with libraries (XL)
+- [ ] 13.10 RDX builds RDX's programs, then its kernel (XL)
+- [ ] 13.11 Help for programmers: every call, with examples that run (M)
+- [ ] 13.12 Tests on each push (GitHub Actions) (M)
+
+**Check:** a program is written, built, debugged and packaged without leaving RDX.
+
+---
+
+## Order of work
+
+Waves 1 and 2 come first: nearly everything else stands on them. After that
+the waves are mixed, so that each stretch has something to see as well:
+
+1. **Solid:** 1.1-1.4, 1.6-1.8, 1.11
+2. **Disk:** 2.1-2.6, 2.12, then 3.13
+3. **Handy:** 5.1-5.3, 5.6-5.9, 9.4, 9.20, 11.5
+4. **Quick:** 3.1, 3.5, 3.7-3.9, 11.1, 11.3, 11.4
+5. **Safe:** 1.9, 1.10, 1.12, 2.7, 4.1-4.4
+6. **World:** 6.1, 6.2, 6.4, 6.6, 7.1, 7.2
+7. **Software:** 8.1, 8.2, 8.4, 3.10
+8. **Pleasant:** 9.1, 9.5-9.8, 9.15, 9.16, 10.1, 10.2, 10.7, 10.13
+9. The rest, by what is most missed in daily use.
+
+## Log
+
+One line per finished stretch: date, what, numbers, what was not tested.
+
+- 2026-12-26: plan written.
