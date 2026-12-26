@@ -2140,7 +2140,7 @@ pub fn insist<T>(device: &mut dyn BlockDevice, v: &mut Volume, mut f: impl FnMut
     loop {
         match f(v) {
             Err(Error::Miss) if serve(device, &mut |g| g(v)) => {}
-            Err(Error::Busy) if v.has_changes() && commit(device, &mut |g| g(v), false).is_ok() => {}
+            Err(Error::Busy) if (v.has_changes() || v.hurry) && commit(device, &mut |g| g(v), false).is_ok() => {}
             other => return other,
         }
     }

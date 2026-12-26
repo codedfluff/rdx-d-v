@@ -74,7 +74,7 @@ Services are programs that work without a window, such as the clock being set fr
 = Super + plus, minus, 0 | Magnify the screen
 = Print Screen | Save a picture of the screen
 = Alt + Print Screen | Save a picture of the window
-= Super + Shift + S | Save a part of the screen
+= Super + Shift + S | A picture or a video of a part, a window or all of it; ends a video
 = Ctrl + Alt + Delete | Lock, log out, Task manager, restart, shut down
 # Files | files
 Files shows your folders. Documents, Pictures, Music and Downloads are at the left.

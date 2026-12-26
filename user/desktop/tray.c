@@ -12,9 +12,15 @@ static key_layout layouts_used[LAYOUTS_USED]; /* those Super+Space goes through;
 static int layouts_count, layout_now;
 #define TRAY_LAYOUT_W (layouts_count > 1 ? 34 : 0)
 
-enum { TRAY_NOTHING, TRAY_SHOW, TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_QUICK, TRAY_LAYOUT, TRAY_DESK /* + which */ };
+enum { TRAY_NOTHING, TRAY_SHOW, TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_QUICK, TRAY_LAYOUT, TRAY_RECORD, TRAY_DESK /* + which */ };
 
-static int tray_x(void) { return screen.width - TRAY_W - TRAY_LAYOUT_W; }
+/* (record.c: while the screen is being recorded) */
+static int rec_client;
+static void draw_record(canvas *v, int x, int y, int lit);
+static void record_stop(void);
+#define TRAY_RECORD_W 72
+
+static int tray_x(void) { return screen.width - TRAY_W - TRAY_LAYOUT_W - (rec_client >= 0 ? TRAY_RECORD_W : 0); }
 
 static int tray_hit(int px) {
     int right = screen.width - TRAY_STRIP;
@@ -26,6 +32,7 @@ static int tray_hit(int px) {
     if (px >= (right -= TRAY_LAYOUT_W)) return TRAY_LAYOUT;
     right -= DESKS * TRAY_DESK_W;
     if (px >= right) return TRAY_DESK + (px - right) / TRAY_DESK_W;
+    if (rec_client >= 0 && px >= right - TRAY_RECORD_W) return TRAY_RECORD;
     return TRAY_NOTHING;
 }
 
@@ -487,6 +494,7 @@ static void draw_tray(canvas *v, int ox, int oy) {
         text_on_glass(v, x + (TRAY_LAYOUT_W - text_w(brief)) / 2, mid - 8, TRAY_LAYOUT_W, brief, UI_LIGHT);
     }
     x -= DESKS * TRAY_DESK_W;
+    if (rec_client >= 0) draw_record(v, x - TRAY_RECORD_W, y, over == TRAY_RECORD);
     for (int i = 0; i < DESKS; i++) {
         int used = 0;
         for (int k = 0; k < window_count; k++) used |= windows[order[k]].desk == i;
@@ -498,6 +506,10 @@ static void draw_tray(canvas *v, int ox, int oy) {
 }
 
 static void tray_click(int what) {
+    if (what == TRAY_RECORD) {
+        record_stop();
+        return;
+    }
     if (what == TRAY_SHOW) show_desktop();
     else if (what >= TRAY_DESK) show_desk(what - TRAY_DESK);
     else if (what != TRAY_NOTHING) open_panel(what);

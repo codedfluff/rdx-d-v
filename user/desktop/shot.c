@@ -14,16 +14,56 @@ static void save_shot(int x, int y, int w, int h) {
     gui_clipboard_set_picture(&frame, x, y, w, h);
     if (png_save(path, &frame, x, y, w, h) == 0) {
         add_notice("Screenshot saved", path, ICON_PICTURE, path);
+        snprintf(text, sizeof(text), "paint %s", path);
+        toast_button("Draw on it", text);
         return;
     }
     snprintf(text, sizeof(text), "Could not save the screenshot: %s", last_error());
     add_toast(text);
 }
 
-/* ---- a part of the screen, chosen by dragging ---- */
+/* ---- a part of the screen, a window or all of it, now or in a while, as a
+   picture or as a video: chosen in a bar at the top ---- */
 
-static int snipping; /* 1: waiting for the drag, 2: dragging */
+static int snipping; /* 1: choosing, 2: dragging */
 static int snip_x, snip_y;
+static int snip_window, snip_delay, snip_video; /* (snip_window: click on one, instead of dragging) */
+static const int SNIP_DELAYS[] = {0, 3, 5, 10};
+
+/* What was chosen, waiting for its time. */
+static u64 wait_until;
+static int wait_x, wait_y, wait_w, wait_h, wait_shown;
+
+enum { BAR_PART, BAR_WINDOW, BAR_ALL, BAR_DELAY, BAR_PICTURE, BAR_VIDEO, BAR_CLOSE, BAR_COUNT };
+static const int BAR_WIDTHS[BAR_COUNT] = {72, 84, 112, 106, 78, 70, 34};
+#define BAR_H 48
+#define BAR_Y 16
+
+static int bar_w(void) {
+    int w = 12;
+    for (int i = 0; i < BAR_COUNT; i++) w += BAR_WIDTHS[i] + (i == BAR_DELAY || i == BAR_PICTURE || i == BAR_CLOSE ? 12 : 4);
+    return w;
+}
+
+static void bar_rect(int which, int *x, int *y, int *w, int *h) {
+    *x = (screen.width - bar_w()) / 2 + 8;
+    for (int i = 0; i <= which; i++) *x += (i == BAR_DELAY || i == BAR_PICTURE || i == BAR_CLOSE ? 12 : 4) + (i < which ? BAR_WIDTHS[i] : 0);
+    *x -= 4;
+    *y = BAR_Y + 9;
+    *w = BAR_WIDTHS[which];
+    *h = BAR_H - 18;
+}
+
+static int bar_at(int px, int py) {
+    for (int i = 0; i < BAR_COUNT; i++) {
+        int x, y, w, h;
+        bar_rect(i, &x, &y, &w, &h);
+        if (inside(px, py, x, y, w, h)) return i;
+    }
+    return -1;
+}
+
+static int on_bar(int px, int py) { return inside(px, py, (screen.width - bar_w()) / 2, BAR_Y, bar_w(), BAR_H); }
 
 static void snip_rect(int *x, int *y, int *w, int *h) {
     *x = snip_x < pointer_x ? snip_x : pointer_x;
@@ -32,42 +72,183 @@ static void snip_rect(int *x, int *y, int *w, int *h) {
     *h = (snip_y > pointer_y ? snip_y : pointer_y) - *y + 1;
 }
 
+/* The window under the pointer, as far as it is on the screen. */
+static int snip_window_rect(int *x, int *y, int *w, int *h) {
+    int slot = on_bar(pointer_x, pointer_y) ? -1 : window_at(pointer_x, pointer_y);
+    if (slot < 0) return -1;
+    outer_rect(&windows[slot], x, y, w, h);
+    if (*x < 0) *w += *x, *x = 0;
+    if (*y < 0) *h += *y, *y = 0;
+    if (*x + *w > screen.width) *w = screen.width - *x;
+    if (*y + *h > screen.height) *h = screen.height - *y;
+    return slot;
+}
+
 static void snip_start(void) {
+    if (rec_client >= 0) { /* (the same keys end it) */
+        record_stop();
+        return;
+    }
+    set_menu(0);
+    close_panel();
+    wait_until = 0;
+    snip_window = 0;
     snipping = 1;
     touched(0, 0, screen.width, screen.height);
 }
 
+static void snip_take(int x, int y, int w, int h) {
+    if (snip_video) {
+        char text[100];
+        snprintf(text, sizeof(text), "record --part %d %d %d %d", x, y, w, h);
+        if (gui_launch(text) < 0) add_toast("Could not start the recorder");
+    } else {
+        redraw(); /* (without the shading) */
+        save_shot(x, y, w, h);
+    }
+}
+
+static void snip_chosen(int x, int y, int w, int h) {
+    snipping = 0;
+    touched(0, 0, screen.width, screen.height);
+    if (w < 4 || h < 4 || (snip_video && (w < 16 || h < 16))) return;
+    if (!snip_delay) {
+        snip_take(x, y, w, h);
+        return;
+    }
+    wait_until = uptime_ms() + (u64)snip_delay * 1000;
+    wait_shown = snip_delay;
+    wait_x = x;
+    wait_y = y;
+    wait_w = w;
+    wait_h = h;
+}
+
+static void touch_wait(void) { touched(screen.width / 2 - 40, 16, 80, 80); }
+
+/* Each time around the main loop; how long it may wait. */
+static int snip_tick(int wait) {
+    if (!wait_until) return wait;
+    u64 now = uptime_ms();
+    if (now >= wait_until) {
+        wait_until = 0;
+        touch_wait();
+        snip_take(wait_x, wait_y, wait_w, wait_h);
+        return wait;
+    }
+    int left = (int)((wait_until - now + 999) / 1000);
+    if (left != wait_shown) {
+        wait_shown = left;
+        touch_wait();
+    }
+    int next = (int)((wait_until - now) % 1000) + 1;
+    return wait < 0 || wait > next ? next : wait;
+}
+
 static void snip_event(int pressed, int released) {
-    if (snipping == 1 && (pressed & MOUSE_LEFT)) {
+    touched(0, 0, screen.width, screen.height);
+    int x, y, w, h, on = bar_at(pointer_x, pointer_y);
+    if (snipping == 2) {
+        if (!(released & MOUSE_LEFT)) return;
+        snip_rect(&x, &y, &w, &h);
+        snip_chosen(x, y, w, h);
+    } else if (pressed & MOUSE_RIGHT) {
+        snipping = 0;
+    } else if (!(pressed & MOUSE_LEFT)) {
+        return;
+    } else if (on == BAR_PART || on == BAR_WINDOW) {
+        snip_window = on == BAR_WINDOW;
+    } else if (on == BAR_ALL) {
+        snip_chosen(0, 0, screen.width, screen.height);
+    } else if (on == BAR_DELAY) {
+        int i = 0;
+        while (i < 3 && SNIP_DELAYS[i] != snip_delay) i++;
+        snip_delay = SNIP_DELAYS[(i + 1) % 4];
+    } else if (on == BAR_PICTURE || on == BAR_VIDEO) {
+        snip_video = on == BAR_VIDEO;
+    } else if (on == BAR_CLOSE) {
+        snipping = 0;
+    } else if (on_bar(pointer_x, pointer_y)) {
+        return;
+    } else if (snip_window) {
+        int slot = snip_window_rect(&x, &y, &w, &h);
+        if (slot < 0) return;
+        raise_window(slot);
+        snip_chosen(x, y, w, h);
+    } else {
         snip_x = pointer_x;
         snip_y = pointer_y;
         snipping = 2;
-    } else if ((pressed & MOUSE_RIGHT) || (snipping == 1 && pressed)) {
-        snipping = 0;
-    } else if (snipping == 2 && (released & MOUSE_LEFT)) {
-        int x, y, w, h;
-        snip_rect(&x, &y, &w, &h);
-        snipping = 0;
-        touched(0, 0, screen.width, screen.height);
-        redraw(); /* (without the shading) */
-        if (w > 3 && h > 3) save_shot(x, y, w, h);
     }
+}
+
+static void snip_key(int key) {
     touched(0, 0, screen.width, screen.height);
+    if (key == KEY_ESCAPE) snipping = 0;
+    if (snipping != 1) return;
+    int c = tolower(key & 255);
+    if (key >= 256) return;
+    if (c == 'p') snip_window = 0;
+    else if (c == 'w') snip_window = 1;
+    else if (c == 'd') {
+        int i = 0;
+        while (i < 3 && SNIP_DELAYS[i] != snip_delay) i++;
+        snip_delay = SNIP_DELAYS[(i + 1) % 4];
+    } else if (c == 'v') snip_video = !snip_video;
+    else if (c == 's' || c == '\r' || c == '\n') snip_chosen(0, 0, screen.width, screen.height);
+}
+
+static void draw_bar(canvas *v, int ox, int oy) {
+    draw_card(v, (screen.width - bar_w()) / 2 + ox, BAR_Y + oy, bar_w(), BAR_H);
+    char delay[24];
+    if (snip_delay) snprintf(delay, sizeof(delay), "In %d seconds", snip_delay);
+    else snprintf(delay, sizeof(delay), "Right away");
+    const char *names[BAR_COUNT] = {"A part", "A window", "Whole screen", delay, "Picture", "Video", ""};
+    int over = bar_at(pointer_x, pointer_y);
+    for (int i = 0; i < BAR_COUNT; i++) {
+        int x, y, w, h;
+        bar_rect(i, &x, &y, &w, &h);
+        int on = (i == BAR_PART && !snip_window) || (i == BAR_WINDOW && snip_window) || (i == BAR_PICTURE && !snip_video) || (i == BAR_VIDEO && snip_video);
+        ui_button(v, x + ox, y + oy, w, h, names[i], (over == i ? UI_LIT : 0) | (on ? UI_ON : 0));
+        if (i == BAR_CLOSE)
+            for (int k = 0; k < 9; k++) {
+                fill_rect(v, x + w / 2 - 5 + k + ox, y + h / 2 - 4 + k + oy, 2, 1, UI_DARK);
+                fill_rect(v, x + w / 2 + 3 - k + ox, y + h / 2 - 4 + k + oy, 2, 1, UI_DARK);
+            }
+    }
+    const char *hint = snip_window ? "Click on the window (Esc: never mind)" : "Drag over the part to keep (Esc: never mind)";
+    int wide = text_w(hint) + 28;
+    ui_box(v, (screen.width - wide) / 2 + ox, BAR_Y + BAR_H + 8 + oy, wide, 26, 5, 0x30101820, 0x30101820);
+    text_middle(v, ox, screen.width, BAR_Y + BAR_H + 13 + oy, hint, UI_LIGHT);
 }
 
 static void draw_snip(canvas *v, int ox, int oy) {
-    if (snipping == 2) {
-        int x, y, w, h;
-        snip_rect(&x, &y, &w, &h);
+    int x, y, w, h, some = snipping == 2;
+    if (some) snip_rect(&x, &y, &w, &h);
+    else if (snip_window) some = snip_window_rect(&x, &y, &w, &h) >= 0;
+    if (some) {
         tint(v, ox, oy, screen.width, y, 0, 120);
         tint(v, ox, y + oy, x, h, 0, 120);
         tint(v, x + w + ox, y + oy, screen.width - x - w, h, 0, 120);
         tint(v, ox, y + h + oy, screen.width, screen.height - y - h, 0, 120);
         draw_rect(v, x - 1 + ox, y - 1 + oy, w + 2, h + 2, 0xFFFFFF);
+        if (snipping == 2) {
+            char size[32];
+            snprintf(size, sizeof(size), "%d x %d", w, h);
+            text_at(v, x + ox + 4, (y > 20 ? y - 20 : y + 4) + oy, size, UI_LIGHT);
+        }
     } else {
         tint(v, ox, oy, screen.width, screen.height, 0, 120);
-        text_middle(v, ox, screen.width, 40 + oy, "Drag over the part to keep (Esc: never mind)", UI_LIGHT);
     }
+    if (snipping == 1) draw_bar(v, ox, oy);
+}
+
+static void draw_wait(canvas *v, int ox, int oy) {
+    if (!wait_until) return;
+    char text[8];
+    snprintf(text, sizeof(text), "%d", wait_shown);
+    draw_card(v, screen.width / 2 - 32 + ox, 24 + oy, 64, 64);
+    ui_text(v, screen.width / 2 - ui_text_width(text, 32, 1) / 2 + ox, 24 + 14 + oy, text, 32, 1, UI_DARK);
 }
 
 /* ---- the shortcuts ---- */
@@ -101,7 +282,7 @@ static const char *HELP[][2] = {
     {"Super + F1", "Help"},
     {"Print Screen", "Save a picture of the screen"},
     {"Alt + Print Screen", "Save a picture of the window"},
-    {"Super + Shift + S", "Save a part of the screen"},
+    {"Super + Shift + S", "Picture or video of a part, a window or all"},
     {"Super + plus, minus, 0", "Magnify the screen: more, less, off"},
     {"Super + /", "This list"},
 };

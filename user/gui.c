@@ -652,6 +652,12 @@ int gui_notify(const char *text) {
     return 0;
 }
 
+int gui_record(int on) {
+    if (gui_connect() < 0) return -1;
+    tell(MSG_RECORD, 0, on, NULL);
+    return 0;
+}
+
 void gui_want_keys(gui_window *w) {
     w->keys = 1;
     tell(MSG_WANT_KEYS, w->id, 0, NULL);

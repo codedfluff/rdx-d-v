@@ -47,6 +47,7 @@ static void describe(int x, int y, char *out, int max) {
     if (locked || snipping || switching || help_open || popup_open || dragging >= 0 || sizing >= 0 || icon_dragging || buttons) return;
     int toast = toast_at(x, y);
     if (toast >= 0) {
+        if (on_toast_button(toast, x, y)) return;
         if (toasts[toast].open[0]) snprintf(out, (size_t)max, "Click to open it");
         return;
     }
@@ -92,6 +93,7 @@ static void describe(int x, int y, char *out, int max) {
         int what = tray_hit(x);
         if (what == TRAY_SHOW) snprintf(out, (size_t)max, "Show the desktop");
         else if (what == TRAY_QUICK && panel != TRAY_QUICK) snprintf(out, (size_t)max, "Quick settings (Super+A)");
+        else if (what == TRAY_RECORD) snprintf(out, (size_t)max, "The screen is being recorded\nClick to stop and save the video");
         else if (what == TRAY_LAYOUT) {
             if (panel != TRAY_LAYOUT) snprintf(out, (size_t)max, "Keyboard: %s\nSuper+Space for the next", layouts_used[layout_now].title);
         } else if (what == TRAY_CLOCK && panel != TRAY_CLOCK) {

@@ -80,6 +80,7 @@ static void show_magnified(void) {
 
 /* Copy part of the frame to the screen. */
 static void show_part(int x, int y, int w, int h) {
+    share_part(x, y, w, h);
     if (zoom > 100) {
         show_magnified();
         return;

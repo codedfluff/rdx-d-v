@@ -188,6 +188,7 @@ static void set_grab(int slot, int on);
 static void set_full(int slot, int on);
 static void add_notice(const char *title, const char *text, int icon, const char *open);
 static void hide_tip(void);
+static void record_asked(int client, int on); /* (record.c) */
 
 /* How often each of APPS was started from the desktop (kept in a file):
    the start menu has the most used first. */
@@ -562,6 +563,7 @@ typedef struct {
     char title[48]; /* may be empty */
     char lines[TOAST_LINES][100];
     char open[120]; /* a file a click on it opens, or "" */
+    char button[24], run[200]; /* a button in it, and the command that it starts */
     int line_count, icon;
     u64 until;
 } Toast;
@@ -571,7 +573,7 @@ static int toast_count;
 static char notify_text[MAX_CLIENTS][GUI_NOTIFY_MAX + GUI_TEXT]; /* pieces arriving */
 
 static int toast_h(const Toast *t) {
-    int h = 22 + (t->title[0] ? 20 : 0) + t->line_count * 17;
+    int h = 22 + (t->title[0] ? 20 : 0) + t->line_count * 17 + (t->button[0] ? 32 : 0);
     return h < 56 ? 56 : h;
 }
 
@@ -612,7 +614,19 @@ static void add_notice(const char *title, const char *text, int icon, const char
     touch_toasts();
 }
 
-/* A message by itself: with more than one line, the first is its title. */
+/* A button for the one that was just added. */
+static void toast_button(const char *label, const char *command) {
+    if (!toast_count || quiet) return;
+    touch_toasts();
+    Toast *t = &toasts[toast_count - 1];
+    snprintf(t->button, sizeof(t->button), "%s", label);
+    snprintf(t->run, sizeof(t->run), "%s", command);
+    t->until = uptime_ms() + TOAST_MS;
+    touch_toasts();
+}
+
+/* A message by itself: with more than one line, the first is its title. If
+   the last line is a file, a click opens it. */
 static void add_toast(const char *text) {
     char title[48] = "";
     const char *end = strchr(text, '\n');
@@ -621,7 +635,9 @@ static void add_toast(const char *text) {
         snprintf(title, (size_t)(end - text) + 1, "%s", text);
         text = end + 1;
     }
-    add_notice(title, text, bad ? ICON_WARNING : ICON_INFO, NULL);
+    const char *last = strrchr(text, '\n') ? strrchr(text, '\n') + 1 : text;
+    int file = !bad && last[0] == '/' && file_stat(last, NULL, NULL) >= 0;
+    add_notice(title, text, bad ? ICON_WARNING : ICON_INFO, file ? last : NULL);
 }
 
 static void remove_toast(int i) {
@@ -668,12 +684,18 @@ static int on_toast_cross(int i, int px, int py) {
     return inside(px, py, x + w - 26, y + 4, 22, 20);
 }
 
+static int on_toast_button(int i, int px, int py) {
+    int x, y, w, h;
+    toast_rect(i, &x, &y, &w, &h);
+    return toasts[i].button[0] && inside(px, py, x + 56, y + h - 36, ui_text_width(toasts[i].button, UI_SIZE, 0) + 28, 26);
+}
+
 static void draw_toasts(canvas *v, int ox, int oy) {
     for (int i = 0; i < toast_count; i++) {
         const Toast *t = &toasts[i];
         int x, y, w, h;
         toast_rect(i, &x, &y, &w, &h);
-        int lit = on_toast_cross(i, pointer_x, pointer_y);
+        int lit = on_toast_cross(i, pointer_x, pointer_y), pressed = on_toast_button(i, pointer_x, pointer_y);
         x += ox;
         y += oy;
         draw_card(v, x, y, w, h);
@@ -684,6 +706,7 @@ static void draw_toasts(canvas *v, int ox, int oy) {
             ty += 20;
         }
         for (int l = 0; l < t->line_count; l++) text_at(v, x + 56, ty + l * 17, t->lines[l], UI_DARK);
+        if (t->button[0]) ui_button(v, x + 56, y + h - 36, ui_text_width(t->button, UI_SIZE, 0) + 28, 26, t->button, pressed ? UI_LIT : 0);
         for (int k = 0; k < 7; k++) {
             fill_rect(v, x + w - 19 + k, y + 10 + k, 2, 1, lit ? ui_theme(0xC0392B) : ui_theme(0x8A98AA));
             fill_rect(v, x + w - 13 - k, y + 10 + k, 2, 1, lit ? ui_theme(0xC0392B) : ui_theme(0x8A98AA));
@@ -726,6 +749,9 @@ static void handle_message(int client, const gui_message *m) {
         break;
     case MSG_FULL:
         if (slot >= 0) set_full(slot, m->a != 0);
+        break;
+    case MSG_RECORD:
+        record_asked(client, m->a);
         break;
     case MSG_FRAME:
         if (slot < 0) break;
@@ -799,6 +825,7 @@ static void drop_client(int client) {
     }
     close(clients[client].fd);
     clients[client].fd = -1;
+    record_asked(client, 0);
 }
 
 static void read_client(int client) {
@@ -1692,6 +1719,7 @@ static void draw_drop_outline(canvas *v, int ox, int oy) {
 #include "desktop/clips.c"
 #include "desktop/emoji.c"
 static void set_overview(int open);
+#include "desktop/record.c"
 #include "desktop/shot.c"
 
 static void draw_centered(canvas *v, int y, const char *text, int size, unsigned color, int ox, int oy);
@@ -1869,6 +1897,7 @@ static void redraw(void) {
     if (emo_open) draw_emoji(&v, -x0, -y0);
     if (help_open) draw_help(&v, -x0, -y0);
     if (snipping) draw_snip(&v, -x0, -y0);
+    draw_wait(&v, -x0, -y0);
     show_part( x0, y0, x1 - x0, y1 - y0);
 }
 
@@ -1921,6 +1950,7 @@ static void draw_double_arrow(void) {
 }
 
 static void draw_pointer(void) {
+    share_pointer(grabbed() < 0);
     if (grabbed() >= 0) return;
     if (pointer_edges) {
         draw_double_arrow();
@@ -2101,9 +2131,12 @@ static void mouse_event(const input_event *e) {
         int toast = toast_at(x, y);
         if (toast >= 0) { /* a click puts a notification away, and opens what it is about */
             char open[120];
+            char run[200];
             strcpy(open, on_toast_cross(toast, x, y) ? "" : toasts[toast].open);
+            strcpy(run, on_toast_button(toast, x, y) ? toasts[toast].run : "");
             remove_toast(toast);
-            if (open[0]) gui_open(open);
+            if (run[0]) launch(run);
+            else if (open[0]) gui_open(open);
             buttons = now;
             return;
         }
@@ -2269,10 +2302,7 @@ static void key_event(int key) {
         return;
     }
     if (snipping) {
-        if (key == KEY_ESCAPE) {
-            snipping = 0;
-            touched(0, 0, screen.width, screen.height);
-        }
+        snip_key(key);
         return;
     }
     if (help_open) {
@@ -2412,7 +2442,7 @@ int main(int argc, char **argv) {
             }
         }
         int playing = sound_tick();
-        int ready = poll(watch, n, play_tick(moving ? 8 : playing || peek_waits() || tip_at ? 60 : 250));
+        int ready = poll(watch, n, snip_tick(play_tick(moving ? 8 : playing || peek_waits() || tip_at ? 60 : 250)));
         if (ready == EINTR) continue;
 
         /* The clock in the corner. */
@@ -2420,6 +2450,7 @@ int main(int argc, char **argv) {
         if (second != last_second) {
             last_second = second;
             gadgets_second();
+            if (rec_client >= 0) touch_taskbar();
             memory_tick();
             static char shown_time[12];
             char text[12];

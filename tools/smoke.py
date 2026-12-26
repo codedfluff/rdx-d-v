@@ -5,6 +5,7 @@ scratch disk (build/test-disk.img), never your build/disk.img.
 Usage: python tools/smoke.py     (after build.cmd)
 Exit code 0 = all checks passed.
 """
+import base64
 import codecs
 import filecmp
 import hashlib
@@ -707,6 +708,9 @@ try:
               and run("cat full/more", "o such file") and wait_for("rdx> ", 5)
               and run("rm -r full", "rdx> ") and run("cp browser.exe full", "rdx> ", 20)
               and run("rm full", "rdx> "))
+        check("a disk may be full again and again: nobody waits for ever for the room of what is gone",
+              run("i=0; while [ $i -lt 6 ]; do head -c $((i*23000+1)) browser.exe > pad; mkdir full; for k in 0 1 2 3 4 5 6 7; do cp browser.exe full/$k 2>/dev/null; done; rm -r full; i=$((i+1)); done; rm pad; echo tur''ns: $i",
+                  "turns: 6\r\n", 60) and wait_for("rdx> ", 5))
         check("mem reports heap", run("mem", "identity-mapped"))
         check("cpu identifies processor", run("cpu", "flags:"))
         check("write + cat", run("write t.txt hello from rdx", "rdx> ") and run("cat t.txt", "hello from rdx"))
@@ -1331,6 +1335,40 @@ try:
         check("clip: a picture goes on the clipboard and comes back the same",
               run("echo iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAGElEQVR4nGP4z8DAAMGMTMy/fv9hYGAAADvIBfWrBuDPAAAAAElFTkSuQmCC | base64 -d > /p.png; clip /p.png; clip; clip -o /back.png; clip /back.png; clip -o /again.png; cmp /back.png /again.png && echo sa''me", "same\r\n")
               and "(a picture, 3 x 2:" in log[-400:] and wait_for("rdx> ", 5))
+        # A video of a part of the screen, and one ended with the same keys that begin it.
+        run("desktop terminal", "desktop: running on a", 15)
+        time.sleep(2.0)
+        type_keys("record --seconds 3 --part 0 0 401 300 /rec.mp4 > /rec.txt\r")
+        time.sleep(1.5)
+        click_at(135, 250)                  # (the pointer is in it, too)
+        time.sleep(0.3)
+        click_at(330, 200)
+        time.sleep(3.0)
+        type_keys("record /rec2.mp4 >> /rec.txt\r")
+        time.sleep(2.0)
+        tap("meta_l-shift-s")
+        time.sleep(1.0)
+        type_keys("exit\r")
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        said = run("cat /rec.txt; base64 /rec.mp4; rm /rec.mp4 /rec2.mp4; echo tha''ts all", "thats all\r\n", 60)
+        video = log[log.rindex("cat /rec.txt"):]
+        wait_for("rdx> ", 5)
+        told = re.search(r"/rec\.mp4: (\d+)\.\d seconds, (\d+) pictures, (\d+) bytes", video)
+        good = said and told is not None and int(told[1]) == 3 and int(told[2]) >= 2 and re.search(r"/rec2\.mp4: [1-4]\.\d seconds", video) is not None
+        if good:
+            data = base64.b64decode("".join(re.findall(r"^[A-Za-z0-9+/=]+\r?$", video[video.index("/rec2.mp4: "):], re.M)).replace("\r", ""))
+            good = len(data) == int(told[3]) and data[4:8] == b"ftyp"
+            recorded = os.path.join(ROOT, "build", f"recorded{TAG}.mp4")
+            with open(recorded, "wb") as out:
+                out.write(data)
+            if good and shutil.which("ffmpeg"):  # (somebody else's decoder)
+                seen = subprocess.run(["ffmpeg", "-v", "error", "-i", recorded, "-f", "framemd5", "-fps_mode", "passthrough", "-"], capture_output=True, text=True)
+                pictures = [line.split(",") for line in seen.stdout.splitlines() if line and line[0] != "#"]
+                good = not seen.stderr and len(pictures) == int(told[2]) and len({p[5] for p in pictures}) >= 2 and "400x300" in seen.stdout
+        check("record: a video of a part of the screen, as others can play it; Super+Shift+S ends one", good)
         # The keys that open things, and menus used from the keyboard.
         run("desktop terminal", "desktop: running on a", 15)
         time.sleep(2.0)

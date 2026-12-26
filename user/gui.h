@@ -82,7 +82,22 @@ typedef struct {
 #define MSG_RAWKEY 29    /* a key (a: its name, see EVENT_RAW) went down (b = 1) or up (b = 0); c = what it types */
 #define MSG_MOVED 31     /* the mouse moved by a, b; c = buttons held */
 #define MSG_SHOWN 34     /* (inside the library: gui_frame_ready) */
+#define MSG_RECORD 35    /* a = 1: lend this program the picture of the screen, 0: no more. The answer: a, b = its
+                            size, text = the shared memory (ScreenShare); a = 0: it is over, or cannot be */
 #define MSG_WHEEL 22   /* a, b = x, y inside the window; c = steps the wheel turned (> 0: scroll down) */
+
+/* The picture of the screen as the desktop draws it, for programs that
+   record it. The pixels (0xRRGGBB, width of them in a row) are at SHARE_PIXELS. */
+#define SHARE_ROWS 1024
+#define SHARE_PIXELS 8192
+typedef struct {
+    int width, height;
+    volatile int over;                          /* nothing new comes */
+    volatile int pointer, pointer_x, pointer_y, pointer_size; /* 0: none is shown */
+    volatile unsigned pointer_moves;
+    volatile unsigned changed[SHARE_ROWS];      /* for each 16 rows: grows by one after they were drawn */
+} ScreenShare;
+int gui_record(int on);                         /* sends MSG_RECORD */
 
 typedef struct gui_window {
     unsigned id;

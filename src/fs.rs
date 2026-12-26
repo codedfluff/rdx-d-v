@@ -1250,7 +1250,9 @@ pub fn tend(device: &mut dyn BlockDevice) {
         let Some(disk) = &s.disk else { return };
         let stop = s.stop == Stop::Asked;
         let due = s.v.hurry || (s.first_change != 0 && now >= s.first_change + arch::TICK_HZ);
-        (s.note.take(), s.v.has_changes() && now >= s.retry_at && due, stop, s.job, disk.kind)
+        // (Somebody in a hurry may wait for no more than the room of files
+        // that have lost their name: that is no change until it is begun.)
+        (s.note.take(), (s.v.has_changes() || s.v.hurry) && now >= s.retry_at && due, stop, s.job, disk.kind)
     };
     if let Some(note) = note {
         if let Err(e) = disk::write_note(device, &note) {
