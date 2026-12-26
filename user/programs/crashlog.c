@@ -20,7 +20,7 @@
 typedef struct {
     char file[256], command[256], changed[256]; /* changed: by which other program, or "" */
     int pid;
-    u64 time, vector, error, address, rip, rsp;
+    u64 time, vector, error, address, base, rip, rsp;
     u64 reg[16]; /* numbered as the processor does: rax rcx rdx rbx rsp rbp rsi rdi r8... */
     unsigned char *stack;
     size_t stack_len;
@@ -56,6 +56,7 @@ static int read_crash(const char *number, Crash *c) {
             else if (!strcmp(line, "vector")) c->vector = (u64)atoi(value);
             else if (!strcmp(line, "error")) c->error = hex(value);
             else if (!strcmp(line, "address")) c->address = hex(value);
+            else if (!strcmp(line, "base")) c->base = hex(value);
             else if (!strcmp(line, "rip")) c->rip = hex(value);
             else if (!strcmp(line, "stack")) {
                 size_t n = strlen(value) / 2;
@@ -312,6 +313,7 @@ static void tidy_folder(void) {
 static int write_report(const Crash *c, char *path, size_t max) {
     Image m;
     int have = load_image(c->file, &m) == 0;
+    if (have && c->base) m.base = c->base; /* (it is put somewhere else every time) */
     char line[400], name[120] = "?", what[200], when[20], program[64];
     const char *base = strrchr(c->file, '/');
     snprintf(program, sizeof(program), "%s", base ? base + 1 : c->file);

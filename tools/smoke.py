@@ -375,7 +375,7 @@ def start_qemu(machine="q35", extra=(), sata_disk=True, memory="256M"):
     global serial, mon, proc, cursor
     cursor = len(log)
     proc = subprocess.Popen([
-        qemu, "-machine", machine, "-m", memory,
+        qemu, "-machine", machine, "-cpu", os.environ.get("RDX_CPU", "max"), "-m", memory,
     ] + sum([["-accel", a] for a in os.environ.get("RDX_ACCEL", "whpx,tcg").split(",")], []) + [
         "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}",
         "-drive", f"format=raw,file=fat:rw:{ESP}",
@@ -670,6 +670,22 @@ try:
               run("fputest", "200 programs and 200 threads started with clean registers", 30) and wait_for("rdx> ", 5))
         check("nice and renice", run("nice -n 7 nice", "7\r\n") and wait_for("rdx> ", 5) and run("nice -n -3 nice", "-3\r\n")
               and wait_for("rdx> ", 5) and run("sleep 9 & renice 5 $!", "0 before, 5 now") and wait_for("rdx> ", 5))
+        # The kernel stopped at a program's memory, and only that program ends.
+        if os.environ.get("RDX_CPU", "max") == "max":
+            check("the processor keeps the kernel off the programs' memory",
+                  run("cat /proc/cpu", "guards: smep smap umip") and wait_for("rdx> ", 5)
+                  and run("panic read", "crashed in kernel mode: page fault (error 0x1)", 10) and wait_for("rdx> ", 5)
+                  and run("panic run", "crashed in kernel mode: page fault (error 0x11)", 10) and wait_for("rdx> ", 5)
+                  and run("echo still $((40+2))", "still 42") and wait_for("rdx> ", 5))
+        else:
+            print("SKIP  the processor keeps the kernel off the programs' memory (RDX_CPU is another processor)")
+        # Where a program, its data, heap, stack, threads and shared memory are.
+        places = []
+        for _ in range(4):
+            ok = run("where", "shared  ", 10) and wait_for("rdx> ", 5)
+            places.append(dict(re.findall(r"(code|data|heap|stack|thread|shared) +([0-9a-f]+)", log[log.rindex("rdx> where"):])) if ok else {})
+        check("each part of a program is somewhere else each time",
+              all(len(p) == 6 for p in places) and all(len({p[k] for p in places}) == 4 for k in places[0]) and "WRONG: an address" not in log)
         ok = run("memtest", "memtest: ", 20) and wait_for("rdx> ", 10)
         check("programs can read, change, map and run code in each other", ok and "memtest: all good" in log)
         for _ in range(20):
@@ -1682,6 +1698,8 @@ try:
         check("WebP pictures (lossy, lossless, transparent) and pictures scripts make outside the page", page_says("webp.html", "all webp checks passed", "BROWSER_IMAGES=1"))
         check("pictures, style sheets and fonts come behind the page's back: each asked for once, load events, loading=lazy",
               page_says(f"coming.html?{NET_PORT}", "all coming checks passed", "BROWSER_IMAGES=2"))
+        check("requests sent on to elsewhere get there while the page works out addresses of its own; addresses of any length",
+              page_says(f"sentonto.html?{NET_PORT}", "all addresses right"))
         check("documents made by scripts are real ones; performance.mark and measure", page_says("docimpl.html", "all document checks passed"))
         check("aspect-ratio: boxes, pictures and frames get the side that is not given", page_says("aspect.html", "all shape checks passed"))
         check("array holes as in the standard; bound constructors", page_says("holes.html", "holes ok") and page_says("bind.html", "bind ok"))

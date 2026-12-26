@@ -4,8 +4,8 @@
    Usage: memtest */
 #include "rdx.h"
 
-/* The two copies are the same program, so these are at the same addresses
-   in both. */
+/* The two copies are the same program, so these are equally far from the
+   start of it in both (THERE: where one is in the other copy). */
 static volatile int score = 100;
 static const volatile int locked = 5;
 __attribute__((noinline)) static int answer(void) { return 42; }
@@ -24,6 +24,8 @@ static int target(void) {
     return 0;
 }
 
+static u64 moved;
+#define THERE(p) ((u64)(p) + moved)
 static int to, from, failures, seen[3];
 
 static void look(char c) {
@@ -55,17 +57,19 @@ int main(int argc, char **argv) {
     to = in[1];
     from = out[0];
     look('?'); /* (it is up and running) */
+    moved = proc_base(pid) - proc_base(0);
+    expect("it is somewhere else", proc_base(pid) && moved && proc_base(99999) == 0);
 
     int value = 0;
-    expect("read", proc_read(pid, (u64)&score, &value, 4) == 4 && value == 100);
+    expect("read", proc_read(pid, THERE(&score), &value, 4) == 4 && value == 100);
     value = 777;
     int five = 6;
-    expect("write", proc_write(pid, (u64)&score, &value, 4) == 4 && proc_write(pid, (u64)&locked, &five, 4) == 4 && (look('?'), seen[0] == 777 && seen[1] == 6));
+    expect("write", proc_write(pid, THERE(&score), &value, 4) == 4 && proc_write(pid, THERE(&locked), &five, 4) == 4 && (look('?'), seen[0] == 777 && seen[1] == 6));
     expect("this copy is as it was", score == 100 && locked == 5);
     unsigned char code[] = {0xB8, 99, 0, 0, 0, 0xC3}; /* mov eax, 99; ret */
-    expect("write code", proc_write(pid, (u64)answer, code, sizeof(code)) == sizeof(code) && (look('?'), seen[2] == 99) && answer() == 42);
+    expect("write code", proc_write(pid, THERE(answer), code, sizeof(code)) == sizeof(code) && (look('?'), seen[2] == 99) && answer() == 42);
 
-    volatile int *shown = proc_map(pid, (u64)&score, sizeof(int));
+    volatile int *shown = proc_map(pid, THERE(&score), sizeof(int));
     expect("map", shown && *shown == 777);
     if (shown) {
         *shown = 5;
@@ -75,12 +79,12 @@ int main(int argc, char **argv) {
 
     /* A thread over there: in the program's own function, then in code
        brought along, which returns 7 to nobody. */
-    int thread = proc_thread(pid, (u64)set_score, 1234);
+    int thread = proc_thread(pid, THERE(set_score), 1234);
     for (int i = 0; i < 100 && shown && *shown != 1234; i++) sleep_ms(10);
     expect("thread", thread > 0 && shown && *shown == 1234);
     unsigned char more[] = {0xC7, 0x01, 0x2E, 0x16, 0, 0, 0xC3}; /* mov dword [rcx], 5678; ret */
     u64 there = proc_alloc(pid, sizeof(more), MEM_WRITE | MEM_RUN);
-    int good = there && proc_write(pid, there, more, sizeof(more)) == sizeof(more) && proc_thread(pid, there, (u64)&score) > 0;
+    int good = there && proc_write(pid, there, more, sizeof(more)) == sizeof(more) && proc_thread(pid, there, THERE(&score)) > 0;
     for (int i = 0; i < 100 && shown && *shown != 5678; i++) sleep_ms(10);
     look('?');
     expect("thread in new memory", good && seen[0] == 5678);
@@ -88,8 +92,8 @@ int main(int argc, char **argv) {
     mem_region r = {0};
     int found = 0, code_found = 0, count = 0;
     for (u64 at = 0; proc_region(pid, at, &r) == 0 && count < 10000; at = r.start + r.len, count++) {
-        if ((u64)&score - r.start < r.len) found = (r.rights & MEM_WRITE) && !(r.rights & MEM_RUN);
-        if ((u64)answer - r.start < r.len) code_found = (r.rights & MEM_RUN) && !(r.rights & MEM_WRITE);
+        if (THERE(&score) - r.start < r.len) found = (r.rights & MEM_WRITE) && !(r.rights & MEM_RUN);
+        if (THERE(answer) - r.start < r.len) code_found = (r.rights & MEM_RUN) && !(r.rights & MEM_WRITE);
     }
     expect("list", found && code_found && count > 3);
 
@@ -99,9 +103,9 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof(NOT_THERE) / sizeof(NOT_THERE[0]); i++) {
         if (proc_read(pid, NOT_THERE[i], &value, 4) != -1 || proc_write(pid, NOT_THERE[i], &value, 4) != -1) refused = 0;
         if (proc_map(pid, NOT_THERE[i], 4) || proc_protect(pid, NOT_THERE[i], 4, MEM_WRITE | MEM_RUN) != -1 || proc_thread(pid, NOT_THERE[i], 0) != -1) refused = 0;
-        if (proc_read(pid, (u64)&score, (void *)NOT_THERE[i], 4) != -1 || proc_region(pid, 0, (void *)NOT_THERE[i]) != -1) refused = 0;
+        if (proc_read(pid, THERE(&score), (void *)NOT_THERE[i], 4) != -1 || proc_region(pid, 0, (void *)NOT_THERE[i]) != -1) refused = 0;
     }
-    if (proc_read(99999, (u64)&score, &value, 4) != -1 || proc_map(pid, (u64)&score, ~0ull) || proc_alloc(pid, ~0ull, MEM_WRITE)) refused = 0;
+    if (proc_read(99999, (u64)&score, &value, 4) != -1 || proc_map(pid, THERE(&score), ~0ull) || proc_alloc(pid, ~0ull, MEM_WRITE)) refused = 0;
     expect("the kernel is out of reach", refused);
 
     /* This program's own memory: code made while it runs. In a big piece
@@ -119,7 +123,7 @@ int main(int argc, char **argv) {
     expect("code made while running", good);
 
     /* Break it: it cannot write its own score any more. */
-    expect("protect", proc_protect(pid, (u64)&score, 4, 0) == 0);
+    expect("protect", proc_protect(pid, THERE(&score), 4, 0) == 0);
     look('+');
     close(to);
     expect("the broken one crashes, alone", wait(pid) == CRASHED);

@@ -45,7 +45,7 @@ rem The stack protector's part in RDX is in user\rdx.c.
 rem Unwind tables: so that crash reports can tell which function called which.
 rem A plain PE image at the address the RDX loader expects, importing nothing,
 rem with the names of its functions (also for crash reports).
-set LDFLAGS=/subsystem:native /entry:_start /nodefaultlib /fixed /base:0x10000400000 /nologo /opt:ref /debug:symtab
+set LDFLAGS=/subsystem:native /entry:_start /nodefaultlib /dynamicbase /base:0x10000400000 /nologo /opt:ref /debug:symtab
 
 rem The libraries every program can use: each user\*.c file (the C
 rem runtime rdx.c, the desktop's gui.c, https in tls.c, and so on), and the

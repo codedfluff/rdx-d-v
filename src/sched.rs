@@ -25,14 +25,13 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::arch::{self, Frame, FX_AREA, KERNEL_CS, KERNEL_DS, MAX_CPUS, TICK_HZ, USER_CS, USER_DS};
-use crate::memory::{self, PAGE, USER_BASE};
+use crate::memory::{self, PAGE};
 use crate::pipe::FdTable;
 use crate::shm::Shm;
 use crate::sync::IrqLock;
 
 
 /// Thread stacks sit below this address, 1 MiB apart, 256 KiB each.
-const THREAD_STACK_TOP: u64 = USER_BASE + 0x3000_0000;
 const THREAD_STACK_SPACING: u64 = 0x10_0000;
 const THREAD_STACK_PAGES: u64 = 240; // (promised: see memory.rs)
 const MAX_THREADS: usize = 256; // at the same time, in one process
@@ -108,6 +107,8 @@ struct SavedContext {
 pub struct Process {
     /// Address space (physical address of the top-level page table).
     pub space: u64,
+    /// Where its parts are in it.
+    pub layout: crate::exec::Layout,
     /// Current end of the heap, grown with the sbrk system call.
     pub brk: IrqLock<u64>,
     /// Open file descriptors: standard input/output, pipes, files.
@@ -589,7 +590,7 @@ pub fn spawn_process(
     space: u64,
     entry: u64,
     stack: u64,
-    heap_start: u64,
+    layout: crate::exec::Layout,
     arg: u64,
     fds: FdTable,
     cwd: String,
@@ -597,10 +598,11 @@ pub fn spawn_process(
 ) -> u32 {
     let process = Arc::new(Process {
         space,
-        brk: IrqLock::new(heap_start),
+        layout,
+        brk: IrqLock::new(layout.heap),
         fds: IrqLock::new(fds),
         shared: IrqLock::new(Vec::new()),
-        shm_next: AtomicU64::new(crate::shm::MAP_BASE),
+        shm_next: AtomicU64::new(layout.shared),
         cwd: IrqLock::new(cwd),
         env: IrqLock::new(env),
         signal_handler: AtomicU64::new(0),
@@ -644,7 +646,7 @@ pub fn spawn_thread_in(process: Arc<Process>, pid: u32, entry: u64, arg1: u64, a
         stacks.used[place] = true;
         (place, stacks.top_page.get(place).copied().unwrap_or(0))
     };
-    let top = THREAD_STACK_TOP - place as u64 * THREAD_STACK_SPACING;
+    let top = process.layout.threads_top - place as u64 * THREAD_STACK_SPACING;
     let mut top_page = known;
     if known == 0 {
         // (Out of memory half way: the place stays taken.)
@@ -663,7 +665,7 @@ pub fn spawn_thread_in(process: Arc<Process>, pid: u32, entry: u64, arg1: u64, a
     // which passes everything there.
     let stack = top - 64 - 8;
     unsafe {
-        ((top_page + PAGE - 72) as *mut u64).write(THREAD_RETURN);
+        ((top_page + PAGE - 72) as *mut u64).write(process.layout.gate() + THREAD_RETURN);
         ((top_page + PAGE - 64) as *mut u64).write(arg1);
         ((top_page + PAGE - 56) as *mut u64).write(arg2);
     }
@@ -1164,10 +1166,9 @@ pub fn set_signal_handler(handler: u64) {
 }
 
 /// Where a signal handler returns to: a page the loader maps into every
-/// process, holding the `sigreturn` system call.
-pub const SIGNAL_RETURN: u64 = USER_BASE + 0x1000;
-/// Where a thread's first function returns to, if it does: the end of it.
-pub const THREAD_RETURN: u64 = SIGNAL_RETURN + 16;
+/// process (Layout::gate), holding the `sigreturn` system call.
+/// Where in it a thread's first function returns to, if it does: the end of it.
+pub const THREAD_RETURN: u64 = 16;
 
 /// Called on the way back to user mode. If the task has a signal waiting
 /// and is not already handling one, rearrange its saved registers so that
@@ -1214,7 +1215,7 @@ pub fn deliver_signals(frame: *mut Frame) {
         core::ptr::copy_nonoverlapping(fx_area, saved.fx.as_mut_ptr(), FX_AREA);
         clean_registers(fx_area); // (the handler starts like a program)
     }
-    memory::copy_to(process.space, stack, &SIGNAL_RETURN.to_le_bytes());
+    memory::copy_to(process.space, stack, &process.layout.gate().to_le_bytes());
     memory::copy_to(process.space, stack + 8, &(signal as u64).to_le_bytes());
     s.current().in_handler = Some(saved);
     f.rip = handler;

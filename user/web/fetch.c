@@ -43,18 +43,33 @@ static void resolve_url(const char *base, const char *href, char *out, size_t ma
         resolve_url_part(base, href, out, max);
         return;
     }
-    static char head[2048];
-    size_t hl = (size_t)(hash - href) < sizeof(head) - 1 ? (size_t)(hash - href) : sizeof(head) - 1;
+    char small[512];
+    size_t hl = (size_t)(hash - href);
+    char *head = hl < sizeof(small) ? small : malloc(hl + 1);
+    if (!head) {
+        out[0] = 0;
+        return;
+    }
     memcpy(head, href, hl);
     head[hl] = 0;
     resolve_url_part(base, head, out, max);
+    if (head != small) free(head);
     strncat_safe(out, hash, max - strlen(out) - 1);
 }
 
-/* The same, without any #fragment. */
+/* The same, without any #fragment. (The threads that fetch come here too, for
+   addresses they are sent on to: nothing in it is shared. And an address can
+   be of any length.) */
 static void resolve_url_part(const char *base, const char *href, char *out, size_t max) {
     while (is_space(*href)) href++;
-    static char result[2048], joined[2048], dir[1024], tail[1024];
+    char small[4 * 512];
+    size_t room = strlen(base) + strlen(href) + 16;
+    char *space = room <= sizeof(small) / 4 ? small : malloc(4 * room);
+    if (!space) {
+        out[0] = 0;
+        return;
+    }
+    char *result = space, *joined = space + room, *dir = space + 2 * room, *tail = space + 3 * room;
     int web = strncasecmp(base, "http://", 7) == 0 || strncasecmp(base, "https://", 8) == 0;
     if (strncasecmp(href, "http://", 7) == 0 || strncasecmp(href, "https://", 8) == 0) {
         strcpy(result, href);
@@ -143,6 +158,7 @@ static void resolve_url_part(const char *base, const char *href, char *out, size
     if (n >= max) n = max - 1;
     memcpy(out, result, n);
     out[n] = 0;
+    if (space != small) free(space);
 }
 
 static int header_value(const char *headers, const char *name, char *out, int max) {

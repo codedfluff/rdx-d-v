@@ -1,5 +1,8 @@
 //! Program loader. RDX executables are 64-bit PE files — the same container
-//! format as a Windows .exe — linked at a fixed address with no imports.
+//! format as a Windows .exe — with no imports. One that can be moved (it has
+//! relocations) goes to another address every time it is started, like its
+//! stack and heap: whoever finds a mistake in it cannot count on where
+//! things are.
 //! They are not Windows programs: they talk to the kernel through RDX system
 //! calls, not the Windows API.
 
@@ -12,17 +15,58 @@ use crate::memory::{self, PAGE, USER_BASE};
 use crate::pipe::FdTable;
 use crate::{fs, sched};
 
-/// Where programs must be linked (lld-link /base).
+/// Where programs are linked (lld-link /base), and are if they cannot be moved.
 pub const IMAGE_BASE: u64 = USER_BASE + 0x40_0000;
 const IMAGE_MAX: u64 = 64 * 1024 * 1024;
-pub const HEAP_BASE: u64 = USER_BASE + 0x4000_0000;
-pub const HEAP_MAX: u64 = 1200 * 1024 * 1024; // address space (up to the shared memory, shm.rs); pages are mapped as the heap grows
-pub const STACK_TOP: u64 = USER_BASE + 0x3F00_0000; // (the other threads' stacks are below it: sched.rs)
+pub const HEAP_MAX: u64 = 16 << 30; // address space; pages are mapped as the heap grows
 const STACK_PAGES: u64 = 256; // 1 MiB, promised at the start (memory.rs)
 /// How far the main stack may grow: pages below the first 1 MiB are mapped
 /// when first touched (see arch::handle_exception), so deep recursion works
 /// without every program paying for a big stack.
 pub const STACK_MAX: u64 = 8 * 1024 * 1024;
+/// Where the parts of one program are.
+#[derive(Clone, Copy)]
+pub struct Layout {
+    pub image: u64,
+    pub heap: u64,
+    pub stack_top: u64,
+    /// The first of the other threads' stacks ends here; the next are below.
+    pub threads_top: u64,
+    /// From here on: shared memory, and what others put into this program.
+    pub shared: u64,
+    /// The screen, for the program that has it.
+    pub display: u64,
+}
+
+/// Each part has a zone of its own, and lies somewhere in its first 56 GB.
+const ZONE: u64 = 64 << 30;
+
+impl Layout {
+    fn random() -> Layout {
+        let mut bytes = [0u8; 48];
+        crate::random::fill(&mut bytes);
+        let place = |zone: u64, step: u64| {
+            let at = zone as usize * 8 - 8;
+            let r = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]));
+            USER_BASE + zone * ZONE + r % ((56 << 30) / step) * step
+        };
+        Layout {
+            image: place(1, 0x1_0000),
+            heap: place(2, 2 << 20), // (whole big pages)
+            stack_top: place(3, PAGE) + (1 << 30),
+            threads_top: place(4, PAGE) + (1 << 30),
+            shared: place(5, PAGE),
+            display: place(6, PAGE),
+        }
+    }
+
+    /// The page the kernel puts into every program: where signal handlers and
+    /// threads return to.
+    pub fn gate(&self) -> u64 {
+        self.stack_top + PAGE
+    }
+}
+
 /// The longest command line, in bytes. It lies at the top of the first stack.
 pub const COMMAND_MAX: u64 = 128 * 1024;
 /// Between the arguments of a command line, instead of spaces, when one of them
@@ -99,8 +143,8 @@ pub fn spawn(
     }
     let space = memory::new_address_space().ok_or("out of memory")?;
     match load(space, image, cmdline) {
-        Ok((entry, stack, args)) => {
-            Ok(sched::spawn_process(name, &cmdline.replace(SEPARATOR, " "), space, entry, stack, HEAP_BASE, args, fds, cwd, env))
+        Ok((entry, stack, args, layout)) => {
+            Ok(sched::spawn_process(name, &cmdline.replace(SEPARATOR, " "), space, entry, stack, layout, args, fds, cwd, env))
         }
         Err(e) => {
             memory::free_address_space(space);
@@ -109,8 +153,8 @@ pub fn spawn(
     }
 }
 
-/// Returns where it starts, its stack, and where its command line is.
-fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64, u64), &'static str> {
+/// Returns where it starts, its stack, where its command line is, and the rest.
+fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64, u64, Layout), &'static str> {
     if cmdline.len() as u64 >= COMMAND_MAX {
         return Err("the command line is too long");
     }
@@ -127,14 +171,15 @@ fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64, u64), &'st
     }
     let section_count = u16_at(image, pe + 6)? as usize;
     let opt_size = u16_at(image, pe + 20)? as usize;
+    let kind = u16_at(image, pe + 22)?;
     let opt = pe + 24;
     if u16_at(image, opt)? != 0x20B {
         return Err("executable is not PE32+");
     }
     let entry_rva = u32_at(image, opt + 16)? as u64;
-    let base = u64_at(image, opt + 24)?;
+    let linked = u64_at(image, opt + 24)?;
     let image_size = u32_at(image, opt + 56)? as u64;
-    if base != IMAGE_BASE {
+    if linked != IMAGE_BASE {
         return Err("executable is linked at the wrong base address (rebuild it with build.cmd)");
     }
     if image_size > IMAGE_MAX || entry_rva >= image_size {
@@ -144,6 +189,15 @@ fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64, u64), &'st
     if u32_at(image, opt + 108)? > 1 && u32_at(image, opt + 112 + 8 + 4)? != 0 {
         return Err("executable imports DLLs (Windows programs cannot run on RDX)");
     }
+
+    // Can it be moved? (Linked with /dynamicbase, and the relocations, if it
+    // needs any, are there: data directory 5.)
+    let mut layout = Layout::random();
+    let relocations = if u32_at(image, opt + 108)? > 5 { (u32_at(image, opt + 152)? as u64, u32_at(image, opt + 156)? as u64) } else { (0, 0) };
+    if kind & 1 != 0 || u16_at(image, opt + 70)? & 0x40 == 0 {
+        layout.image = IMAGE_BASE;
+    }
+    let base = layout.image;
 
     // Map each section and copy its bytes in through the physical frames.
     let sections = opt + opt_size;
@@ -187,22 +241,27 @@ fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64, u64), &'st
         }
     }
 
+    if base != linked {
+        relocate(space, image, sections, section_count, relocations, base, base.wrapping_sub(linked))?;
+    }
+
     // One read-only page of kernel-supplied code: where signal handlers
     // return to. It makes the `sigreturn` system call (number 44).
-    let page = memory::map_user_code(space, sched::SIGNAL_RETURN).ok_or("out of memory")?;
+    let page = memory::map_user_code(space, layout.gate()).ok_or("out of memory")?;
     const SIGRETURN: [u8; 9] = [0xB8, 44, 0, 0, 0, 0xCD, 0x80, 0x0F, 0x0B]; // mov eax, 44; int 0x80; ud2
     const THREAD_EXIT: [u8; 9] = [0xB8, 13, 0, 0, 0, 0xCD, 0x80, 0x0F, 0x0B]; // the same with thread_exit
     unsafe {
         core::ptr::copy_nonoverlapping(SIGRETURN.as_ptr(), page as *mut u8, SIGRETURN.len());
-        core::ptr::copy_nonoverlapping(THREAD_EXIT.as_ptr(), (page + sched::THREAD_RETURN - sched::SIGNAL_RETURN) as *mut u8, THREAD_EXIT.len());
+        core::ptr::copy_nonoverlapping(THREAD_EXIT.as_ptr(), (page + sched::THREAD_RETURN) as *mut u8, THREAD_EXIT.len());
     }
 
     // Stack, with the command line at its top.
-    if !memory::promise_user(space, STACK_TOP - STACK_PAGES * PAGE, STACK_TOP, false) {
+    let stack_top = layout.stack_top;
+    if !memory::promise_user(space, stack_top - STACK_PAGES * PAGE, stack_top, false) {
         return Err("out of memory");
     }
     // (The pages are zeroed, so the string is already NUL-terminated.)
-    let args = STACK_TOP - (cmdline.len() as u64 + 1).next_multiple_of(16).max(256);
+    let args = stack_top - (cmdline.len() as u64 + 1).next_multiple_of(16).max(256);
     if !memory::copy_to(space, args, cmdline.as_bytes()) {
         return Err("out of memory");
     }
@@ -210,5 +269,48 @@ fn load(space: u64, image: &[u8], cmdline: &str) -> Result<(u64, u64, u64), &'st
     // The entry point is entered like a called function: 16-byte aligned
     // stack minus a return slot, with room above for its shadow space.
     let stack = args - 64 - 8;
-    Ok((base + entry_rva, stack, args))
+    Ok((base + entry_rva, stack, args, layout))
+}
+
+/// Add `moved` to every address the program holds, as its relocations list
+/// them (blocks: a page, a length, and 16 bits for each place in it).
+fn relocate(space: u64, image: &[u8], sections: usize, count: usize, (rva, size): (u64, u64), base: u64, moved: u64) -> Result<(), &'static str> {
+    const BAD: &str = "executable has malformed relocations";
+    if size == 0 {
+        return Ok(());
+    }
+    // Where they are in the file.
+    let mut list: &[u8] = &[];
+    for i in 0..count {
+        let s = sections + i * 40;
+        let (start, raw_size, raw_off) = (u32_at(image, s + 12)? as u64, u32_at(image, s + 16)? as u64, u32_at(image, s + 20)? as u64);
+        if rva >= start && rva + size <= start + raw_size {
+            let from = (raw_off + rva - start) as usize;
+            list = image.get(from..from + size as usize).ok_or(BAD)?;
+        }
+    }
+    if list.is_empty() {
+        return Err(BAD);
+    }
+    while list.len() >= 8 {
+        let (page, len) = (u32_at(list, 0)? as u64, u32_at(list, 4)? as usize);
+        if page % PAGE != 0 || len < 8 || len > list.len() {
+            return Err(BAD);
+        }
+        // (The kernel's own view of the page: it may be one the program cannot write.)
+        let frame = memory::reach(space, base + page).ok_or(BAD)?;
+        for at in (8..len & !1).step_by(2) {
+            let entry = u16_at(list, at)? as u64;
+            match (entry >> 12, entry & 0xFFF) {
+                (0, _) => {} // (to fill up)
+                (10, offset) if offset <= PAGE - 8 => unsafe {
+                    let place = (frame + offset) as *mut u64;
+                    place.write_unaligned(place.read_unaligned().wrapping_add(moved));
+                },
+                _ => return Err(BAD),
+            }
+        }
+        list = &list[len..];
+    }
+    Ok(())
 }

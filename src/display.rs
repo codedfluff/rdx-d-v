@@ -24,14 +24,11 @@
 use alloc::collections::VecDeque;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::memory::{self, PAGE, USER_BASE};
+use crate::memory::{self, PAGE};
 use crate::sched::{self, Wait};
 use crate::sync::IrqLock;
 use crate::uefi::BootInfo;
 use crate::console;
-
-/// Where the framebuffer appears in the owning program.
-pub const MAP_BASE: u64 = USER_BASE + 0x1_0000_0000;
 
 pub const EVENT_KEY: u32 = 1;
 pub const EVENT_MOUSE: u32 = 2;
@@ -141,8 +138,8 @@ pub struct Info {
 }
 
 /// Give the screen to process `pid`, mapping the framebuffer into its
-/// address space `space`.
-pub fn acquire(pid: u32, space: u64) -> Result<Info, &'static str> {
+/// address space `space` at `at` (Layout::display).
+pub fn acquire(pid: u32, space: u64, at: u64) -> Result<Info, &'static str> {
     let mode = STATE.lock().mode.ok_or("this machine has no framebuffer (started with no display?)")?;
     if OWNED.swap(true, Ordering::SeqCst) {
         return Err("another program already has the display");
@@ -151,10 +148,10 @@ pub fn acquire(pid: u32, space: u64) -> Result<Info, &'static str> {
     let pages = bytes.div_ceil(PAGE);
     for i in 0..pages {
         let frame = (mode.fb & !(PAGE - 1)) + i * PAGE;
-        if !memory::map_shared_page(space, MAP_BASE + i * PAGE, frame) {
+        if !memory::map_shared_page(space, at + i * PAGE, frame) {
             // Already mapped from an earlier time this program had the
             // display: that mapping is the same framebuffer, so it is fine.
-            if i == 0 && memory::user_range_ok(space, MAP_BASE, 1, true) {
+            if i == 0 && memory::user_range_ok(space, at, 1, true) {
                 break;
             }
             OWNED.store(false, Ordering::SeqCst);
@@ -169,7 +166,7 @@ pub fn acquire(pid: u32, space: u64) -> Result<Info, &'static str> {
     };
     console::suspend(true);
     Ok(Info {
-        address: MAP_BASE + (mode.fb & (PAGE - 1)),
+        address: at + (mode.fb & (PAGE - 1)),
         width: mode.width as u32,
         height: mode.height as u32,
         stride: mode.stride as u32,

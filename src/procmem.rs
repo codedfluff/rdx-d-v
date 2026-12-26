@@ -72,7 +72,8 @@ pub fn give(pid: u64, len: u64, rights: u64) -> Answer {
 /// Room in the part of the address space where shared memory goes.
 fn place(process: &Process, len: u64) -> Answer {
     use core::sync::atomic::Ordering;
-    let next = |at: u64| at.checked_add(len + PAGE).filter(|end| *end <= crate::shm::MAP_END);
+    let end = process.layout.shared + crate::shm::MAP_ROOM;
+    let next = |at: u64| at.checked_add(len + PAGE).filter(|to| *to <= end);
     process.shm_next.try_update(Ordering::Relaxed, Ordering::Relaxed, next).map_err(|_| "no room in the address space")
 }
 
@@ -167,6 +168,11 @@ pub fn thread(pid: u64, entry: u64, arg: u64) -> Answer {
 
 /// The first piece of memory in use at or after `from`: address, length and
 /// rights, as 24 bytes.
+/// Where a program was put: the address its file's first byte belongs to.
+pub fn base(pid: u64) -> Answer {
+    Ok(program(pid)?.layout.image)
+}
+
 pub fn region(pid: u64, from: u64) -> Result<[u8; 24], &'static str> {
     let target = program(pid)?;
     let (start, len, writable, code) = memory::next_region(target.space, from).ok_or("no more memory")?;

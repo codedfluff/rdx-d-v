@@ -316,8 +316,8 @@ static int gif_decode(const u8 *d, size_t len, image *out, char *error) {
         }
         p++;
         /* LZW: codes of growing width, least significant bit first. */
-        static u16 prefix[4096];
-        static u8 suffix[4096], stack[4097];
+        u16 prefix[4096]; /* (on the stack: several threads may each read a picture) */
+        u8 suffix[4096], stack[4097];
         int clear = 1 << min_size, end = clear + 1, next = clear + 2, size = min_size + 1;
         for (int i = 0; i < clear; i++) suffix[i] = (u8)i;
         int old = -1, first = 0;

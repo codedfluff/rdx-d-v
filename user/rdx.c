@@ -360,6 +360,10 @@ void *proc_map(int pid, u64 address, size_t len) {
 }
 int proc_unmap(void *pointer) { return (int)syscall5(75, 5, (i64)pointer, 0, 0, 0); }
 int proc_thread(int pid, u64 function, u64 arg) { return (int)syscall5(75, 6, pid, (i64)function, (i64)arg, 0); }
+u64 proc_base(int pid) {
+    i64 at = syscall5(75, 8, pid, 0, 0, 0);
+    return at == -1 ? 0 : (u64)at;
+}
 int proc_region(int pid, u64 from, mem_region *out) { return (int)syscall5(75, 7, pid, (i64)from, (i64)out, 0); }
 
 int sound_open(int rate) { return (int)syscall5(72, 0, rate, 0, 0, 0); }

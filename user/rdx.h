@@ -350,6 +350,10 @@ typedef struct {
     u64 start, len, rights;
 } mem_region;
 int proc_region(int pid, u64 from, mem_region *out);
+/* Where a program was put, 0 if there is none: a program goes to another
+   address every time it is started (its stack and heap too). What was at an
+   address the last time is as far from proc_base as it was then. */
+u64 proc_base(int pid);
 int cpu_count(void);                            /* CPU cores the kernel is using */
 
 /* A lock for data that several threads touch. Start it as {0}. */

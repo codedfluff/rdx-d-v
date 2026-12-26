@@ -52,6 +52,8 @@ struct Crash {
     pid: u32,
     time: u64,
     address: u64,
+    /// Where the program was put.
+    base: u64,
     frame: Frame,
     file: Text,
     command: Text,
@@ -65,6 +67,7 @@ const EMPTY: Crash = Crash {
     pid: 0,
     time: 0,
     address: 0,
+    base: 0,
     frame: Frame::ZERO,
     file: Text::NONE,
     command: Text::NONE,
@@ -91,6 +94,7 @@ pub fn record(frame: &Frame, address: u64) {
     c.pid = sched::current_pid();
     c.time = clock::now();
     c.address = address;
+    c.base = process.layout.image;
     c.frame = *frame;
     c.file.set(&process.file);
     c.command.set(&process.command);
@@ -116,8 +120,8 @@ pub fn describe(number: u32) -> Option<String> {
     let c = crashes.iter().find(|c| number != 0 && c.number == number)?;
     let f = &c.frame;
     let mut text = format!(
-        "pid {}\ntime {}\nfile {}\ncommand {}\nchanged {}\nvector {}\nerror {:x}\naddress {:x}\nrip {:x}\nrsp {:x}\nrflags {:x}\n",
-        c.pid, c.time, c.file.get(), c.command.get(), c.changed_by.get(), f.vector, f.error, c.address, f.rip, f.rsp, f.rflags
+        "pid {}\ntime {}\nfile {}\ncommand {}\nchanged {}\nvector {}\nerror {:x}\naddress {:x}\nbase {:x}\nrip {:x}\nrsp {:x}\nrflags {:x}\n",
+        c.pid, c.time, c.file.get(), c.command.get(), c.changed_by.get(), f.vector, f.error, c.address, c.base, f.rip, f.rsp, f.rflags
     );
     let registers = [
         ("rax", f.rax), ("rcx", f.rcx), ("rdx", f.rdx), ("rbx", f.rbx), ("rbp", f.rbp), ("rsi", f.rsi), ("rdi", f.rdi),

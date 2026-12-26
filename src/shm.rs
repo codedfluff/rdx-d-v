@@ -10,12 +10,12 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::memory::{self, PAGE, USER_BASE};
+use crate::memory::{self, PAGE};
 use crate::sync::IrqLock;
 
-/// Where in a process shared mappings start.
-pub const MAP_BASE: u64 = USER_BASE + 0x9000_0000;
-pub const MAP_END: u64 = USER_BASE + 0xF000_0000;
+/// How much of a process's address space shared mappings may use (from
+/// Layout::shared on).
+pub const MAP_ROOM: u64 = 4 << 30;
 const MAX_SIZE: u64 = 16 * 1024 * 1024;
 
 pub struct Shm {
@@ -79,9 +79,10 @@ pub fn unmap(object: &Shm, space: u64, address: u64) {
     }
 }
 
-/// Map an object into the address space `space` at `address`.
-pub fn map(object: &Shm, space: u64, address: u64) -> bool {
-    if address < MAP_BASE || address + object.size() > MAP_END {
+/// Map an object into the address space `space` at `address`; `start` is
+/// where its shared mappings start.
+pub fn map(object: &Shm, space: u64, start: u64, address: u64) -> bool {
+    if address < start || address + object.size() > start + MAP_ROOM {
         return false;
     }
     object.frames.iter().enumerate().all(|(i, &frame)| memory::map_shared_page(space, address + i as u64 * PAGE, frame))

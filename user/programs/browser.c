@@ -884,7 +884,7 @@ static void load(const char *address, const char *post) {
     fragment[0] = 0;
     const char *hash = strchr(address, '#');
     if (hash) strncat_safe(fragment, hash, sizeof(fragment) - 1);
-    if (getenv("BROWSER_TIMING")) printf("[heap] start: %d KiB\n", (int)(((char *)sbrk(0) - (char *)0x10040000000ull) / 1024));
+    if (getenv("BROWSER_TIMING")) printf("[heap] start: %d KiB\n", heap_kib());
     Fetched f;
     u64 t0 = uptime_ms();
     fetch_navigating = 1;
@@ -913,7 +913,7 @@ static void load(const char *address, const char *post) {
     free_page(); /* (the last one was there to be looked at until now) */
     u64 t1 = uptime_ms();
     strcpy(base_url, url);
-    if (getenv("BROWSER_TIMING")) printf("[heap] fetched: %d KiB\n", (int)(((char *)sbrk(0) - (char *)0x10040000000ull) / 1024));
+    if (getenv("BROWSER_TIMING")) printf("[heap] fetched: %d KiB\n", heap_kib());
     strcpy(current_url, url);
     if (fragment[0] && strlen(current_url) + strlen(fragment) < sizeof(current_url)) strcat(current_url, fragment);
     if (failed) {
@@ -958,13 +958,13 @@ static void load(const char *address, const char *post) {
         strncat_safe(status_text, page_security, 180);
     }
     update_page_title();
-    if (getenv("BROWSER_TIMING")) printf("[heap] parsed: %d KiB\n", (int)(((char *)sbrk(0) - (char *)0x10040000000ull) / 1024));
+    if (getenv("BROWSER_TIMING")) printf("[heap] parsed: %d KiB\n", heap_kib());
     find_meta_refresh();
     load_stylesheets(1);
     init_controls();
     u64 t2 = uptime_ms();
     if (js_enabled && document) {
-    if (getenv("BROWSER_TIMING")) printf("[heap] stylesheets: %d KiB\n", (int)(((char *)sbrk(0) - (char *)0x10040000000ull) / 1024));
+    if (getenv("BROWSER_TIMING")) printf("[heap] stylesheets: %d KiB\n", heap_kib());
         js_page_start();
         dom_dirty = 1; /* the first question about layout lays the page out */
         js_run_page_scripts();
@@ -991,7 +991,9 @@ static void load(const char *address, const char *post) {
                t1 - t0, t2 - t1, cascade_ms, layout_ms, rule_count, node_count, item_count);
     if (getenv("BROWSER_TIMING"))
         printf("[timing] %ld compound tests, %ld keyless tries, %ld rules applied\n", stat_compound, stat_keyless, stat_applied);
+    mutex_lock(&fetch_lock);
     cookies_save();
+    mutex_unlock(&fetch_lock);
 }
 
 /* Fetch and decode the page's pictures. `each` is called after every one
@@ -3342,6 +3344,7 @@ static int next_message(gui_message *m, int wait) {
 
 int main(int argc, char **argv) {
     char stack_top;
+    heap_began = sbrk(0);
     realm_boot(&stack_top); /* (first: it keeps the page code's statics as they start) */
     GUI_PROGRAM();
     js_stack_top = &stack_top; /* for collecting garbage while scripts run */
@@ -3431,7 +3434,9 @@ int main(int argc, char **argv) {
             gui_update(win, 0, 0, W, BAR);
         }
     }
+    mutex_lock(&fetch_lock);
     cookies_save();
+    mutex_unlock(&fetch_lock);
     visits_save(1);
     tabs_save(1);
     char mine[80];

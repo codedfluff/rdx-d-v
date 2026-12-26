@@ -3139,7 +3139,7 @@ static int js_run_script(const char *src, int len, const char *where) {
     u64 parse_t0 = uptime_ms();
     Ast *program = parse_script(src, len);
     u64 parse_ms = uptime_ms() - parse_t0;
-    if (js_trace_throws) printf("[parse] %d bytes of script -> %d KiB of tree (js heap +%d KiB since collection, whole heap %d KiB; lazy %d made %d small %d parsed)\n", len, (arena_chunks - chunks_before) * 64, (int)(heap_since_gc / 1024), (int)(((char *)sbrk(0) - (char *)0x10040000000ull) / 1024), stat_lazy_made, stat_lazy_small, stat_lazy_parsed);
+    if (js_trace_throws) printf("[parse] %d bytes of script -> %d KiB of tree (js heap +%d KiB since collection, whole heap %d KiB; lazy %d made %d small %d parsed)\n", len, (arena_chunks - chunks_before) * 64, (int)(heap_since_gc / 1024), heap_kib(), stat_lazy_made, stat_lazy_small, stat_lazy_parsed);
     if (js_oom) {
         strcpy(js_last_error, "the page's scripts used all the memory RDX allows; they were stopped");
         js_report(js_last_error);

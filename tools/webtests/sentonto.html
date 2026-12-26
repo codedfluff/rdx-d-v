@@ -1,0 +1,26 @@
+<!DOCTYPE html><html><head><title>Sent on to elsewhere</title></head><body><p id=out>running</p>
+<script>
+/* Needs the server of netsrv.py: sentonto.html?port. Many requests that are
+   sent on to another address while the page works out addresses of its own:
+   each has to get where it was sent. And addresses of any length. */
+var S = "http://" + (location.hostname || "10.0.2.2") + ":" + location.search.slice(1);
+var bad = [], left = 150, a = document.createElement("a"), turns = 0;
+function is(what, got, want) { if (String(got) !== String(want)) bad.push(what + ": " + String(got).slice(0, 80) + ", not " + String(want).slice(0, 80)); }
+for (var l of [500, 900, 1020, 1100, 1900]) {
+  var q = "?" + "q".repeat(l), d = "/" + "d".repeat(l);
+  a.href = "http://a.example/x/" + q; is("a query of " + l, a.href, "http://a.example/x/" + q);
+  a.href = "http://a.example" + d + "/f"; is("a folder of " + l, a.href, "http://a.example" + d + "/f");
+}
+for (var l of [5000, 70000]) { /* (cut or whole, but nothing breaks) */
+  a.href = "/" + "e".repeat(l) + "?" + "q".repeat(l) + "#" + "h".repeat(l); a.href.length;
+  a.href = "../".repeat(l / 3) + "x"; a.href.length;
+}
+for (let i = 0; i < 150; i++)
+  fetch(S + "/to/" + i).then(function (r) { return r.text(); }, String).then(function (t) { is("request " + i, t, i); left--; });
+(function work() {
+  var until = Date.now() + 8;
+  while (Date.now() < until) { a.href = "some/where/else/" + turns++ + "?and=more#here"; a.href.length; }
+  if (left) return setTimeout(work, 0);
+  document.getElementById("out").textContent = bad.length ? "WRONG: " + bad.length + ": " + bad.slice(0, 6).join("; ") : "all addresses right";
+})();
+</script></body></html>

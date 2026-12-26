@@ -65,7 +65,7 @@ if not exist "%OVMF%" (
 )
 
 echo === Booting RDX in QEMU with %MEM% of memory and %CORES% cores (close the QEMU window to stop) ===
-"%QEMU%" -machine q35 -accel whpx -accel tcg -m %MEM% -smp %CORES% ^
+"%QEMU%" -machine q35 -cpu max -accel whpx -accel tcg -m %MEM% -smp %CORES% ^
     -drive "if=pflash,format=raw,readonly=on,file=%OVMF%" ^
     -drive "format=raw,file=fat:rw:build\esp" ^
     -drive "format=raw,file=build\disk.img" ^

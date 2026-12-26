@@ -24,7 +24,7 @@ with open(DISK, "wb") as f:
     f.truncate(16 * 1024 * 1024)
 
 proc = subprocess.Popen([
-    qemu, "-machine", "q35", "-m", "256M", "-smp", "4",
+    qemu, "-machine", "q35", "-cpu", "max", "-m", "256M", "-smp", "4",
     "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}",
     "-drive", f"format=raw,file=fat:rw:{ESP}",
     "-fw_cfg", "name=opt/rdx/boot,string=text",  # (stay in the text console: the shell is driven over serial)

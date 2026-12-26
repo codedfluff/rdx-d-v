@@ -81,7 +81,7 @@ use alloc::vec::Vec;
 
 use crate::arch::{self, Frame, TICK_HZ};
 use crate::console;
-use crate::exec::{self, HEAP_BASE, HEAP_MAX};
+use crate::exec::{self, HEAP_MAX};
 use crate::memory::{self, PAGE};
 use crate::pipe::{Fd, Pipe, Transfer};
 use crate::sched::{self, Process, Wait};
@@ -150,10 +150,11 @@ fn sbrk(increment: i64) -> u64 {
     let mut brk = process.brk.lock();
     let old = *brk;
     let Some(new) = old.checked_add_signed(increment) else { return ERROR };
-    if new < HEAP_BASE || new > HEAP_BASE + HEAP_MAX {
+    let start = process.layout.heap;
+    if new < start || new > start + HEAP_MAX {
         return ERROR;
     }
-    if increment > 0 && !memory::room_for(increment as u64, new - HEAP_BASE <= SMALL) {
+    if increment > 0 && !memory::room_for(increment as u64, new - start <= SMALL) {
         return fail("there is not enough memory free");
     }
     // Promise the pages the heap grew into. (Shrinking keeps what is there.)
@@ -749,7 +750,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 Some(object) => {
                     use core::sync::atomic::Ordering;
                     let address = process.shm_next.fetch_add(object.size() + PAGE, Ordering::Relaxed);
-                    if shm::map(&object, process.space, address) {
+                    if shm::map(&object, process.space, process.layout.shared, address) {
                         process.shared.lock().push((address, object));
                         address
                     } else {
@@ -1051,12 +1052,18 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             None => ERROR,
         },
         // debug: hooks for testing the kernel itself. 0 starts a kernel
-        // worker thread, 1 a kernel thread that faults, 2 panics the kernel.
+        // worker thread, 1 a kernel thread that faults, 2 panics the kernel,
+        // 3 uses up its stack; 4 reads and 5 runs the program's memory at b
+        // without asking, as a mistake in the kernel would: that must fault.
         58 => match a {
             0 => crate::shell::start_worker() as u64,
             1 => crate::shell::start_crasher() as u64,
             2 => panic!("panic requested by process {}", sched::current_pid()),
             3 => use_all_stack(0),
+            4 if memory::user_range_ok(memory::current_address_space(), b, 8, false) => unsafe { (b as *const u64).read_volatile() },
+            5 if memory::user_range_ok(memory::current_address_space(), b, 8, false) => unsafe {
+                core::mem::transmute::<u64, extern "C" fn() -> u64>(b)()
+            },
             _ => ERROR,
         },
         // ping_send(ip, sequence): send one ICMP echo request. 0 sent,
@@ -1188,7 +1195,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // display::Info), and the returned descriptor delivers key and
         // mouse events. Closing it (or exiting) gives the screen back.
         65 => match sched::current_process() {
-            Some(process) => match crate::display::acquire(sched::current_pid(), process.space) {
+            Some(process) => match crate::display::acquire(sched::current_pid(), process.space, process.layout.display) {
                 Ok(info) => {
                     let mut bytes = alloc::vec::Vec::with_capacity(32);
                     bytes.extend_from_slice(&info.address.to_le_bytes());
@@ -1324,6 +1331,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 4 => procmem::view(b, c, d),                       // view(pid, address, length)
                 5 => procmem::unview(b),                           // unview(address)
                 6 => procmem::thread(b, c, d),                     // thread(pid, function, argument)
+                8 => procmem::base(b),                             // base(pid)
                 7 => procmem::region(b, c).and_then(|r| if copy_to_user(d, &r) { Ok(0) } else { Err("bad buffer") }),
                 _ => Err("no such call"),
             };

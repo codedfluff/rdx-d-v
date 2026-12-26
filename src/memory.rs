@@ -274,6 +274,26 @@ unsafe fn protect_pages() {
     asm!("mov {t}, cr0", "or {t}, 0x10000", "mov cr0, {t}", t = out(reg) _, options(nostack));
 }
 
+/// CR4: the kernel cannot run programs' memory (SMEP), nor read or write it
+/// other than through its own view (SMAP: `copy_from` and `copy_to` are the
+/// only ways); programs cannot ask where the kernel's tables are (UMIP). As
+/// far as the processor has them. (The other processors get the same CR4.)
+unsafe fn guard_from_programs() {
+    #[allow(unused_unsafe)]
+    let cpuid = |leaf: u32| unsafe { core::arch::x86_64::__cpuid_count(leaf, 0) };
+    if cpuid(0).eax < 7 {
+        return;
+    }
+    let f = cpuid(7);
+    let bits = (f.ebx as u64 >> 7 & 1) << 20 | (f.ebx as u64 >> 20 & 1) << 21 | (f.ecx as u64 >> 2 & 1) << 11;
+    asm!("mov {t}, cr4", "or {t}, {bits}", "mov cr4, {t}", t = out(reg) _, bits = in(reg) bits, options(nostack));
+}
+
+/// What keeps the kernel and programs apart here, for /proc/cpuinfo.
+pub fn guards() -> &'static [(u32, &'static str)] {
+    &[(20, "smep"), (21, "smap"), (11, "umip")]
+}
+
 /// The kernel's own code can be run but not changed, its constants can only
 /// be read. That needs small pages where the kernel is; `pds` finds the
 /// table entry for an address.
@@ -417,6 +437,7 @@ unsafe fn init_paging(limit: u64) -> u64 {
     }
     protect_kernel(|address| ((*pdpt.add((address / GIB) as usize) & PTE_ADDR) as *mut u64).add((address % GIB / BIG_SIZE) as usize));
     asm!("mov cr3, {}", in(reg) pml4 as u64, options(nostack, preserves_flags));
+    guard_from_programs();
     KERNEL_PML4.store(pml4 as u64, Ordering::Relaxed);
     IDENTITY_LIMIT.store(gibs * GIB, Ordering::Relaxed);
     gibs

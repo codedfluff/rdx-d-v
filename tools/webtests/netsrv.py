@@ -44,6 +44,8 @@ class NetHandler(http.server.BaseHTTPRequestHandler):
             if k=="moved.css": return s.out(302,"",{**N,"Location":"/come/late.css"})
             if k=="late.css": return s.out(200,"#moved{width:77px} #late::before{content:'';display:block;background:url(e4030.png)}",{**N,"Content-Type":"text/css"})
             if k=="print.css": return s.out(200,"#printed{width:55px}",{**N,"Content-Type":"text/css"})
+        if p.startswith("/to/"): return s.out(302,"",{**A,"Location":"/num/"+p[4:]}) # sent on to /num/N, which says N
+        if p.startswith("/num/"): return s.out(200,p[5:],A)
         if p=="/closed": return s.out(200,"secret")
         if p=="/open" or p=="/nopre": return s.out(200,"open",{**A,"X-Hidden":"1","X-Shown":"2","Access-Control-Expose-Headers":"X-Shown"})
         if p=="/cookie": return s.out(200,"cookie="+(s.headers.get("Cookie") or ""),{**A,"Access-Control-Allow-Credentials":"true","Set-Cookie":"k=v; Path=/"})

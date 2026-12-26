@@ -331,6 +331,11 @@ static void scaled_forget(const image *img); /* (paint.c) */
    the window meanwhile. Nothing of the page runs in it. */
 static void page_breathe(void);
 
+#pragma clang section bss="" data=""
+static char *heap_began; /* (measured: set by main) */
+#pragma clang section bss=".rlmb$m" data=".rlmd$m"
+static int heap_kib(void) { return (int)(((char *)sbrk(0) - heap_began) / 1024); }
+
 static void free_tree(Node *n) {
     if (!n) return;
     for (Node *c = n->first; c;) {

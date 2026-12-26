@@ -178,6 +178,10 @@ fn cpu() -> String {
         }
     }
     let _ = writeln!(text, "flags:  {}", features.join(" "));
+    let cr4: u64;
+    unsafe { core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    let guards: Vec<&str> = memory::guards().iter().filter(|(bit, _)| cr4 >> bit & 1 != 0).map(|&(_, name)| name).collect();
+    let _ = writeln!(text, "guards: {}", if guards.is_empty() { String::from("none") } else { guards.join(" ") });
     let _ = writeln!(text, "cores:  {}", smp::online());
     text
 }

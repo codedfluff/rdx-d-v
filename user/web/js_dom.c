@@ -2104,7 +2104,9 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
         else if (key == K_location) *out = location_obj ? v_obj(location_obj) : v_null();
         else if (key == K_cookie) {
             static char jar[8192];
+            mutex_lock(&fetch_lock); /* (what is being fetched sets some, too) */
             cookie_header(current_url, CTX_SAME_SITE, 1, jar, sizeof(jar));
+            mutex_unlock(&fetch_lock);
             *out = v_str(str_c(jar));
         }
         else if (key == K_URL || key == K_documentURI || key == K_baseURI) *out = v_str(str_c(current_url));
@@ -2361,7 +2363,9 @@ static int node_set(JsObj *o, Node *n, JsStr *key, Value v, int *handled) {
             page_scroll_to(d > 0 ? (int)d : 0);
         } else if (key == K_cookie) {
             TRY(to_string(v, &s));
+            mutex_lock(&fetch_lock);
             cookie_set(current_url, s->s, 1);
+            mutex_unlock(&fetch_lock);
         } else if (key == K_location) {
             return navigate_to_value(v);
         } else if (key == K_body) {
@@ -4102,7 +4106,7 @@ static void memory_report(const char *when) {
     }
     printf("[memory] %s: heap %d KiB (%d KiB free blocks); objects %d KiB (%d of them) + their properties %d KiB + array items %d KiB, "
            "strings %d KiB, scopes %d KiB, trees %d KiB, kept source %d KiB\n",
-           when, (int)(((char *)sbrk(0) - (char *)0x10040000000ull) / 1024), (int)(heap_free_bytes() / 1024), (int)(objects / 1024), (int)n_obj,
+           when, heap_kib(), (int)(heap_free_bytes() / 1024), (int)(objects / 1024), (int)n_obj,
            (int)(props / 1024), (int)(arrays / 1024), (int)(strings / 1024), (int)(envs / 1024), arena_chunks * 64, (int)(kept_bytes / 1024));
 }
 static u64 page_script_fetch_ms;
@@ -4122,7 +4126,7 @@ static int memory_for_script(size_t len) {
     if (!memory_low && getenv("BROWSER_TIMING")) {
         size_t in_free_lists = heap_free_bytes();
         printf("[memory] skipping: %d KiB free; heap %d KiB (%d KiB of it free blocks), trees %d KiB, kept source %d KiB, js heap %d objects\n",
-               (int)(free_bytes / 1024), (int)(((char *)sbrk(0) - (char *)0x10040000000ull) / 1024), (int)(in_free_lists / 1024),
+               (int)(free_bytes / 1024), heap_kib(), (int)(in_free_lists / 1024),
                arena_chunks * 64, (int)(kept_bytes / 1024), (int)heap_live);
     }
     memory_low = 1;

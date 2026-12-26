@@ -229,6 +229,8 @@ static int net_perform(NetJob *j) {
     return 0;
 }
 
+static int net_trace; /* (BROWSER_NET, read by the main thread: getenv is not for threads) */
+
 static void net_thread(void *arg) {
     NetJob *j = arg;
     u64 began = uptime_ms();
@@ -245,7 +247,7 @@ static void net_thread(void *arg) {
             j->f.body = NULL;
         }
     }
-    if (getenv("BROWSER_NET"))
+    if (net_trace)
         printf("[net] %s %s: %d, %d bytes of %s, %d ms%s%s\n", j->method, j->url, j->f.status, (int)j->f.len, j->f.type, (int)(uptime_ms() - began), r ? " FAILED: " : "", r ? j->error : "");
     j->state = r == 0 ? NET_DONE : NET_FAILED;
     thread_exit();
@@ -275,6 +277,7 @@ static void net_start(void) {
         }
         if (j->state == NET_WAITING && running[j->later] < NET_THREADS) {
             tls_prepare();
+            net_trace = getenv("BROWSER_NET") != NULL;
             j->state = NET_RUNNING;
             j->tid = thread_create(net_thread, j);
             if (j->tid < 0) j->state = net_perform(j) == 0 ? NET_DONE : NET_FAILED; /* (no more threads: now, then) */

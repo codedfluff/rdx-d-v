@@ -166,8 +166,9 @@ pub fn set_fault_stack(cpu: usize, top: u64) {
 
 pub fn init_gdt() {
     unsafe {
-        // Syscalls read and write process memory directly, so make sure the
-        // firmware didn't leave SMEP/SMAP enabled (CR4 bits 20 and 21).
+        // The firmware's page tables may call its own memory a program's:
+        // SMEP and SMAP (CR4 bits 20 and 21) are off until ours are in use
+        // (memory::guard_from_programs).
         asm!(
             "mov {tmp}, cr4",
             "and {tmp}, {mask}",
@@ -363,7 +364,8 @@ isr_common:
     push r13
     push r14
     push r15
-    cld
+    push 2          // clean flags: what a program had set (the direction, and
+    popfq           // AC, which would switch SMAP off) is not for the kernel
     mov rbp, rsp
     lea rsp, [rbp - 512]
     and rsp, -16
@@ -675,9 +677,9 @@ fn handle_exception(frame: *mut Frame) -> *mut Frame {
     // not mapped yet, just below what is, within its limit, gets a page.
     if f.vector == 14 && f.cs & 3 == 3 && f.error & 1 == 0 {
         let address = read_cr2();
-        let lowest = crate::exec::STACK_TOP - crate::exec::STACK_MAX;
-        if (lowest..crate::exec::STACK_TOP).contains(&address) {
-            if let Some(process) = sched::current_process() {
+        if let Some(process) = sched::current_process() {
+            let top = process.layout.stack_top;
+            if (top - crate::exec::STACK_MAX..top).contains(&address) {
                 let page = address & !(crate::memory::PAGE - 1);
                 if crate::memory::map_user_page(process.space, page, true).is_some() {
                     return frame; // run the instruction again

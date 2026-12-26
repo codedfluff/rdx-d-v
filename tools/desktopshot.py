@@ -60,7 +60,7 @@ if os.path.dirname(prefix):
 steps = sys.argv[2:]
 
 proc = subprocess.Popen([
-    qemu, "-machine", "q35", "-m", os.environ.get("SHOT_MEM", "1G"), "-smp", "2",
+    qemu, "-machine", "q35", "-cpu", "max", "-m", os.environ.get("SHOT_MEM", "1G"), "-smp", "2",
     ] + sum([["-accel", a] for a in os.environ.get("RDX_ACCEL", "whpx,tcg").split(",")], []) + [
     "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}",
     "-drive", f"format=raw,file=fat:rw:{ESP}",
