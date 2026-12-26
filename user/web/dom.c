@@ -176,7 +176,7 @@ struct Node {
     Style style;
     int styled;
     unsigned char restyle;    /* what changed since its style was worked out: RS_... (cascade.c) */
-    unsigned char style_down; /* while styles are worked out: 1 its children's too, 2 all below it */
+    unsigned char style_down; /* while styles are worked out: 1 its children's too, 2 all below it, 4 those in below_marked */
     unsigned char style_deps; /* what others' styles depend on here: SD_... */
     unsigned char state_seen; /* checked and ce_state, as its style saw them */
     /* layout: the border box, in page coordinates */
@@ -202,7 +202,8 @@ struct Node {
     unsigned char img_event; /* its load (or error) event is due */
     int img_w, img_h;        /* natural size once loaded */
     void *bg_img;            /* its background picture (shared: the page's picture cache owns it) */
-    signed char bg_state;    /* 0 not tried, 1 loaded, 2 failed */
+    signed char bg_state;    /* 0 not tried, 1 loaded, 2 failed, IMG_LOADING */
+    const char *bg_from, *mask_from; /* the styles these were got for */
     void *mask_img;          /* its mask-image (shared, like bg_img) */
     signed char mask_state;
     /* form controls */
@@ -281,7 +282,7 @@ static Node *new_node(int type, const char *tag) {
 }
 
 /* What changed at a node, for working out styles again (cascade.c). */
-enum { RS_SELF = 1, RS_BELOW = 2, RS_KIDS = 4, RS_AFTER = 8, RS_TEXT = 16 };
+enum { RS_SELF = 1, RS_BELOW = 2, RS_KIDS = 4, RS_AFTER = 8, RS_TEXT = 16, RS_NAMES = 32 };
 static unsigned tree_version; /* another whenever an element comes, goes or gets another id */
 static void style_attr_changed(Node *n, const char *name, const char *value);
 static void style_kids_changed(Node *parent, const Node *child);
@@ -324,6 +325,11 @@ static void insert_before(Node *parent, Node *child, Node *before) {
 }
 
 static void scaled_forget(const image *img); /* (paint.c) */
+
+/* The window's half of the page's life (browser.c): called now and then by
+   whatever takes long, it lets the user scroll, type an address or close
+   the window meanwhile. Nothing of the page runs in it. */
+static void page_breathe(void);
 
 static void free_tree(Node *n) {
     if (!n) return;

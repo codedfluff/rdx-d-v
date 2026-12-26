@@ -7,6 +7,8 @@
 
 #define NET_THREADS 8
 
+#define MAX_IMAGE_BYTES (12 * 1024 * 1024)
+
 enum { NET_WAITING, NET_RUNNING, NET_DONE, NET_FAILED };
 enum { MODE_CORS, MODE_NO_CORS, MODE_SAME_ORIGIN };
 
@@ -23,6 +25,7 @@ typedef struct NetJob {
     char *headers, *body;
     size_t body_len;
     Fetched f;
+    image *img;              /* a picture, decoded already */
     char error[400];
 } NetJob;
 
@@ -230,6 +233,18 @@ static void net_thread(void *arg) {
     NetJob *j = arg;
     u64 began = uptime_ms();
     int r = net_perform(j);
+    if (r == 0 && j->later && j->f.len <= MAX_IMAGE_BYTES && image_sniff((unsigned char *)j->f.body, j->f.len)) { /* decoded here, out of the page's way */
+        char why[96];
+        j->img = malloc(sizeof(image));
+        if (j->img && image_decode((unsigned char *)j->f.body, j->f.len, j->img, why) != 0) {
+            free(j->img);
+            j->img = NULL;
+        }
+        if (j->img) {
+            free(j->f.body);
+            j->f.body = NULL;
+        }
+    }
     if (getenv("BROWSER_NET"))
         printf("[net] %s %s: %d, %d bytes of %s, %d ms%s%s\n", j->method, j->url, j->f.status, (int)j->f.len, j->f.type, (int)(uptime_ms() - began), r ? " FAILED: " : "", r ? j->error : "");
     j->state = r == 0 ? NET_DONE : NET_FAILED;
@@ -237,6 +252,8 @@ static void net_thread(void *arg) {
 }
 
 static void net_free(NetJob *j) {
+    if (j->img) image_free(j->img);
+    free(j->img);
     free(j->f.body);
     free(j->f.head);
     free(j->headers);
@@ -246,10 +263,8 @@ static void net_free(NetJob *j) {
 
 /* Start what is waiting; throw away what nobody wants any more. */
 static void net_start(void) {
-    int running = 0;
-    for (NetJob *j = net_jobs; j; j = j->next) running += j->state == NET_RUNNING;
-    int first = 0; /* something more urgent than pictures waits */
-    for (NetJob *j = net_jobs; j; j = j->next) first |= j->state == NET_WAITING && !j->gone && !j->later;
+    int running[2] = {0, 0}; /* (pictures have their own: a request that takes long does not hold them up, nor they it) */
+    for (NetJob *j = net_jobs; j; j = j->next) running[j->later] += j->state == NET_RUNNING;
     for (NetJob **at = &net_jobs; *at;) {
         NetJob *j = *at;
         if (j->gone && j->state != NET_RUNNING) {
@@ -258,12 +273,12 @@ static void net_start(void) {
             net_free(j);
             continue;
         }
-        if (j->state == NET_WAITING && running < NET_THREADS && !(j->later && (first || running >= NET_THREADS - 2))) {
+        if (j->state == NET_WAITING && running[j->later] < NET_THREADS) {
             tls_prepare();
             j->state = NET_RUNNING;
             j->tid = thread_create(net_thread, j);
             if (j->tid < 0) j->state = net_perform(j) == 0 ? NET_DONE : NET_FAILED; /* (no more threads: now, then) */
-            else running++;
+            else running[j->later]++;
         }
         at = &j->next;
     }
@@ -308,7 +323,13 @@ static void net_page_drop(NetJob *j) { j->gone = 1; }
 
 /* Take it, as fetch_url gives it: 0, or -1 with the reason in `error`. */
 static int net_page_take(NetJob *j, char *url, Fetched *f, char *error) {
-    int failed = j->state == NET_FAILED;
+    int failed = j->state != NET_DONE; /* (or given up) */
+    if (j->state < NET_DONE) {
+        memset(f, 0, sizeof(*f));
+        strcpy(error, "it was left before it came");
+        j->gone = 1;
+        return -1;
+    }
     strcpy(url, j->url);
     strcpy(error, j->error);
     *f = j->f;
@@ -435,16 +456,26 @@ static int script_ready(int i) {
 /* ---------------------------------------------------------------- pictures */
 
 static int image_address(Node *n, char *out, size_t max);   /* (browser.c) */
-static void image_arrived(Node *n, const char *url, Fetched *f, const char *error);
+static void image_arrived(Node *n, const char *url, Fetched *f, image *ready, const char *error);
+static void css_picture_arrived(int i, Fetched *f, image *ready);
+static void pictures_look(void);
+static int web_font_arrived(int i, Fetched *f);
+static void sheet_arrived(const char *url, Fetched *f);
 
+/* Pictures, and the other things a page shows as they come. */
+enum { FOR_PICTURE, FOR_STYLES, FOR_FONT, FOR_LINK };
 typedef struct {
-    Node *node;
+    Node *node;  /* the <img>, or <link> */
     NetJob *job;
+    int css;     /* which of css_pictures, or of web_fonts */
+    int what;    /* FOR_... */
+    char *asked; /* a <link>'s address, as it says it (the job's may be where it was sent on to) */
 } WaitingImage;
 static WaitingImage *waiting_images;
 static int waiting_images_n, waiting_images_cap;
 
 static void image_forget(int i) {
+    free(waiting_images[i].asked);
     waiting_images[i].job->gone = 1;
     memmove(waiting_images + i, waiting_images + i + 1, sizeof(WaitingImage) * (size_t)(waiting_images_n - i - 1));
     waiting_images_n--;
@@ -465,7 +496,7 @@ static void image_at_hand(Node *n) {
     j->state = j->f.body ? NET_DONE : NET_FAILED;
     wrap(n);
     n->img_state = IMG_LOADING;
-    waiting_images[waiting_images_n++] = (WaitingImage){n, j};
+    waiting_images[waiting_images_n++] = (WaitingImage){n, j, 0, FOR_PICTURE, NULL};
     NetJob **at = &net_jobs;
     while (*at) at = &(*at)->next;
     *at = j;
@@ -490,7 +521,41 @@ static void image_wanted(Node *n) {
     j->later = 1;
     wrap(n); /* (kept while it waits: see net_mark) */
     n->img_state = IMG_LOADING;
-    waiting_images[waiting_images_n++] = (WaitingImage){n, j};
+    waiting_images[waiting_images_n++] = (WaitingImage){n, j, 0, FOR_PICTURE, NULL};
+    net_submit(j);
+}
+
+/* A picture for styles, or a font: 1 if it is on its way. */
+static int css_picture_wanted(const char *url, int css, int what) {
+    if (!fetch_allowed(url) || !grow((void **)&waiting_images, &waiting_images_cap, waiting_images_n + 1, sizeof(WaitingImage))) return 0;
+    NetJob *j = net_new(url, "GET");
+    if (!j) return 0;
+    j->mode = MODE_NO_CORS;
+    j->with_cookies = 1;
+    j->later = 1;
+    waiting_images[waiting_images_n++] = (WaitingImage){NULL, j, css, what, NULL};
+    net_submit(j);
+    return 1;
+}
+
+/* The style sheet of <link> n (at_hand: it is there already, and only the
+   load event is to come). */
+static void link_wanted(Node *n, const char *url, int at_hand) {
+    if (!grow((void **)&waiting_images, &waiting_images_cap, waiting_images_n + 1, sizeof(WaitingImage))) return;
+    int allowed = fetch_allowed(url);
+    NetJob *j = net_new(url, "GET");
+    if (!j) return;
+    wrap(n); /* (kept while it waits: see net_mark) */
+    waiting_images[waiting_images_n++] = (WaitingImage){n, j, 0, FOR_LINK, copy_of(url, (int)strlen(url))};
+    if (at_hand || !allowed) {
+        j->state = at_hand ? NET_DONE : NET_FAILED;
+        NetJob **at = &net_jobs;
+        while (*at) at = &(*at)->next;
+        *at = j;
+        return;
+    }
+    j->mode = MODE_NO_CORS;
+    j->with_cookies = 1;
     net_submit(j);
 }
 
@@ -507,7 +572,7 @@ static void net_mark(void) {
     for (int i = 0; i < waiting_scripts_n; i++)
         if (waiting_scripts[i].node->js) gc_push(&((JsObj *)waiting_scripts[i].node->js)->gc);
     for (int i = 0; i < waiting_images_n; i++)
-        if (waiting_images[i].node->js) gc_push(&((JsObj *)waiting_images[i].node->js)->gc);
+        if (waiting_images[i].node && waiting_images[i].node->js) gc_push(&((JsObj *)waiting_images[i].node->js)->gc);
 }
 
 /* ---------------------------------------------------------------- in the event loop */
@@ -551,7 +616,9 @@ static void net_deliver(void) {
         script_arrived(w.node, url, &f, w.job->state == NET_DONE, error);
         i = 0; /* (it may have put in more, or let an ordered one go) */
     }
-    for (int i = 0; i < waiting_images_n && !js_navigate;) {
+    u64 began = uptime_ms();
+    int css_came = 0;
+    for (int i = 0; i < waiting_images_n && !js_navigate && uptime_ms() - began < 30;) { /* (the others the next time around) */
         if (waiting_images[i].job->state < NET_DONE) {
             i++;
             continue;
@@ -560,13 +627,44 @@ static void net_deliver(void) {
         Fetched f = w.job->f;
         memset(&w.job->f, 0, sizeof(w.job->f));
         free(f.head);
-        image_arrived(w.node, w.job->url, w.job->state == NET_DONE ? &f : NULL, w.job->error);
+        image *ready = w.job->img;
+        w.job->img = NULL;
+        int ok = w.job->state == NET_DONE;
+        if (w.what == FOR_LINK) {
+            char url[2048];
+            strcpy(url, w.asked ? w.asked : "");
+            image_forget(i);
+            if (ok && f.status >= 400) ok = 0; /* (what came is a page about the error) */
+            if (!ok) {
+                free(f.body);
+                f.body = NULL;
+            }
+            if (f.body || !ok) sheet_arrived(url, ok ? &f : NULL); /* (takes the body) */
+            js_fire(w.node, ok ? "load" : "error", 0, 0);
+            run_microtasks();
+            i = 0;
+            continue;
+        }
+        if (w.what == FOR_FONT) {
+            if (web_font_arrived(w.css, ok ? &f : NULL)) dom_dirty = 1; /* (takes the body) */
+            image_forget(i);
+            continue;
+        }
+        if (w.what == FOR_STYLES) {
+            css_picture_arrived(w.css, ok ? &f : NULL, ready);
+            free(f.body);
+            image_forget(i);
+            css_came = 1;
+            continue;
+        }
+        image_arrived(w.node, w.job->url, ok ? &f : NULL, ready, w.job->error);
         free(f.body);
         image_forget(i);
         js_fire(w.node, w.node->img_state == 1 ? "load" : "error", 0, 0);
         run_microtasks();
         i = 0;
     }
+    if (css_came) pictures_look();
     /* (the list may change while a callback runs: start over after each) */
     for (int guard = 0; guard < 200; guard++) {
         NetJob *j = net_jobs;
@@ -592,6 +690,7 @@ static void net_page_start(JsObj *w) {
 static void net_page_end(void) {
     for (NetJob *j = net_jobs; j; j = j->next)
         if (j->realm == my_realm_id()) j->gone = 1;
-    waiting_scripts_n = waiting_images_n = 0;
+    while (waiting_images_n) image_forget(waiting_images_n - 1);
+    waiting_scripts_n = 0;
     net_callbacks = NULL;
 }

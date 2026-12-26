@@ -1968,6 +1968,7 @@ enum {
 };
 static const Node *style_subject; /* whose rules are being looked for (NULL: a script's query) */
 
+#define PS_PLACES (PS_FIRST | PS_LAST | PS_ONLY | PS_FIRST_TYPE | PS_LAST_TYPE | PS_NTH | PS_NTH_LAST | PS_NTH_TYPE | PS_NTH_LAST_TYPE)
 static void depends_on_place(const Node *n) {
     if (style_subject && n->parent) n->parent->style_deps |= n == style_subject ? SD_SIBS_OWN : SD_SIBS_BELOW;
 }
@@ -2032,7 +2033,16 @@ static void node_keys(Node *n);
 static int matches_from(const Rule *r, int p, const Node *n);
 
 /* Does an element near n fit one of :has()'s selectors? */
+static int climb_all; /* > 0: elements not come to yet are looked at, which do not know the names above them */
+static int has_matches_now(const SubSel *sub, const Node *n);
 static int has_matches(const SubSel *sub, const Node *n) {
+    climb_all++;
+    int yes = has_matches_now(sub, n);
+    climb_all--;
+    return yes;
+}
+
+static int has_matches_now(const SubSel *sub, const Node *n) {
     if (style_subject) ((Node *)n)->style_deps |= n == style_subject ? SD_HAS_OWN : SD_HAS_BELOW;
     for (int i = 0; i < sub->count; i++) {
         const Rule *r = sub->alts[i];
@@ -2064,7 +2074,7 @@ static int compound_matches(const Compound *c, const Node *n) {
         if (c->pseudo & PS_NEVER) return 0;
         if ((c->pseudo & PS_ROOT) && n != html_element) return 0;
         if ((c->pseudo & PS_LINK) && !((is(n->tag, "a") || is(n->tag, "area")) && has_attr(n, "href"))) return 0;
-        if (c->pseudo & (PS_FIRST | PS_LAST | PS_ONLY | PS_FIRST_TYPE | PS_LAST_TYPE | PS_NTH | PS_NTH_LAST | PS_NTH_TYPE | PS_NTH_LAST_TYPE))
+        if (c->pseudo & PS_PLACES)
             depends_on_place(n);
         if ((c->pseudo & (PS_FIRST | PS_ONLY)) && prev_element(n)) return 0;
         if ((c->pseudo & (PS_LAST | PS_ONLY)) && next_element(n)) return 0;
@@ -2149,7 +2159,17 @@ static int matches_from(const Rule *r, int p, const Node *n) {
         }
         return 0;
     }
-    for (Node *a = n->parent; a && a != document; a = a->parent) {
+    const Compound *up = &r->parts[p - 1];
+    unsigned key = !style_subject || climb_all ? 0 : up->id_key ? up->id_key : up->class_count ? up->class_keys[0] : up->tag_key;
+    if (!key) {
+        for (Node *a = n->parent; a && a != document; a = a->parent) {
+            if (matches_from(r, p - 1, a)) return 1;
+        }
+        return 0;
+    }
+    /* (while styles are worked out, each element knows the names above it: no
+       further up than there may be one) */
+    for (Node *a = n->parent, *below = (Node *)n; a && a != document && filter_has(below->ancestors, key); below = a, a = a->parent) {
         if (matches_from(r, p - 1, a)) return 1;
     }
     return 0;
@@ -2704,11 +2724,20 @@ static int bucket_head[BUCKETS], keyless_head = -1, *rule_next, rule_next_cap, i
 
 /* The names (of tags, ids, classes and attributes) that decide about other
    elements than the one that has them. Open addressing; doubled when half full. */
-enum { NF_BELOW = 1, NF_AFTER = 2, NF_HAS = 4 };
+enum { NF_BELOW = 1, NF_AFTER = 2, NF_HAS = 4, NF_MARKED = 8 };
 typedef struct {
     unsigned key;
     unsigned char how; /* NF_... */
+    int below;         /* NF_BELOW: its first in below_pairs, + 1 */
 } NameUse;
+/* For names that decide about elements below: the keys of the rules those are
+   the subject of (0: any element). */
+static struct {
+    unsigned subject;
+    int next;
+} *below_pairs;
+static int below_pairs_n, below_pairs_cap;
+static unsigned rule_subject; /* the key of the rule whose names are being filed */
 static NameUse *name_uses;
 static int name_uses_size, name_uses_n, name_uses_lost;
 static int any_has; /* a rule has a :has() */
@@ -2741,12 +2770,66 @@ static void name_used(unsigned key, int how) {
         name_uses_n++;
     }
     u->how |= (unsigned char)how;
+    if (!(how & NF_BELOW)) return;
+    for (int i = u->below, tries = 0; i && tries < 8; i = below_pairs[i - 1].next, tries++)
+        if (below_pairs[i - 1].subject == rule_subject) return;
+    if (!grow((void **)&below_pairs, &below_pairs_cap, below_pairs_n + 1, sizeof(below_pairs[0]))) {
+        name_uses_lost = 1;
+        return;
+    }
+    below_pairs[below_pairs_n].subject = rule_subject;
+    below_pairs[below_pairs_n].next = u->below;
+    u->below = ++below_pairs_n;
 }
 
 static int name_use(unsigned key) {
     if (name_uses_lost) return NF_BELOW | NF_AFTER | NF_HAS;
     return name_uses_size ? name_place(name_uses, name_uses_size, key)->how : 0;
 }
+
+/* The elements below that changed names decide about, until the next
+   compute_styles: by their keys. */
+#define BELOW_MAX 1024
+static unsigned below_marked[BELOW_MAX * 2]; /* (open addressing) */
+static int below_marked_n;
+
+/* The name `key` came to or went from an element: 1 if what may change below
+   it is now marked, 0 if that could be anything. */
+static int below_mark(unsigned key) {
+    if (name_uses_lost || !name_uses_size) return 0;
+    for (int i = name_place(name_uses, name_uses_size, key)->below; i; i = below_pairs[i - 1].next) {
+        unsigned s = below_pairs[i - 1].subject, k = (s ^ s >> 15) & (BELOW_MAX * 2 - 1);
+        if (!s) return 0;
+        while (below_marked[k] && below_marked[k] != s) k = (k + 1) & (BELOW_MAX * 2 - 1);
+        if (below_marked[k]) continue;
+        if (below_marked_n >= BELOW_MAX) return 0;
+        below_marked[k] = s;
+        below_marked_n++;
+    }
+    return 1;
+}
+
+static int element_keys(Node *subject, unsigned keys[66]);
+static int below_is_marked(Node *n) {
+    unsigned keys[66];
+    int count = element_keys(n, keys);
+    for (int i = 0; i < count; i++) {
+        unsigned k = (keys[i] ^ keys[i] >> 15) & (BELOW_MAX * 2 - 1);
+        while (below_marked[k] && below_marked[k] != keys[i]) k = (k + 1) & (BELOW_MAX * 2 - 1);
+        if (below_marked[k]) return 1;
+    }
+    return 0;
+}
+
+static void below_unmark(void) {
+    if (below_marked_n) memset(below_marked, 0, sizeof(below_marked));
+    below_marked_n = 0;
+}
+
+/* (filed like names: having a certain place among the children, and :has()) */
+#define NAME_PLACE 0xFFFFFFF1u
+#define NAME_HAS 0xFFFFFFF2u
+#define NAME_HAS_SIBS 0xFFFFFFF3u /* (seen from its parent: also when it is the subject itself) */
 
 static void names_in_rule(const Rule *r, int how) {
     for (int i = r->part_count - 1; i >= 0; i--) { /* from the subject leftwards */
@@ -2761,11 +2844,16 @@ static void names_in_rule(const Rule *r, int how) {
         for (int k = 0; k < c->attr_count; k++) name_used(fingerprint('@', c->attrs[k].name), how);
         if (c->pseudo & PS_LINK) name_used(fingerprint('@', "href"), how);
         if (c->pseudo & (PS_DISABLED | PS_ENABLED)) name_used(fingerprint('@', "disabled"), how);
+        if ((c->pseudo & PS_PLACES) || (i && (c->combinator == '+' || c->combinator == '~'))) name_used(NAME_PLACE, how);
         pseudo_any |= c->pseudo;
         if (how) pseudo_others |= c->pseudo;
         if (how & NF_HAS) pseudo_has |= c->pseudo;
         for (const SubSel *sub = c->subs; sub; sub = sub->next) {
-            if (sub->kind == 'h') any_has = 1;
+            if (sub->kind == 'h') {
+                any_has = 1;
+                name_used(NAME_HAS, how);
+                name_used(NAME_HAS_SIBS, NF_BELOW);
+            }
             for (int k = 0; k < sub->count; k++) names_in_rule(sub->alts[k], sub->kind == 'h' ? how | NF_HAS : how);
         }
     }
@@ -2773,10 +2861,14 @@ static void names_in_rule(const Rule *r, int how) {
 
 /* A change somewhere: the elements around it whose :has() may see it. */
 static void has_changed(Node *n) {
+    int below = -1;
     for (Node *a = n; a; a = a->parent) {
         if (a->style_deps & SD_HAS_OWN) a->restyle |= RS_SELF;
-        if (a->style_deps & SD_HAS_BELOW) a->restyle |= RS_BELOW | RS_AFTER;
-        if (a->style_deps & SD_HAS_SIBS) a->restyle |= RS_BELOW;
+        if (a->style_deps & SD_HAS_BELOW) {
+            if (below < 0) below = !(name_use(NAME_HAS) & NF_AFTER) && below_mark(NAME_HAS);
+            a->restyle |= below ? RS_NAMES : RS_BELOW | RS_AFTER;
+        }
+        if (a->style_deps & SD_HAS_SIBS) a->restyle |= below_mark(NAME_HAS_SIBS) ? RS_NAMES : RS_BELOW;
     }
 }
 
@@ -2788,6 +2880,13 @@ static int class_in(const char *list, const char *name, int len) {
         if (p - start == len && len && !memcmp(start, name, (size_t)len)) return 1;
     }
     return 0;
+}
+
+/* How a name that came or went is used. (NF_BELOW only if that is not all in below_mark.) */
+static int name_change(unsigned key) {
+    int how = name_use(key);
+    if (how == NF_BELOW && below_mark(key)) how = NF_MARKED;
+    return how;
 }
 
 /* How the classes of `a` that are not in `b` are used. */
@@ -2803,7 +2902,7 @@ static int classes_use(const char *a, const char *b) {
         if (len > 255) return NF_BELOW | NF_AFTER | NF_HAS;
         memcpy(name, start, (size_t)len);
         name[len] = 0;
-        how |= name_use(fingerprint('.', name));
+        how |= name_change(fingerprint('.', name));
     }
     return how;
 }
@@ -2819,17 +2918,18 @@ static void style_attr_changed(Node *n, const char *name, const char *value) {
     low[k] = 0;
     n->restyle |= RS_SELF;
     if (name[k]) how = NF_BELOW | NF_AFTER | NF_HAS;
-    else how = name_use(fingerprint('@', low));
+    else how = name_change(fingerprint('@', low));
     if (!value) value = "";
     if (!strcmp(low, "class")) {
         if (!attr(n, "class", old, sizeof(old))) old[0] = 0;
         if (strlen(old) >= sizeof(old) - 2) how = NF_BELOW | NF_AFTER | NF_HAS;
         else how |= classes_use(old, value) | classes_use(value, old);
     } else if (!strcmp(low, "id")) {
-        if (attr(n, "id", old, sizeof(old)) && old[0]) how |= name_use(fingerprint('#', old));
-        if (value[0]) how |= name_use(fingerprint('#', value));
+        if (attr(n, "id", old, sizeof(old)) && old[0]) how |= name_change(fingerprint('#', old));
+        if (value[0]) how |= name_change(fingerprint('#', value));
     }
     if (is(n->tag, "table")) how |= NF_BELOW; /* (cellpadding, border) */
+    if (how & NF_MARKED) n->restyle |= RS_NAMES;
     if (how & NF_BELOW) n->restyle |= RS_BELOW;
     if (how & NF_AFTER) n->restyle |= RS_BELOW | RS_AFTER;
     if (how & NF_HAS) has_changed(n);
@@ -2846,9 +2946,10 @@ static void index_rules(void) {
     if (indexed_count == rule_count) return;
     free(name_uses);
     name_uses = NULL;
-    name_uses_size = name_uses_n = name_uses_lost = any_has = 0;
+    name_uses_size = name_uses_n = name_uses_lost = any_has = below_pairs_n = 0;
     pseudo_any = pseudo_others = pseudo_has = 0;
     for (int i = 0; i < rule_count; i++) {
+        rule_subject = rules[i]->key;
         names_in_rule(rules[i], 0);
     }
     for (int b = 0; b < BUCKETS; b++) bucket_head[b] = -1;
@@ -3298,6 +3399,7 @@ static void generated_text(Node *g) {
 }
 
 static int styles_worked_out, check_styles = -1;
+static const char *styles_why = ""; /* (measured: why all of them were) */
 
 /* The keys of all ancestors, which rules are first held against. */
 static void style_ancestors(Node *n) {
@@ -3358,6 +3460,7 @@ static void compute_styles(void) {
     static const Node *seen_focus, *seen_document;
     int all = styles_all || dbg || seen_w != VIEW_W || seen_h != VIEW_H || seen_document != document ||
               (seen_focus != focused_node && (pseudo_any & (PS_FOCUS | PS_FOCUS_WITHIN)));
+    styles_why = !all ? "" : styles_all ? ": all, the rules changed" : seen_w != VIEW_W || seen_h != VIEW_H ? ": all, another size" : seen_focus != focused_node ? ": all, the focus" : ": all";
     seen_w = VIEW_W;
     seen_h = VIEW_H;
     seen_focus = focused_node;
@@ -3373,7 +3476,7 @@ static void compute_styles(void) {
         n->restyle = 0;
         if (n->type != NODE_ELEMENT) {
             n->style_down = from_parent;
-            if (from_parent || !n->styled) {
+            if (from_parent & 3 || !n->styled) {
                 n->style = n->parent->style;
                 n->style.display = n->type == NODE_TEXT ? D_INLINE : D_NONE; /* (comments show nothing) */
                 n->styled = 1;
@@ -3390,6 +3493,11 @@ static void compute_styles(void) {
                 if (bits & pseudo_has) again = 1; /* (it may be about one already passed) */
             }
         }
+        int marked = (from_parent & 4) | (changed & RS_NAMES ? 4 : 0);
+        if (from_parent & 4 && !(from_parent & 2) && n->tag[0] != ':') {
+            style_ancestors(n); /* (a name above may be new) */
+            if (below_is_marked(n)) changed |= RS_SELF;
+        }
         if (changed & RS_BELOW) down = 2;
         if ((changed & RS_AFTER) && n->parent) n->parent->style_down |= 2; /* (what follows it) */
         if (changed & (RS_KIDS | RS_TEXT)) {
@@ -3400,10 +3508,13 @@ static void compute_styles(void) {
             }
         }
         if (changed & RS_KIDS) {
-            if (n->style_deps & SD_SIBS_BELOW) down = 2;
-            else if (n->style_deps & SD_SIBS_OWN) down |= 1;
+            if (n->style_deps & SD_SIBS_BELOW) { /* (all those rules are about is below n, also what follows a child) */
+                if (below_mark(NAME_PLACE)) marked = 4;
+                else down = 2;
+            }
+            if (n->style_deps & SD_SIBS_OWN) down |= 1;
         }
-        if (from_parent || down & 2 || changed & RS_SELF || !n->styled) {
+        if (from_parent & 3 || down & 2 || changed & RS_SELF || !n->styled) {
             if (!n->styled) down = 2;
             if (down & 2) style_ancestors(n);
             else if (!n->keys_ok) node_keys(n);
@@ -3420,13 +3531,14 @@ static void compute_styles(void) {
                 down |= 2; /* (its variables: anything below may use them) */
             free(old_vars);
         }
-        n->style_down = (unsigned char)down;
+        n->style_down = (unsigned char)(down | marked);
         if (n->tag[0] == ':') generated_text(n); /* (a box just made: now its text) */
         else if (n->pseudo_flags && n->style.display != D_NONE) {
             if (n->pseudo_flags & 1) make_generated(n, 1);
             if (n->pseudo_flags & 2) make_generated(n, 2);
         }
     }
+    below_unmark();
     if (again) {
         styles_all = 1;
         generated_detach();

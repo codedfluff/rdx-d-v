@@ -947,6 +947,7 @@ static void trace_throw(const char *msg) {
 }
 
 /* (once in 1024 steps, or when something is wrong) */
+static int page_left(void); /* (browser.c) */
 __attribute__((noinline)) static int check_limits_now(void) {
     if (js_abort) return C_THROW;
     if (js_oom) {
@@ -966,6 +967,12 @@ __attribute__((noinline)) static int check_limits_now(void) {
         strncat_safe(text, ")", 2);
         if (getenv("BROWSER_TRACE")) trace_stack();
         js_exception = v_str(str_c(text));
+        return C_THROW;
+    }
+    page_breathe();
+    if (page_left()) { /* the user went elsewhere and has waited long enough */
+        js_abort = 1;
+        js_exception = v_str(str_c("the page was left while the script ran"));
         return C_THROW;
     }
     return C_NORMAL;
@@ -3090,7 +3097,7 @@ static void describe_exception(char *out, int max) {
         js_abort = 0;
         if (to_string(e, &s) == C_NORMAL) buf_add(&b, s->s, s->len);
         js_abort = saved_abort;
-        if (!b.len) buf_c(&b, "(an exception)");
+        if (!b.len) buf_c(&b, js_oom ? "not enough memory: the script was stopped" : "(an exception)");
     }
     int n = b.len < max - 1 ? b.len : max - 1;
     if (b.p) memcpy(out, b.p, (size_t)n);

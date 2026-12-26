@@ -213,11 +213,18 @@ WEB_PORT = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), WebHandler))
 
 
 
+ASKED_AT = {}  # when each address was asked for first
+
+
 class PagesHandler(http.server.SimpleHTTPRequestHandler):
     """The pages in tools/webtests that check themselves."""
 
     def __init__(self, *args):
         super().__init__(*args, directory=os.path.join(os.path.dirname(os.path.abspath(__file__)), "webtests"))
+
+    def do_GET(self):
+        ASKED_AT.setdefault(self.path, time.time())
+        super().do_GET()
 
     def log_message(self, *args):
         pass
@@ -1607,6 +1614,26 @@ try:
         check("tabs come back, each page when it is looked at",
               run("cut -f2,3 /.browser/history", f"2\t{big}\r\n2\t{small}\r\n") and wait_for("rdx> ", 5)
               and run("rm -r /.browser", "rdx> "))
+        # a script that runs for a minute (it is stopped after 8 s): an address typed meanwhile is gone to
+        run(f'desktop "browser http://10.0.2.2:{PAGES_PORT}/busy.html?60000"', "desktop: running on a", 15)
+        until = time.time() + 20
+        while "/busy.html?60000" not in ASKED_AT and time.time() < until:
+            time.sleep(0.05)
+        time.sleep(2.0)
+        tap("ctrl-l")
+        time.sleep(0.5)
+        type_keys(f"http://10.0.2.2:{PAGES_PORT}/holes.html?next\r")
+        until = time.time() + 12
+        while "/holes.html?next" not in ASKED_AT and time.time() < until:
+            time.sleep(0.05)
+        left = ASKED_AT.get("/holes.html?next", 1e12) - ASKED_AT.get("/busy.html?60000", 0)
+        tap("meta_l")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        run("rm -r /.browser", "rdx> ")
+        check(f"while a script runs the window takes an address and leaves the page (after {left:.1f} s, not 8)", 2 < left < 7.5)
         ok = run(f"netbench 10.0.2.2 {WEB_PORT} /small.txt /big.txt", "KB/s", 60) and wait_for("rdx> ", 5)
         each = re.findall(r"a small page: (\d+) us each", log)
         check(f"the network card says when something came ({each[-1] if each else '?'} us for a small page)",
@@ -1650,7 +1677,11 @@ try:
               page_says("layers.html", "all layer checks passed"))
         check("style sheets that come, change and go: only what they apply to is worked out again, and right",
               page_says("sheets.html", "all sheet checks passed", "CSS_CHECK=1") and not re.search(r"\[css-check\].* [1-9]\d* wrong", log[-60000:]))
+        check("a class, place or :has() far above changes: what depends on it is worked out again, and right",
+              page_says("restyle.html", "75 of 75 right", "CSS_CHECK=1") and not re.search(r"\[css-check\].* [1-9]\d* wrong", log[-60000:]))
         check("WebP pictures (lossy, lossless, transparent) and pictures scripts make outside the page", page_says("webp.html", "all webp checks passed", "BROWSER_IMAGES=1"))
+        check("pictures, style sheets and fonts come behind the page's back: each asked for once, load events, loading=lazy",
+              page_says(f"coming.html?{NET_PORT}", "all coming checks passed", "BROWSER_IMAGES=2"))
         check("documents made by scripts are real ones; performance.mark and measure", page_says("docimpl.html", "all document checks passed"))
         check("aspect-ratio: boxes, pictures and frames get the side that is not given", page_says("aspect.html", "all shape checks passed"))
         check("array holes as in the standard; bound constructors", page_says("holes.html", "holes ok") and page_says("bind.html", "bind ok"))

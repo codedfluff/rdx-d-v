@@ -1,0 +1,19 @@
+<!DOCTYPE html><html><head><title>Busy page</title><style>p { margin: 0; height: 40px } .n:nth-child(odd) { background: #dde8f8 } .n::before { content: "row " }</style></head><body>
+<script>
+/* Scripts that run for seconds: the window has to go on all the same (it
+   scrolls, takes an address, and leaves the page when asked to). */
+for (var i = 0; i < 200; i++) { var p = document.createElement("p"); p.className = "n"; p.textContent = i; document.body.appendChild(p); }
+var heard = 0;
+window.addEventListener("scroll", function () { heard++; });
+function busy(ms) { /* (it changes the page meanwhile: what is drawn must not need what is gone) */
+  for (var end = Date.now() + ms, k = 0; Date.now() < end; k++) {
+    var row = document.body.children[5 + k % 150];
+    if (k % 5000 == 0) { var q = document.createElement("p"); q.className = "n"; q.textContent = "new " + k; row.replaceWith(q); }
+  }
+}
+setTimeout(function () {
+  console.log("BUSY BEGINS");
+  busy(+location.search.slice(1) || 6000);
+  setTimeout(function () { console.log("BUSY ENDS, scrolled to " + (scrollY > 0 ? "a place below" : 0) + ", heard " + (heard > 0)); }, 100);
+}, 300);
+</script></body></html>

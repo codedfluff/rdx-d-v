@@ -2,7 +2,14 @@
 headers, cookies, slow replies. Used by tools/smoke.py; on its own:
 python tools/webtests/netsrv.py [port]  (net.html?port)"""
 import http.server
+import struct
 import time
+import zlib
+
+
+def png(w, h, rgb):
+    part = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + bytes(rgb) * w) * h)) + part(b"IEND", b"")
 
 
 class NetHandler(http.server.BaseHTTPRequestHandler):
@@ -29,6 +36,14 @@ class NetHandler(http.server.BaseHTTPRequestHandler):
             how={"long":{"Cache-Control":"max-age=600"},"never":{"Cache-Control":"no-store, max-age=600"},"tag":{"Cache-Control":"no-cache","ETag":'"e1"'},
                  "soon":{"Cache-Control":"max-age=1"},"vary":{"Cache-Control":"max-age=600","Vary":"X-Odd"},"cookie":{"Cache-Control":"max-age=600","Vary":"Cookie, Accept-Encoding"},"plain":{}}
             return s.out(200,str(c[0]),{**A,**how[kind]})
+        if p.startswith("/come/"): # things that take a while, never kept; /come/asked?name: how often (and then forgotten)
+            k=p[6:]
+            if k=="asked": return s.out(200,str(NetHandler.counts.pop(s.path.split("?")[-1],[0])[0]),{**A,"Cache-Control":"no-store"})
+            NetHandler.counts.setdefault(k,[0,0])[0]+=1; time.sleep(0.25); N={"Cache-Control":"no-store"}
+            if k.endswith(".png"): return s.out(200,png(int(k[1:3]),int(k[3:5]),(200,40,40)),{**N,"Content-Type":"image/png"})
+            if k=="moved.css": return s.out(302,"",{**N,"Location":"/come/late.css"})
+            if k=="late.css": return s.out(200,"#moved{width:77px} #late::before{content:'';display:block;background:url(e4030.png)}",{**N,"Content-Type":"text/css"})
+            if k=="print.css": return s.out(200,"#printed{width:55px}",{**N,"Content-Type":"text/css"})
         if p=="/closed": return s.out(200,"secret")
         if p=="/open" or p=="/nopre": return s.out(200,"open",{**A,"X-Hidden":"1","X-Shown":"2","Access-Control-Expose-Headers":"X-Shown"})
         if p=="/cookie": return s.out(200,"cookie="+(s.headers.get("Cookie") or ""),{**A,"Access-Control-Allow-Credentials":"true","Set-Cookie":"k=v; Path=/"})

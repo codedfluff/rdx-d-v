@@ -622,8 +622,8 @@ static void decode_scan(Jpeg *j, Comp **scan, int ns, int ss, int se, int ah, in
 /* 8x8 inverse DCT (separable), with level shift and clamping. */
 static void idct(const short *in, const u16 *q, u8 *out, int stride) {
     static float table[8][8]; /* table[x][u] = C(u)/2 * cos((2x+1)u pi/16) */
-    static int ready;
-    if (!ready) {
+    static int ready; /* (two threads may both fill the table: with the same) */
+    if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
         static const float cosines[9] = {1.0f,        0.98078528f, 0.92387953f, 0.83146961f, 0.70710678f,
                                          0.55557023f, 0.38268343f, 0.19509032f, 0.0f};
         for (int x = 0; x < 8; x++) {
@@ -637,7 +637,7 @@ static void idct(const short *in, const u16 *q, u8 *out, int stride) {
                 table[x][u] = (u == 0 ? 0.70710678f : 1.0f) * c / 2.0f;
             }
         }
-        ready = 1;
+        __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
     }
     float tmp[64], coef[64];
     for (int i = 0; i < 64; i++) coef[i] = (float)in[i] * q[i];

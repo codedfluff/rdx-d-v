@@ -381,6 +381,7 @@ static void lex_regex(void) {
     L.regex_ok = 0;
 }
 
+static unsigned tokens_read;
 static void next_token(void) {
     Token *t = &L.tok;
     int paren_of_statement = t->type == T_IDENT && t->str && (t->str->word & WORD_BEFORE_PAREN);
@@ -390,6 +391,7 @@ static void next_token(void) {
         t->type = T_EOF;
         return;
     }
+    if (!(++tokens_read & 8191)) page_breathe();
     /* whitespace and comments */
     for (;;) {
         if (L.pos >= L.len) break;

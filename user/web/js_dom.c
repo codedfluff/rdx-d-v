@@ -3,6 +3,7 @@
    Part of the browser. */
 
 static void relayout(void);
+static int pictures_behind(void); /* (browser.c) */
 
 #define PAGE_VIEW_W VIEW_W /* the page's part of the browser window (or a frame) */
 #define PAGE_VIEW_H VIEW_H
@@ -231,6 +232,27 @@ static void page_touched(const Node *n) {
 
 static unsigned dom_epoch; /* changes whenever nodes may have been freed */
 
+/* What is taken out of the page while a script runs is freed when the page
+   is laid out next: until then what is on the screen may still be drawn from
+   it (see window_alive). */
+static Node **buried;
+static int buried_n, buried_cap;
+static int page_paintable; /* what was laid out last can still be drawn */
+
+static void tree_bury(Node *n) {
+    if (js_run_depth > 0 && page_paintable && buried_n < 20000 && grow((void **)&buried, &buried_cap, buried_n + 1, sizeof(Node *))) {
+        buried[buried_n++] = n;
+        return;
+    }
+    if (js_run_depth > 0) page_paintable = 0;
+    free_tree(n);
+}
+
+static void buried_free(void) {
+    for (int i = 0; i < buried_n; i++) free_tree(buried[i]);
+    buried_n = 0;
+}
+
 /* Take a node out of the page for good. */
 static void drop_node(Node *n) {
     dom_epoch++;
@@ -240,7 +262,7 @@ static void drop_node(Node *n) {
         if (d == current_script) current_script = NULL;
     }
     if (subtree_has_wrapper(n)) orphan_add(n);
-    else free_tree(n);
+    else tree_bury(n);
 }
 
 static void remove_all_children(Node *n) {
@@ -386,6 +408,7 @@ static void set_attribute(Node *n, const char *name, const char *value) {
     int same = same_attribute(n, name, v ? v : "");
     if (!same) set_attr(n, name, v ? v : "");
     free(v);
+    if (is(name, "href") && !same && is(n->tag, "link")) n->img_state = 0; /* (its sheet: link_look) */
     if ((is(name, "src") || is(name, "srcset")) && is(n->tag, "img")) {
         if (n->img) {
             scaled_forget((image *)n->img);
@@ -398,7 +421,8 @@ static void set_attribute(Node *n, const char *name, const char *value) {
         char lazy[8];
         int in_page = contains_node(document, n);
         /* (one in the page whose layout matters - srcset, loading=lazy - waits for load_images) */
-        if (!in_page || (page_loaded && is(name, "src") && !has_attr(n, "srcset") && !attr(n, "loading", lazy, sizeof(lazy)))) image_wanted(n);
+        int waits = attr(n, "loading", lazy, sizeof(lazy)) && !strcasecmp_word(lazy, "lazy");
+        if (!waits && (!in_page || ((page_loaded || pictures_behind()) && is(name, "src") && !has_attr(n, "srcset")))) image_wanted(n);
     }
     if (is(name, "src") && (is(n->tag, "video") || is(n->tag, "audio"))) media_wanted(n);
     if (!same || is(n->tag, "img")) page_touched(n);
@@ -3288,7 +3312,10 @@ static int waiting_scripts_n;
 static int images_due; /* pictures fetched with the page have load events due */
 static int load_wanted; /* the load event is due, once the scripts being fetched have run */
 static void page_finish(void);
+static int waiting_images_n;
 static int frames_waiting(void); /* (realm.c) */
+/* All that the load event waits for has come? */
+static int load_ready(void) { return !waiting_scripts_n && !waiting_images_n && !frames_waiting(); }
 static void image_events(void);
 static void render_observers(void);
 static void scroll_events(void);
@@ -3296,7 +3323,7 @@ static int js_fire(Node *target, const char *type, int bubbles, int cancelable);
 
 /* Milliseconds until the next timer (-1: none). */
 static int js_next_timer(void) {
-    if (images_due || render_wanted() || page_scrolled || elements_scrolled || (load_wanted && !waiting_scripts_n && !frames_waiting())) return 0;
+    if (images_due || render_wanted() || page_scrolled || elements_scrolled || (load_wanted && load_ready())) return 0;
     int net = net_next(), media = media_next();
     if (media >= 0 && (net < 0 || media < net)) net = media;
     if (!timer_count && !refresh_due) return net;
@@ -3315,7 +3342,7 @@ static int js_run_timers(void) {
     net_deliver();
     media_run();
     if (images_due) image_events();
-    if (load_wanted && !waiting_scripts_n && !frames_waiting()) page_finish();
+    if (load_wanted && load_ready()) page_finish();
     if (page_scrolled || elements_scrolled) scroll_events();
     if (render_wanted()) render_observers();
     u64 now = uptime_ms();
@@ -4438,7 +4465,7 @@ static void doomed_push(Node *n) {
     if (grow((void **)&doomed, &doomed_cap, doomed_n + 1, sizeof(Node *))) doomed[doomed_n++] = n;
 }
 static void doomed_free(void) {
-    for (int i = 0; i < doomed_n; i++) free_tree(doomed[i]);
+    for (int i = 0; i < doomed_n; i++) tree_bury(doomed[i]);
     doomed_n = 0;
 }
 
@@ -5096,7 +5123,7 @@ static void image_events(void) {
    scripts it put in are still being fetched). */
 static void page_finish(void) {
     if (images_due) image_events();
-    load_wanted = waiting_scripts_n > 0 || frames_waiting();
+    load_wanted = !load_ready();
     if (load_wanted || page_loaded) return;
     page_loaded = 1;
     js_fire(document, "readystatechange", 0, 0);

@@ -32,6 +32,7 @@ static JsObj *buffer_new(int bytes) {
         memset(b->extra, 0, (size_t)(bytes > 0 ? bytes : 1));
     }
     b->extra_len = bytes;
+    heap_since_gc += (size_t)bytes;
     buffers_made = 1;
     return b;
 }

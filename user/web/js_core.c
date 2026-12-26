@@ -704,6 +704,7 @@ static Prop *prop_add(JsObj *o, JsStr *key) {
             static Prop dummy;
             return &dummy;
         }
+        if (cap > 4) heap_since_gc += sizeof(Prop) * (size_t)(cap - o->pcap);
         o->props = p;
         o->pcap = cap;
     }
@@ -748,6 +749,7 @@ static void arr_reserve(JsObj *a, int n) {
         js_oom_where(__LINE__);
         return;
     }
+    heap_since_gc += sizeof(Value) * (size_t)(cap - a->acap); /* (what arrays hold counts too, or many big ones fill the memory) */
     a->arr = p;
     a->acap = cap;
 }

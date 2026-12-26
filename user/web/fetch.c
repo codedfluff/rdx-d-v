@@ -253,13 +253,41 @@ static int conn_take(Conn *c, const char *host, int port, int https, int fresh) 
     return 0;
 }
 
+/* Names that were not found a moment ago: asking can take many seconds, and
+   pages go on asking (for what counts their visitors, mostly). */
+#define NAMES_LOST 16
+#define NAME_LOST_MS 60000
+static struct {
+    char host[128];
+    u64 until;
+} names_lost[NAMES_LOST];
+static int names_lost_next;
+
+static int find_host(const char *host, unsigned char ip[4]) {
+    u64 now = uptime_ms();
+    int lost = 0;
+    mutex_lock(&fetch_lock);
+    for (int i = 0; i < NAMES_LOST; i++) lost |= names_lost[i].until > now && same_text_nocase(names_lost[i].host, host);
+    mutex_unlock(&fetch_lock);
+    if (lost) return -1;
+    if (net_resolve(host, ip) == 0) return 0;
+    if (strlen(host) < sizeof(names_lost[0].host)) {
+        mutex_lock(&fetch_lock);
+        strcpy(names_lost[names_lost_next].host, host);
+        names_lost[names_lost_next].until = uptime_ms() + NAME_LOST_MS;
+        names_lost_next = (names_lost_next + 1) % NAMES_LOST;
+        mutex_unlock(&fetch_lock);
+    }
+    return -1;
+}
+
 /* A new connection to host:port (fetch_lock not held: this waits on the network). */
 static int conn_connect(Conn *c, const char *host, int port, int https, int no_verify, char *error) {
     memset(c, 0, sizeof(*c));
     stat_conn_new++;
     u64 connect_t0 = uptime_ms();
     unsigned char ip[4];
-    if (net_resolve(host, ip) != 0) {
+    if (find_host(host, ip) != 0) {
         strcpy(error, "Could not find the address of ");
         strncat_safe(error, host, 100);
         strncat_safe(error, " (is the network up? see: net)", 40);
@@ -1082,6 +1110,7 @@ static int prefetch_take(PrefetchSet *s, const char *url, Fetched *f) {
             if (state == 2) return 1;
             if (state == 3) return -1;
             if (state == 4) return 0; /* (already taken: fetch again) */
+            page_breathe();
             sleep_ms(2);
         }
     }

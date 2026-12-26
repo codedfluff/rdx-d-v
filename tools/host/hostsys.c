@@ -42,6 +42,10 @@ API char *GetCommandLineA(void);
 API void *AddVectoredExceptionHandler(unsigned, int (*)(void **));
 API HANDLE OpenProcess(unsigned, int, unsigned);
 API int CreateDirectoryA(const char *, void *);
+API void AcquireSRWLockExclusive(void **);
+API void ReleaseSRWLockExclusive(void **);
+API int SleepConditionVariableSRW(void **, void **, unsigned, unsigned);
+API void WakeAllConditionVariable(void **);
 API unsigned char SystemFunction036(void *, unsigned); /* RtlGenRandom */
 
 API int WSAStartup(unsigned short, void *);
@@ -402,6 +406,8 @@ static i64 host_sound(i64 op, i64 id, i64 c, i64 d) {
 
 /* ---------------------------------------------------------------- the calls */
 
+static void *word_lock, *word_changed; /* for word_wait and word_wake */
+
 i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e);
 
 i64 syscall(i64 number, i64 a, i64 b, i64 c) { return syscall5(number, a, b, c, 0, 0); }
@@ -541,6 +547,19 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
     case 67: return fd_new(FD_GUI, 0);
     case 69: return 0;
     case 72: return host_sound(a, b, c, d);
+    case 82: { /* word_wait */
+        unsigned ms = c < 0 ? 0xFFFFFFFFu : (unsigned)((c + 999) / 1000);
+        int r = 0;
+        AcquireSRWLockExclusive(&word_lock);
+        if (*(volatile int *)a == (int)b && !SleepConditionVariableSRW(&word_changed, &word_lock, ms, 0)) r = -1;
+        ReleaseSRWLockExclusive(&word_lock);
+        return r;
+    }
+    case 83: /* word_wake (all: those not meant look again and sleep on) */
+        AcquireSRWLockExclusive(&word_lock);
+        ReleaseSRWLockExclusive(&word_lock);
+        WakeAllConditionVariable(&word_changed);
+        return 1;
     case 71: return SystemFunction036((void *)a, (unsigned)b) ? 0 : -1;
     }
     printf("[host] system call %d is not here\n", (int)number);

@@ -1,0 +1,58 @@
+<!DOCTYPE html><html><head><title>What comes later</title>
+<style>
+body{margin:0} div{width:30px;height:20px}
+.a{background:url(@/a4030.png)} .b{background:url(@/b2020.png)}
+</style></head><body><p id=out>running</p>
+<div class=a></div><div class=a></div><div class=a id=changes></div>
+<div id=moved></div><div id=late></div><div id=printed></div>
+<script>
+/* Needs the server of netsrv.py: coming.html?port. Pictures and sheets take
+   0.25 s each there, and are never kept by the cache. */
+var S = "http://" + (location.hostname || "10.0.2.2") + ":" + location.search.slice(1) + "/come/";
+document.querySelector("style").textContent = document.querySelector("style").textContent.replace(/@\//g, S);
+var bad = [], n = 0, events = [];
+function is(what, got, want) { n++; if (String(got) !== String(want)) bad.push(what + ": " + got + ", not " + want); }
+function wait(ms) { return new Promise(function (y) { setTimeout(y, ms); }); }
+function asked(k) { return fetch(S + "asked?" + k).then(function (r) { return r.text(); }); }
+function img(src, lazy) {
+  var i = document.createElement("img");
+  if (lazy) i.setAttribute("loading", "lazy");
+  i.onload = function () { events.push(src); };
+  i.onerror = function () { events.push("no " + src); };
+  i.src = S + src; document.body.appendChild(i); return i;
+}
+function link(href, o) {
+  var l = document.createElement("link"); l.rel = "stylesheet"; l.href = S + href;
+  l.onload = function () { events.push(href); if (o && o.media) l.media = "all"; };
+  l.onerror = function () { events.push("no " + href); };
+  if (o && o.media) l.media = o.media;
+  document.head.appendChild(l); return l;
+}
+function width(id) { return document.getElementById(id).getBoundingClientRect().width; }
+var c = img("c5020.png"), none = img("nothing");
+link("moved.css"); link("print.css", { media: "print" }); link("missing.css");
+var begun = Date.now(); width("moved");
+is("asking about the layout does not wait for a sheet", Date.now() - begun < 200, true);
+var far = document.createElement("div"); far.style.height = "9000px"; document.body.appendChild(far);
+var lazy = img("d6010.png", true);
+window.onload = function () {
+  var seen = events.slice().sort().join();
+  is("events before the page's own", seen, "c5020.png,moved.css,no missing.css,no nothing,print.css");
+  is("the picture's size", c.naturalWidth + "x" + c.naturalHeight + " " + c.width, "50x20 50");
+  setTimeout(async function () {
+    is("a sheet sent on to elsewhere", width("moved"), 77);
+    is("print, then all", width("printed"), 55);
+    document.getElementById("changes").className = "b";
+    await wait(700);
+    is("a, asked for by three boxes", await asked("a4030.png"), 1);
+    is("b, a changed background", await asked("b2020.png"), 1);
+    is("e, of a ::before", await asked("e4030.png"), 1);
+    is("print.css", await asked("print.css"), 1);
+    is("lazy, far away", await asked("d6010.png") + lazy.naturalWidth, "00");
+    window.scrollTo(0, 9000);
+    await wait(900);
+    is("lazy, seen", await asked("d6010.png") + " " + lazy.naturalWidth, "1 60");
+    document.getElementById("out").textContent = bad.length ? "WRONG: " + bad.join("; ") : "all coming checks passed (" + n + ")";
+  }, 50);
+};
+</script></body></html>

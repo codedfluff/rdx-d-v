@@ -89,5 +89,29 @@ want('inherit', color('ii'), 17); $('in').style.color = 'rgb(18,0,0)'; want('inh
 $('far').className = 'on'; $('far').appendChild($('mvi')); want('moved', color('mvi'), 1); $('mv').appendChild($('mvi')); want('moved back', color('mvi'), 0);
 var off = document.createElement('div'); off.innerHTML = '<i>.</i>'; off.className = 'on'; document.body.appendChild(off); want('made outside', color(off.firstChild), 1);
 var st = document.createElement('style'); st.textContent = '#mvi { color: rgb(30,0,0) }'; document.head.appendChild(st); want('new sheet', color('mvi'), 30);
+/* names far above, :has() with names inside each other, places seen from below */
+st = document.createElement('style');
+st.textContent = '.top .t1 i { color: rgb(41,0,0) } .top.two > body .t1 b { color: rgb(42,0,0) } #hs:has(.p1 .p2) .t3 { color: rgb(43,0,0) }' +
+  '.row:first-child .t4 { color: rgb(44,0,0) } .row:last-child + .none .t4, .row + .row .t5 { color: rgb(45,0,0) } .row:nth-child(2) { color: rgb(46,0,0) }' +
+  '.s1:has(+ .s2) .t6 { color: rgb(47,0,0) } .top[data-q] .t7::before { content: "abcdef" } .t8:not(.top .t8) { color: rgb(48,0,0) }';
+document.head.appendChild(st);
+var bx = document.createElement('div');
+bx.innerHTML = '<div class=t1><p><i id=q1>.</i><b id=q2>.</b></p></div><div id=hs><div id=hsi></div><u class=t3 id=q3>.</u></div>' +
+  '<div id=rows><div class=row><u class=t4 id=q4>.</u></div><div class=row id=r2><u class=t5 id=q5>.</u></div></div>' +
+  '<div><div class=s1><u class=t6 id=q6>.</u></div><div id=s2>.</div></div><span class=t7 id=q7>x</span><u class=t8 id=q8>.</u>';
+document.body.appendChild(bx);
+var root = document.documentElement;
+want('above, not yet', color('q1') + ' ' + color('q2') + ' ' + color('q8'), '0 0 48');
+root.className = 'top'; want('above', color('q1') + ' ' + color('q2') + ' ' + color('q8'), '41 0 0');
+root.classList.add('two'); want('above, two', color('q1') + ' ' + color('q2'), '41 42');
+root.className = 'two'; want('above, gone', color('q1') + ' ' + color('q2') + ' ' + color('q8'), '0 0 48'); root.className = 'top';
+var narrow = $('q7').offsetWidth; root.setAttribute('data-q', ''); want('::before from above', $('q7').offsetWidth > narrow, true);
+root.removeAttribute('data-q'); want('::before gone', $('q7').offsetWidth, narrow);
+want(':has inside', color('q3'), 0); $('hsi').innerHTML = '<div class=p1><p><s class=p2></s></p></div>'; want(':has inside, put in', color('q3'), 43);
+$('hsi').firstChild.className = ''; want(':has inside, gone', color('q3'), 0); $('hsi').firstChild.className = 'p1'; want(':has inside, again', color('q3'), 43);
+want('places', [color('q4'), color('q5'), color('r2')].join(), '44,45,46');
+$('rows').insertBefore(document.createElement('div'), $('rows').firstChild); want('places moved', [color('q4'), color('q5'), color('r2')].join(), '46,45,0');
+$('rows').removeChild($('rows').firstChild); want('places back', [color('q4'), color('q5'), color('r2')].join(), '44,45,46');
+want(':has(+) below', color('q6'), 0); $('s2').className = 's2'; want(':has(+) below, there', color('q6'), 47); $('s2').className = ''; want(':has(+) below, gone', color('q6'), 0);
 out.textContent = text + (all - bad) + ' of ' + all + ' right';
 </script></body></html>
