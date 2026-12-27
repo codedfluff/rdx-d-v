@@ -523,6 +523,13 @@ def run(cmd, expect, timeout=10):
     return wait_for(expect, timeout)
 
 
+def manual_is_current():
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import genmanual
+    with open(genmanual.path(), encoding="utf-8") as f:
+        return f.read() == genmanual.manual()
+
+
 def check(name, passed):
     print(f"{'PASS' if passed else 'FAIL'}  {name}")
     if not passed:
@@ -1026,6 +1033,33 @@ try:
         send(b"\r")
         check("up-arrow recalls an earlier command",
               wait_for("history_probe\r\n", 10) and "history_probe" in log[mark:] and wait_for("rdx> ", 5))
+
+        check("Tab: an option says what it does, a folder's name with a space, only folders after cd",
+              (send(b"ls -\t") or wait_for("-1  one on each line", 5)) and wait_for("the newest first", 5) and (send(b"1 readme.txt\r") or wait_for("\r\nreadme.txt\r\n", 5)) and prompt()
+              and run("mkdir 'two words'; echo in''side > 'two words/a file.txt'", "rdx> ") and (send(b"cat two\ta\t") or time.sleep(0.4) or send(b"\r") or wait_for("\r\ninside\r\n", 5)) and prompt()
+              and (send(b"cd two\t") or time.sleep(0.4) or send(b"\r") or wait_for("/two words> ", 5)) and run("cd ..; rm -r 'two words'", "rdx> "))
+        check("Ctrl+R finds an old command, !! and !word bring it back, a guess can be taken",
+              run("echo app''les and pears", "apples and pears\r\n") and prompt() and run("pwd", "/\r\n") and prompt()
+              and (send(b"\x12les an") or time.sleep(0.4) or send(b"\r") or wait_for("\r\napples and pears\r\n", 5)) and prompt()
+              and run("!! too", "\r\napples and pears too\r\n") and prompt() and run("!pw", "\r\n/\r\n") and prompt()
+              and (send(b"echo ap") or time.sleep(0.4) or send(b"\x05") or time.sleep(0.2) or send(b" 3\r") or wait_for("\r\napples and pears too 3\r\n", 5)) and prompt()
+              and run("!zzz", "there was no such command") and prompt())
+        check("the keys for words and lines",
+              (send(b"echo one two\x17three\r") or wait_for("\r\none three\r\n", 5)) and prompt()
+              and (send(b"xx yy\x15echo four five\x01\x83\x83\x83\x83\x0b five\r") or wait_for("\r\nfive\r\n", 5)) and prompt())
+        check("what is typed is kept for the next shell, but not what begins with a space",
+              run(" echo sec''ret", "secret\r\n") and prompt() and run("sh", "rdx> ") and run("history 4", "echo five") and prompt() and run("history | grep -c sec", "\r\n0\r\n") and prompt()
+              and run("exit", "rdx> ") and run("stat -c %a .history", "600\r\n") and prompt())
+        check("the manual fits the programs' sources", manual_is_current())
+        check("man shows what a program does, and finds pages by words",
+              run("man seq", "print a run of numbers") and wait_for("-s TEXT", 5) and prompt() and run("man leapyears", "nothing about") and prompt()
+              and run("man -k wildcards | cat; man -k checksum | cat", "sha256sum") and prompt())
+        # (In a pseudo-terminal: there its screen comes over the serial line too.)
+        check("less: a screen on, the end, finding, only some lines, and the shell in between",
+              run("ptyrun", "rdx> ") and run("seq 1 500 > n.txt; less n.txt", "of 500 (") and all(send(keys) or wait_for(text, 5) for keys, text in (
+                  (b" ", "n.txt  "), (b"G", "of 500 (end)"), (b"g", "n.txt  1-"), (b"/^12.$\r", "n.txt  118-"), (b"n", "n.txt  119-"), (b"&77\r", "of 5 (end)"), (b"&\r", "of 500 ("), (b"300g", "n.txt  300-")))
+              and (send(b"\x1a") or wait_for("[1]+ stopped   less n.txt", 5)) and prompt() and run("fg", "n.txt  300-") and (send(b"q") or prompt())
+              and run("less n.txt | tail -1; rm n.txt", "500\r\n") and prompt() and run("exit", "finished with code") and prompt())
 
         check("set up a directory to survive the reboot",
               run("mkdir saved_dir", "rdx> ") and run("write saved_dir/kept.txt directories persist", "rdx> ")

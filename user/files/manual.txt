@@ -1,0 +1,1480 @@
+#### about
+what this system is. The kernel keeps this as the file /proc/about.
+
+#### account
+who may use this machine.
+Usage: account                          the accounts there are
+       account add NAME [--admin] [--full "Full Name"] [--picture N]
+                        [--password] [--take]
+       account remove NAME [--files]    (without --files, they stay in /home)
+       account admin NAME yes|no        may they change the system?
+       account full NAME "Full Name"
+       account picture NAME N           0 to 7
+       account guest on|off             somebody without a password, whose
+                                        files are gone when they leave
+The first account is an administrator's. With --take, it gets the files
+that are in / now. From then on RDX asks who is there when it starts.
+Changing anything needs the system: sudo account ...
+
+#### agenda
+the calendar in a terminal.
+Usage: agenda [DATE] [DAYS]                 what there is from a day on (today, 7 days)
+       agenda add "DATE [HH:MM[-HH:MM]]" TITLE   e.g. agenda add "2027-05-03 09:30-10:15" Dentist
+       agenda import FILE.ics | export FILE.ics
+DATE is 2027-05-03, today or tomorrow. The calendar is ~/Calendar.ics.
+
+#### alias
+a short name for a command: alias ll='ls -l'
+alias alone lists them; keep them in ~/.shrc.
+(It is part of the shell.)
+
+#### argon2
+a password's slow hash (Argon2id).
+Usage: argon2 PASSWORD                     as accounts keep it, with a new salt
+       argon2 PASSWORD KEPT                does it fit?
+       argon2 PASSWORD SALT KIB TIMES LANES LENGTH    just the hash, in hex
+
+#### awk
+work through text line by line, field by field.
+  awk '{ print $2 }' FILE              the second word of every line
+  awk -F: '$3 > 100 { n++ } END { print n }' FILE
+  awk '{ sum[$1] += $2 } END { for (k in sum) print k, sum[k] }' FILE
+Usage: awk [-F SEPARATOR] [-v NAME=VALUE] [-f PROGRAM-FILE | PROGRAM] [files]
+
+The whole language of POSIX awk: patterns and ranges, BEGIN and END,
+fields, tables, functions, getline, printf, > >> and | behind print.
+
+#### base64
+any data as plain letters (base64 FILE), and back (base64 -d FILE).
+-w N: lines of N letters (76; 0: one line)
+
+#### basename
+the last part of a path: basename /docs/a.txt prints a.txt;
+basename /docs/a.txt .txt prints a
+
+#### bc
+a calculator for numbers of any length: echo '2^200' | bc, bc 'scale=50; sqrt(2)'
++ - * / % ^, ( ), names, = += ..., < <= == != > >= && || !, ++ --, sqrt(x), length(x),
+scale(x), if (...) ... else ..., while (...), for (;;), { }, print, define f(x) { ... return x },
+and with -l: scale=20, s(x) c(x) a(x) l(x) e(x). scale is how many digits / keeps.
+
+#### bg
+let a stopped job go on without the terminal: bg, bg %2
+See also jobs and fg.
+(It is part of the shell.)
+
+#### blocks
+falling blocks: fill whole rows to clear them.
+
+Left and Right move the piece, Up turns it (z the other way), Down
+makes it fall faster, space drops it, c keeps it for later (once for
+each piece), p pauses, n starts again. Every ten rows it gets faster.
+The best score is kept.
+
+#### break
+leave a loop (break 2: two of them)
+(It is part of the shell.)
+
+#### browser
+a web browser.
+
+Pages come over HTTP and HTTPS (tls.c; compressed replies are unpacked
+by inflate.c) or from files. They are parsed into a document tree
+(web/dom.c), styled by their CSS (web/css.c, web/cascade.c), laid out
+(web/layout.c: block flow, floats, inline boxes, flexbox, grid, tables,
+positioning) and drawn (web/paint.c), with PNG, JPEG and GIF pictures
+(image.c) and working forms.
+
+In the window: click the address bar (or Ctrl+L), type an address or what
+to search for, Enter. The buttons beside it go back (Backspace), forward,
+load the page again (Ctrl+R) and go home. Tabs: Ctrl+T or + makes one,
+Ctrl+W, a middle click or its x closes one, Ctrl+Shift+T brings it back,
+Ctrl+Tab and Ctrl+1 to 9 go to another. The star (Ctrl+D) keeps a page
+as a bookmark, shown in a bar under the address (Ctrl+Shift+B: not); the
+button with three lines (Ctrl+Shift+O) lists them and the pages visited; Ctrl or the middle button with a
+link opens it in a tab behind this one. The bar at the bottom says where
+the link under the pointer leads; the padlock is there when the site
+proved who it is over an encrypted connection. Scroll with the arrows, Page Up/Down, Space,
+Home/End or the scroll bar. Click links, buttons, checkboxes; click a
+text field and type; Enter in a field submits its form; Tab moves to the
+next field.
+
+Usage: browser [address]          open a window (default: home.html)
+       browser --dump <address>   print the page as text (for scripts)
+
+#### c-comp
+a C compiler that runs inside RDX.
+
+Usage:  c-comp file.c            writes file.exe
+        c-comp file.c -o name    writes name
+
+It compiles a practical subset of C straight to x86-64 machine code and
+writes a PE executable the RDX kernel can load. No assembler, no linker.
+
+Supported: char/short/int/long/long long (signed and unsigned), pointers,
+arrays, structs, unions, enums, typedef, globals with initializers,
+functions (including variadic ones), every C operator, if/else, while,
+do-while, for, switch, break, continue, return, sizeof, casts, string and
+character literals, #include "file" and simple #define NAME value.
+
+Not supported: floating point, function pointers, goto, bit-fields,
+function-like macros, #if/#ifdef, passing or returning structs by value.
+
+Every program is compiled together with clib.c (the runtime: printf,
+malloc, strings, system calls), so #include "rdx.h" needs no file.
+
+How the generated code works: every expression leaves its value in rax.
+Binary operators evaluate the left side, push it, evaluate the right
+side, then combine. Locals live at [rbp - n]. Arguments are passed on the
+stack in 8-byte slots, first argument lowest, and the caller cleans up.
+
+#### cal
+a calendar: this month, cal 2027 (a whole year), cal 3 2027 (March).
+The weeks begin on Monday; -s: on Sunday. Today is in colour.
+
+#### calc
+a calculator in a window.
+
+Click the buttons or type: digits, the point, + - * / and %, Enter or =
+for the result, Backspace to take back a digit, Esc or C to clear.
+Ctrl+C copies the number, Ctrl+V types the one that was copied.
+Each operation applies to the result so far (as on a pocket
+calculator: 2 + 3 * 4 = 20).
+
+#### calendar
+what happens when: a month or a week, events that come again,
+and reminders, which the desktop gives (they need nothing to be open).
+Usage: calendar [2027-05-03 | FILE.ics]
+Arrows go from day to day, Page Up and Page Down from month to month,
+N is a new event, T today, M and W the month and the week.
+
+#### callstorm
+ask the kernel for things at random: any system call, with
+numbers and addresses that make sense, almost make sense, or none at all.
+Whatever a program asks for, RDX must go on, and get back all the program
+had once it is gone.
+Usage: callstorm programs [SECONDS] [SEED]    start damaged program files
+       callstorm [SECONDS] [SEED] [-v | -t]     (-v: print the calls, -t: how long they took)
+
+Programs that do the calls are started again and again, each in a terminal
+of its own, and stopped after a while. They stay away from what would harm
+others although it works as it should: turning the machine off, stopping
+the kernel on purpose, taking the screen, other programs, files outside
+FOLDER, other machines, noise.
+
+#### cat
+print files one after another, or standard input if none given.
+-n numbers the lines, -A shows tabs as ^I and line ends as $
+
+#### cd
+go to another folder: cd Documents, cd .. (one up), cd (home), cd - (back)
+(It is part of the shell.)
+
+#### certcheck
+look at certificates, and check them like the browser does.
+
+certcheck <file> [host]
+    Describe the certificates in <file> (PEM). With a host name, check
+    the chain they form (the site's own first) against the trusted
+    authorities in /roots.pem, as a browser would for that host.
+certcheck --signature <cert file> <scheme> <data file> <signature file>
+    Check a signature made with the certificate's key. <scheme> is a TLS
+    signature scheme: rsa-sha256, rsa-pss-sha256 (or -sha384, -sha512),
+    ecdsa-sha256, ecdsa-sha384.
+certcheck --hash <file>
+    Print its SHA-384 and SHA-512.
+
+#### changes
+say what changes in a folder, as it happens
+Usage: changes [-d] [-n COUNT] [FOLDER]
+  -d  also in the folders in it
+  -n  end after so many changes (otherwise with Ctrl+C)
+
+#### chmod
+who may do what with a file.
+Usage: chmod [-R] [-v] MODE <file>...     -R what is in folders too, -v say what is changed
+  MODE: three digits, for the owner, the group and everybody else, each the
+  sum of 4 (read), 2 (write) and 1 (run; for a folder: go through it): 640.
+  Or what is to change: u+x  go-w  a=r  u=rw,go=r  (u owner, g group,
+  o others, a all; X: run, but only for folders and what somebody may run)
+
+#### chown
+whose a file is.
+Usage: chown [-R] [-v] OWNER[:GROUP] <file>...    or :GROUP, for the group only
+  -R what is in folders too   -v say what is changed
+
+#### clear
+clear the screen.
+
+#### clip
+the clipboard, from the command line.
+Usage: clip                 print the text that was copied
+       clip --html          print it as HTML, if it was copied with its looks
+       clip -o FILE.png     save the picture that was copied
+       PROGRAM | clip -i    copy what comes in (or: clip -i FILE)
+       clip FILE.png        copy a picture (PNG, JPEG, GIF, WebP, BMP, PPM)
+
+#### clock
+the time here and in other cities, alarms, a timer and a
+stopwatch. Alarms and the timer ring while this window is open (it may
+be minimised). 1 to 4 choose the page, space starts and stops.
+
+#### cmp
+are two files the same? Says where they first differ. -s: say nothing.
+Ends with 0 if they are, 1 if not.
+
+#### colors
+show the console palette.
+
+#### command
+run a program or built-in command, never a function of that name
+-v  say what it is
+(It is part of the shell.)
+
+#### contacts
+people, with their numbers, addresses and birthdays (which the
+calendar shows, and the desktop reminds of).
+Usage: contacts [FILE.vcf]
+Type to search; Ctrl+N a new one, Ctrl+S or leaving saves.
+
+#### continue
+go on with the loop's next turn
+(It is part of the shell.)
+
+#### control
+the Control panel.
+
+Usage: control [system | network | devices | usb | storage | display | power | input | sound | time | desktop]
+
+Pages, chosen down the left side; the box above them finds a setting by
+what it is called (just start typing):
+  System   - the version, processors, memory and disk, with graphs of
+             how busy the processors are and how much memory is used.
+  Network  - the adapter, how the address is got (DHCP or a fixed one,
+             with Apply), Renew, traffic counts, and Test connection.
+  Devices  - every PCI device, with the driver RDX runs it with.
+  USB      - what is plugged in, and Eject for the RDX disk on a USB
+             drive.
+  Storage  - every disk, what is on it (read only), and how full the
+             RDX disk is.
+  Display  - the screen mode the firmware offers, for the next start.
+  Power    - restart, shut down, lock; the screen going black when idle.
+  Mouse and keyboard - the layout, key repeat (with a box to try it), pointer
+             speed, double-click speed (with a box to try it), wheel.
+  Sound    - how loud, mute, the sound card, and a test sound.
+  Date and time - time zone, 12/24-hour clock, setting the date and
+             time, and the time from the internet (NTP), now or at
+             every start-up.
+  Desktop  - background, start-up and the lock screen (what Settings
+             had).
+The network settings go to the kernel through /proc/settings, which
+keeps them in /system.cfg; the desktop's in /desktop.cfg. Tab moves
+between boxes, Enter applies, Esc (or Ctrl+Q) closes.
+
+#### copying
+copies or moves files for Files and the desktop, so that they can
+go on with other things. Its window comes when it takes longer than a
+moment, or when there is something to ask.
+
+  copying [--move]
+
+reads the folder to put things into, and then their paths, a line each.
+It prints what it did, a line each, with a character 31 between parts:
+  M from to     moved
+  N to          made (what is inside of a new folder is not told)
+  T from to     what was there before went to the Trash (to)
+  E done of why how it ended
+
+#### cp
+copy a file, under a new name or into a folder; several into a folder.
+Usage: cp [-r] [-n] [-u] [-p] [-v] <file>... <new name or folder>
+  -r folders too (links in them stay links)   -n not over files that are there   -u only what is newer
+  -p keep the time it was changed   -v say what is copied
+
+#### cpu
+what the processor is. The kernel keeps this as the file /proc/cpu.
+
+#### crash
+start a kernel thread that dereferences a null pointer. A test
+that a fault inside one kernel thread ends that thread, not the system.
+
+#### crashlog
+writes a report about a program that crashed, and shows it.
+
+The kernel starts it (crash.rs) with the crash's number: what it put
+aside is in /proc/crash-N. The report goes to /crashes; if the desktop is
+running, a window says in plain words what happened.
+
+Which function called which comes from the program's own file: its unwind
+tables say how each function moves the stack, its symbol table what the
+functions are called (see build.cmd). Programs made by c-comp have
+neither; for them, what looks like a return address is listed.
+
+Usage: crashlog <number>    (or: crashlog --show <report>, the window)
+
+#### crashtest
+crash on purpose, in the way asked for: to see that RDX stops
+the program, that everything else goes on, and that the report in
+/crashes says what happened.
+Usage: crashtest null | stack | smash | data | code | divide | thread
+       crashtest in PROGRAM        crash that one, from inside it
+       crashtest memory [SECONDS]  take all there is, and keep it that long
+       crashtest window [SECONDS]  a window that stops answering for that
+                                   long at a key press (0: for good)
+
+#### cut
+a part of every line: cut -c 1-5, or -f 2,4- with -d for what parts the fields.
+Usage: cut -c LIST | -b LIST | -f LIST [-d CHARACTER] [-s] [files]
+  -s   leave out lines without that character   --complement  all but these
+
+#### date
+the date and time where you are (the hardware clock is taken to
+be UTC, moved by the time zone set in the Control panel).
+Usage: date [-u] [-d @SECONDS] [+FORMAT]     -u  UTC   -d  that time, not now
+  date +%Y-%m-%d_%H%M    %Y %y %m %d %e %j  %H %I %M %S %p  %A %a %B %b %u %s %z %F %T %D %R
+       -s  the seconds since 1970
+
+#### desktop
+the RDX window server: windows, a taskbar, a start menu,
+desktop icons and the mouse pointer.
+
+It takes over the display (the text console comes back when it exits)
+and listens for programs on the local connection name "desktop" (see
+gui.h). Each window's pixels live in shared memory: the program draws,
+says which part changed, and the desktop copies it onto the screen
+together with the title bars, the taskbar and the pointer.
+
+Using it:
+  * the RDX button or the Super key opens the start menu: programs, a
+    search for anything, and Log out, Restart, Shut down (start.c); the
+    icons on the left start programs with a double click;
+  * the taskbar lists the open windows: a click brings one to the front,
+    or hides it (minimises) if it is in front already (tasks.c); at its
+    right end are the four desktops, the network, the volume and the
+    clock (tray.c);
+  * drag a window by its title bar, against an edge of the screen to
+    fill that half; its buttons minimise, maximise and close it; windows
+    that can change size do so by any edge (snap.c);
+  * Print Screen saves a picture; Super and / lists the keys (shot.c);
+  * it comes back by itself if it crashes, with the programs still open,
+    and offers to end a program that does not answer (again.c);
+  * with no window selected (click the background), keys work as
+    shortcuts: t terminal, f files, b browser, e editor, p paint,
+    c calculator, g mines, m monitor, s settings, q log out.
+
+Usage: desktop [--boot] [program...]    starts those programs once it is up
+--boot is how the shell starts it after startup.rc: it does nothing if
+the machine was started for the text console (/proc/boot says "text"),
+if there is no screen, or if a desktop is running already.
+
+#### df
+how much room the RDX disk has, and how much of it is in use.
+
+#### diff
+what changed between two files, or in two folders.
+Usage: diff [-u] [-U N] [-r] [-q] [-i] [-b] [-w] [-N] OLD NEW
+  -u  with 3 lines around each change, as patch likes it     -q  only whether
+  -r  folders within folders too    -N  a missing file counts as an empty one
+  -i  upper and lower case are the same   -b, -w  spaces do not matter
+Ends with 0 if there is no difference, 1 if there is one, 2 if it went wrong.
+
+#### dirname
+a path without its last part: dirname /docs/a.txt prints /docs
+
+#### disk
+the disk that files are saved to. The kernel keeps this as the file /proc/disk.
+
+#### dmesg
+the kernel's log: what RDX printed while starting, then its own
+reports ([net], [usb], [settings], [crash], ...), each with the time
+since boot.
+
+Usage: dmesg [text]    only the lines containing text (any case)
+
+The same as cat /proc/log; the Log viewer (logview) shows it in a window.
+
+#### du
+add up the space used by a directory and everything below it.
+Usage: du [directory]
+Prints the total for each directory, deepest first, ending with the
+grand total.
+
+#### echo
+print words
+-n  no new line at the end   -e  \n, \t and such count as what they stand for
+(It is part of the shell.)
+
+#### edit
+a full-screen text editor. Usage: edit <file>
+Arrows / Home / End / PgUp / PgDn move, Ctrl+S saves, Ctrl+Q quits.
+Ctrl+Z goes back to the shell for a while (fg returns).
+
+#### env
+the environment variables this program was started with, or a
+program started with others.
+Usage: env                    all of them
+       env NAME               just that one (exit code 1 if it is not set)
+       env NAME=VALUE... PROGRAM [arguments]    (-u NAME: without that one)
+
+#### eval
+run words as a command
+(It is part of the shell.)
+
+#### evil
+tries to scribble on kernel memory. The CPU refuses, because
+this runs in ring 3, and the kernel kills the process.
+
+#### exec
+run a program in the shell's place, or (without one) change where its output goes
+(It is part of the shell.)
+
+#### exit
+leave the shell: exit, or exit 3 to say how it went
+(It is part of the shell.)
+
+#### export
+make a variable known to programs: export NAME=value
+(It is part of the shell.)
+
+#### expr
+work out an expression: expr 1 + 2, expr length abc, expr abc : 'a\(.*\)'
+| & = != < <= > >= + - * / % : ( ) and match, substr, index, length.
+(The shell itself has $((1+2)), ${#name} and ${name%...}.)
+
+#### false
+nothing, but it says that it failed. (For scripts; the shell has its own.)
+
+#### fg
+let a job go on in front: fg, fg %2, or only %2
+Ctrl+Z stops the program in front; jobs lists them.
+(It is part of the shell.)
+
+#### file
+what kind of file it is, told by what is in it and not by its name.
+
+#### files
+the file manager.
+
+Places down the left side, the folder's contents on the right, as a
+list (sorted by a click on a heading) or as icons, with small pictures
+of pictures. A double click opens: a folder here, anything else in the
+program for its kind.
+
+Files are chosen with a click, Ctrl+click for one more, Shift+click up
+to there, or by dragging a box around them; dragged onto a folder or a
+place they move there (with Ctrl held, they are copied). The right
+button opens a menu. Deleting puts things in the Trash, from where they
+can go back; Ctrl+Z undoes what was done, one after the other, and
+Ctrl+Y does it again. Copying and moving is the work of copying.exe.
+
+Keys: Enter open, Backspace up, Alt+Left/Right back and forward, Delete
+to the Trash, Shift+Delete for good, F2 rename, F5 look again, Ctrl+C,
+X, V copy, cut, paste, Ctrl+A everything, Ctrl+N new folder, Ctrl+F
+search, Ctrl+H hidden files, F3 two folders beside each other, Tab to
+the other one, Ctrl+T, W, Tab new tab, close it, the next one, Alt+P a
+look into the chosen file; F2 with several chosen renames them all; letters go to the
+next name starting so. Archives (zip, tar) open like folders.
+
+Usage: files [folder]
+
+#### filetest
+tries reading and writing files in pieces.
+filetest                 the calls: seek, append, truncate, change, abandon
+filetest make NAME MB    write a file of that size
+filetest check NAME MB   see whether it (or a copy) has the right contents
+filetest churn           change files for ever (for the power-cut test)
+filetest slow NAME       write a line every tenth of a second, for ever
+
+#### find
+look for files, in this folder and all below it.
+  find name '*.txt'...    find . -name '*.txt' -size +1M
+  find somewords          files that have these words in them
+Tests: -name -iname -path PATTERN, -type f|d|l, -size [+-]N[c|k|M|G], -empty, -mtime [+-]DAYS,
+  -mmin [+-]MINUTES, -newer FILE, -maxdepth N, -mindepth N, ! and -not, -a, -o, ( )
+What to do: -print, -print0, -delete, -prune, -exec PROGRAM {} ; (or {} + for many at once)
+
+#### fputest
+do new programs and threads start with clean floating point
+registers? It fills its own (x87 and SSE) with numbers and ends, again
+and again; those that start on the same memory must not see any of it.
+
+#### free
+memory in use.
+
+#### fsck
+look the RDX disk over: is everything where it should be, and is
+what is in the files what was written? "fsck repair" puts it in order.
+(After a power cut RDX does the first part by itself when it starts.)
+
+#### gametest
+what games need of the desktop: keys going down and up, the
+mouse for one window alone, the whole screen, pictures shown whole, and
+steps at a steady pace. Prints what it gets; q ends it, f is for the whole
+screen, g for the mouse. `gametest pace` only measures the pace.
+
+#### getopts
+take a script's options apart: while getopts ab:c name; do ... done
+(It is part of the shell.)
+
+#### gfxtest
+take over the display, draw a test pattern, give it back.
+Usage: gfxtest [crash]
+Shows that drawing works and the screen's colours are the right way
+round. "crash" makes it crash on purpose while it has the display, to
+show that the text console still comes back.
+
+#### grep
+print the lines that fit a pattern.
+Usage: grep [options] <pattern> [files]
+  -i ignore case        -v lines that do NOT fit
+  -n line numbers       -c only how many          -l only the files' names
+  -o only what fits     -w whole words            -x whole lines
+  -q say nothing        -h no names in front      -H always
+  -r folders too        -F plain text             -E + ? | ( ) as they are
+  -e PATTERN (may be given several times)         -m N stop after N
+
+#### guess
+number guessing game. Keeps your best score in a file.
+
+#### gunzip
+decompress a .gz (gzip) or zlib file.
+Usage: gunzip <file> [output]   without an output file, prints it
+
+#### gzip
+make files smaller: gzip FILE makes FILE.gz of it (-d, or gunzip: back)
+Usage: gzip [-1 to -9] [-k] [-c] [-d] [-f] [files]
+  -k  keep the file too    -c  write to standard output    -f  over an old FILE.gz
+  without files: from standard input to standard output
+
+#### head
+the first lines (10, or -n N) of files or of standard input.
+-n -N: all but the last N   -c N: the first N bytes
+
+#### hello
+the first program to run on RDX. Try: hello one two three
+
+#### help
+how to use RDX: the pages are in /help.txt, and those about
+the programs for the terminal in /manual.txt (as `man` shows them).
+Usage: help [words to look for, or a page's name]
+
+Its lines: "# Title | icon" begins a page (icon: a program's name),
+"## Heading", "* one of a list", "= key | what it does",
+"> what a button says | the command it starts"; anything else is text,
+and an empty line ends a paragraph.
+
+#### hexdump
+show the bytes of a file (or standard input) in hexadecimal.
+
+#### history
+the commands typed before; they are kept in ~/.history
+Usage: history [N | WORD]
+  -c  forget them all
+A line that begins with a space is not kept. Ctrl+R searches them;
+!! is the last one, !12 number 12, !ls the last that began with ls.
+(It is part of the shell.)
+
+#### httpd
+a small web server for the files on this machine.
+Usage: httpd [port]        (default 8080; Ctrl+C stops it)
+
+http://<this machine>:8080/           lists the files
+http://<this machine>:8080/name.txt   sends that file
+
+Each connection is handled on its own thread, so one visitor never waits
+behind another, and every request has a deadline, so a client that
+connects and then goes silent (a "slowloris") is dropped instead of tying
+the server up. At most MAX_CLIENTS connections are served at once.
+
+#### id
+who a program would run as: user and group, with their numbers.
+Usage: id [-u|-g|-un|-gn] [NAME]
+
+#### imgview
+look at pictures (PNG, JPEG, GIF, BMP or PPM) in a window.
+Usage: imgview [file]          (without one, it asks which)
+       imgview --info <file>   print its size and some pixels (for scripts)
+In the window: the wheel or + and - zoom, 0 fits the picture to the
+window, 1 shows it at its actual size, r turns it, dragging (or the
+arrows) moves it around. Left and Right (when all of it can be seen) or
+Page Up and Page Down go through the pictures of the folder, o
+(or Ctrl+O) opens another. q closes.
+The window can be resized.
+
+#### indexer
+knows what is in your files, so that searching is quick
+
+Started by the desktop (or by "search"), without a window; one for each
+user. It goes through the home folder once, then is told by the system what
+changes (file_watch), and keeps the index in ~/.index for the next time.
+finder.h says how it is asked. What begins with a dot is left alone.
+
+#### jobs
+programs in the background, and those stopped with Ctrl+Z
+-p  only their process IDs
+%1 is the first, %+ the latest, %- the one before, %name by name: for fg, bg, kill and wait.
+(It is part of the shell.)
+
+#### kill
+end programs: kill 123, kill %1, kill -9 123
+Usage: kill [-SIGNAL] PROCESS or %JOB...
+-l  list the signals   -9  at once, without asking   -STOP  stop for now   -CONT  go on   -INT  as Ctrl+C does
+(It is part of the shell.)
+
+#### lazytest
+memory that comes when it is first touched: is it all there,
+all zeros, once, whoever touches it first? (For the tests.)
+
+#### less
+look at a file (or at what comes through a pipe) screen by screen,
+forwards and backwards, and find things in it: less file, ls -l | less
+Usage: less [-N] [-S] [-F] [-i] [+LINE] [+/WORDS] [file]
+  -N  number the lines   -S  long lines go on to the right, not on the next line
+  -F  just print it if it fits on the screen   -i  capitals never matter when finding
+Keys: arrows, Space and b (a screen on and back), d and u (half of one), g and G (begin and end),
+  a number and g (that line), / and ? (find forwards and backwards), n and N (the next, the one before),
+  & (only lines with these words), left and right (with -S), h (these keys), q (leave)
+
+#### let
+reckon: let i=i+1
+(It is part of the shell.)
+
+#### libctest
+does the C library do what the C standard says? (libc.c and the
+printf in rdx.c, through the headers other people's programs use.)
+
+#### ln
+make a link: a file that stands for another path.
+Usage: ln -s [-f] [-v] <where it leads> [name of the link, or a folder for it]
+  -f  over a link or file that is there already   -v  say what is made
+A path that does not begin with / is counted from the link's folder.
+(Every link in RDX is a symbolic one; a file has one name.)
+
+#### local
+a variable that only this function has
+(It is part of the shell.)
+
+#### login
+who is there? The kernel starts this instead of the shell where
+there are accounts (/etc/accounts), and again whenever it ends.
+Usage: login --lock     lock the screen until the password is typed
+It always runs as the system (see TRUSTED in src/exec.rs).
+
+#### logview
+the kernel's log (/proc/log) in a window.
+
+The buttons along the top show only one kind of message (network, USB,
+settings, crashes); typing filters the lines to those containing the
+text (Backspace and Esc take it away). The log is read again every
+second; at the end of it, the window follows new lines. Wheel, arrows,
+Page Up/Down, Home and End scroll. Ctrl+Q closes it.
+
+The same text: cat /proc/log, or dmesg.
+
+#### ls
+what is in a folder: ls, ls Documents, ls *.txt
+Usage: ls [-l] [-a] [-1] [-R] [-t] [-S] [-r] [-d] [files and folders]
+  -l  who may do what (owner, group, others: read, write, run), whose each is,
+      sizes and when each was last changed   -h  sizes as 1.5M
+  -a  hidden ones too (.names)   -R  what is in the folders too
+  -t  the newest first   -S  the largest first   -r  the other way round
+  -1  one on each line   -d  folders themselves, not what is in them
+  -F  a / behind folders in a pipeline too
+A word that is no file here shows what has it in its name: ls doc
+
+#### lspci
+list the PCI devices in the computer, and the driver RDX runs
+each one with (from /proc/pci).
+
+Usage: lspci [-n]     (-n: also the vendor:device and class numbers)
+
+#### man
+what a program does and which options it has: man ls
+Usage: man NAME...    its page
+       man WORD       (no such name) the pages that have it in them
+       man -k WORD    those with it in their first line
+       man            all there are
+The pages are the comments at the top of the programs' sources (/manual.txt).
+
+#### media
+plays music and video: WAV files, and MP4 and M4A files with
+H.264 pictures and AAC sound.
+
+media [file or folder]   (without one: /Music)
+
+The list at the right has everything playable in the file's folder; one
+follows the other. Space pauses, Left and Right go 5 seconds back and on,
+Up and Down change the loudness, n and p go to the next and the one
+before, r repeats (all, one, nothing), l hides the list, o opens.
+
+#### mem
+memory in use. The kernel keeps this as the file /proc/mem.
+
+#### membench
+how long memory takes: starting programs, starting threads,
+asking for memory without using it, using it, and page after page of a
+piece that is used only here and there.
+
+#### memmap
+the usable regions of physical memory. The kernel keeps this as the file /proc/memmap.
+
+#### memtest
+tries the calls for other programs' memory (proc_read and the
+rest in rdx.h) on a second copy of itself, which it changes in every way
+there is, up to breaking it.
+Usage: memtest
+
+#### mines
+find the hidden mines.
+
+Click a square to uncover it: a number says how many of the eight
+squares around it hide a mine. Right click marks (or unmarks) a square
+you think has a mine. Clicking an uncovered number whose mines are all
+marked uncovers the squares around it. Uncover every square without a
+mine to win; the first click is never a mine.
+
+The best time of each field is kept in /mines.cfg.
+
+Keys: n or F2 a new game, 1 / 2 / 3 small, medium and large fields,
+q closes the window.
+
+#### mkdir
+make directories. -p: those that lead there too, and no complaint
+if it is there already.
+
+#### mktemp
+make an empty file (-d: a folder) with a name nobody else has, and
+say its name. mktemp work.XXXXXX: like this, in this folder.
+
+#### monitor
+the task manager: how busy the processors and the memory have
+been, and every running program with what it uses. Ctrl+Shift+Esc opens
+it from anywhere.
+
+A click on a heading sorts by it. "End task" (or Delete) asks the chosen
+program to stop, and ends it if it has not done so two seconds later.
+Updated every second. Escape closes the window.
+
+#### more
+show a file (or standard input) one screen at a time.
+Space or Enter: next page.  q: quit.
+
+#### mv
+rename or move files and directories; into a directory they keep
+their names. A file that is there already is replaced.
+Usage: mv [-n] [-v] <file>... <new name or folder>
+  -n  not over files that are there   -v say what is moved
+
+#### nc
+connect to a TCP port and talk to it.
+Usage: nc <host> <port>
+
+What you type (or pipe in) is sent; whatever comes back is printed.
+Ctrl+D, or the end of piped input, tells the other side you have finished
+sending; nc then waits for it to finish too. Ctrl+C quits at once.
+
+Two threads do the work: one copies input to the connection, the other
+copies the connection to the screen, so neither direction waits on the
+other.
+
+#### net
+the network adapter, its address and open sockets. The kernel keeps this as the file /proc/net.
+
+#### netbench
+how fast the network is: how long a small question and its
+answer take, and how much comes in per second.
+Usage: netbench ADDRESS PORT [SMALL-PATH BIG-PATH]   (a web server)
+       netbench -u ADDRESS PORT KILOBYTES   (sends so much to a server that
+       answers with the number of bytes and the sum of them all)
+
+#### nice
+run a program that matters less, or more, than the others.
+Usage: nice [-n NICENESS] PROGRAM [arguments]   (10 if none is given)
+-20: before all others, 0: usual, 19: only what the others leave. On its
+own it says how much this shell matters.
+
+#### notepad
+a text editor in a window.
+
+Usage: notepad [file]
+
+Type to write; arrows, Home, End, Page Up/Down and a click move the
+cursor. Drag to select (Ctrl+A selects everything); Ctrl+C copies,
+Ctrl+X cuts, Ctrl+V pastes, with the clipboard all
+programs share; a right click has them in a menu. Ctrl+Z undoes, Ctrl+Y redoes. The buttons at the top
+(or Ctrl+N, Ctrl+O, Ctrl+S) start a new text, open a file and save.
+Opening, and saving a text with no name yet, show the folders and files
+to choose from; Save as gives the text another name.
+Find (Ctrl+F) selects the next match and Ctrl+G the one after;
+Replace (Ctrl+R) asks what to replace and with what, then replaces
+every match (capitals or not), which one Ctrl+Z puts back.
+Ctrl+L goes to a line by its number. Shift with the arrows (or a click)
+selects, Ctrl+Left and Right go by words, Ctrl+Home and End to the
+start and the end, and a double click selects a word. Tab with several
+lines selected moves them in, Shift+Tab moves them out.
+Programs (C, JavaScript, Rust, rx, Python, shell) are coloured and have
+line numbers; Ctrl+K shows or hides the numbers for any text. Ctrl with
++ and - makes the letters bigger and smaller, Ctrl+0 as they were.
+Several texts are open in tabs: Ctrl+T, Ctrl+W, Ctrl+Tab. Several
+cursors type at once: Ctrl+click puts one more, Ctrl+Alt+Up and Down one
+in the next line, Ctrl+D chooses the next text like the chosen one (with
+Shift all of them), Esc goes back to one. Ctrl+Shift+F looks through all
+files of a folder; F4 goes to the next place found. What is not saved is
+kept in ~/.recover every few seconds, and is there again after a crash.
+Ctrl+Q closes the window; what is not saved yet is asked about first.
+
+#### notes
+things written down, each a text file in ~/Notes, with lines to
+tick off, colours, and a place on the desktop for those to be seen there.
+Usage: notes [NAME | --new]
+Ctrl+N a new one, Ctrl+L lines to tick off, Ctrl+F search.
+
+#### notify
+show a notification on the desktop.
+
+Usage: notify <text>
+       notify [--button LABEL]... [--answer HINT] <text>
+
+The text appears in the corner of the screen for a few seconds, e.g.
+at the end of a long job: `wget http://example.com/ > page.html; notify done`.
+Use \n in the text to start a new line.
+
+With up to three buttons, or a line for an answer, it waits for one and
+prints it: `case $(notify --button Yes --button No "Go on?") in Yes) ...`.
+Put away without an answer: nothing is printed, and the exit code is 1.
+
+#### nslookup
+look up the address of a host name.
+Usage: nslookup <name>...          e.g. nslookup example.com
+
+#### open
+open something on the desktop, the right way for what it is.
+Usage: open <program> [arguments]   a text program gets its own terminal
+                                    window ("Terminal - name.exe"); a
+                                    graphical one is just started
+       open <file or folder>        shows it in the program for its kind
+                                    (as a double click in Files does)
+       open <http://... address>    shows it in the browser
+Returns at once: what it opened carries on by itself.
+
+#### paint
+draw with the mouse. RDX's first graphical program.
+Usage: paint [picture]     (or paint --screen)
+
+On the desktop it opens a window; otherwise (or as `paint --screen`) it
+takes over the whole screen (the text console comes back when it
+exits). The left button draws with the chosen tool: pencil, line, box,
+ellipse, fill or eraser; the right button always rubs out.
+
+Arrow draws an arrow, Text writes where you click. Choose marks a part:
+Ctrl+C copies it, Ctrl+X cuts it out, dragging it moves it, Delete rubs
+it out; Ctrl+V puts in what was copied, to be dragged to its place.
+(Ctrl+C with nothing chosen copies the whole drawing.)
+
+Keys: p l a b o f t m e choose the tool, 1-8 a colour, + and - the brush size,
+Ctrl+Z and Ctrl+Y undo and redo, c clears the picture, Ctrl+O opens one,
+s saves it as a PNG (it asks where, the first time; as paint.ppm without
+the desktop), q or Esc quits.
+
+How it draws: the drawing is a picture in memory of its own (`paper`).
+What changed of it is copied under the toolbar into `view` (the window's
+pixels, or a picture of the whole screen), and from there shown.
+
+#### panic
+make the kernel panic on purpose, to see what that looks like.
+The machine stops; you will need to restart it.
+Usage: panic          just that
+       panic stack    have the kernel use up its stack: what is below it
+                      is not mapped, so that is noticed at once
+       panic read     have it read this program's memory by accident, and
+       panic run      run it: the processor stops both (SMAP, SMEP)
+
+#### passwd
+change a password.
+Usage: passwd            your own
+       passwd NAME       somebody's (sudo passwd NAME)
+       passwd -d [NAME]  take it away: then none is asked for
+It always runs as the system (see TRUSTED in src/exec.rs).
+
+#### patch
+make the changes that diff wrote down: diff -u old new > p; patch old p
+Usage: patch [-p N] [-R] [-s] [--dry-run] [-i PATCH] [FILE [PATCH]]
+  -p N  take N folders off the front of the names in the patch (a/src/x.c: -p1)
+  -R    backwards: undo it      --dry-run  only say whether it would work
+Reads unified (-u) and plain diffs. A place that has moved is looked for
+nearby. What does not fit goes to FILE.rej, and the old file to FILE.orig.
+
+#### pgrep
+the numbers of the running programs whose names fit a pattern.
+pkill (the same program under its other name) ends them.
+Usage: pgrep [-l] [-x] PATTERN     -l names too   -x the whole name
+       pkill [-9] [-x] PATTERN
+
+#### ping
+check that another machine answers.
+Usage: ping <address or name>     e.g. ping 10.0.2.2
+Sends four echo requests a second apart and reports on the answers.
+
+#### pingpong
+measures how quickly the kernel hands control between two
+programs that are waiting on each other. It bounces one byte back and
+forth through a pair of pipes with a copy of itself; every bounce needs
+the kernel to wake the other side.
+
+When a waiting program is woken the moment its data arrives, a round trip
+takes microseconds. (If waiting meant looking again at every timer tick,
+each round trip would take two ticks: 20 milliseconds.)
+Usage: pingpong [round trips]
+
+#### pkg
+programs to install, and to make (see package.h).
+Usage: pkg install <file.rdxapp | address | name>...
+       pkg remove <name>...          pkg list
+       pkg upgrade [name]...         pkg search [words]
+       pkg info <name | file>        pkg check [name]...   are its files as they were?
+       pkg source [add | remove <address or folder>]       where names are looked up
+       pkg keys, pkg distrust <key>
+  to make some:
+       pkg build <folder> [file]     from a folder with an app.cfg
+       pkg index <folder>            makes a folder of packages a source
+       pkg key                       who signs them: you
+-y: do not ask; --trust KEY: this key is all right.
+With accounts this is for oneself (~/Apps); sudo pkg ... for everybody (/Apps).
+
+#### pkill
+end the running programs whose names fit a pattern. (See pgrep.c.)
+
+#### play
+play a sound file (WAV: 8, 16, 24 or 32 bits, one channel or more),
+or a tone.
+
+play music.wav
+play -tone 440 500     440 Hz for 500 ms
+
+#### poke
+look into a running program's memory, and change it.
+Usage: poke PROGRAM                     what memory it has, and for what
+       poke PROGRAM find VALUE          where that number (or "text") is
+       poke PROGRAM still VALUE         which of those places have it now
+       poke PROGRAM read ADDRESS [LENGTH]
+       poke PROGRAM set ADDRESS VALUE   put a number or "text" there
+PROGRAM is its number in ps, or its name. Numbers are 4 bytes; with b, w,
+q, f or d behind (5b, 5w, 5q, 1.5f, 1.5d) they are 1, 2, 8 bytes or real
+numbers. To find a score in a game: find it, play on until it changes,
+"still" with the new one until one place is left, then set it.
+Changing the wrong thing makes the program crash; its report in /crashes
+says that this one had changed it.
+
+#### polltest
+checks that poll() behaves: time limits, waking on input from
+another program, hang-ups, and watching many descriptors at once.
+Prints one line per check and "POLL OK" if they all passed.
+
+#### primes
+count primes with a sieve. Usage: primes [limit]
+Exercises the heap (malloc -> sbrk) and gets preempted by the timer.
+
+#### printf
+print by a pattern: printf '%5d %s\n' 12 apples
+(It is part of the shell.)
+
+#### ps
+list the tasks the kernel is running: programs and its own threads.
+
+#### ptyrun
+run a program inside a pseudo-terminal, and be its terminal.
+Usage: ptyrun [command]     (default: sh)
+
+Keys you type are passed in; what it prints is passed out to the screen,
+including its colours and cursor movement, which arrive as ANSI escape
+sequences. Ctrl+C goes to whatever it is running. This is exactly the
+job a terminal window does, minus the window: a test of the machinery,
+and a way to see it work.
+
+#### pwd
+print the working directory. (The shell has this built in; the
+program exists so that it also works in a pipeline.)
+
+#### read
+read a line into variables: read name
+-r  \ is only a \   -p  TEXT to ask with
+(It is part of the shell.)
+
+#### readlink
+where a link leads. Usage: readlink <link>...
+
+#### readonly
+a variable that cannot be changed
+(It is part of the shell.)
+
+#### reboot
+restart the machine.
+
+#### record
+record.c - makes a video of the screen, or of a part of it:
+
+  record                          the whole screen, into Videos
+  record FILE.mp4                 into that file
+  record --part X Y W H [FILE]    only a part of the screen
+  record --seconds N              ends by itself
+
+It ends with a click on the red dot in the taskbar, or Ctrl+C. The desktop
+lends its picture (desktop/record.c); what changed in it is written about
+thirty times a second as H.264. There is no sound in it.
+
+#### renice
+change how much a running program matters.
+Usage: renice [-n] NICENESS PID... (-20: before all others, 0: usual,
+19: only what the others leave)
+
+#### return
+leave a function
+(It is part of the shell.)
+
+#### rev
+reverse each line of a file or of standard input.
+
+#### rm
+delete files, or directories with -r.
+Usage: rm [-r] [-f] [-v] <file>...    -f no complaint if there is no such file
+                                      -v say what goes
+
+#### rmdir
+remove empty directories. (rm -r removes full ones.)
+
+#### run
+the Run box (Super+R): type what to open. A program with what it is
+to work on, a folder, a file, a web address, or a whole line for the
+shell ("ps | sort"), which runs in a terminal. Up and Down go through
+what was run before and what fits.
+
+#### rx
+interpreter for RX, the RDX scripting language.
+
+Usage:  rx file.rx [arguments]     run a script
+        rx                         interactive prompt
+
+The language in one screen:
+
+    # comment
+    let name = "world"                 # variables: integers, strings, lists, nil
+    let nums = [1, 2, 3]
+    fn greet(who) { return "hello " + who }
+    if len(nums) > 2 { print(greet(name)) } else { print("short") }
+    while nums[0] < 10 { nums[0] += 1 }
+    for i in 0..5 { write(i, " ") }    # 0 1 2 3 4
+    for n in nums { print(n) }
+
+Built-in functions are listed in the `builtins` table below.
+
+#### schedtest
+how well the processors are shared: how late a program that
+mostly waits gets its turn while others are busy, and how much each of
+the busy ones gets.
+Usage: schedtest
+
+#### search
+find files by their names and by what is in them
+Usage: search [-n COUNT] [-in FOLDER] WORDS...
+  All words have to be there; "several words" in quotes (inside of '...')
+  exactly so. It asks the index that is kept in the background.
+
+#### sed
+change text as it passes: sed [-n] [-E] [-i] [-e SCRIPT] [-f FILE] [SCRIPT] [files]
+  sed 's/cat/dog/g'       every cat becomes a dog      sed -n '3,5p'  lines 3 to 5
+  sed '/^#/d'             without lines that begin with #    -i  change the files themselves
+Knows { } = a b c d D e(no) g G h H i l n N p P q Q r s t T w x y and #.
+
+#### seq
+print a run of numbers: seq 5, seq 3 9, or seq 10 -2 0 (in steps).
+-s TEXT  that between them, and not new lines   -w  all of the same width
+
+#### service
+what works in the background (see services.c).
+Usage: service                       what there is
+       service status NAME           about one of them
+       service log NAME              what it printed
+       service on | off NAME         also after the next start
+       service start | stop | restart NAME
+       service reload                read the descriptions again
+With accounts, changes need the system: sudo service ...
+
+#### services
+runs what works in the background: started by the kernel, and
+started again if it ends (see init in src/shell.rs). The command to talk
+to it is `service`; the Control panel has a page for it, too.
+
+A service is described in a file NAME.service, name=value on each line:
+    run=/httpd.exe 8080       the command
+    about=Shows /www to the network
+    after=network timesync    what has to run first (network: an address)
+    restart=failure           when it ends by itself: again if it failed
+                              (this is usual), always, or never
+    every=6h                  ... or again after this time (s, m, h, d)
+    folder=/www               where it runs
+    user=nobody               whom it works for; the system without this
+    start=on                  on without being asked for
+Those files are on the boot disk, in /etc/services, and in packages that
+are installed for everybody (there the name is the package's). Which ones
+are on is in /etc/services.cfg.
+
+One that fails is started again after 1, 2, 4... up to 60 seconds, and
+given up after ten times in a row. What it prints is kept in memory, the
+last 16 KB (service log NAME).
+
+#### set
+variables and options of the shell: set NAME=value, set -e
+-e  end at the first command that fails   -u  a variable that is not set is an error   -x  show each command
+-C  > does not replace files   -o pipefail  a pipeline fails if any part does
+(It is part of the shell.)
+
+#### setting
+the machine's settings (/proc/settings).
+Usage: setting                 all of them
+       setting NAME            one
+       setting NAME=VALUE...   change some, all or none (the network, the
+                               clock and the disk: sudo setting ...)
+
+#### settings
+opens the Control panel at its Desktop page (background,
+start-up and the lock screen), where these settings now live.
+
+#### setup
+the window that installs a program: setup <file.rdxapp>.
+A double click on such a file in Files opens it. It shows what the file
+is, who signed it and what it says it uses; pkg does the work.
+
+#### sh
+the RDX shell: the program that reads what you type and runs it.
+
+It is an ordinary program. The kernel starts one on the console at boot
+(and again if it exits); you can also run `sh` yourself for a nested
+shell, `sh file words` to run a file of commands, or `sh -c "commands"`.
+
+It speaks the language of the POSIX shell: pipes, redirection, quotes,
+variables, $(...), $((...)), patterns, if/for/while/case, functions. The
+parts are in user/sh:
+    text.c      memory and texts that grow
+    parse.c     from text to commands
+    vars.c      variables, functions, options
+    expand.c    what words stand for
+    run.c       running commands, programs and pipelines
+    builtins.c  the commands that are part of the shell
+    edit.c      the prompt and the line being typed
+
+RDX has no fork: where a Unix shell would copy itself - for (...), for a
+loop in a pipeline, for $(...) - this one starts another shell and tells
+it all it knows (state_text, start_shell).
+
+Two things are RDX's own: `set NAME=value` sets a variable for all
+programs, and `write FILE TEXT` takes the rest of the line as it is.
+
+#### sha256sum
+a file's checksum (SHA-256), to see whether two are the same.
+-c LIST: check the files of such a list.
+
+#### shift
+drop the first argument
+(It is part of the shell.)
+
+#### shmdemo
+two processes sharing one block of memory, and a pipe.
+
+Run it with no arguments. It creates a shared memory object, starts a
+second copy of itself as a child process, and the two exchange data
+through the shared block directly - no copying through the kernel. The
+child also reports back down a pipe.
+
+#### shutdown
+power the machine off.
+
+#### sigtest
+shows a program handling signals instead of being ended by them.
+Run it and press Ctrl+C: it reports each one and exits tidily on the
+third. `kill <pid>` from elsewhere makes it exit tidily at once.
+Usage: sigtest [wait]
+With "wait" it blocks in read() instead of sleeping, to show that a
+signal reaches a program that is waiting for input: read() returns EINTR
+and the program reads again (type a line and it is echoed back).
+
+#### sleep
+do nothing for a while: sleep 2, sleep 0.5, sleep 300ms, sleep 5m
+In seconds; or with ms, s, m, h or d behind it. Several are added up.
+
+#### solitaire
+the card game (Klondike).
+
+Build the four piles at the top right from ace to king, one for each
+suit. In the seven columns cards go on one of the other colour that is
+one higher; an empty column takes a king. Click the pack for new cards.
+Drag cards, or double-click one to send it to its pile; a right click
+sends up everything that can go. Ctrl+Z takes a move back, n deals
+again, d changes between one and three cards at a time.
+
+#### sort
+put lines in order.
+Usage: sort [-r] [-n] [-f] [-u] [-c] [-t CHARACTER] [-k FROM[,TO]] [-o FILE] [files]
+  -r backwards   -n as numbers   -f upper and lower case alike   -u each only once
+  -k 2,3  by fields 2 to 3 (-k 2n: as numbers; -k 1.3: from the 3rd letter); -t: what parts them
+  -c only say whether it is in order
+
+#### source
+run the commands of a file in this shell: source file
+(It is part of the shell.)
+
+#### spawn
+start kernel worker threads, each of which prints five ticks a
+second apart. A test that the kernel's own threads share the processors
+fairly with everything else. Usage: spawn [count]
+
+#### split
+cut a file into several: split -l 1000 FILE [PREFIX] (lines), or -b 10M
+(bytes; K, M and G work). They are called xaa, xab... ; cat x* puts them together.
+
+#### stat
+what is known about files: kind, size, when it was changed.
+-c FORMAT: %n name, %s size, %y when, %Y the same in seconds since 1970, %F kind,
+%a rights (644), %A the same as rw-r--r--, %U owner, %u its number, %G and %g the group, %N name and where a link leads
+
+#### strings
+the readable parts of any file (4 letters and more; -n N).
+
+#### sudo
+run a program as the system, which may do everything.
+Usage: sudo <program> [words]
+Asks first, on a screen no other program can draw on or type into: an
+administrator for their own password (or, without one, just whether it is
+all right), anybody else for an administrator's.
+It always runs as the system itself (see TRUSTED in src/exec.rs).
+
+#### sync
+wait until everything changed in files is safely on the disk.
+
+#### tail
+the last lines (10, or -n N) of files or of standard input.
+-n +N: from line N on   -c N: the last N bytes   -f: go on as the file grows
+
+#### tar
+many files in one: tar -cf all.tar folder, tar -xf all.tar, tar -tf all.tar
+Usage: tar -c|-x|-t [-z] [-v] [-f ARCHIVE] [-C FOLDER] [files]
+  -c make   -x take apart   -t list   -v say each name   -z with gzip (found out by
+  itself when reading; and .tar.gz and .tgz are written with it)   -O to standard output
+
+#### tee
+copy standard input to standard output and also into files.
+-a adds to their ends.
+
+#### terminal
+a terminal window on the desktop, with a shell in it.
+
+The shell runs in a pseudo-terminal, so to it this window is just like
+the console: it edits lines, shows its prompt, and full-screen programs
+(edit, top, more) work. What the shell prints arrives here, colour and
+cursor commands included (as ANSI escape sequences), and is drawn as a
+grid of characters. Keys typed while the window has the focus go to the
+shell. Closing the window hangs up the shell.
+
+Started with a command - which is how the desktop and the file manager
+run text programs - the window is titled "Terminal - name.exe" and stays
+open when the program finishes, until a key is pressed, so its output can
+be read. The shell in a terminal window also renames the window after
+whatever it is running, with the standard escape sequence for that
+(ESC ] 0 ; title BEL).
+
+Dragging with the mouse selects text and copies it to the clipboard;
+a right click pastes (types) what is on the clipboard. The mouse wheel
+scrolls back through the last 1000 lines that went off the top; typing
+returns to the live screen. Ctrl with + and - makes the text bigger and
+smaller (kept for the next terminal), Ctrl+0 as it was.
+
+Usage: terminal [command]    (default: sh)
+
+#### test
+is it true? test -f file, or [ -f file ]
+-f  a file   -d  a folder   -e  anything there   -s  not empty   -r  readable   -w  writable   -x  a program
+-z  an empty text   -n  not empty   and = != -eq -ne -lt -le -gt -ge ! -a -o
+(It is part of the shell.)
+
+#### threads
+shows threads running in parallel on several CPU cores.
+Usage: threads [thread count]
+
+1. Counts primes below a limit, first with one thread and then with the
+   work split across several. On a multi-core machine the second run is
+   faster by roughly the number of cores.
+2. Has all the threads hammer one shared counter, to show that a mutex
+   keeps the result exact.
+
+#### time
+how long a program takes: time primes 1000000
+real: by the clock; busy: processor time, of all its threads.
+
+#### timeout
+stop a program that takes too long: timeout 5 ping 1.1.1.1
+The time is in seconds (1.5 too), or with s, m or h behind it. It ends
+with 124 if the program had to be stopped. -k: do not ask it first.
+
+#### timesync
+set the clock from an internet time server (NTP).
+
+Usage: timesync [-q] [server[:port]]     (default pool.ntp.org:123)
+
+Asks the server for the time and sets RDX's clock with it (clock.set in
+/proc/settings) until the next boot; the computer's hardware clock is
+left alone. Waits up to 20 seconds for the network to have an address
+(at boot it may not yet). -q prints nothing unless it fails (for
+startup.rc, where "Set the time from the internet" in the Control
+panel's Date and time page puts it).
+
+#### tlstest
+checks RDX's cryptography against the official test vectors
+(from the standards that define each algorithm), so that https is
+built on parts known to be right. Prints one line per check and
+"CRYPTO OK" if they all pass.
+
+#### top
+a live view of what the machine is doing: how busy each task has
+been over the last second, and memory in use. Any key quits.
+Usage: top [-n count]   (print that many updates as plain text, then stop)
+
+#### touch
+make empty files, and say of those that are there that they were
+changed just now.
+Usage: touch [-c] [-r FILE] [-d SECONDS] <file>...
+  -c  make none   -r  as old as that file   -d  that many seconds after 1970
+
+#### tour
+a look around for somebody who starts RDX for the first time:
+five pages with the name, the looks, and where things are. The desktop
+opens it when it starts on a disk where nobody has been (the "toured"
+setting); later it is in the start menu.
+
+#### tr
+change, delete or squeeze characters: tr a-z A-Z, tr -d '\r', tr -s ' '
+Usage: tr [-c] [-d] [-s] SET [SET]    sets: a-z, \n, [:alpha:], abc
+
+#### trap
+commands to run at a signal, or when the shell ends: trap 'rm tmp' EXIT
+(It is part of the shell.)
+
+#### tree
+print the directory tree below the current (or given) directory.
+Usage: tree [directory]
+
+#### trespass
+try to get at somebody else's files and programs, with every
+system call there is. For testing:
+sudo trespass NAME SECRET PID PATH...
+NAME is the account to be (a guest, say);
+SECRET is a word that is in the files; PID one of the owner's programs;
+PATH files and folders of theirs. Says what got through. Whether anything
+was changed is for the owner to see afterwards.
+
+#### true
+nothing, successfully. (For scripts; the shell has its own.)
+
+#### tty
+say whether this program is connected to a terminal (the console,
+or a terminal window) or to a pipe or file. Exit code 0 if a terminal.
+
+#### type
+what a name stands for
+(It is part of the shell.)
+
+#### udpsend
+send one UDP packet and print the reply.
+Usage: udpsend <host> <port> <text>...
+
+UDP has no connections and no retries: the packet either arrives or is
+lost, and so does the answer. Ctrl+C if nothing ever comes back.
+
+#### umask
+which rights new files do not get
+(It is part of the shell.)
+
+#### unalias
+forget an alias
+(It is part of the shell.)
+
+#### uname
+which system this is. -a adds the details.
+
+#### uniq
+drop repeated neighbouring lines (sort first to drop all repeats).
+-c how many times each line occurred   -d only the repeated ones   -u only the others
+
+#### unset
+forget a variable
+(It is part of the shell.)
+
+#### unzip
+take a zip archive apart: unzip all.zip
+Usage: unzip [-l] [-t] [-p] [-o] [-q] ARCHIVE [names] [-d FOLDER]
+  -l list    -t test    -p to standard output    -o over files that are there    -q say little
+
+#### uptime
+time since boot. The kernel keeps this as the file /proc/uptime.
+
+#### usb
+USB controllers, keyboards and drives. The kernel keeps this as the file /proc/usb.
+
+#### volume
+show or set how loud RDX is: volume, volume 40, volume +10,
+volume -10, volume mute, volume unmute.
+
+#### wait
+wait for programs in the background: wait, wait %1
+(It is part of the shell.)
+
+#### waittest
+waiting without asking again and again: locks and conditions
+between threads, poll for a process, and that a wait ends on time.
+
+#### watch
+run something again and again and show what it says: watch free
+Usage: watch [-n SECONDS] COMMAND    (every 2 seconds; Ctrl+C or q ends it)
+
+#### wc
+count lines, words and bytes of files or of standard input.
+-l, -w, -c and -m (letters) print just that. In a pipeline the numbers
+stand alone, as other programs expect them.
+
+#### wget
+fetch a web page or file over HTTP or HTTPS.
+Usage: wget <url> [file]
+  wget http://example.com/              print the page
+  wget https://example.com/ page.html   save it as page.html
+
+#### where
+where the parts of a program are in its memory: somewhere else
+every time it is started, so that nobody who finds a mistake in a program
+can count on it. (One made by cc in RDX itself cannot be moved: only its
+stack and heap are.)
+Usage: where
+
+#### which
+where a program is: which ls prints /ls.exe. (-a: all of that name)
+For what the shell does itself, ask it: type cd
+
+#### whoami
+the name of the account that is working here ("system" where there are none)
+
+#### write
+create or replace a file with one line of text.
+Usage: write <file> <text...>
+
+#### xargs
+words from the input become arguments: ls | grep tmp | xargs rm
+Usage: xargs [-n N] [-I {}] [-0] [-r] [-t] [PROGRAM [arguments]]
+  -n N   at most N at a time      -I {}  one line at a time, put where {} stands
+  -0     the words end with a 0 (for names with spaces)
+  -r     nothing at all if there are none      -t  say what is run
+
+#### yes
+print a line over and over until stopped (try: yes | head -3).
+
+#### zip
+pack files as Windows and everybody else can open them: zip all.zip a.txt folder
+Usage: zip [-0 to -9] [-q] [-j] ARCHIVE FILES     folders go in with all that is in them
+  -j  without the folders' names     (unzip takes it apart)
+

@@ -952,7 +952,7 @@ static const struct {
 } BUILTINS[] = {
     {":", do_nothing, 1}, {".", do_source, 0}, {"[", do_test, 1}, {"alias", do_alias, 0}, {"bg", do_bg, 0}, {"break", do_break, 0}, {"cd", do_cd, 0}, {"command", do_command, 0},
     {"continue", do_break, 0}, {"echo", do_echo, 1}, {"eval", do_eval, 0}, {"exec", do_exec, 0}, {"exit", do_exit, 0}, {"export", do_export, 0}, {"false", do_false, 1},
-    {"fg", do_fg, 0}, {"getopts", do_getopts, 0}, {"help", do_help, 0}, {"jobs", do_jobs, 1}, {"kill", do_kill, 0}, {"let", do_let, 0}, {"local", do_local, 0}, {"printf", do_printf, 1}, {"pwd", do_pwd, 1},
+    {"fg", do_fg, 0}, {"getopts", do_getopts, 0}, {"help", do_help, 0}, {"history", do_history, 0}, {"jobs", do_jobs, 1}, {"kill", do_kill, 0}, {"let", do_let, 0}, {"local", do_local, 0}, {"printf", do_printf, 1}, {"pwd", do_pwd, 1},
     {"read", do_read, 0}, {"readonly", do_readonly, 0}, {"return", do_return, 0}, {"run", do_command, 0}, {"set", do_set, 0}, {"shift", do_shift, 0},
     {"source", do_source, 0}, {"test", do_test, 1}, {"trap", do_trap, 0}, {"true", do_nothing, 1}, {"type", do_type, 1}, {"umask", do_umask, 1}, {"unalias", do_unalias, 0},
     {"unset", do_unset, 0}, {"wait", do_wait, 0}, {"__state", do_state, 0}, {NULL, NULL, 0},

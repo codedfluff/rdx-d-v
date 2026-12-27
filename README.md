@@ -20,6 +20,9 @@ What's in it:
   `$(...)`, wildcards, here-documents), aliases, `/.shrc`, and about 120
   command-line programs, `sed`, `awk`, `diff`, `tar` and `zip` among them.
   `tools/shtests` compares them with a real shell on the PC.
+  Ctrl+Z, `jobs`, `fg` and `bg`; a history that is kept and can be searched
+  (Ctrl+R), suggestions in grey, colours while typing, and Tab, which also
+  knows the programs' options. `man` has a page for each program.
 - **Desktop:** RDX boots into a graphical desktop with:
   - a look of glass, shadows, icons and smooth text (`user/ui.h`, for any
     program to use); a picture `/Icons/NAME.png` gives a program its own icon;

@@ -1,8 +1,7 @@
 /* The prompt, and the line that is being typed. (Included from sh.c.) */
 
-#define HISTORY_MAX 200
-#define MAX_CANDIDATES 200
-#define NAME_MAX 255
+#define HISTORY_MAX 5000
+#define HISTORY_KEPT 3000 /* of them when the file is made shorter */
 
 static char *history[HISTORY_MAX];
 static int history_count;
@@ -103,129 +102,261 @@ static void replace_line(const char *text) {
     repaint(old_length, old_cursor);
 }
 
-/* --- Tab completion --- */
+static int shown_cells; /* how far the screen is written after the prompt: the line, and grey words behind it */
 
-static char candidates[MAX_CANDIDATES][NAME_MAX + 2];
-static int candidate_count;
-
-static void add_candidate(const char *name, int is_dir) {
-    if (candidate_count >= MAX_CANDIDATES || strlen(name) > NAME_MAX) return;
-    for (int i = 0; i < candidate_count; i++) {
-        if (strcmp(candidates[i], name) == 0) return;
-    }
-    copy(candidates[candidate_count], name, NAME_MAX + 1);
-    if (is_dir) append(candidates[candidate_count], "/", NAME_MAX + 2);
-    candidate_count++;
+/* Put something in at the cursor. How much of it fitted. */
+static int insert_text(const char *text, int n) {
+    if (length + n > LINE_MAX) return 0;
+    int old_length = text_cells(line, length), old_cursor = text_cells(line, cursor);
+    memmove(line + cursor + n, line + cursor, (size_t)(length - cursor + 1));
+    memcpy(line + cursor, text, (size_t)n);
+    cursor += n;
+    length += n;
+    if (cursor == length) put(text, (size_t)n); /* (typing at the end: nothing to repaint) */
+    else repaint(old_length, old_cursor);
+    return n;
 }
 
-/* Offer the entries of `dir` whose names start with `partial`. With
-   `programs`, only .exe files, offered without the ending. */
-static void candidates_from(const char *dir, const char *partial, int programs) {
-    char here[256], name[NAME_MAX];
-    getcwd(here, sizeof(here));
-    if (chdir(dir) != 0) return;
-    i64 size;
-    for (int i = 0; (size = file_list(i, name, sizeof(name))) != -1; i++) {
-        if (programs) {
-            if (size == -2 || !ends_with(name, ".exe")) continue;
-            name[strlen(name) - 4] = 0;
-        }
-        if (starts_with(name, partial)) add_candidate(name, size == -2);
-    }
-    chdir(here);
+/* Take out what is between two places. */
+static void remove_text(int from, int to) {
+    int old_length = text_cells(line, length), old_cursor = text_cells(line, cursor);
+    memmove(line + from, line + to, (size_t)(length - to + 1));
+    length -= to - from;
+    cursor = from;
+    repaint(old_length, old_cursor);
 }
 
-/* Complete the word at the end of the line: a command's name where a
-   command begins, a file or directory name anywhere else. */
-static void complete(void) {
-    int word_start = length;
-    while (word_start > 0 && !strchr(" ;|&(<>", line[word_start - 1])) word_start--;
-    int before = word_start;
-    while (before > 0 && line[before - 1] == ' ') before--;
-    int first = before == 0 || strchr(";|&(", line[before - 1]) != NULL;
-    char *word = line + word_start;
-    char *slash = NULL;
-    for (char *p = word; *p; p++) {
-        if (*p == '/') slash = p;
-    }
-    const char *partial = slash ? slash + 1 : word;
-    candidate_count = 0;
+#include "complete.c"
 
-    if (first && !slash) {
-        for (int i = 0; BUILTINS[i].name; i++) {
-            if (name_start(BUILTINS[i].name[0]) && BUILTINS[i].name[0] != '_' && starts_with(BUILTINS[i].name, partial)) add_candidate(BUILTINS[i].name, 0);
-        }
-        for (Alias *a = aliases; a; a = a->next)
-            if (starts_with(a->name, partial)) add_candidate(a->name, 0);
-        for (Function *f = functions; f; f = f->next)
-            if (starts_with(f->name, partial)) add_candidate(f->name, 0);
-        /* Programs: the .exe files in each folder of PATH. */
-        char path[512];
-        const char *value = get_var("PATH");
-        copy(path, value ? value : "/", sizeof(path));
-        for (char *dir = path; dir && *dir;) {
-            char *colon = dir;
-            while (*colon && *colon != ':') colon++;
-            char *next = *colon ? colon + 1 : NULL;
-            *colon = 0;
-            candidates_from(dir, partial, 1);
-            dir = next;
-        }
+/* ---------------------------------------------------------------- colours, and what may come next */
+
+#define YELLOW_TEXT 0xF3F99D
+#define PURPLE 0xFF9FF3
+#define CYAN 0x9AEDFE
+
+/* Is there such a command? What was asked before is remembered until the
+   next line. */
+static struct {
+    char name[40];
+    int known;
+} asked[32];
+static int asked_count;
+
+static int is_command(const char *name) {
+    static const char *const WORDS[] = {"if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "until", "case", "esac", "{", "}", "!", NULL};
+    for (int i = 0; WORDS[i]; i++)
+        if (!strcmp(WORDS[i], name)) return 2;
+    if (find_builtin(name) || find_function(name)) return 1;
+    for (Alias *a = aliases; a; a = a->next)
+        if (!strcmp(a->name, name)) return 1;
+    for (int i = 0; i < asked_count; i++)
+        if (!strcmp(asked[i].name, name)) return asked[i].known;
+    int known = 0;
+    char path[700];
+    if (strchr(name, '/')) {
+        snprintf(path, sizeof(path), "%s.exe", name);
+        known = file_stat(name, NULL, NULL) == 0 || file_stat(path, NULL, NULL) == 0;
     } else {
-        char dir[LINE_MAX + 1] = ".";
-        if (slash) {
-            size_t n = (size_t)(slash - word);
-            if (n == 0) {
-                copy(dir, "/", sizeof(dir));
+        const char *dirs = get_var("PATH");
+        static const char *const ENDS[] = {".exe", ".sh", "", NULL};
+        for (const char *d = dirs ? dirs : "/"; *d && !known;) {
+            size_t n = strcspn(d, ":");
+            for (int e = 0; n && n < 300 && ENDS[e] && !known; e++) {
+                snprintf(path, sizeof(path), "%.*s%s%.300s%s", (int)n, d, d[n - 1] == '/' ? "" : "/", name, ENDS[e]);
+                known = file_stat(path, NULL, NULL) == 0;
+            }
+            d += n + (d[n] == ':');
+        }
+    }
+    if (strlen(name) < sizeof(asked[0].name)) {
+        if (asked_count == 32) asked_count = 0;
+        strcpy(asked[asked_count].name, name);
+        asked[asked_count++].known = known;
+    }
+    return known;
+}
+
+static void put_in(unsigned color, const char *text, int n) {
+    if (n <= 0) return;
+    screen_color(color);
+    put(text, (size_t)n);
+}
+
+/* The line in its colours: commands green (red if there is none of that
+   name), texts yellow, options and variables apart from the rest. */
+static void paint_line(void) {
+    int first = 1;
+    for (int i = 0; i < length;) {
+        int from = i;
+        char c = line[i];
+        if (c == ' ') {
+            while (line[i] == ' ') i++;
+            put_in(COLOR_DEFAULT, line + from, i - from);
+            continue;
+        }
+        if (c == '#') {
+            put_in(DIM, line + i, length - i);
+            return;
+        }
+        if (strchr("|;&<>()", c)) {
+            if (!strchr("<>", c)) first = 1;
+            i++;
+            put_in(CYAN, line + from, 1);
+            continue;
+        }
+        /* A word, with texts and variables in it. */
+        int plain = 1, end = i;
+        char quote = 0;
+        for (; line[end]; end++) {
+            char d = line[end];
+            if (quote) {
+                if (d == '\\' && quote == '"' && line[end + 1]) end++;
+                else if (d == quote) quote = 0;
+                continue;
+            }
+            if (strchr(" |;&<>()", d)) break;
+            if (d == '\'' || d == '"') quote = d, plain = 0;
+            else if (d == '$' || d == '`') plain = 0;
+            else if (d == '\\' && line[end + 1]) end++, plain = 0;
+        }
+        char word[300];
+        snprintf(word, sizeof(word), "%.*s", end - from, line + from);
+        unsigned color = COLOR_DEFAULT;
+        int assigns = first && name_start(word[0]) && word[strspn(word, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")] == '=';
+        if (first && !assigns && plain) {
+            int known = is_command(word);
+            color = known == 2 ? PURPLE : known ? GREEN : RED;
+            if (known != 2) first = 0;
+            else if (!strcmp(word, "for") || !strcmp(word, "case") || !strcmp(word, "in")) first = 0;
+        } else if (!assigns) {
+            first = 0;
+            if (word[0] == '-') color = BLUE;
+            else if (plain && is_command(word) == 2 && !strcmp(word, "in")) color = PURPLE;
+        }
+        while (i < end) {
+            from = i;
+            if (line[i] == '\'' || line[i] == '"') {
+                char q = line[i++];
+                while (i < end && line[i] != q) i += line[i] == '\\' && q == '"' && i + 1 < end ? 2 : 1;
+                if (i < end) i++;
+                put_in(YELLOW_TEXT, line + from, i - from);
+            } else if (line[i] == '$') {
+                i++;
+                if (i < end && line[i] == '{') while (i < end && line[i - 1] != '}') i++;
+                else if (i < end && strchr("?!#$*@", line[i])) i++;
+                else while (i < end && (alnum(line[i]) || line[i] == '_')) i++;
+                put_in(CYAN, line + from, i - from);
             } else {
-                memcpy(dir, word, n);
-                dir[n] = 0;
+                while (i < end && !strchr("'\"$", line[i])) i += line[i] == '\\' && i + 1 < end ? 2 : 1;
+                if (i > end) i = end;
+                put_in(color, line + from, i - from);
             }
         }
-        candidates_from(dir, partial, 0);
     }
-    if (candidate_count == 0) return;
+}
 
-    /* Sort them (there are few) and find what they all start with. */
-    for (int i = 1; i < candidate_count; i++) {
-        for (int j = i; j > 0 && strcmp(candidates[j - 1], candidates[j]) > 0; j--) {
-            char swap[NAME_MAX + 2];
-            strcpy(swap, candidates[j]);
-            strcpy(candidates[j], candidates[j - 1]);
-            strcpy(candidates[j - 1], swap);
-        }
-    }
-    size_t common = strlen(candidates[0]);
-    for (int i = 1; i < candidate_count; i++) {
-        size_t k = 0;
-        while (k < common && candidates[i][k] == candidates[0][k]) k++;
-        common = k;
-    }
-    while (common && ((unsigned char)candidates[0][common] & 0xC0) == 0x80) common--; /* (whole letters) */
+/* How the last command that began like this went on. */
+static const char *guess(void) {
+    if (!length || cursor != length) return NULL;
+    for (int i = history_count - 1; i >= 0; i--)
+        if (starts_with(history[i], line) && history[i][length]) return history[i] + length;
+    return NULL;
+}
 
-    size_t have = strlen(partial);
-    if (common > have) {
-        char add[NAME_MAX + 4];
-        memcpy(add, candidates[0] + have, common - have);
-        add[common - have] = 0;
-        /* A completed file name gets a space after it; a directory keeps
-           its slash so the next Tab looks inside. */
-        if (candidate_count == 1 && !ends_with(candidates[0], "/")) append(add, " ", sizeof(add));
-        if (length + (int)strlen(add) <= LINE_MAX) {
-            append(line, add, sizeof(line));
-            put(add, strlen(add));
-            length = cursor = (int)strlen(line);
+/* Is somebody there to look at colours? (Not if the next keys are waiting.) */
+static int quiet_moment(void) {
+    pollfd p = {0, POLLIN, 0};
+    return poll(&p, 1, 0) == 0;
+}
+
+/* Paint the line anew, with a guess in grey behind it. The cursor stays
+   where it is, and nothing of this goes to the serial line. */
+static void decorate(int with_guess) {
+    const char *hints = get_var("SHELL_HINTS");
+    if (hints && !strcmp(hints, "off")) return;
+    const char *more = with_guess ? guess() : NULL;
+    int at = text_cells(line, cursor), all = text_cells(line, length), grey = more ? text_cells(more, (i64)strlen(more)) : 0;
+    screen_mirror(0);
+    screen_left(at);
+    paint_line();
+    if (more) put_in(DIM, more, (int)strlen(more));
+    screen_color(COLOR_DEFAULT);
+    int old = shown_cells > all + grey ? shown_cells - all - grey : 0;
+    for (int i = 0; i < old; i++) put(" ", 1);
+    screen_left(old + grey + all - at);
+    flush();
+    screen_mirror(1);
+    shown_cells = all + grey;
+}
+
+/* ---------------------------------------------------------------- looking for an old command (Ctrl+R) */
+
+/* `show` takes the place of `*cells` cells behind the prompt. */
+static void show_instead(const char *show, int *cells) {
+    int now = text_cells(show, (i64)strlen(show));
+    screen_left(*cells);
+    put(show, strlen(show));
+    for (int i = now; i < *cells; i++) put(" ", 1);
+    if (*cells > now) screen_left(*cells - now);
+    *cells = now;
+}
+
+/* Returns the key that ended it, to be used as if it had been typed. */
+static int search_history(void) {
+    char what[100] = "", was[LINE_MAX + 1], show[LINE_MAX + 200];
+    int n = 0, at = history_count, cells, end = 0;
+    strcpy(was, line);
+    decorate(0);
+    put(line + cursor, (size_t)(length - cursor));
+    cells = text_cells(line, length);
+    for (;;) {
+        int fits = at < history_count;
+        snprintf(show, sizeof(show), "[find: %s%s] %s", what, n && !fits ? " - nothing" : "", fits ? history[at] : was);
+        show_instead(show, &cells);
+        int c = getkey(), from = at;
+        char typed[5];
+        if (c == EINTR) continue;
+        if (c == CTRL('R')) from = at - 1;
+        else if (c == CTRL('S')) {
+            for (from = at + 1; from < history_count && !strstr(history[from], what); from++) {}
+            if (from < history_count) at = from;
+            continue;
+        } else if (c == 8) {
+            if (n) n = (int)utf8_prev(what, n), what[n] = 0;
+            from = history_count - 1;
+        } else if (c < KEY_SPECIAL && key_text(c, typed) && n + 5 < (int)sizeof(what)) {
+            strcat(what, typed);
+            n = (int)strlen(what);
+            if (from == history_count) from--;
+        } else {
+            end = c;
+            break;
         }
-    } else if (candidate_count > 1) {
-        /* Nothing more in common: show the choices and redraw the line. */
-        printf("\n");
-        screen_color(DIM);
-        for (int i = 0; i < candidate_count; i++) printf("%s  ", candidates[i]);
-        screen_color(COLOR_DEFAULT);
-        printf("\n");
-        prompt();
-        put(line, (size_t)length);
+        if (!n) {
+            at = history_count;
+            continue;
+        }
+        if (from >= history_count) from = history_count - 1;
+        while (from >= 0 && !strstr(history[from], what)) from--;
+        if (from >= 0) at = from;
+        else if (c != CTRL('R')) at = history_count;
     }
+    int given_up = end == KEY_ESCAPE || end == CTRL('G') || end == CTRL('C') || end < 0;
+    copy(line, at < history_count && !given_up ? history[at] : was, sizeof(line));
+    length = cursor = (int)strlen(line);
+    show_instead(line, &cells);
+    shown_cells = cells;
+    return given_up && end >= 0 ? 0 : end;
+}
+
+/* ---------------------------------------------------------------- reading a line */
+
+/* Where the word before (or behind) the cursor begins (or ends). */
+static int word_left(void) {
+    int at = cursor;
+    while (at > 0 && line[at - 1] == ' ') at--;
+    while (at > 0 && line[at - 1] != ' ') at--;
+    return at;
 }
 
 /* Read one command line into `line`. Returns 0 at end of input. */
@@ -233,11 +364,19 @@ static int read_line(void) {
     if (!unfinished) tell_jobs();
     prompt();
     line[0] = 0;
-    length = cursor = cancelled = 0;
+    length = cursor = cancelled = shown_cells = asked_count = 0;
     int browse = history_count; /* history_count means "the line being typed" */
     char stash[LINE_MAX + 1] = "";
     for (;;) {
         int c = getkey();
+        if (c == CTRL('R')) {
+            c = search_history();
+            browse = history_count;
+            if (!c) {
+                decorate(1);
+                continue;
+            }
+        }
         char typed[5];
         int old_length = text_cells(line, length), old_cursor = text_cells(line, cursor), n;
         if (c == EINTR) continue;
@@ -245,31 +384,44 @@ static int read_line(void) {
             line[0] = 0;
             return 0;
         }
-        if (c == '\n') {
+        if (c == '\n' || c == CTRL('C')) {
+            decorate(0); /* (the grey words go) */
             put(line + cursor, (size_t)(length - cursor)); /* leave the cursor after the text */
-            put("\n", 1);
+            if (c == '\n') {
+                put("\n", 1);
+                return 1;
+            }
+            put("^C\n", 3);
+            line[0] = 0;
+            cancelled = 1;
             return 1;
-        } else if (c == 8) {
-            if (cursor > 0) {
-                int to = (int)utf8_prev(line, cursor);
-                memmove(line + to, line + cursor, (size_t)(length - cursor + 1));
-                length -= cursor - to;
-                cursor = to;
-                repaint(old_length, old_cursor);
-            }
-        } else if (c == KEY_DELETE) {
-            if (cursor < length) {
-                int to = (int)utf8_next(line, length, cursor);
-                memmove(line + cursor, line + to, (size_t)(length - to + 1));
-                length -= to - cursor;
-                repaint(old_length, old_cursor);
-            }
+        }
+        const char *more = guess();
+        if (c == 8) {
+            if (cursor > 0) remove_text((int)utf8_prev(line, cursor), cursor);
+        } else if (c == KEY_DELETE || c == 4) {
+            if (cursor < length) remove_text(cursor, (int)utf8_next(line, length, cursor));
+        } else if (c == CTRL('W')) {
+            remove_text(word_left(), cursor);
+        } else if (c == CTRL('K')) {
+            int at = cursor;
+            remove_text(at, length);
+        } else if (c == CTRL('U')) {
+            remove_text(0, cursor);
+        } else if (c == CTRL('L')) {
+            screen_clear();
+            prompt();
+            put(line, (size_t)length);
+            screen_left(old_length - old_cursor);
+            shown_cells = old_length;
         } else if (c == KEY_LEFT) {
             if (cursor > 0) {
                 cursor = (int)utf8_prev(line, cursor);
                 screen_left(old_cursor - text_cells(line, cursor));
             }
-        } else if (c == KEY_RIGHT) {
+        } else if ((c == KEY_RIGHT || c == KEY_END || c == CTRL('E') || c == CTRL('F')) && more) {
+            insert_text(more, (int)strlen(more)); /* what stands there in grey */
+        } else if (c == KEY_RIGHT || c == CTRL('F')) {
             int from = cursor;
             cursor = (int)utf8_next(line, length, cursor);
             put(line + from, (size_t)(cursor - from));
@@ -279,19 +431,10 @@ static int read_line(void) {
         } else if (c == KEY_END || c == CTRL('E')) {
             cursor = length;
             repaint(old_length, old_cursor);
-        } else if (c == CTRL('U')) {
-            replace_line("");
         } else if (c == '\t') {
-            if (cursor == length) { /* completion works on the last word */
-                browse = history_count;
-                complete();
-            }
-        } else if (c == CTRL('C')) {
-            put(line + cursor, (size_t)(length - cursor));
-            put("^C\n", 3);
-            line[0] = 0;
-            cancelled = 1;
-            return 1;
+            browse = history_count;
+            decorate(0);
+            complete();
         } else if (c == KEY_UP) {
             if (browse > 0) {
                 if (browse == history_count) strcpy(stash, line);
@@ -302,27 +445,110 @@ static int read_line(void) {
                 browse++;
                 replace_line(browse == history_count ? stash : history[browse]);
             }
-        } else if ((n = key_text(c, typed)) != 0 && length + n <= LINE_MAX) {
-            memmove(line + cursor + n, line + cursor, (size_t)(length - cursor + 1));
-            memcpy(line + cursor, typed, (size_t)n);
-            cursor += n;
-            length += n;
-            if (cursor == length) put(typed, (size_t)n); /* typing at the end: nothing to repaint */
-            else repaint(old_length, old_cursor);
+        } else if (c < KEY_SPECIAL && (n = key_text(c, typed)) != 0) {
+            insert_text(typed, n);
         }
+        int all = text_cells(line, length);
+        if (all > shown_cells) shown_cells = all;
+        if (quiet_moment()) decorate(browse == history_count);
     }
 }
 
-static void remember(const char *text) {
-    if (!*text || (history_count > 0 && strcmp(history[history_count - 1], text) == 0)) return;
+/* ---------------------------------------------------------------- the commands typed before */
+
+static char history_file[256];
+
+static void add_history(const char *text, size_t n) {
     if (history_count == HISTORY_MAX) {
-        free(history[0]);
-        memmove(history, history + 1, sizeof(history[0]) * (HISTORY_MAX - 1));
-        history_count--;
+        int gone = HISTORY_MAX / 10;
+        for (int i = 0; i < gone; i++) free(history[i]);
+        memmove(history, history + gone, sizeof(history[0]) * (size_t)(HISTORY_MAX - gone));
+        history_count -= gone;
     }
-    history[history_count] = keep_text(text);
-    if (strlen(text) > LINE_MAX) history[history_count][LINE_MAX] = 0;
-    for (char *p = history[history_count]; *p; p++)
+    if (n > LINE_MAX) n = (size_t)utf8_prev(text, LINE_MAX + 1);
+    char *one = malloc(n + 1);
+    if (!one) return;
+    memcpy(one, text, n);
+    one[n] = 0;
+    for (char *p = one; *p; p++)
         if (*p == '\n') *p = ' ';
-    history_count++;
+    history[history_count++] = one;
+}
+
+/* Several shells may write to it: each adds its lines at the end. */
+static void remember(const char *text) {
+    if (!*text || *text == ' ' || (history_count > 0 && strcmp(history[history_count - 1], text) == 0)) return;
+    add_history(text, strlen(text));
+    if (!history_file[0]) return;
+    int fresh = file_stat(history_file, NULL, NULL) != 0, fd = open(history_file, OPEN_APPEND);
+    if (fd < 0) return;
+    Text t = {0};
+    text_put(&t, history[history_count - 1]);
+    text_char(&t, '\n');
+    fd_write(fd, t.s, t.n);
+    text_free(&t);
+    close(fd);
+    if (fresh) file_set_mode(history_file, 0600); /* (nobody else's business) */
+}
+
+static int write_history(int from) {
+    Text t = {0};
+    for (int i = from; i < history_count; i++) {
+        text_put(&t, history[i]);
+        text_char(&t, '\n');
+    }
+    int result = (int)file_write(history_file, t.s ? t.s : "", t.n);
+    file_set_mode(history_file, 0600);
+    text_free(&t);
+    return result;
+}
+
+static void load_history(void) {
+    snprintf(history_file, sizeof(history_file), "%s/.history", strcmp(home(), "/") ? home() : "");
+    size_t n = 0;
+    char *all = file_stat(history_file, NULL, NULL) == 0 ? read_all(history_file, &n) : NULL;
+    int lines = 0;
+    for (char *s = all; s && s < all + n; lines++) {
+        size_t length = strcspn(s, "\n");
+        if (length) add_history(s, length);
+        s += length + 1;
+    }
+    free(all);
+    if (lines > HISTORY_MAX - 500) write_history(history_count > HISTORY_KEPT ? history_count - HISTORY_KEPT : 0);
+}
+
+static int do_history(char **argv, int argc) {
+    if (argc > 1 && !strcmp(argv[1], "-c")) {
+        while (history_count) free(history[--history_count]);
+        if (history_file[0] && write_history(0) < 0) return 1;
+        return 0;
+    }
+    int number = argc > 1 && digit(argv[1][0]);
+    for (int i = number && atoi(argv[1]) < history_count ? history_count - atoi(argv[1]) : 0; i < history_count; i++)
+        if (argc < 2 || number || strstr(history[i], argv[1])) say("%5d  %s\n", i + 1, history[i]);
+    return 0;
+}
+
+/* !! is the command before, !12 number 12, !ls the last that began with ls.
+   Changes `line`; 0 after complaining. */
+static int old_command(void) {
+    if (line[0] != '!' || !line[1] || strchr(" =(", line[1])) return 1;
+    size_t n = strcspn(line + 1, " ");
+    int at = -1;
+    if (line[1] == '!') n = 1, at = history_count - 1;
+    else if (digit(line[1])) at = atoi(line + 1) - 1;
+    else {
+        for (at = history_count - 1; at >= 0; at--)
+            if (!strncmp(history[at], line + 1, n)) break;
+    }
+    if (at < 0 || at >= history_count) {
+        complain("%s: there was no such command", line);
+        return 0;
+    }
+    char rest[LINE_MAX + 1];
+    copy(rest, line + 1 + n, sizeof(rest));
+    copy(line, history[at], sizeof(line));
+    append(line, rest, sizeof(line));
+    printf("%s\n", line);
+    return 1;
 }

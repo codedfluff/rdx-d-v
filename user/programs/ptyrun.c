@@ -36,6 +36,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     signal(SIGINT, on_interrupt);
+    signal(SIGTSTP, SIG_IGN); /* (Ctrl+Z comes as a key, and is passed on like the others) */
     printf("[ptyrun: %s is running in a pseudo-terminal]\n", command);
 
     char buf[4096];

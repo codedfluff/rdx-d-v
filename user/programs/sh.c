@@ -43,6 +43,7 @@ static int stopped_in_front(const int *pids, int count, struct Job *again);
 static struct Job *add_job(const int *pids, int count, const Node *n);
 static int job_number(const struct Job *j);
 static void end_stopped_jobs(void);
+static int do_history(char **argv, int argc);
 
 #include "../sh/run.c"
 #include "../sh/jobs.c"
@@ -50,7 +51,10 @@ static void end_stopped_jobs(void);
 #include "../sh/edit.c"
 
 static int do_help(char **argv, int argc) {
-    (void)argv, (void)argc;
+    if (argc > 1) { /* about one of them */
+        argv[0] = "man";
+        return run_program(argv);
+    }
     static const char *lines[][2] = {
         {"cd [dir]", "change directory (cd on its own goes to /)"},
         {"pwd", "print the working directory"},
@@ -69,11 +73,14 @@ static int do_help(char **argv, int argc) {
         {"if, for, while, case", "as in every Unix shell; name() { ... } makes a command"},
         {"alias ll='ls -l'", "a short name (keep them in /.shrc)"},
         {"type <name>", "what a name stands for"},
+        {"Tab, Right, Ctrl+R", "finish a word; take the grey words; find an old command"},
+        {"history, !!, !ls", "commands typed before; the last one; the last ls"},
         {"", ""},
         {"desktop", "the graphical desktop: windows, terminal, files, monitor"},
         {"paint, gfxtest", "full-screen graphics (outside the desktop)"},
         {"ls, tree, find, du", "look at files and folders"},
-        {"cat, more, head, tail", "read files"},
+        {"cat, less, head, tail", "read files"},
+        {"man <name>, help <name>", "what a program does, and its options; man alone lists all"},
         {"write <file> <text>", "create a file; edit <file> opens the editor"},
         {"cp, mv, rm, mkdir, rmdir", "copy, rename, delete, make and remove folders"},
         {"ln -s, readlink", "links: files that stand for another path"},
@@ -105,6 +112,7 @@ static int do_help(char **argv, int argc) {
 
 /* A line that was typed, and those that belong to it. */
 static void run_typed(void) {
+    if (!old_command()) return;
     Text all = {0};
     text_put(&all, line);
     unfinished = 1;
@@ -219,6 +227,7 @@ int main(int argc, char **argv) {
     snprintf(path, sizeof(path), "%s/.shrc", strcmp(home(), "/") ? home() : "");
     run_if_there(path); /* aliases, functions and a prompt of your own */
     printf("Type 'help' for a list of commands, 'ls' to see programs.\n\n");
+    load_history();
     job_lead(1);
     set_foreground(NULL, 0);
     while (read_line() || !may_leave()) {

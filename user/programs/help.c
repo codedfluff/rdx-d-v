@@ -1,4 +1,5 @@
-/* help - how to use RDX: the pages are in /help.txt.
+/* help - how to use RDX: the pages are in /help.txt, and those about
+   the programs for the terminal in /manual.txt (as `man` shows them).
    Usage: help [words to look for, or a page's name]
 
    Its lines: "# Title | icon" begins a page (icon: a program's name),
@@ -8,7 +9,7 @@
 #include "oneline.h"
 #include "ui.h"
 
-#define PAGES_MAX 40
+#define PAGES_MAX 500
 #define SIDE 216
 #define TOP 48
 #define ROW 30
@@ -16,21 +17,41 @@
 static gui_window *win;
 static char *text; /* all of it, lines ended by NUL */
 static struct { const char *title; int icon, first, end; } page[PAGES_MAX];
+static int guide_pages; /* the first so many are about the desktop; then come the programs */
 static const char **line;
 static int line_count, page_count, now, scroll, tall, lit = -1, side_scroll;
 static oneline box;
 static struct { int y, w; const char *command; } button[16];
 static int button_count;
 
+static void add_line(const char *p) {
+    static int room;
+    if (line_count == room) line = realloc(line, (size_t)(room = room * 2 + 256) * sizeof(char *));
+    if (!line) exit(1);
+    line[line_count++] = p;
+}
+
+static void load_manual(void) {
+    char *next;
+    for (char *p = read_all("/manual.txt", NULL); p && *p; p = next) {
+        char *end = strchr(p, '\n');
+        if (end) *end = 0;
+        next = end ? end + 1 : NULL;
+        if (!strncmp(p, "#### ", 5) && page_count < PAGES_MAX) {
+            if (page_count) page[page_count - 1].end = line_count;
+            page[page_count].icon = ICON_TERMINAL;
+            page[page_count].title = p + 5;
+            page[page_count++].first = line_count;
+        } else add_line(p);
+    }
+}
+
 static void load(void) {
     text = read_all("/help.txt", NULL);
-    int room = 0;
     for (char *p = text; p && *p;) {
         char *end = strchr(p, '\n');
         if (end) *end = 0;
         if (end > p && end[-1] == '\r') end[-1] = 0;
-        if (line_count == room) line = realloc(line, (size_t)(room = room * 2 + 256) * sizeof(char *));
-        if (!line) exit(1);
         if (p[0] == '#' && p[1] == ' ' && page_count < PAGES_MAX) {
             char *bar = strstr(p, " | ");
             if (page_count) page[page_count - 1].end = line_count;
@@ -39,9 +60,12 @@ static void load(void) {
             page[page_count].title = p + 2;
             page[page_count++].first = line_count + 1;
         }
-        line[line_count++] = p;
+        add_line(p);
         p = end ? end + 1 : NULL;
     }
+    if (page_count) page[page_count - 1].end = line_count;
+    guide_pages = page_count;
+    load_manual();
     if (page_count) page[page_count - 1].end = line_count;
 }
 
@@ -51,6 +75,7 @@ static int has(const char *s, const char *words) { return text_find(s, words) !=
 static int fits(int p) {
     if (!box.text[0]) return 1;
     int n = has(page[p].title, box.text) * 10;
+    if (p >= guide_pages && !strcmp(page[p].title, box.text)) n += 100;
     for (int i = page[p].first; i < page[p].end; i++) n += has(line[i], box.text);
     return n;
 }
@@ -71,6 +96,27 @@ static int draw_page(canvas *all, int show) {
     ui_icon(&c, left, y - 4, 32, page[now].icon);
     ui_text(&c, left + 44, y, page[now].title, 20, 1, UI_BLUE);
     y += 44;
+    if (now >= guide_pages) { /* as it stands in the source, in letters of one width */
+        int cell = 8, across = room / cell;
+        for (int i = page[now].first; i < page[now].end; i++) {
+            const char *s = line[i];
+            int len = (int)strlen(s), indent = (int)strspn(s, " ");
+            if (box.text[0] && len && has(s, box.text)) ui_box(&c, left - 12, y, 3, 17, 0, UI_BLUE, UI_BLUE);
+            for (int at = 0, part; at < len || !at; at += part) { /* (cut at a space, if it is too long) */
+                int in = at ? indent + 2 : 0;
+                part = len - at;
+                if (part > across - in && across > in + 10) {
+                    part = across - in;
+                    for (int k = part; k > part / 2; k--)
+                        if (s[at + k] == ' ') { part = k + 1; break; }
+                }
+                ui_mono(&c, left + in * cell, y, s + at, part, cell, 0, UI_INK);
+                y += 18;
+                if (!len) break;
+            }
+        }
+        return y + scroll + 10;
+    }
     char paragraph[2000];
     paragraph[0] = 0;
     char kind = 0; /* what the last line was */
@@ -141,7 +187,7 @@ static void draw(void) {
     int y = TOP - side_scroll;
     for (int i = 0; i < page_count; i++) {
         if (!fits(i)) continue;
-        if (y > TOP - ROW) {
+        if (y > TOP - ROW && y < win->height) {
             if (i == now || lit == i) ui_pick(c, 6, y, SIDE - 13, ROW - 2, i == now);
             ui_icon(c, 14, y + 6, 16, page[i].icon);
             ui_text_fit(c, 38, y + 6, SIDE - 50, page[i].title, UI_SIZE, 0, UI_INK);
@@ -209,7 +255,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < line_count; i++) printf("%s\n", line[i]);
         return 0;
     }
-    int w = 860, h = 580;
+    int w = 960, h = 600;
     win = gui_window_new_resizable(w, h, "Help");
     if (!win) return 1;
     gui_want_hover(win);
