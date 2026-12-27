@@ -12,6 +12,14 @@ static int moves(void) { /* (the Control panel can turn all such movement off) *
 }
 static int inside(int mx, int my, int x, int y, int w, int h) { return mx >= x && my >= y && mx < x + w && my < y + h; }
 
+static int hides; /* the line shows as stars */
+int gui_sheet_hidden(gui_window *win, void (*draw)(void), const char *text, const char *const *answers, int count, oneline *line) {
+    hides = 1;
+    int k = gui_sheet(win, draw, text, answers, count, line);
+    hides = 0;
+    return k;
+}
+
 int gui_sheet(gui_window *win, void (*draw)(void), const char *text, const char *const *answers, int count, oneline *line) {
     unsigned *behind = NULL;
     int bw = 0, bh = 0, mx = -1, my = -1, picked = -2, buttons = -1, again = 1;
@@ -62,7 +70,11 @@ int gui_sheet(gui_window *win, void (*draw)(void), const char *text, const char 
             ty = ui_paragraph(c, x + PAD, ty + 5, room, rest, UI_SIZE, UI_FAINT);
         } else ty = ui_paragraph(c, x + PAD, ty, room, first, UI_SIZE, UI_INK);
         int field_y = ty + 8;
-        if (line) ui_field(c, x + PAD, field_y, room, 28, line->text, line->caret, "");
+        if (line) {
+            char stars[sizeof(line->text)];
+            memset(stars, '*', sizeof(stars)), stars[strlen(line->text)] = 0;
+            ui_field(c, x + PAD, field_y, room, 28, hides ? stars : line->text, line->caret, "");
+        }
         int px[4], py[4], bx = x + W - PAD, by = y + 6 + H - (below ? count * 34 : 34) - 10;
         for (int i = 0; i < count; i++) { /* the first at the right, where the eye ends */
             if (below) px[i] = x + PAD, py[i] = by + i * 34, wide[i] = room;

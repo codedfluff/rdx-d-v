@@ -117,9 +117,9 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 4.5 App permissions: files, network, screen, microphone, asked for at first use, listed in the Control panel (L)
 - [ ] 4.6 Sandboxes: a program can give up rights for good; the browser's pages, image and video decoders use it (M)
 - [ ] 4.7 Firewall: rules per program and port, asks when a program starts to listen (M)
-- [ ] 4.8 A key store for passwords and certificates, opened by login; the browser saves passwords in it (M)
+- [x] 4.8 A key store for passwords and certificates, opened by login; the browser saves passwords in it (M). Opened by a master password of its own, not by the login: without accounts there is no login to open it with. No certificates (nothing here has any of its own yet)
 - [ ] 4.9 Encrypted home folders (AES-XTS), later the whole disk (L)
-- [ ] 4.10 A security log: logins, refused access, changes of settings (S)
+- [x] 4.10 A security log: logins, refused access, changes of settings (S)
 - [ ] 4.11 Switch user without closing programs (M)
 
 **Check:** a guest cannot read another's files, by any system call, tried by a test that goes through them all.
@@ -224,11 +224,11 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 10.8 Photos: library, crop, colours, albums (M)
 - [x] 10.9 Paint: layers, shapes, text, selections, transparency (M)
 - [x] 10.10 Music: library, playlists, covers, equalizer; MP3, FLAC, Ogg Vorbis (L)
-- [ ] 10.11 Video: subtitles, speed, more formats (VP9, AV1) (L)
+- [ ] 10.11 Video: subtitles (done: .srt and .vtt files beside the video), speed (done: 50 to 200 per cent, voices keep their pitch, in the browser's videos too), more formats (VP9, AV1) (L)
 - [x] 10.12 Sound recorder; a mixer with a slider per program (M)
 - [x] 10.13 Notes with check lists; sticky notes on the desktop (S)
 - [x] 10.14 Calculator: scientific, programmer's, graphs, units (S)
-- [ ] 10.15 Password manager on top of 4.8 (M)
+- [x] 10.15 Password manager on top of 4.8 (M)
 - [x] 10.16 Disk manager: what takes the space, health, formatting of marked RDX disks (M)
 - [x] 10.17 Games: Snake, Minesweeper with sizes, Chess, 2048, FreeCell (S each)
 - [ ] 10.18 3D: a software OpenGL subset with a demo and a game (L)
@@ -280,7 +280,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 13.1 A full C library (stdio, math, locale, time, pthreads, sockets with the usual names) (L)
 - [ ] 13.2 `c-comp`: all of C11, faster output, several files, libraries, assembler, linker (XL)
 - [ ] 13.3 `make` and `git` (L each)
-- [ ] 13.4 Build and run from the editor, click an error to go there (M)
+- [x] 13.4 Build and run from the editor, click an error to go there (M)
 - [ ] 13.5 Debugger: breakpoints, stepping, variables (L)
 - [ ] 13.6 Profiler with a flame graph; `strace` (M)
 - [ ] 13.7 A scripting language with windows and files: grow `rx`, or carry over Lua (M)
@@ -406,3 +406,7 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27, 7.5 and part of 7.12: this computer can talk to itself (127.0.0.1, `localhost`, its own address), also without a network card: 440 MB/s and 0.6 ms for a small page. `netstat`, `traceroute`, `packets` (in words, or as a .pcap file; only for the system), and the window "Network activity" with the speed of each program. Found with it: `ping` handed its packet to the card without telling it, so it left up to a second late and the times shown were wrong. Connections that are over no longer count against the most there may be.
 - 2026-12-27, 9.14 done: questions slide down inside the window they are about (`gui_sheet`: Writer, spreadsheet, Paint, text editor; it had been written four times), and a window to choose a font in (Writer, Ctrl+D).
 - 2026-12-27, part of 9.11: the taskbar can be at the top of the screen (Control panel, Desktop); menus, small pictures, the overview, windows side by side and icons go by it. Left and right would need buttons and a clock drawn upright: not done.
+- 2026-12-27, 4.8 and 10.15: "Passwords" and `~/.vault`: sealed with ChaCha20-Poly1305, the key from a master password (Argon2id, 64 MiB). A small keeper holds the key until the screen is locked, one logs out, or a quarter of an hour goes by. The browser offers to keep a login once the next page shows that it worked, and fills it in: by itself over https, else with Ctrl+Shift+L. New passwords, import of other browsers' .csv files, a copied password leaves the clipboard after 30 seconds and never enters its history. It does not guard against a bad program running as the same person while it is unlocked (that needs 4.5).
+- 2026-12-27, 4.10: `/etc/security.log` (logins, wrong passwords, sudo, passwords and accounts changed) and `/proc/refused` (files somebody had no right to, settings of the system changed; only since the start), both for the system only and shown by `sudo security`. No window for it. A program's refusals other than files (ending somebody else's program, reading its memory) are not in it.
+- 2026-12-27, 13.4: F5 (or "Run") in the text editor saves a C, shell or rx program and runs it; what it says is listed below the text, an error of `c-comp` or `rx` leads to its line, F5 again stops it with all it started. A program run this way has nothing to read from (no input).
+- 2026-12-27: found by the check for 13.4: `c-comp` looked for `clib.c` in the current folder, so C could only be compiled in `/`. It takes it from `/` now, wherever one is.

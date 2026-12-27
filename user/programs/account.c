@@ -27,6 +27,15 @@ static int save(void) {
     return accounts_write(all, count) == 0 ? 0 : problem(last_error());
 }
 
+/* (for the log: which change of the accounts was made) */
+static void noted(int argc, char **argv) {
+    char line[400] = "accounts:";
+    size_t n = strlen(line);
+    for (int i = 1; i < argc && n < sizeof(line); i++) n += (size_t)snprintf(line + n, sizeof(line) - n, " %s", argv[i]);
+    const char *who = getenv("SUDO_USER");
+    security_note(who ? who : "system", line);
+}
+
 static int find(const char *name) {
     for (int i = 0; name && i < count; i++)
         if (!strcmp(all[i].name, name)) return i;
@@ -165,6 +174,8 @@ static int remove_one(const char *name, int files) {
     return 0;
 }
 
+static int change(int argc, char **argv, const char *what);
+
 int main(int argc, char **argv) {
     count = accounts_read(&all);
     const char *what = argc > 1 ? argv[1] : "list";
@@ -175,6 +186,12 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (user_id() != 0) return problem("only the system can do that (sudo account ...)");
+    int bad = change(argc, argv, what);
+    if (!bad) noted(argc, argv);
+    return bad;
+}
+
+static int change(int argc, char **argv, const char *what) {
     if (!strcmp(what, "add")) return add(argc - 2, argv + 2, STANDARD);
     if (!strcmp(what, "remove") && argc > 2) return remove_one(argv[2], argc > 3 && !strcmp(argv[3], "--files"));
     if (!strcmp(what, "guest") && argc > 2) {

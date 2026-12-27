@@ -28,6 +28,10 @@ static int fits(const char *name) {
     typed[n] = 0;
     int right = account_check(name, typed);
     ask_forget(typed, sizeof(typed));
+    if (!right) { /* (a name nobody has may be a password typed in the wrong place) */
+        account a;
+        security_note(account_find(name, &a) == 0 ? name : "-", "wrong password at the login");
+    }
     return !right;
 }
 
@@ -297,6 +301,7 @@ int main(int argc, char **argv) {
             if (!isatty(0)) sleep_ms(1000);
             continue;
         }
+        security_note(all[who].name, "logged in");
         char *args[] = {"/login.exe", "--session", all[who].name, text ? "text" : NULL, NULL};
         flush();
         int pid = spawn_args(args, 0, 1, 2);
@@ -306,6 +311,7 @@ int main(int argc, char **argv) {
             continue;
         }
         wait(pid);
+        security_note(all[who].name, "logged out");
         user_end_programs(all[who].user);
         if (all[who].kind == GUEST) account_empty_home(&all[who]);
         set_foreground(NULL, 0);

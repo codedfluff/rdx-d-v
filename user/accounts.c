@@ -134,6 +134,23 @@ int account_check(const char *name, const char *password) {
     return !kept[0] || password_fits(password, kept);
 }
 
+void security_note(const char *who, const char *what) {
+    char now[24], line[700];
+    i64 size;
+    if (user_id() != 0) return;
+    if (file_stat(SECURITY_LOG, &size, NULL) == 0 && size > 256 * 1024) file_rename(SECURITY_LOG, SECURITY_LOG ".old");
+    format_time(time_now(), now);
+    size_t n = (size_t)snprintf(line, sizeof(line) - 1, "%s %s %s", now, who, what);
+    if (n > sizeof(line) - 2) n = sizeof(line) - 2;
+    for (size_t i = 0; i < n; i++) if ((unsigned char)line[i] < 32) line[i] = '?';
+    line[n++] = '\n';
+    int fd = open(SECURITY_LOG, OPEN_APPEND);
+    if (fd < 0) return;
+    file_set_mode(SECURITY_LOG, 0600); /* (before there is anything in it) */
+    fd_write(fd, line, n);
+    close(fd);
+}
+
 int account_set_password(const char *name, const char *password) {
     char hash[PASSWORD_ROOM] = "";
     size_t n = strlen(name), at = 0;

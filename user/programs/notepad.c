@@ -23,7 +23,10 @@
    cursors type at once: Ctrl+click puts one more, Ctrl+Alt+Up and Down one
    in the next line, Ctrl+D chooses the next text like the chosen one (with
    Shift all of them), Esc goes back to one. Ctrl+Shift+F looks through all
-   files of a folder; F4 goes to the next place found. What is not saved is
+   files of a folder; F4 goes to the next place found.
+   F5 (or Run) saves a program and runs it (C is compiled first; also shell
+   and rx): what it says is shown below, F4 or a click goes to the line an
+   error names, F5 again stops it. What is not saved is
    kept in ~/.recover every few seconds, and is there again after a crash.
    Ctrl+Q closes the window; what is not saved yet is asked about first. */
 #include "fileops.h"
@@ -807,8 +810,8 @@ typedef struct {
 } Button;
 
 
-enum { NEW, OPEN, SAVE, SAVE_AS, UNDO, REDO, FIND, REPLACE, TOOLS };
-static Button tool[TOOLS] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}, {"Save as", 0, 0}, {"Undo", 0, 0}, {"Redo", 0, 0}, {"Find", 0, 0}, {"Replace", 0, 0}};
+enum { NEW, OPEN, SAVE, SAVE_AS, UNDO, REDO, FIND, REPLACE, RUN, TOOLS };
+static Button tool[TOOLS] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}, {"Save as", 0, 0}, {"Undo", 0, 0}, {"Redo", 0, 0}, {"Find", 0, 0}, {"Replace", 0, 0}, {"Run", 0, 0}};
 static int hot = -1; /* the tool the pointer is over */
 
 /* Where the text begins, from the top. */
@@ -873,8 +876,8 @@ static void draw_tabs(void) {
 
 typedef struct {
     char *path;
-    int line;
-    char text[120];
+    int line;       /* 0: no place, only something a program said (see run_start) */
+    char text[200];
 } Hit;
 #define MOST_HITS 1000
 static Hit hits[MOST_HITS];
@@ -882,6 +885,21 @@ static int hit_count, hit_top, hit_on = -1;
 static char files_question[80], files_folder[256], files_what[128];
 static char **waiting; /* folders and files still to be looked at ('/' or '-' before the path) */
 static int waiting_count, waiting_room, files_seen;
+
+/* ---- running the program that is being written (the rest is further down) */
+
+static int run_pid, run_fd = -1;     /* the shell that does it, and what it says */
+static char ran[140], run_folder[256]; /* its name (empty: the list below is of places that were found) */
+static char run_state[60];
+
+static void run_stop(void) {
+    if (run_fd < 0) return;
+    kill(-run_pid, SIGKILL);
+    close(run_fd);
+    wait(run_pid);
+    run_fd = -1;
+    strcpy(run_state, "stopped");
+}
 
 static int files_add(const char *path, int is_folder, void *arg) {
     (void)arg;
@@ -915,11 +933,17 @@ static void files_stop(void) {
     while (waiting_count) free(waiting[--waiting_count]);
 }
 
-static void files_start(const char *what) {
-    files_stop();
+static void hits_forget(void) {
     for (int i = 0; i < hit_count; i++) free(hits[i].path);
     hit_count = hit_top = files_seen = 0;
     hit_on = -1;
+}
+
+static void files_start(const char *what) {
+    files_stop();
+    run_stop();
+    hits_forget();
+    ran[0] = 0;
     snprintf(files_what, sizeof(files_what), "%s", what);
     found_open = 1;
     files_of(files_folder);
@@ -983,13 +1007,18 @@ static void draw_found(void) {
     fill_rect(c, 0, y, W, 1, UI_RULE);
     snprintf(head, sizeof(head), "\"%s\" in %s: %s%d line%s, %d file%s looked at%s", files_what, files_folder, hit_count == MOST_HITS ? "the first " : "", hit_count,
              hit_count == 1 ? "" : "s", files_seen, files_seen == 1 ? "" : "s", waiting_count ? "..." : "");
+    if (ran[0]) snprintf(head, sizeof(head), "%s: %s", ran, run_state);
     ui_text_fit(c, 12, y + 6, W - 60, head, UI_SIZE, 0, UI_INK);
     for (int k = 0; k < 9; k++) fill_rect(c, W - 24 + k, y + 9 + k, 2, 1, UI_FAINT), fill_rect(c, W - 16 - k, y + 9 + k, 2, 1, UI_FAINT);
     for (int i = 0; i < HITS_SHOWN && hit_top + i < hit_count; i++) {
         const Hit *h = &hits[hit_top + i];
         int row = y + 28 + i * HIT_H, over = pointer_y >= row && pointer_y < row + HIT_H && pointer_x < W - SCROLL_W;
         if (hit_top + i == hit_on || over) ui_box(c, 3, row, W - SCROLL_W - 6, HIT_H, 2, hit_top + i == hit_on ? C_SELECT : UI_PANEL, hit_top + i == hit_on ? C_SELECT : UI_PANEL);
-        size_t skip = strlen(files_folder);
+        if (!h->line) {
+            ui_text_fit(c, 12, row + 3, W - SCROLL_W - 24, h->text, UI_SIZE, 0, UI_INK);
+            continue;
+        }
+        size_t skip = strlen(ran[0] ? run_folder : files_folder);
         char where_is[300];
         snprintf(where_is, sizeof(where_is), "%s:%d", h->path + (skip > 1 && strlen(h->path) > skip ? skip + 1 : 1), h->line);
         ui_text_fit(c, 12, row + 3, 210, where_is, UI_SIZE, 0, UI_BLUE);
@@ -1004,6 +1033,8 @@ static void hit_scroll(int to) {
 }
 
 static void hit_go(int i) { /* show a place that was found */
+    int by = i < hit_on ? -1 : 1;
+    while (i >= 0 && i < hit_count && !hits[i].line) i += by;
     if (i < 0 || i >= hit_count) return;
     hit_on = i;
     if (i < hit_top) hit_scroll(i);
@@ -1012,15 +1043,115 @@ static void hit_go(int i) { /* show a place that was found */
     more_count = 0;
     cursor = offset_of(hits[i].line - 1, 0);
     anchor = -1;
-    int at = search(cursor, files_what);
+    int at = ran[0] ? -1 : search(cursor, files_what);
     if (at >= 0 && at <= line_end(cursor)) anchor = at, cursor = at + match_len;
     top_line = hits[i].line - 1 - rows_shown() / 2;
     if (top_line < 0) top_line = 0;
 }
 
+/* A line a program said: "name:12: ..." is a place, if there is such a file. */
+static void run_line(char *line) {
+    int at_end = hit_top + HITS_SHOWN >= hit_count;
+    if (hit_count == MOST_HITS) { /* (the oldest go) */
+        for (int i = 0; i < 100; i++) free(hits[i].path);
+        memmove(hits, hits + 100, sizeof(Hit) * (MOST_HITS - 100));
+        hit_count -= 100, hit_top = hit_top > 100 ? hit_top - 100 : 0, hit_on = hit_on >= 100 ? hit_on - 100 : -1;
+    }
+    Hit *h = &hits[hit_count];
+    char full[300];
+    const char *say = line, *colon = strchr(line, ':');
+    h->path = NULL, h->line = 0;
+    if (colon && colon > line && colon - line < 200 && is_digit(colon[1])) {
+        int n = (int)(colon - line), number = atoi(colon + 1);
+        const char *p = colon + 1;
+        while (is_digit(*p)) p++;
+        if (line[0] == '/') snprintf(full, sizeof(full), "%.*s", n, line);
+        else snprintf(full, sizeof(full), "%s/%.*s", strcmp(run_folder, "/") ? run_folder : "", n, line);
+        if (*p == ':' && number > 0 && file_stat(full, NULL, NULL) == 0 && (h->path = malloc(strlen(full) + 1))) {
+            strcpy(h->path, full), h->line = number;
+            for (say = p + 1; *say == ' '; say++) {}
+        }
+    }
+    snprintf(h->text, sizeof(h->text), "%s", say);
+    utf8_trim(h->text);
+    hit_count++;
+    if (at_end) hit_scroll(hit_count);
+}
+
+/* Something came from it (or it is over). */
+static void run_look(void) {
+    static char line[1000];
+    static int n;
+    char some[4096];
+    pollfd p = {run_fd, POLLIN, 0};
+    u64 until = uptime_ms() + 30; /* (a program that says much does not keep the editor from working) */
+    while (run_fd >= 0 && uptime_ms() < until && poll(&p, 1, 0) > 0) {
+        i64 got = read(run_fd, some, sizeof(some));
+        for (i64 i = 0; i < got; i++) {
+            if (some[i] == '\n' || n == sizeof(line) - 1) line[n] = 0, run_line(line), n = 0;
+            if (some[i] == '\t') some[i] = ' ';
+            if ((unsigned char)some[i] >= 32) line[n++] = some[i];
+        }
+        if (got > 0) continue;
+        if (n) line[n] = 0, run_line(line), n = 0;
+        close(run_fd);
+        run_fd = -1;
+        int code = wait(run_pid);
+        snprintf(run_state, sizeof(run_state), code ? "it ended with %d" : "it has ended", code);
+        if (code)
+            for (int i = 0; i < hit_count; i++)
+                if (hits[i].line) { hit_go(i); break; } /* (straight to the first error) */
+    }
+}
+
+static int can_run(void) {
+    size_t n = strlen(path);
+    return language() == L_RX || (n > 2 && !strcmp(path + n - 2, ".c")) || (n > 3 && !strcmp(path + n - 3, ".sh"));
+}
+
+static void run_start(void) {
+    char script[1400], quoted[700], ends[1] = "";
+    size_t n = 0;
+    if (run_fd >= 0) { run_stop(); return; }
+    if (!can_run()) { say(path[0] ? "Only C, shell and rx programs can be run" : "Save it first, as name.c, name.sh or name.rx", ends); return; }
+    if ((unsaved(doc) || file_stat(path, NULL, NULL) != 0) && !save(path)) return;
+    const char *name = path_name(path);
+    if (path[0] == '/') snprintf(run_folder, sizeof(run_folder), "%.*s", name - path > 1 ? (int)(name - path) - 1 : 1, path);
+    else getcwd(run_folder, sizeof(run_folder));
+    /* the folder and the name, each as one word for the shell, whatever is in them */
+    const char *words[] = {run_folder, name}, *at[2];
+    for (int w = 0; w < 2; w++) {
+        at[w] = quoted + n;
+        quoted[n++] = '\'';
+        for (const char *p = words[w]; *p && n < sizeof(quoted) - 12; p++) {
+            if (*p == '\'') memcpy(quoted + n, "'\\''", 4), n += 4;
+            else quoted[n++] = *p;
+        }
+        quoted[n++] = '\'', quoted[n++] = 0;
+    }
+    if (language() == L_C) {
+        snprintf(script, sizeof(script), "cd %s && c-comp %s && f=%s && \"./${f%%.c}.exe\"", at[0], at[1], at[1]);
+    } else snprintf(script, sizeof(script), "cd %s && %s %s", at[0], language() == L_RX ? "rx" : "sh", at[1]);
+    int out[2], in[2];
+    if (pipe(out) != 0) return;
+    if (pipe(in) != 0) { close(out[0]), close(out[1]); return; }
+    char *args[] = {"sh", "-c", script, NULL};
+    job_lead(1); /* (so that it can be stopped with all it started) */
+    run_pid = spawn_args(args, in[0], out[1], out[1]);
+    job_lead(0);
+    close(in[0]), close(in[1]), close(out[1]); /* (it has nothing to read) */
+    if (run_pid < 0) { close(out[0]), say("It cannot be started: ", last_error()); return; }
+    files_stop();
+    hits_forget();
+    run_fd = out[0], found_open = 1;
+    snprintf(ran, sizeof(ran), "%s", name);
+    strcpy(run_state, "running (F5 stops it)");
+}
+
 static void draw(void) {
     canvas *c = &win->pixels;
     int W = win->width, H = win->height, top = text_top();
+    tool[RUN].label = run_fd >= 0 ? "Stop" : "Run";
     fill_rect(c, 0, 0, W, H, ui_theme(0xFFFFFF));
     gui_pointer(win, text_x() - 6, top, W - text_x() - 8, H - top - BOTTOM, POINT_TEXT);
     /* The toolbar: buttons, then the file's name. */
@@ -1028,6 +1159,7 @@ static void draw(void) {
     int x = 8;
     for (int i = 0; i < TOOLS; i++) {
         int off = (i == UNDO && !undo_count) || (i == REDO && !redo_count);
+        if (i == RUN && run_fd < 0 && !can_run()) { tool[i].x = tool[i].w = 0; continue; }
         if (i == UNDO || i == FIND) x += 10;
         tool[i].x = x;
         tool[i].w = ui_text_width(tool[i].label, UI_SIZE, 0) + 24;
@@ -1405,6 +1537,10 @@ static int key(int k) {
         ask(ASK_FILES);
         return 1;
     }
+    if (k == KEY_F1 + 4) {
+        run_start();
+        return 1;
+    }
     if (k == KEY_F1 + 3) {
         hit_go(shift ? hit_on - 1 : hit_on + 1);
         return 1;
@@ -1664,6 +1800,7 @@ static int click(int x, int y) {
         else if (on == REPLACE) ask(ASK_REPLACE);
         else if (on == UNDO) anchor = -1, undo();
         else if (on == REDO) anchor = -1, redo();
+        else if (on == RUN) run_start();
         else if (on == SAVE && path[0]) save(path);
         else save_as();
         return 0;
@@ -1757,8 +1894,14 @@ int main(int argc, char **argv) {
     if (!doc_make(0)) return 1;
     doc_take(0);
     int back = recover_all();
-    if (argc > 1 && !open_file(argv[1]) && (blank() || tab_new())) {
-        strncpy(path, argv[1], sizeof(path) - 1); /* a new file of that name */
+    char named[300] = ""; /* (whole: so that it is known again when somebody else names it) */
+    if (argc > 1) {
+        if (argv[1][0] != '/') getcwd(named, sizeof(named));
+        size_t n = strlen(named);
+        snprintf(named + n, sizeof(named) - n, "%s%s", argv[1][0] == '/' || (n && named[n - 1] == '/') ? "" : "/", !strncmp(argv[1], "./", 2) ? argv[1] + 2 : argv[1]);
+    }
+    if (argc > 1 && !open_file(named) && (blank() || tab_new())) {
+        strncpy(path, named, sizeof(path) - 1); /* a new file of that name */
         say("New file: ", argv[1]);
     }
     if (back && argc > 1) say("What was not saved when the editor stopped is here again", NULL);
@@ -1780,11 +1923,16 @@ int main(int argc, char **argv) {
         }
         if (closing) break;
         int to_keep = changes != kept && unsaved(doc);
-        int got = gui_next(&m, waiting_count ? 0 : to_keep ? 1500 : -1);
+        int got = gui_next(&m, waiting_count ? 0 : run_fd >= 0 ? 50 : to_keep ? 1500 : -1);
         if (got < 0) return 0;
-        if (to_keep && ((got == 0 && !waiting_count) || uptime_ms() - kept_when > 8000)) {
+        if (to_keep && ((got == 0 && !waiting_count && run_fd < 0) || uptime_ms() - kept_when > 8000)) {
             recover_keep();
             kept_when = uptime_ms();
+        }
+        if (run_fd >= 0) {
+            int had = hit_count;
+            run_look();
+            if (hit_count != had || run_fd < 0) draw();
         }
         if (got == 0) {
             static u64 drawn;
@@ -1858,6 +2006,7 @@ int main(int argc, char **argv) {
             draw();
         }
     }
+    run_stop();
     gui_window_close(win);
     return 0;
 }

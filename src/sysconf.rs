@@ -281,6 +281,9 @@ pub fn write(data: &[u8]) -> Result<(), &'static str> {
     let mut set_time = None;
     let mut eject = false;
     for (name, value) in changes {
+        if name.starts_with("net.") || name.starts_with("disk.") || name == "clock.set" {
+            crate::guard::note("setting", &alloc::format!("{}={}", name, value));
+        }
         if ACTIONS.contains(&name.as_str()) {
             renew |= name == "net.renew";
             eject |= name == "disk.eject";

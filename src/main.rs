@@ -35,6 +35,7 @@ mod fs;
 mod fwcfg;
 mod input;
 mod keyboard;
+mod guard;
 mod klog;
 mod layouts;
 mod local;

@@ -13,6 +13,9 @@
    done). The window must have asked for gui_want_hover to light the buttons. */
 int gui_sheet(gui_window *win, void (*draw)(void), const char *text, const char *const *answers, int count, oneline *line);
 
+/* The same, but what is typed shows as stars. */
+int gui_sheet_hidden(gui_window *win, void (*draw)(void), const char *text, const char *const *answers, int count, oneline *line);
+
 typedef struct {
     int face;         /* 0 as usual, 1 Sans, 2 Serif, 3 Mono */
     int size;         /* in half points */

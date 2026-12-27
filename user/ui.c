@@ -619,7 +619,7 @@ int ui_icon_for_command(const char *command) {
         {"calc", ICON_CALCULATOR}, {"mines", ICON_MINES}, {"monitor", ICON_MONITOR}, {"control", ICON_CONTROL}, {"settings", ICON_CONTROL},
         {"imgview", ICON_PICTURE}, {"logview", ICON_LOG}, {"desktop", ICON_RDX}, {"about", ICON_RDX}, {"play", ICON_SOUND}, {"volume", ICON_SOUND},
         {"media", ICON_VIDEO}, {"clock", ICON_CLOCK}, {"solitaire", ICON_CARDS}, {"blocks", ICON_BLOCKS}, {"doom", ICON_DOOM},
-        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS}, {"pdf", ICON_PDF}, {"recorder", ICON_MICROPHONE}, {"sheet", ICON_TABLE}, {"writer", ICON_WRITER}, {"photos", ICON_PHOTOS}, {"keys", ICON_MOUSE}, {"usage", ICON_CLOCK}, {"space", ICON_DISK}, {"netwatch", ICON_NETWORK}, {"chess", ICON_CHESS}, {"snake", ICON_SNAKE}, {"2048", ICON_2048}, {"freecell", ICON_FREECELL},
+        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS}, {"pdf", ICON_PDF}, {"recorder", ICON_MICROPHONE}, {"sheet", ICON_TABLE}, {"writer", ICON_WRITER}, {"photos", ICON_PHOTOS}, {"keys", ICON_MOUSE}, {"usage", ICON_CLOCK}, {"space", ICON_DISK}, {"passwords", ICON_LOCK}, {"netwatch", ICON_NETWORK}, {"chess", ICON_CHESS}, {"snake", ICON_SNAKE}, {"2048", ICON_2048}, {"freecell", ICON_FREECELL},
         {"help", ICON_HELP}, {"tour", ICON_RDX}, {"run", ICON_TERMINAL}, {"crashlog", ICON_WARNING}, {"setup", ICON_PROGRAM}, {"copying", ICON_FOLDER},
     };
     char name[60];

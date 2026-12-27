@@ -336,13 +336,20 @@ fn cwd() -> String {
 
 /// Resolve a user-supplied path against the process's working directory.
 fn resolve_user(addr: u64) -> Option<String> {
-    user_string(addr, 256).map(|path| fs::resolve(&cwd(), &path))
+    let key = user_string(addr, 256).map(|path| fs::resolve(&cwd(), &path))?;
+    if let Some(process) = sched::current_process().filter(|_| sched::who().0 != 0) {
+        let copy = key.clone();
+        let old = core::mem::replace(&mut *process.last_path.lock(), copy);
+        drop(old);
+    }
+    Some(key)
 }
 
 /// Record why a system call is failing (for `last_error`) and return -1.
 fn fail(reason: &'static str) -> u64 {
     if let Some(process) = sched::current_process() {
         *process.last_error.lock() = reason;
+        crate::guard::refused(reason);
     }
     ERROR
 }

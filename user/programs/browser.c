@@ -12,6 +12,7 @@
    load the page again (Ctrl+R) and go home. Tabs: Ctrl+T or + makes one,
    Ctrl+W, a middle click or its x closes one, Ctrl+Shift+T brings it back,
    Ctrl+Tab and Ctrl+1 to 9 go to another. Ctrl+N is another window,
+   Ctrl+Shift+L fills in a login that is kept (see "passwords"),
    Ctrl+Shift+N a private one: no history, cookies, stored pages or list of
    tabs stay from it (what is saved from it stays, and the sites and the
    network still see who asks). The star (Ctrl+D) keeps a page
@@ -1378,7 +1379,9 @@ static void add_field(char *out, size_t max, const char *name, const char *value
 static void go(const char *url, int remember, const char *post);
 
 /* Submit the form `form`, pressed by `submitter` (or NULL). */
+static void login_sent(Node *form); /* (web/logins.c) */
 static void submit(Node *form, Node *submitter) {
+    login_sent(form);
     if (js_fire(form, "submit", 1, 1)) return; /* a script handled it */
     static char data[8192];
     data[0] = 0;
@@ -3010,6 +3013,8 @@ static void reader_toggle(void) {
     }
 }
 
+#include "web/logins.c"
+
 static int tab_key(int k, int mods) {
     if (k == KEY_F1 + 2) { /* F3 */
         if (find_open || find_words[0]) {
@@ -3032,6 +3037,7 @@ static int tab_key(int k, int mods) {
     else if (k == '-' || k == '_') zoom_step(-1);
     else if (k == '0') zoom_set(100);
     else if (k == CTRL('O') && (mods & MOD_SHIFT)) go(PLACES_PAGE, 1, NULL);
+    else if (k == CTRL('L') && (mods & MOD_SHIFT)) login_fill(1);
     else if (k == CTRL('B') && (mods & MOD_SHIFT)) {
         gui_setting_set("browser_marks", marks_h ? "0" : NULL);
         marks_changed();
@@ -3073,10 +3079,12 @@ static void page_menu(int x, int y) {
         field_look(field);
         draw();
         int chosen = field_chosen(&a, &b);
-        const gui_menu_item in_field[] = {{"Cut", "Ctrl+X", 0, !chosen}, {"Copy", "Ctrl+C", 0, !chosen}, {"Paste", "Ctrl+V", 0, !gui_clipboard_get(some, 2)}, {NULL, NULL, 0, 0}, {"Select all", "Ctrl+A", 0, 0}};
+        int which, secret_one = login_field(field, &which);
+        const gui_menu_item in_field[] = {{"Cut", "Ctrl+X", 0, !chosen}, {"Copy", "Ctrl+C", 0, !chosen}, {"Paste", "Ctrl+V", 0, !gui_clipboard_get(some, 2)}, {NULL, NULL, 0, 0}, {"Select all", "Ctrl+A", 0, 0}, {"Fill in the login", "Ctrl+Shift+L", ICON_LOCK, 0}};
         static const int KEYS[] = {CTRL('X'), CTRL('C'), CTRL('V'), 0, CTRL('A')};
-        int pick = gui_menu(win, x, y, in_field, 5);
-        if (pick >= 0) type_into(field, KEYS[pick]);
+        int pick = gui_menu(win, x, y, in_field, secret_one ? 6 : 5);
+        if (pick == 5) login_fill(1);
+        else if (pick >= 0) type_into(field, KEYS[pick]);
         return;
     }
 #define ADD(text, key, picture_of, is_off, action) (items[n] = (gui_menu_item){text, key, picture_of, is_off}, what[n++] = action)
@@ -3306,7 +3314,7 @@ static void window_alive_here(void) {
                     if (!tab_key(m.a, m.d)) key(m.a);
                     continue;
                 }
-                if (m.type == MSG_KEY && m.a == CTRL('L')) {
+                if (m.type == MSG_KEY && m.a == CTRL('L') && !(m.d & MOD_SHIFT)) {
                     start_editing();
                     draw();
                     continue;
@@ -3422,6 +3430,7 @@ int main(int argc, char **argv) {
         int left = unfinished, wait = left ? 0 : realms_next_timer();
         if (downloads_running() && (wait < 0 || wait > 200)) wait = 200;
         if (fresh_count && (wait < 0 || wait > 500)) wait = 500; /* (there is something to be saved soon) */
+        if (login_new.site[0] && (wait < 0 || wait > 500)) wait = 500;
         int got = next_message(&m, wait);
         looked_at = uptime_ms();
         longest_blind = 0;
@@ -3463,6 +3472,7 @@ int main(int argc, char **argv) {
         }
         visit_note(current_url, page_title, page_failed);
         visits_save(0);
+        login_look();
         tab_tell();
     }
     mutex_lock(&fetch_lock);

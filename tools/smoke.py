@@ -839,6 +839,30 @@ try:
         print("to itself:", re.findall(r"(\d+) KB/s", log[at:])[-1:], "KB/s")
         check("3000 connections in a row, over sooner than they are forgotten", run("for i in $(seq 30); do netbench localhost 8099 /own.txt /own.txt | tail -1 >> /n.txt; done; wc -l < /n.txt; rm /n.txt", "\n30\r\n", 60) and wait_for("rdx> ", 5))
         run("pkill httpd; rm /own.txt /own2.txt /b.exe /h.txt", "rdx> ")
+        # ---- passwords, encrypted behind one ----
+        def passwords(args, *answers):
+            send(f"passwords {args}\r".encode())
+            for ask, say in answers:
+                if not wait_for(ask, 10):
+                    return False
+                time.sleep(0.2)
+                send(say.encode() + b"\r")
+            return True
+        at = len(log)
+        kept = passwords("--add example.com alice", ("A new master password: ", "easy1")) and wait_for("too easy to guess", 5) and wait_for("rdx> ", 5)
+        kept = kept and passwords("--add example.com alice", ("A new master password: ", "nine blue cats swim"), ("The password: ", "geheim-Wort")) and wait_for("rdx> ", 15)
+        kept = kept and run("passwords --get example.com", "geheim-Wort\r\n") and wait_for("rdx> ", 5)
+        check("passwords: kept behind a master password, there while unlocked, not to be read in the file or on the screen",
+              kept and run("grep -c geheim /.vault; grep -c alice /.vault; ls -l /.vault", "-rw-------") and wait_for("rdx> ", 5) and len(re.findall(r"\r\n0\r\n\[grep\.exe exited with code 1\]", log[at:])) == 2 and "nine blue" not in log[at:])
+        shut = run("passwords --lock", "rdx> ") and passwords("--get example.com", ("Master password: ", "nine blue cats swam")) and wait_for("that is not the password", 10) and wait_for("rdx> ", 5)
+        shut = shut and passwords("--get example.com", ("Master password: ", "nine blue cats swim")) and wait_for("geheim-Wort\r\n", 10) and wait_for("rdx> ", 5)
+        run("passwords --lock; echo x >> /.vault", "rdx> ")
+        shut = shut and passwords("--list", ("Master password: ", "nine blue cats swim")) and wait_for("the file was changed", 10) and wait_for("rdx> ", 5)
+        check("...locked, only the right one opens them, and a changed file is noticed", shut)
+        at = len(log)
+        run("rm /.vault; passwords --make 24; passwords --make 24", "rdx> ")
+        made = re.findall(r"\n([!-~]{24})\r", log[at:])
+        check("...and new ones that nobody can guess", len(made) == 2 and made[0] != made[1])
         at = len(log)
         check("what takes the space: a folder's largest things first", run("mkdir sp; mkdir sp/in; cp /edit.exe sp/in/a.bin; echo x > sp/b.txt; space --list sp", "in 2 files") and wait_for("rdx> ", 5)
               and re.search(r"KB  in/\r?\n +2 bytes  b.txt", log[at:]) is not None)
@@ -1427,6 +1451,24 @@ try:
               and "new 1.txt\r\nnew 2.txt\r\nnew 3.txt\r\n" in log[-300:] and all(w in log[-200:] for w in ("one\r\n", "two\r\n", "old\r\n", "1.txt\r\n2.txt\r\nq.txt\r\n"))
               and run("cat /fd/a/q.txt", "inside\r\n") and wait_for("rdx> ", 5))
         run("rm -r /fd /Trash", "rdx> ")
+        # Build and run from the editor: an error leads to its line, and once that is right the program runs.
+        run("mkdir /ed", "rdx> ")
+        run(r"""printf '#include "rdx.h"\nint main(void) {\n    nonsense here;\n    file_write("/ed/ran.txt", "it runs", 7);\n    return 0;\n}\n' > /ed/p.c""", "rdx> ")
+        run('desktop "notepad /ed/p.c"', "desktop: running on a", 15)
+        time.sleep(2.0)
+        tap("f5")
+        time.sleep(3.0)
+        tap("shift-end")
+        type_keys("    int right;")
+        tap("f5")
+        time.sleep(3.0)
+        tap("meta_l")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("text editor: F5 builds and runs a program, and an error leads to its line",
+              run("cat /ed/ran.txt; echo ' <'; cat /ed/p.c; rm -r /ed; echo th''at is it", "that is it", 10) and wait_for("rdx> ", 5) and "it runs <\r\n" in log[-700:] and "{\r\n    int right;\r\n    file_write" in log[-700:])
         # The text editor: several cursors, tabs, looking through files, and what was not saved after it was stopped.
         run("mkdir /ed; echo find apple here > /ed/x.txt; echo no > /ed/y.txt; echo and Apple > /ed/z.txt", "rdx> ")
         run('desktop "notepad /ed/new.txt"', "desktop: running on a", 15)
@@ -2105,6 +2147,11 @@ try:
         check("MP3, FLAC, Ogg Vorbis and M4A are decoded, and gone about in to the sample",
               run("play -check snd1.mp3 snd2.flac snd3.ogg snd4.m4a snd5.mp3", "snd5.mp3: MP3, 26460 samples, loudness", 30) and wait_for("all right", 5) and wait_for("rdx> ", 5)
               and [int(n) for n in re.findall(r"samples, loudness (\d+): all right", log[-900:])][-5:] == SOUNDS_LOUD)
+        at = len(log)
+        run("play -speed 200 -to /quick.wav snd5.mp3; play -speed 50 -to /slow.wav snd5.mp3; play -check /quick.wav /slow.wav; rm /quick.wav /slow.wav", "slow.wav: WAV", 20)
+        wait_for("all right", 5), wait_for("rdx> ", 5)
+        long = [int(n) for n in re.findall(r"WAV, (\d+) samples, loudness", log[at:])]
+        check(f"sound at another speed lasts as long as it should ({long} samples of 26460)", len(long) == 2 and 11000 < long[0] <= 13312 and 48000 < long[1] <= 53248)
         run("mkdir -p ~/Music/Kurz; cp snd1.mp3 snd2.flac snd3.ogg snd4.m4a ~/Music/Kurz; cp snd5.mp3 ~/Music", "rdx> ")
         check("the music player knows what songs there are",
               run("music --list", "Die Probe / Kurz / 1 / Eins  0:01\r\nDie Probe / Kurz / 2 / Zwei  0:01\r\nDie Probe / Kurz / 3 / Drei  0:01\r\nDie Probe / Kurz / 4 / Vier  0:01\r\nThe Others / ? / 5 / F\u00fcnf  0:01\r\n", 20))
@@ -2432,7 +2479,7 @@ try:
               run("ptyrun", "pseudo-terminal", 10) and wait_for("rdx> ", 10)
               and run("tty", "a terminal\r\n") and wait_for("rdx> ", 5))
         check("pipes, directories and screen control work inside it",
-              run("ls /proc | wc -l", "23\r\n") and wait_for("rdx> ", 5)
+              run("ls /proc | wc -l", "24\r\n") and wait_for("rdx> ", 5)
               and run("cd /proc", "rdx/proc> ") and run("cd /", "rdx> ")
               and run("top -n 1", "ptyrun.exe", 15) and wait_for("rdx> ", 5))
         send(b"sleep 100000\r")
@@ -2847,6 +2894,42 @@ try:
         type_keys("log out\r")
         wait_for("desktop: logged out", 10)
         wait_for("rdx> ", 5)
+        # A login is offered to be kept, and filled in the next time.
+        page = f"http://10.0.2.2:{PAGES_PORT}/login.html"
+        run("rm /.vault", "rdx> ")
+        run(f'desktop "browser {page}"', "desktop: running on a", 15)
+        time.sleep(5.0)
+        tap("tab")
+        type_keys("alice\t")
+        type_keys("open sesame 7\r")
+        time.sleep(3.0)
+        first = "/loggedin.html?user=alice&pw=open+sesame+7" in ASKED_AT
+        type_keys("\r")                     # Keep it
+        time.sleep(1.0)
+        for _ in range(2):                  # (a master password, twice)
+            type_keys("five wet horses sing\r")
+            time.sleep(1.5)
+        time.sleep(3.0)
+        ASKED_AT.pop("/loggedin.html?user=alice&pw=open+sesame+7", None)
+        tap("ctrl-l")
+        time.sleep(0.5)
+        type_keys(page + "?2\r")
+        time.sleep(4.0)
+        tap("ctrl-shift-l")
+        time.sleep(1.5)
+        type_keys("\r")
+        time.sleep(3.0)
+        again = "/loggedin.html?user=alice&pw=open+sesame+7" in ASKED_AT
+        tap("meta_l")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        send(b"passwords --get 10.0.2.2 alice\r")
+        asked = wait_for("Master password: ", 5)  # (logging out has locked them)
+        send(b"five wet horses sing\r")
+        check(f"the browser keeps a login and fills it in again ({first}, {again}, {asked})", first and again and asked and wait_for("open sesame 7\r\n", 10) and wait_for("rdx> ", 5))
+        run("passwords --lock; rm /.vault", "rdx> ")
         run("rm -r /.browser", "rdx> ")
         check(f"while a script runs the window takes an address and leaves the page (after {left:.1f} s, not 8)", 2 < left < 7.5)
         ok = run(f"netbench 10.0.2.2 {WEB_PORT} /small.txt /big.txt", "KB/s", 60) and wait_for("rdx> ", 5)
@@ -3641,7 +3724,7 @@ try:
               and run("sleep 3; cat mine.txt; ls /etc/hers", "uid=1000(anna) gid=100(users)", 10) and wait_for("> ", 5) and run("tasks log", "not allowed") and wait_for("> ", 5))
         run("tasks remove 1; rm mine.txt tasks.cfg tasks.log", "> ")
         # Watching everything tells her nothing of what she may not see.
-        run(" changes -d -n 3 / > seen & sleep 300ms", "> ")  # (blanks in front: or her history is what changes)
+        run(" changes -d -n 5 / > seen & sleep 300ms", "> ")  # (blanks in front: or her history is what changes)
         typed(" sudo sh -c 'mkdir /tmp/shared; echo x > /home/ben/surprise-party; mkdir /home/ben/hidden; echo y > /tmp/shared/open'", "first-word", expect="> ")
         check("somebody who watches all folders hears only of what they may see",
               run(" sleep 500ms; echo z > last; sleep 500ms; cat seen; echo th''at is it", "th" + "at is it", 10) and wait_for("> ", 5)
@@ -3705,6 +3788,13 @@ try:
         check("the changed password holds after a restart", wait_for("Name: ", 60) and enter("anna", "second-word") and run("cat secret.txt", "the-owl-flies") and wait_for("> ", 5))
         check("accounts can be removed again", typed("sudo account remove ben --files", "second-word", expect="has no account any more") and wait_for("> ", 5)
               and typed("sudo account remove anna", "second-word", expect="only administrator") and wait_for("> ", 5))
+        run("cat /etc/passwords; cat /home/ben/x", "> ")
+        at = len(log)
+        seen = typed("sudo security anna", "second-word", expect="refused: /etc/passwords (cat.exe)") and wait_for("> ", 5)
+        said = [" logged in", " wrong password at sudo", " password changed", " allowed: sudo whoami", " accounts: remove ben --files"]
+        check("the security log has the logins, sudo, passwords, accounts and what was refused; only the system reads it",
+              seen and all(f" anna{s}\r\n" in log[at:] for s in said) and "second-word" not in log[at:]
+              and run("security", "only the system") and wait_for("> ", 5) and run("cat /etc/security.log", "not allowed") and wait_for("> ", 5) and run("cat /proc/refused", "only the system") and wait_for("> ", 5))
         stop_qemu()
 
         # The power goes in the middle of upgrades: one version or the other is there, whole.

@@ -98,6 +98,7 @@ to search for, Enter. The buttons beside it go back (Backspace), forward,
 load the page again (Ctrl+R) and go home. Tabs: Ctrl+T or + makes one,
 Ctrl+W, a middle click or its x closes one, Ctrl+Shift+T brings it back,
 Ctrl+Tab and Ctrl+1 to 9 go to another. Ctrl+N is another window,
+Ctrl+Shift+L fills in a login that is kept (see "passwords"),
 Ctrl+Shift+N a private one: no history, cookies, stored pages or list of
 tabs stay from it (what is saved from it stays, and the sites and the
 network still see who asks). The star (Ctrl+D) keeps a page
@@ -768,7 +769,10 @@ media [file or folder]   (without one: /Music)
 The list at the right has everything playable in the file's folder; one
 follows the other. Space pauses, Left and Right go 5 seconds back and on,
 Up and Down change the loudness, n and p go to the next and the one
-before, r repeats (all, one, nothing), l hides the list, o opens.
+before, r repeats (all, one, nothing), l hides the list, o opens. [ and ]
+play slower and faster (half to double; voices keep their pitch).
+Subtitles are taken from a .srt or .vtt file with the same name beside the
+video (film.srt, film.en.srt); c hides and shows them.
 
 #### mem
 memory in use. The kernel keeps this as the file /proc/mem.
@@ -907,7 +911,10 @@ Several texts are open in tabs: Ctrl+T, Ctrl+W, Ctrl+Tab. Several
 cursors type at once: Ctrl+click puts one more, Ctrl+Alt+Up and Down one
 in the next line, Ctrl+D chooses the next text like the chosen one (with
 Shift all of them), Esc goes back to one. Ctrl+Shift+F looks through all
-files of a folder; F4 goes to the next place found. What is not saved is
+files of a folder; F4 goes to the next place found.
+F5 (or Run) saves a program and runs it (C is compiled first; also shell
+and rx): what it says is shown below, F4 or a click goes to the line an
+error names, F5 again stops it. What is not saved is
 kept in ~/.recover every few seconds, and is there again after a crash.
 Ctrl+Q closes the window; what is not saved yet is asked about first.
 
@@ -995,6 +1002,23 @@ Usage: passwd            your own
        passwd -d [NAME]  take it away: then none is asked for
 It always runs as the system (see TRUSTED in src/exec.rs).
 
+#### passwords
+keeps your passwords, encrypted, behind one master password.
+Usage: passwords                      the window
+       passwords --list               which there are (asks for the master password)
+       passwords --get SITE [USER]    prints one
+       passwords --add SITE USER      asks for it
+       passwords --make [LENGTH]      a new one that nobody can guess
+       passwords --lock               locks them now
+
+They are in ~/.vault. The browser offers to save what you log in with, and
+fills it in the next time. Unlocked they stay until the screen is locked,
+you log out, or a quarter of an hour has passed without use.
+A copied password leaves the clipboard after half a minute, and the
+clipboard's history does not get it. There is no way back into the file
+without the master password.
+"Import" reads the .csv file that Chrome, Edge or Firefox can export.
+
 #### patch
 make the changes that diff wrote down: diff -u old new > p; patch old p
 Usage: patch [-p N] [-R] [-s] [--dry-run] [-i PATCH] [FILE [PATCH]]
@@ -1079,6 +1103,8 @@ play -to new.wav song.mp3  turn it into a WAV file
 play -check song.mp3       go to many places in it and see that the same
                            is heard there as when all of it is played
 play -tone 440 500         440 Hz for 500 ms
+play -speed 150 ...        any of these, half as fast again (25 to 400
+                           per cent; voices keep their pitch)
 
 #### poke
 look into a running program's memory, and change it.
@@ -1223,6 +1249,18 @@ find files by their names and by what is in them
 Usage: search [-n COUNT] [-in FOLDER] WORDS...
   All words have to be there; "several words" in quotes (inside of '...')
   exactly so. It asks the index that is kept in the background.
+
+#### security
+who logged in, what sudo was used for, whose password or account
+was changed, what was refused, and which settings of the system changed.
+Usage: sudo security            all of it, the newest at the end
+       sudo security NAME       only what one person did
+       sudo security --refused  only what was refused
+Logins, sudo, passwords and accounts are in /etc/security.log (when it is
+longer than 256 KB it becomes security.log.old, and a new one begins). The
+files that were refused and the settings are only kept until RDX is started
+again. A refused file is mostly harmless: "du" or "find" looking into a
+folder that is somebody else's.
 
 #### sed
 change text as it passes: sed [-n] [-E] [-i] [-e SCRIPT] [-f FILE] [SCRIPT] [files]
@@ -1650,6 +1688,12 @@ stays in ~/usage.cfg, for 60 days, and goes nowhere else.
 
 #### usb
 USB controllers, keyboards and drives. The kernel keeps this as the file /proc/usb.
+
+#### vaultkeeper
+holds the key to the saved passwords while they are unlocked
+(started by the programs that need it; see "passwords"). It gives the key
+only to programs of its own user, and forgets it and ends when the screen
+is locked, at log-out, or when nobody asked for a quarter of an hour.
 
 #### volume
 show or set how loud RDX is: volume, volume 40, volume +10,

@@ -43,6 +43,7 @@
 #include "fileops.h"
 #include "package.h"
 #include "tools.h"
+#include "vault.h"
 
 #define MAX_WINDOWS 32
 #define MAX_CLIENTS 24
@@ -1722,6 +1723,7 @@ static u64 lock_wait_until, last_input_ms, lock_minute;
 
 static void lock_screen(void) {
     if (locked) return;
+    vault_lock();
     if (user_id()) { /* with accounts the system does it, above everything here */
         char *args[] = {"/login.exe", "--lock", NULL};
         last_input_ms = uptime_ms();
@@ -2679,6 +2681,7 @@ int main(int argc, char **argv) {
         send_to(i, MSG_BYE, 0, 0, 0, 0, NULL); /* (or it would wait for the desktop to come back) */
         drop_client(i);
     }
+    vault_lock();
     shm_unlink(PLACES);
     close(listener);
     close(events);

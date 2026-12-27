@@ -2169,7 +2169,7 @@ int main(int argc, char **argv) {
     /* The user's file is read after the runtime library. */
     cur_file = source;
     push_input(load_file(source), source, 1, NULL);
-    push_input(load_file("clib.c"), "clib.c", 1, NULL);
+    push_input(load_file("/clib.c"), "clib.c", 1, NULL);
     next();
     while (tok.kind != TK_EOF) global_decl();
 

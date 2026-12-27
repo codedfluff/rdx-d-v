@@ -6,9 +6,14 @@
    The list at the right has everything playable in the file's folder; one
    follows the other. Space pauses, Left and Right go 5 seconds back and on,
    Up and Down change the loudness, n and p go to the next and the one
-   before, r repeats (all, one, nothing), l hides the list, o opens. */
+   before, r repeats (all, one, nothing), l hides the list, o opens. [ and ]
+   play slower and faster (half to double; voices keep their pitch).
+   Subtitles are taken from a .srt or .vtt file with the same name beside the
+   video (film.srt, film.en.srt); c hides and shows them. */
 #include "gui.h"
+#include "media/captions.h"
 #include "media/player.h"
+#include "media/stretch.h"
 #include "ui.h"
 
 #define BAR_H 74
@@ -23,8 +28,10 @@ static int item_count, item_now = -1, first, list_shown = 1;
 static int volume = 80, repeat; /* repeat: 0 no, 1 all, 2 this one */
 static int hot = -1, held;      /* held: 1 the place, 2 the volume */
 static char error[120];
+static Captions captions;
+static int captions_shown = 1, speed = 100;
 
-enum { PREVIOUS, PLAY, NEXT, REPEAT, LIST, OPEN, BUTTONS, PLACE, LOUDNESS, SCROLL, ROWS = 100 };
+enum { PREVIOUS, PLAY, NEXT, REPEAT, LIST, OPEN, SPEED, TEXT, BUTTONS, PLACE, LOUDNESS, SCROLL, ROWS = 100 };
 
 /* ---------------------------------------------------------------- what plays */
 
@@ -35,6 +42,9 @@ static struct {
     const unsigned char *sound;
     size_t frames, at; /* at: the next one to hand to the card */
     int rate, channels, bits, card, playing;
+    Stretch other;                /* at another speed: */
+    short made[STRETCH_MOST * 2]; /* what is ready for the card */
+    int left, done;
 } wav;
 
 static long long mp4_read(void *ctx, long long at, void *buf, size_t len) {
@@ -58,6 +68,7 @@ static void stop(void) {
     memset(&wav, 0, sizeof(wav));
     free(data);
     data = NULL;
+    captions_free(&captions);
 }
 
 static const char *wav_open(void) {
@@ -79,6 +90,7 @@ static const char *wav_open(void) {
             wav.card = sound_open(wav.rate);
             wav.sound = body;
             wav.playing = wav.card >= 0;
+            stretch_reset(&wav.other);
             return wav.card < 0 ? "There is no sound card RDX can use." : NULL;
         }
         if (size > room) break;
@@ -96,7 +108,20 @@ static int wav_sample(size_t frame, int side) {
 
 /* Keep the card's queue full (it holds a fifth of a second). */
 static void wav_feed(void) {
-    while (wav.sound && wav.card >= 0 && wav.playing && wav.at < wav.frames) {
+    while (speed != 100 && wav.sound && wav.card >= 0 && wav.playing && (wav.at < wav.frames || wav.left)) {
+        if (!wav.left) {
+            short in[2048];
+            int n = 0;
+            for (; n < 1024 && wav.at + (size_t)n < wav.frames; n++)
+                for (int side = 0; side < 2; side++) in[n * 2 + side] = (short)(wav_sample(wav.at + (size_t)n, side) * volume / 100);
+            wav.left = stretch(&wav.other, in, n, speed, wav.made), wav.done = 0, wav.at += (size_t)n;
+            continue;
+        }
+        int took = sound_write(wav.card, wav.made + wav.done * 2, wav.left);
+        if (took <= 0) return;
+        wav.done += took, wav.left -= took;
+    }
+    while (speed == 100 && wav.sound && wav.card >= 0 && wav.playing && wav.at < wav.frames) {
         short out[1024];
         int n = 0;
         for (; n < 512 && wav.at + (size_t)n < wav.frames; n++)
@@ -115,7 +140,9 @@ typedef struct {
 
 static size_t wav_heard(void) {
     int waiting = wav.card >= 0 ? sound_waiting(wav.card) : 0;
-    return wav.at > (size_t)(waiting < 0 ? 0 : waiting) ? wav.at - (size_t)waiting : 0;
+    if (waiting < 0) waiting = 0;
+    if (speed != 100) waiting = (waiting + wav.left) * speed / 100 + (wav.at < wav.frames ? stretch_held(&wav.other) : 0);
+    return wav.at > (size_t)waiting ? wav.at - (size_t)waiting : 0;
 }
 
 static Now now_playing(void) {
@@ -134,7 +161,7 @@ static Now now_playing(void) {
         n.time = (long long)(wav_heard() * 1000 / (size_t)wav.rate) * 1000;
         n.duration = (long long)(wav.frames * 1000 / (size_t)wav.rate) * 1000;
         n.playing = wav.playing;
-        n.ended = wav.at >= wav.frames && sound_waiting(wav.card) <= 0;
+        n.ended = wav.at >= wav.frames && !wav.left && sound_waiting(wav.card) <= 0;
     }
     return n;
 }
@@ -156,8 +183,23 @@ static void seek(long long to) {
     if (player) player_seek(player, to);
     else if (wav.sound && wav.card >= 0) {
         sound_clear(wav.card);
+        stretch_reset(&wav.other), wav.left = 0;
         wav.at = (size_t)(to / 1000) * (size_t)wav.rate / 1000;
     }
+}
+
+static void set_speed(int to) {
+    size_t heard = wav.sound ? wav_heard() : 0;
+    if (wav.sound && wav.card >= 0) sound_clear(wav.card), wav.at = heard, stretch_reset(&wav.other), wav.left = 0;
+    speed = to;
+    if (player) player_speed(player, speed);
+}
+static void change_speed(int by) { /* the next step up or down; 0: round and round */
+    static const int S[] = {50, 75, 100, 125, 150, 175, 200};
+    int i = 0;
+    while (i < 6 && S[i] < speed) i++;
+    i = by ? i + by : (i + 1) % 7;
+    if (i >= 0 && i < 7) set_speed(S[i]);
 }
 
 static void set_volume(int to) {
@@ -222,6 +264,8 @@ static void start(int which) {
     }
     player_open(player, mp4_read, NULL);
     player_volume(player, volume);
+    player_speed(player, speed);
+    captions_for(&captions, items[which]);
     player_play(player, 1);
 }
 
@@ -336,10 +380,11 @@ static void triangle(canvas *c, int x, int y, int size, int left, unsigned color
 static int stage_w(void) { return win->width - (list_shown && win->width > 420 ? LIST_W : 0); }
 
 static void button_rect(int i, int *x, int *y, int *w, int *h) {
-    static const int X[] = {14, 56, 106}, FROM_RIGHT[] = {292, 224, 172};
+    static const int X[] = {14, 56, 106}, FROM_RIGHT[] = {292, 224, 172, 350, 402};
     *h = i == PLAY ? 40 : 30;
     *y = win->height - BAR_H + 26 + (40 - *h) / 2;
-    *w = i == PLAY ? 44 : i < REPEAT ? 36 : i == REPEAT ? 62 : 46;
+    *w = i == PLAY ? 44 : i < REPEAT ? 36 : i == REPEAT ? 62 : i == SPEED ? 52 : 46;
+    if ((i == SPEED && win->width < 510) || (i == TEXT && (win->width < 562 || !captions.count))) *w = 0; /* (no room, or no use) */
     *x = i < REPEAT ? X[i] : win->width - FROM_RIGHT[i - REPEAT];
 }
 
@@ -366,8 +411,11 @@ static void draw_bar(const Now *n) {
     ui_slider(c, PLACE_X, y + 5, place_w(), all ? (int)(n->time / 1000) : 0, all ? all : 1, !all ? UI_OFF : hot == PLACE || held == 1 ? UI_LIT : 0);
     for (int i = 0; i < BUTTONS; i++) {
         button_rect(i, &x, &by, &w, &h);
-        const char *label = i == REPEAT ? (repeat == 2 ? "Again: 1" : "Repeat") : i == LIST ? "List" : i == OPEN ? "Open" : "";
-        int on = (i == REPEAT && repeat) || (i == LIST && list_shown) || i == PLAY;
+        if (!w) continue;
+        char fast[12];
+        snprintf(fast, sizeof(fast), speed % 100 == 0 ? "%dx" : speed % 10 ? "%d.%02dx" : "%d.%dx", speed / 100, speed % 10 ? speed % 100 : speed % 100 / 10);
+        const char *label = i == SPEED ? fast : i == TEXT ? "Text" : i == REPEAT ? (repeat == 2 ? "Again: 1" : "Repeat") : i == LIST ? "List" : i == OPEN ? "Open" : "";
+        int on = (i == REPEAT && repeat) || (i == LIST && list_shown) || (i == SPEED && speed != 100) || (i == TEXT && captions_shown) || i == PLAY;
         ui_button(c, x, by, w, h, label, (hot == i ? UI_LIT : 0) | (on ? UI_ON : 0));
         int mx = x + w / 2, my = by + h / 2;
         if (i == PLAY && n->playing && !n->ended) {
@@ -405,6 +453,34 @@ static void draw_list(void) {
     if (item_count > rows()) ui_scrollbar(c, x + LIST_W - 13, 34, 11, rows() * ROW_H, first, rows(), item_count);
 }
 
+/* The words at the bottom of the picture, on a dark strip for each line;
+   lines that are too long are broken at a space. */
+static void draw_caption(canvas *c, int w, int h, const char *say) {
+    int size = h / 18 < 13 ? 13 : h / 18 > 30 ? 30 : h / 18, high = size * 3 / 2, count = 0;
+    char line[8][240];
+    for (const char *p = say; *p && count < 8;) {
+        int n = 0, space = 0;
+        while (*p == ' ') p++;
+        for (;;) {
+            if (!p[n] || p[n] == '\n' || n > 230) break;
+            int more = n + (int)utf8_next(p + n, (i64)strlen(p + n), 0);
+            memcpy(line[count], p, (size_t)more), line[count][more] = 0;
+            if (n && ui_text_width(line[count], size, 1) > w - 40) { if (space) n = space; break; }
+            n = more;
+            if (p[n] == ' ') space = n;
+        }
+        line[count][n] = 0;
+        p += n;
+        if (*p == '\n') p++;
+        if (n) count++;
+    }
+    for (int i = 0; i < count; i++) {
+        int wide = ui_text_width(line[i], size, 1), y = h - 14 - (count - i) * high;
+        ui_box(c, (w - wide) / 2 - 8, y, wide + 16, high, 0, 0x50000000, 0x50000000);
+        ui_text(c, (w - wide) / 2, y + (high - size) / 2 - 1, line[i], size, 1, 0xFFFFFF);
+    }
+}
+
 static void draw_stage(const Now *n) {
     canvas *c = &win->pixels;
     int w = stage_w(), h = win->height - BAR_H;
@@ -422,6 +498,8 @@ static void draw_stage(const Now *n) {
         fill_rect(c, x + pw, y, w - x - pw, ph, 0);
         player_size(player, pw, ph);
         if (!player_draw(player, c->pixels, c->stride, x, y, pw, ph, 0, 0, w, h)) fill_rect(c, x, y, pw, ph, 0);
+        const char *say = captions_shown ? captions_at(&captions, n->time) : NULL;
+        if (say) draw_caption(c, w, h, say);
         return;
     }
     ui_box(c, 0, 0, w, h, 0, 0x1C3A5E, 0x07111F);
@@ -503,6 +581,8 @@ static void press(int what) {
     case NEXT: step(1, 0); break;
     case REPEAT: repeat = (repeat + 1) % 3; break;
     case LIST: list_shown = !list_shown; break;
+    case SPEED: change_speed(0); break;
+    case TEXT: captions_shown = !captions_shown; break;
     case OPEN:
         snprintf(path, sizeof(path), "%s/", strcmp(folder, "/") ? folder : "");
         if (gui_choose_file(win, resized, 0, KINDS, path, sizeof(path))) go_to(path);
@@ -578,6 +658,8 @@ int main(int argc, char **argv) {
             if (k == 'p') press(PREVIOUS);
             if (k == 'r') press(REPEAT);
             if (k == 'l') press(LIST);
+            if (k == 'c') press(TEXT);
+            if (k == '[' || k == ']') change_speed(k == '[' ? -1 : 1);
             if (k == 'o' || k == CTRL('O')) press(OPEN);
         }
         if (m.type == MSG_WHEEL) {

@@ -10,6 +10,7 @@
 #include "media/player.h"
 #include "media/mp4.h"
 #include "media/aac.h"
+#include "media/stretch.h"
 
 typedef unsigned char u8;
 typedef unsigned u32;
@@ -887,7 +888,9 @@ static void sounds(void *arg) {
     Track *t = &p->track[1];
     Aac *a = NULL;
     Taken k = {0};
-    short out[2048];
+    short plain[2048], *out = malloc(STRETCH_MOST * 4);
+    Stretch *other = malloc(sizeof(Stretch)); /* (faster or slower) */
+    int speed = 100;
     i64 drop = START, written = 0;      /* written: the time of what the card gets next */
     int card = -1, rate = 0, paused = 0, tried = 0;
     int left = 0, at = 0;               /* samples of `out` the card has not taken yet */
@@ -896,6 +899,7 @@ static void sounds(void *arg) {
         if (seek_seen(p, t)) {
             left = 0;
             if (a) aac_reset(a);
+            if (other) stretch_reset(other);
             if (card >= 0) sound_clear(card);
         }
         i64 now = play_time(p);
@@ -904,7 +908,7 @@ static void sounds(void *arg) {
             paused = !running;
             sound_pause(card, paused);
         }
-        if (idle || (!left && t->through > now + SOUND_AHEAD)) {
+        if (idle || (!left && t->through > now + SOUND_AHEAD * (p->speed > 100 ? p->speed : 100) / 100)) {
             mutex_unlock(&p->lock);
             sleep_ms(p->known && !t->present ? 40 : 6);
             continue;
@@ -934,15 +938,27 @@ static void sounds(void *arg) {
                     rate = aac_rate(a);
                 }
             }
-            aac_decode(a, k.data, k.s.size, out);
+            aac_decode(a, k.data, k.s.size, plain);
             reach(p, t, k.s.show + k.s.duration);
-            if (k.s.show + k.s.duration <= drop || p->speed != 100) continue; /* (faster or slower: without sound) */
+            if (k.s.show + k.s.duration <= drop || !out) continue;
             if (tried && card < 0) continue; /* (no sound card: only keep time) */
             int volume = p->volume;
-            for (int i = 0; i < 2048; i++) out[i] = (short)(out[i] * volume / 100);
-            left = 1024;
+            if (speed != p->speed) {
+                speed = p->speed;
+                if (other) stretch_reset(other);
+            }
+            for (int i = 0; i < 2048; i++) plain[i] = (short)(plain[i] * volume / 100);
             at = 0;
-            written = k.s.show;
+            if (speed == 100) {
+                memcpy(out, plain, sizeof(plain));
+                left = 1024;
+                written = k.s.show;
+            } else {
+                if (!other || speed < 25) continue; /* (that slow: without sound) */
+                left = stretch(other, plain, 1024, speed, out);
+                if (!left) continue;
+                written = k.s.show + (i64)(1024 - stretch_held(other)) * 1000000 / rate - (i64)left * speed * 10000 / rate;
+            }
         } else {
             mutex_unlock(&p->lock);
         }
@@ -968,9 +984,9 @@ static void sounds(void *arg) {
         }
         at += n;
         left -= n;
-        written += (i64)n * 1000000 / rate;
+        written += (i64)n * speed * 10000 / rate;
         if (running) { /* the card's clock is what counts: pictures follow the sound */
-            i64 heard = written - (i64)sound_waiting(card) * 1000000 / rate;
+            i64 heard = written - (i64)sound_waiting(card) * speed * 10000 / rate;
             mutex_lock(&p->lock);
             i64 off = heard - play_time(p);
             if (t->flushes == p->seeks && p->playing && !p->waiting && !p->seeking && (off > 40000 || off < -40000))
@@ -981,6 +997,7 @@ static void sounds(void *arg) {
     }
     if (card >= 0) sound_close(card);
     aac_free(a);
+    free(out), free(other);
     free(k.data);
 }
 

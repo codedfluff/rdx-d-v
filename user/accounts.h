@@ -34,6 +34,11 @@ int account_has_password(const char *name);
 int account_check(const char *name, const char *password); /* 1 if it is right (or there is none) */
 int account_set_password(const char *name, const char *password); /* NULL or "": none. 0, or -1 */
 
+/* The security log, /etc/security.log (for the system only; see the program
+   "security"): "2026-12-27 21:03:11 who what" (in UTC). */
+#define SECURITY_LOG "/etc/security.log"
+void security_note(const char *who, const char *what);
+
 /* A person's picture, size x size. */
 void account_picture(canvas *c, int x, int y, int size, int picture);
 

@@ -57,7 +57,7 @@ int main(int argc, char **argv) {
                 if (!ask_box(&s, "Allow a change to the system?", text, &admin, &field, asks, "Allow", wrong)) break;
                 yes = account_check(admin.name, field.text);
                 ask_forget(field.text, sizeof(field.text));
-                if (!yes) sleep_ms(1200);
+                if (!yes) security_note(me.name, "wrong password at sudo"), sleep_ms(1200);
                 wrong = "That is not the password.";
             }
             stage_close(&s);
@@ -70,9 +70,12 @@ int main(int argc, char **argv) {
                 yes = asks ? account_check(admin.name, field.text) : field.text[0] == 'y' || field.text[0] == 'Y';
                 ask_forget(field.text, sizeof(field.text));
                 if (!yes && !asks) break;
-                if (!yes) sleep_ms(1200), eprintf("That is not the password.\n");
+                if (!yes) security_note(me.name, "wrong password at sudo"), sleep_ms(1200), eprintf("That is not the password.\n");
             }
         }
+        char said[500];
+        snprintf(said, sizeof(said), "%s: sudo %s", yes ? "allowed" : "refused", line);
+        security_note(me.name, said);
         if (!yes) return eprintf("sudo: not allowed\n"), 1;
         setenv("SUDO_USER", me.name);
     }

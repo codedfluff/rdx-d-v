@@ -5,9 +5,15 @@
    play -to new.wav song.mp3  turn it into a WAV file
    play -check song.mp3       go to many places in it and see that the same
                               is heard there as when all of it is played
-   play -tone 440 500         440 Hz for 500 ms */
+   play -tone 440 500         440 Hz for 500 ms
+   play -speed 150 ...        any of these, half as fast again (25 to 400
+                              per cent; voices keep their pitch) */
 #include "rdx.h"
 #include "media/audio.h"
+#include "media/stretch.h"
+
+static int speed = 100;
+static Stretch other; /* (for that) */
 
 /* Hand samples to the sound card, waiting while it has enough. */
 static int feed(int card, const short *samples, int count) {
@@ -90,6 +96,21 @@ static void to_shorts(const float *in, short *out, int n) {
     }
 }
 
+/* The next piece, at the speed that is wanted: frames in *out, 0 at the end. */
+static int next_piece(Audio *a, const short **out) {
+    static float sound[2048];
+    static short plain[2048], made[STRETCH_MOST * 2];
+    int n;
+    while ((n = audio_read(a, sound, 1024)) > 0) {
+        to_shorts(sound, plain, n * 2);
+        *out = plain;
+        if (speed == 100) return n;
+        *out = made;
+        if ((n = stretch(&other, plain, n, speed, made)) > 0) return n;
+    }
+    return 0;
+}
+
 static void put(unsigned char *p, unsigned v, int n) {
     for (int i = 0; i < n; i++) p[i] = (unsigned char)(v >> (8 * i));
 }
@@ -104,9 +125,9 @@ static int one(const char *path, const char *to) {
     if (!a) return free(data), wrong(path, why);
     const AudioInfo *info = audio_info(a);
     describe(path, info);
-    float sound[2048];
-    short out[2048];
+    const short *out;
     int n, bad = 0;
+    stretch_reset(&other);
     if (to) {
         int fd = open(to, OPEN_WRITE);
         unsigned char head[44] = "RIFF    WAVEfmt \20\0\0\0\1\0\2\0        \4\0\20\0data";
@@ -116,8 +137,7 @@ static int one(const char *path, const char *to) {
         put(head + 24, (unsigned)info->rate, 4);
         put(head + 28, (unsigned)info->rate * 4, 4);
         fd_write(fd, head, 44);
-        while ((n = audio_read(a, sound, 1024)) > 0 && !bad) {
-            to_shorts(sound, out, n * 2);
+        while (!bad && (n = next_piece(a, &out)) > 0) {
             bad = fd_write(fd, out, (size_t)n * 4) < 0;
             bytes += (unsigned)n * 4;
         }
@@ -132,10 +152,7 @@ static int one(const char *path, const char *to) {
     } else {
         int card = sound_open(info->rate);
         if (card < 0) bad = wrong(path, "there is no sound card RDX can use, or not at this rate (cat /proc/sound)");
-        while (!bad && (n = audio_read(a, sound, 1024)) > 0) {
-            to_shorts(sound, out, n * 2);
-            bad = feed(card, out, n) < 0;
-        }
+        while (!bad && (n = next_piece(a, &out)) > 0) bad = feed(card, out, n) < 0;
         if (card >= 0) finish(card);
     }
     audio_free(a);
@@ -184,6 +201,11 @@ static int check(const char *path) {
 
 int main(int argc, char **argv) {
     int bad = 0;
+    if (argc > 3 && !strcmp(argv[1], "-speed")) {
+        speed = atoi(argv[2]);
+        if (speed < 25 || speed > 400) return wrong(argv[2], "the speed is 25 to 400 (per cent)");
+        argv += 2, argc -= 2;
+    }
     if (argc == 4 && !strcmp(argv[1], "-tone")) return tone(atoi(argv[2]), atoi(argv[3]));
     if (argc == 4 && !strcmp(argv[1], "-to")) return one(argv[3], argv[2]);
     if (argc > 2 && !strcmp(argv[1], "-check")) {
@@ -199,7 +221,7 @@ int main(int argc, char **argv) {
         return bad;
     }
     if (argc < 2 || argv[1][0] == '-') {
-        eprintf("usage: play <files>\n       play -info <files>\n       play -to <new.wav> <file>\n       play -check <files>\n       play -tone <hz> <milliseconds>\n");
+        eprintf("usage: play <files>\n       play -info <files>\n       play -to <new.wav> <file>\n       play -check <files>\n       play -tone <hz> <milliseconds>\n       play -speed <25 to 400> <files>\n");
         return 1;
     }
     for (int i = 1; i < argc; i++) bad |= one(argv[i], NULL);

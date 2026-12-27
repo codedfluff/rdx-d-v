@@ -132,6 +132,7 @@ static void clips_look(void) {
     if (uptime_ms() - last < 200) return;
     last = uptime_ms();
     if (!now && !(now = malloc(GUI_CLIPBOARD_MAX + 1))) return;
+    if (gui_clipboard_secret()) return;
     int len = gui_clipboard_get(now, GUI_CLIPBOARD_MAX + 1);
     unsigned sum = clip_sum(now, len) * 31 + gui_clipboard_serial() * 2 + (unsigned)gui_clipboard_has_picture();
     int again = sum == seen;

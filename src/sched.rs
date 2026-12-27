@@ -142,6 +142,8 @@ pub struct Process {
     pub leads: AtomicBool,
     /// Why the process's last failed system call failed, for error messages.
     pub last_error: IrqLock<&'static str>,
+    /// The file it named last (for the list of what was refused, see guard.rs).
+    pub last_path: IrqLock<String>,
     threads: IrqLock<ThreadStacks>,
     /// Other programs' memory it has in its address space, and the program
     /// that last changed this one's (see procmem.rs).
@@ -744,6 +746,7 @@ pub fn spawn_process(
         job: AtomicU32::new(if leads { 0 } else { job }), // (0: see create)
         leads: AtomicBool::new(false),
         last_error: IrqLock::new(""),
+        last_path: IrqLock::new(String::new()),
         threads: IrqLock::new(ThreadStacks { used: [false; MAX_THREADS], top_page: Vec::new() }),
         views: IrqLock::new(Vec::new()),
         changed_by: IrqLock::new(String::new()),

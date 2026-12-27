@@ -268,6 +268,9 @@ int gui_ask(const char *text, const char *buttons, const char *hint);
 #define GUI_CLIPBOARD_MAX (256 * 1024 - 16)
 int gui_clipboard_set(const char *text, int len);
 int gui_clipboard_get(char *buf, int max);
+/* A password: the clipboard's history leaves it alone. */
+int gui_clipboard_set_secret(const char *text, int len);
+int gui_clipboard_secret(void);
 /* More than plain text: with the same text as simple HTML (NULL: none) for
    programs that know letters in bold, links and lists; */
 int gui_clipboard_set_formatted(const char *text, int len, const char *html);

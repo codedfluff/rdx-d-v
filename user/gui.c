@@ -508,7 +508,7 @@ static unsigned char *clipboard_map(void) {
 /* What there is besides the text: its own block, made anew each time. */
 typedef struct {
     unsigned serial;
-    int kind; /* 0 nothing, 1 HTML, 2 a picture (w x h pixels) */
+    int kind; /* 0 nothing, 1 HTML, 2 a picture (w x h pixels), 3 the text is secret */
     int w, h;
     u64 size;
     char name[48];
@@ -550,6 +550,13 @@ int gui_clipboard_set(const char *text, int len) {
     besides_new(0, 0, 0, 0);
     return clipboard_put(text, len);
 }
+
+int gui_clipboard_set_secret(const char *text, int len) {
+    besides_new(0, 0, 0, 0);
+    if (besides()) besides()->kind = 3; /* (before the text is there) */
+    return clipboard_put(text, len);
+}
+int gui_clipboard_secret(void) { return besides() && besides()->kind == 3; }
 
 int gui_clipboard_set_formatted(const char *text, int len, const char *html) {
     size_t n = html ? strlen(html) + 1 : 0;
