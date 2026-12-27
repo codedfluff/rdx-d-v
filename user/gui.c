@@ -882,7 +882,7 @@ static int has_ending(const char *s, const char *tail) {
 }
 
 static const struct { const char *program, *label; } OPENERS[] = {
-    {"notepad", "Text editor"}, {"imgview", "Pictures"}, {"paint", "Paint"}, {"browser", "Web browser"}, {"media", "Media player"}, {"music", "Music"}, {"doom", "Doom"}, {"calendar", "Calendar"}, {"contacts", "Contacts"}, {"pdf", "PDF viewer"},
+    {"notepad", "Text editor"}, {"imgview", "Pictures"}, {"paint", "Paint"}, {"browser", "Web browser"}, {"media", "Media player"}, {"music", "Music"}, {"doom", "Doom"}, {"calendar", "Calendar"}, {"contacts", "Contacts"}, {"pdf", "PDF viewer"}, {"sheet", "Spreadsheet"},
 };
 
 const char *gui_opener(int i, const char **label) {
@@ -946,6 +946,8 @@ int gui_open(const char *path) {
         program = "calendar";
     else if (has_ending(path, ".pdf"))
         program = "pdf";
+    else if (has_ending(path, ".xlsx") || has_ending(path, ".xlsm") || has_ending(path, ".csv") || has_ending(path, ".tsv"))
+        program = "sheet";
     else if (has_ending(path, ".vcf"))
         program = "contacts";
     else if (has_ending(path, ".theme"))

@@ -218,7 +218,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 10.2 Text editor: tabs, find in files, several cursors, automatic recovery (M)
 - [x] 10.3 PDF viewer; printing to PDF from every program (L)
 - [ ] 10.4 Word processor: formatted text, pictures, `.docx` in and out (XL)
-- [ ] 10.5 Spreadsheet: formulas, charts, `.csv` and `.xlsx` (XL)
+- [x] 10.5 Spreadsheet: formulas, charts, `.csv` and `.xlsx` (XL)
 - [ ] 10.6 Mail: IMAP and SMTP, several accounts (L)
 - [x] 10.7 Calendar and contacts, with reminders (M)
 - [ ] 10.8 Photos: library, crop, colours, albums (M)
@@ -384,3 +384,4 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27: 11.9, second part, WebAssembly: an engine of its own (`webasm.c`; version 2 without vectors), for pages and as the command `wasm` (WASI). Held against node: every instruction with 136,225 calls, 380 random programs, 2,000 damaged modules: the same everywhere. It interprets: 4 to 26 times slower than node's machine code. Not there: vectors (SIMD), threads, exceptions, tail calls.
 - 2026-12-27: 11.9, third part, WebGL 1 and 2 without a graphics card: a compiler for shaders (`glsl.c`, versions 1.00 and 3.00, 64 pixels at once), OpenGL ES 2 and 3 on all processors (`softgl.c`), and what pages see of it (`web/js_webgl.c`). 60-odd scenes held against another browser: the same within rounding, but for texels hit exactly on their border; 17,000 random calls: 71 answered differently (corner cases). Found on the way: use of freed objects (fixed), two new fuzz targets (`gl`, `glsl`). Speed in QEMU at 800x600 with 4 processors: a textured picture 6 ms, 51,200 triangles 13 ms; with one processor 26 and 24 ms. Not there: antialiasing, compressed textures, the events for a lost context, contexts in workers. Not tried: a real site or a 3D library.
 - 2026-12-27: 7.7, WebSocket: all of it was missing. A library (`websocket.h`), the command `ws`, and in pages `WebSocket` and `EventSource`. 35 checks against a server of our own pass here and in another browser; 736,000 damaged streams: nothing found. Not there: compressed messages (permessage-deflate). Not tried: a real chat.
+- 2026-12-27: 10.5, the spreadsheet `sheet`: about 200 functions, number formats, several sheets, charts (columns, bars, lines, pie, points), sorting, filling, printing, .xlsx and .csv both ways. 293 checks on the PC, 217 of them in RDX as well; a chain of 100,000 formulas takes 16 ms, 3,000 look-ups in 100,000 rows about a second (on the PC). Not there: filters, pivot tables, colours that depend on values, macros. Not tried: Excel or LibreOffice opening our files (neither is on this PC), and files they wrote.

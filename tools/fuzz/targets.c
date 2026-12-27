@@ -414,6 +414,75 @@ static void fuzz_screen(const unsigned char *d, size_t n) {
 }
 
 #include "websocket.h"
+#define Cell SheetCell /* (the terminal has a Cell, too) */
+#include "cells.h"
+#undef Cell
+#include "zipfile.h"
+
+/* Spreadsheets. First byte 0: a formula, on its own and in cells that mean
+   each other; 1: .csv; 2: a number format; 3: the parts of an .xlsx, put
+   together here, each after a 0; else: an .xlsx as it is. */
+static void fuzz_sheet(const unsigned char *d, size_t n) {
+    if (n < 2) return;
+    char *s = malloc(n), shown[300];
+    const char *why;
+    Book *b = NULL;
+    memcpy(s, d + 1, n - 1), s[n - 1] = 0;
+    if (d[0] == 0) {
+        CellValue v;
+        if (!(b = book_new())) { free(s); return; }
+        cell_type(b, 0, 0, 0, "3"), cell_type(b, 0, 1, 0, "text"), cell_type(b, 0, 2, 0, "2026-12-27"), cell_type(b, 0, 0, 2, "=A1+C2"), cell_type(b, 0, 1, 2, "=A3*2");
+        book_step(b, 0);
+        int row = 5;
+        for (char *line = s, *next; line && row < 12; line = next, row++) {
+            if ((next = strchr(line, '\n'))) *next++ = 0;
+            formula_value(b, 0, row, 1, line, &v);
+            if (v.kind == IS_TEXT) free(v.text);
+            free(formula_moved(line, 3, -1));
+            cell_type(b, 0, row, 1, line);
+        }
+        book_work_out(b);
+        book_step(b, 1);
+        sheet_shift(b, 0, d[1] & 1, d[1] >> 1 & 7, (d[1] >> 4) - 8);
+        sheet_fill(b, 0, (CellArea){5, 1, 2, 1}, (CellArea){3, 1, 8, 1});
+        sheet_sort(b, 0, (CellArea){0, 0, 12, 3}, 1, d[1] & 2);
+        book_work_out(b);
+        while (book_undo(b, -1)) {}
+        while (book_undo(b, 1)) {}
+        book_work_out(b);
+    } else if (d[0] == 1) b = book_from_csv(s, n - 1, "x");
+    else if (d[0] == 2) {
+        CellValue v = {.kind = IS_NUMBER};
+        static const double TRY[] = {0, 1, -1.5, 1234567.891, 0.000123, -1e300, 46383.75, 59.9999999, 1e-300, 999.9999};
+        for (int i = 0; i < 10; i++) v.n = TRY[i], number_format(s, &v, i & 1, shown, i & 2 ? 20 : sizeof(shown), NULL);
+        v = (CellValue){.kind = IS_TEXT, .text = s}, number_format("@\"x\"", &v, 0, shown, 9, NULL);
+        number_read(s, &v.n, &why);
+    } else if (d[0] == 3) {
+        static const char *const PARTS[] = {"xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/sharedStrings.xml", "xl/styles.xml", "xl/worksheets/sheet1.xml", "xl/worksheets/_rels/sheet1.xml.rels", "xl/drawings/drawing1.xml", "xl/drawings/_rels/drawing1.xml.rels", "xl/charts/chart1.xml", "xl/theme/theme1.xml"};
+        ZipOut z = {0};
+        size_t at = 0, len;
+        for (int i = 0; i < 10 && at < n - 1; i++) { size_t m = strlen(s + at); zip_put(&z, PARTS[i], s + at, m), at += m + 1; }
+        unsigned char *zip = zip_done(&z, &len);
+        if (zip) b = book_from_xlsx(zip, len, &why);
+        free(zip);
+    } else b = book_from_xlsx((unsigned char *)s, n - 1, &why);
+    if (b) {
+        size_t len;
+        int count = 0;
+        for (int r = 0; r < 20; r++) for (int c = 0; c < 8; c++) cell_shown(b, cell_at(b->sheets, r, c), shown, sizeof(shown), NULL), cell_typed(b, cell_at(b->sheets, r, c), shown, 50);
+        for (int i = 0; i < b->count; i++) count += b->sheets[i].rows > 3000 || b->sheets[i].height_count > 3000 || b->sheets[i].cols > 200;
+        if (!count) { /* (written, it has to be readable) */
+            free(book_to_csv(b, 0, ',', &len));
+            unsigned char *x = book_to_xlsx(b, &len);
+            Book *again = x ? book_from_xlsx(x, len, &why) : NULL;
+            if (x && !again) __builtin_trap();
+            if (again) for (int i = 0; i < b->count && i < again->count; i++) if (again->sheets[i].chart_count != b->sheets[i].chart_count && d[0] == 3) { /* (one that shows nothing is left out) */ }
+            free(x), book_free(again);
+        }
+        book_free(b);
+    }
+    free(s);
+}
 
 /* What a server sends over a WebSocket: its first lines (before a 0), then
    frames, which come in pieces of any size and must read the same as in one. */
@@ -627,6 +696,6 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
     guard_try(data, size);
     TARGET(data, size);
     guard_done();
-    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound, (void)fuzz_pdf, (void)fuzz_socket, (void)fuzz_glsl, (void)fuzz_gl;
+    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound, (void)fuzz_pdf, (void)fuzz_sheet, (void)fuzz_socket, (void)fuzz_glsl, (void)fuzz_gl;
     return 0;
 }

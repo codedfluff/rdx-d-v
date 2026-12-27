@@ -171,6 +171,7 @@ static App APPS[] = {
     {"Files", "files", 'f', ICON_FILES, "Open, move and copy files and folders"},
     {"Terminal", "terminal", 't', ICON_TERMINAL, "Type commands to the shell"},
     {"Text editor", "notepad", 'e', ICON_EDITOR, "Write notes and programs"},
+    {"Spreadsheet", "sheet", 0, ICON_TABLE, "Tables that work things out, with charts; opens .xlsx and .csv"},
     {"Paint", "paint", 'p', ICON_PAINT, "Draw pictures"},
     {"Calculator", "calc", 'c', ICON_CALCULATOR, "Work out sums"},
     {"Mines", "mines", 'g', ICON_MINES, "Find the mines without setting one off"},

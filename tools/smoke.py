@@ -8,6 +8,7 @@ Exit code 0 = all checks passed.
 import base64
 import array
 import codecs
+import csv
 import filecmp
 import math
 import hashlib
@@ -22,6 +23,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import doomlevel  # noqa: E402
 import mkpkg  # noqa: E402
+import mktable  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "shtests"))
 import make as shtests  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fuzz"))
@@ -91,6 +93,8 @@ if "apps" in PARTS:
     for n in ("book.pdf", "aes256.pdf", "broken.pdf", "pics.pdf", "trans.pdf"):
         shutil.copy(os.path.join(ROOT, "tools", "testpdfs", n), os.path.join(TEST_ESP, "bin"))
 SOUNDS_LOUD = [2733, 3029, 3056, 3031, 2729]  # (what play says of them: how loud they are on the whole)
+FORMULAS = mktable.formulas(os.path.join(TEST_ESP, "bin", "formulas.xlsx"))
+mktable.foreign(os.path.join(TEST_ESP, "bin", "foreign.xlsx"))
 with open(os.path.join(TEST_ESP, "bin", "desktop.cfg"), "w", newline="\n") as f:
     f.write("toured=1\n")  # (no welcome window over what is tested)
 for name in ["hello", "primes", "wc", "uniq"]:
@@ -1743,6 +1747,33 @@ try:
         check("notes: lines to tick off, one on the desktop, a name from the first line",
               run("cat '/Notes/Desktop note.txt'; echo; cat ~/Notes/Call*; rm -r ~/Notes", "Shopping\r\n[x] milk\r\n[ ] bread\r\neggs\r\nCall Kim\r\n[ ] about tea\r\n[ ] and cake\r\nBye")
               and wait_for("rdx> ", 5))
+        # The spreadsheet by keyboard: typing, a formula pointed at with the arrows, filling down, taking back, saving.
+        run('desktop "sheet /w.xlsx"', "desktop: running on a", 15)
+        time.sleep(4.0)
+        type_keys("5\r7\r9\r")
+        tap("ctrl-home")
+        tap("right")
+        type_keys("=")
+        tap("left")
+        type_keys("*2\r")
+        tap("up")
+        for _ in range(2):
+            tap("shift-down")
+        tap("ctrl-d")
+        time.sleep(0.3)
+        tap("delete")
+        tap("ctrl-z")
+        time.sleep(0.3)
+        tap("ctrl-s")
+        time.sleep(1.5)
+        tap("alt-f4")
+        time.sleep(1.0)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("spreadsheet by keyboard: a formula by pointing, filled down, taken back, saved",
+              run("sheet --csv /w.xlsx", "9,18") and wait_for("rdx> ", 5) and "\n5,10\n7,14\n9,18\n" in log[-400:].replace("\r", ""))
         # Sound files of every kind: decoded, gone about in, found, played one after the other.
         check("MP3, FLAC, Ogg Vorbis and M4A are decoded, and gone about in to the sample",
               run("play -check snd1.mp3 snd2.flac snd3.ogg snd4.m4a snd5.mp3", "snd5.mp3: MP3, 26460 samples, loudness", 30) and wait_for("all right", 5) and wait_for("rdx> ", 5)
@@ -1780,6 +1811,25 @@ try:
               run('cd /; wasm wasi.wasm one "two three"; echo it said $?', "arguments: [one] [two three]\r\nthe file said: by WebAssembly\r\n[wasm.exe exited with code 7]\r\nit said 7") and wait_for("rdx> ", 5)
               and run("wasm --info wasi.wasm", "offers  function  _start()") and wait_for("rdx> ", 5)
               and run("wasm help.txt", "is not a WebAssembly program") and wait_for("rdx> ", 5))
+        begin = len(log)
+        ok = run("sheet --csv /formulas.xlsx; echo 'THE' END", "THE END\r\n", 60)
+        given = [row[-1] if row else "" for row in csv.reader(log[begin:].replace("\r", "").rsplit("THE END", 1)[0].split("\n")) if row][-len(FORMULAS):]
+
+        def same(a, b):
+            try:
+                return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-12)
+            except ValueError:
+                return a == b
+        wrong = [(f, want, got) for (f, want), got in zip(FORMULAS, given) if not same(want, got)]
+        check(f"spreadsheet: {len(FORMULAS)} formulas give what they should", ok and len(given) == len(FORMULAS) and not wrong)
+        if wrong:
+            print("  ", wrong[:5])
+        begin = len(log)
+        check("spreadsheet: a file of another program, saved and opened again; .csv both ways",
+              run("sheet --csv /foreign.xlsx; sheet --convert /foreign.xlsx /own.xlsx; sheet --csv /own.xlsx; echo 'THE' END", "THE END\r\n", 20) and wait_for("rdx> ", 5)
+              and log[begin:].replace("\r", "").count("\n".join(mktable.FOREIGN)) == 2
+              and run("printf 'a;b\\n1,5;\"x;y\"\\n007;50%%\\n' > /t.csv; sheet --convert /t.csv /t.xlsx; sheet --csv /t.xlsx", '007,50%') and wait_for("rdx> ", 5)
+              and run("sheet --calc '=SUM('", "sheet: The formula is not finished") and wait_for("rdx> ", 5))
         check("calc works out sums, whole numbers and units", all(run(f"calc {what}", f"\n{gives}\r\n") and wait_for("rdx> ", 5) for what, gives in sums)
               and run('calc "2+"', "calc: Something is missing at the end") and wait_for("rdx> ", 5))
         # The other way round: a text, a picture and a web page become PDF files.

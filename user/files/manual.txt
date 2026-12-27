@@ -1218,6 +1218,22 @@ programs, and `write FILE TEXT` takes the rest of the line as it is.
 a file's checksum (SHA-256), to see whether two are the same.
 -c LIST: check the files of such a list.
 
+#### sheet
+a spreadsheet: tables that work things out, with charts. Opens and
+saves .xlsx and .csv.
+
+  sheet [FILE]                     the window
+  sheet --csv FILE [SHEET]         prints a sheet (its name or number)
+  sheet --convert FROM TO          .xlsx to .csv, or the other way round
+  sheet --calc "=PMT(4%/12,240,-200000)"   works out a formula
+
+Type into a cell; Enter goes down, Tab to the right. What begins with "="
+is a formula: =SUM(A1:A9)*1.2; while one is written a click on a cell puts
+its name in, F4 the $. The little square at the corner of what is chosen
+goes on with it: 1, 2 -> 3, 4, 5. F2 changes a cell, Ctrl+Z takes back,
+Ctrl+F finds, Ctrl+D fills down, Ctrl+P prints, Alt+= adds up what is
+above. A right click has the rest: rows, columns, sorting, charts.
+
 #### shift
 drop the first argument
 (It is part of the shell.)

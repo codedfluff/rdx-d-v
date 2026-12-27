@@ -305,6 +305,7 @@ static const Shape SHAPES[ICON_BUILT_IN][24] = {
     [ICON_PDF] = {PAPER, {BOX, 0xE2473C, 0xB3261E, {8, 30, 42, 20, 3}}, {LINE, WHITE, WHITE, {14, 35, 14, 45, 2.4f}}, {LINE, WHITE, WHITE, {14, 35, 19, 36.5f, 2.4f}}, {LINE, WHITE, WHITE, {19, 39, 14, 40.5f, 2.4f}},
         {LINE, WHITE, WHITE, {25, 35, 25, 45, 2.4f}}, {LINE, WHITE, WHITE, {25, 35, 31, 38, 2.4f}}, {LINE, WHITE, WHITE, {31, 38, 31, 42, 2.4f}}, {LINE, WHITE, WHITE, {31, 42, 25, 45, 2.4f}},
         {LINE, WHITE, WHITE, {38, 35, 38, 45, 2.4f}}, {LINE, WHITE, WHITE, {38, 35, 44, 35, 2.4f}}, {LINE, WHITE, WHITE, {38, 40, 43, 40, 2.4f}}},
+    [ICON_TABLE] = {PAPER, {BOX, 0x3E9A57, 0x1F6B38, {8, 24, 42, 28, 3}}, {LINE, WHITE, WHITE, {8, 33, 50, 33, 1.8f}}, {LINE, WHITE, WHITE, {8, 42.5f, 50, 42.5f, 1.8f}}, {LINE, WHITE, WHITE, {22, 24, 22, 52, 1.8f}}, {LINE, WHITE, WHITE, {36, 24, 36, 52, 1.8f}}},
     [ICON_MICROPHONE] = {{BOX, 0xF2F6FA, 0xC3D0DE, {24, 5, 16, 32, 8}}, {BOX, 0x8FA2B9, 0x5D7089, {26, 7, 12, 28, 6}}, {LINE, 0xDCE5EF, 0xDCE5EF, {28, 15, 36, 15, 2}}, {LINE, 0xDCE5EF, 0xDCE5EF, {28, 21, 36, 21, 2}},
         {LINE, 0xDCE5EF, 0xDCE5EF, {28, 27, 36, 27, 2}}, {LINE, 0x4C5F78, 0x4C5F78, {17, 27, 19, 37, 3.4f}}, {LINE, 0x4C5F78, 0x4C5F78, {19, 37, 27, 44, 3.4f}}, {LINE, 0x4C5F78, 0x4C5F78, {27, 44, 37, 44, 3.4f}},
         {LINE, 0x4C5F78, 0x4C5F78, {37, 44, 45, 37, 3.4f}}, {LINE, 0x4C5F78, 0x4C5F78, {45, 37, 47, 27, 3.4f}}, {LINE, 0x4C5F78, 0x4C5F78, {32, 44, 32, 54, 3.4f}}, {BOX, 0x6D819B, 0x43566E, {19, 53, 26, 6, 3}}},
@@ -604,7 +605,7 @@ int ui_icon_for_command(const char *command) {
         {"calc", ICON_CALCULATOR}, {"mines", ICON_MINES}, {"monitor", ICON_MONITOR}, {"control", ICON_CONTROL}, {"settings", ICON_CONTROL},
         {"imgview", ICON_PICTURE}, {"logview", ICON_LOG}, {"desktop", ICON_RDX}, {"about", ICON_RDX}, {"play", ICON_SOUND}, {"volume", ICON_SOUND},
         {"media", ICON_VIDEO}, {"clock", ICON_CLOCK}, {"solitaire", ICON_CARDS}, {"blocks", ICON_BLOCKS}, {"doom", ICON_DOOM},
-        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS}, {"pdf", ICON_PDF}, {"recorder", ICON_MICROPHONE},
+        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS}, {"pdf", ICON_PDF}, {"recorder", ICON_MICROPHONE}, {"sheet", ICON_TABLE},
         {"help", ICON_HELP}, {"tour", ICON_RDX}, {"run", ICON_TERMINAL}, {"crashlog", ICON_WARNING}, {"setup", ICON_PROGRAM}, {"copying", ICON_FOLDER},
     };
     char name[60];
@@ -628,7 +629,7 @@ int ui_icon_for_file(const char *path, int folder) {
         {"~/Documents", ICON_DOCUMENTS}, {"~/Pictures", ICON_PICTURES}, {"~/Music", ICON_MUSIC}, {"~/Downloads", ICON_DOWNLOADS}, {"~/Trash", ICON_TRASH}, {"/", ICON_COMPUTER},
     };
     static const struct { const char *tail; int icon; } KINDS[] = {
-        {".txt", ICON_TEXT}, {".ics", ICON_CALENDAR}, {".vcf", ICON_CONTACTS}, {".pdf", ICON_PDF}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
+        {".txt", ICON_TEXT}, {".ics", ICON_CALENDAR}, {".vcf", ICON_CONTACTS}, {".pdf", ICON_PDF}, {".xlsx", ICON_TABLE}, {".xlsm", ICON_TABLE}, {".csv", ICON_TABLE}, {".tsv", ICON_TABLE}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
         {".png", ICON_PICTURE}, {".jpg", ICON_PICTURE}, {".jpeg", ICON_PICTURE}, {".gif", ICON_PICTURE}, {".bmp", ICON_PICTURE}, {".ppm", ICON_PICTURE}, {".webp", ICON_PICTURE},
         {".html", ICON_WEB}, {".htm", ICON_WEB}, {".wav", ICON_SOUND}, {".mp3", ICON_SOUND}, {".flac", ICON_SOUND}, {".ogg", ICON_SOUND}, {".oga", ICON_SOUND}, {".m3u", ICON_SOUND}, {".m4a", ICON_SOUND}, {".mov", ICON_VIDEO}, {".m4v", ICON_VIDEO}, {".mp4", ICON_VIDEO}, {".webm", ICON_VIDEO},
         {".ttf", ICON_FONT}, {".wad", ICON_DOOM}, {".wad.gz", ICON_DOOM}, {".cfg", ICON_SETTINGS_FILE}, {".theme", ICON_PAINT}, {".pem", ICON_CERTIFICATE}, {".log", ICON_LOG}, {".rdxapp", ICON_PROGRAM}, {".zip", ICON_FOLDER}, {".tar", ICON_FOLDER}, {".tgz", ICON_FOLDER}, {".gz", ICON_FOLDER},

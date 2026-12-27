@@ -32,7 +32,7 @@ FOUND = os.path.join(HERE, "found")
 LLVM = os.environ.get("LLVM", r"C:\Program Files\LLVM\bin")
 CLANG = os.path.join(LLVM, "clang.exe")
 # target: longest input
-TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000, "pdf": 6000, "socket": 700, "glsl": 3000, "gl": 1200,
+TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000, "pdf": 6000, "sheet": 6000, "socket": 700, "glsl": 3000, "gl": 1200,
            "html": 3000, "css": 2000, "js": 1500, "svg": 2000, "font": 60000, "jsparse": 5000, "regex": 150}
 BROWSER = ("html", "css", "js", "svg", "font", "jsparse", "regex")  # (browser.c here; the others are in targets.c)
 WORDY = ("glsl", "html", "css", "js", "svg", "jsparse", "regex")
@@ -426,6 +426,23 @@ def seeds_glsl():
            "attribute vec4 a; uniform mat4 m; varying float w; void main(){ w = length(a); gl_Position = m * a; }",
            "#version 300 es\nprecision highp float; layout(std140) uniform B { vec3 a; mat2 m[2]; } b; out vec4 o; void main(){ ivec2 p = ivec2(gl_FragCoord.xy); uint h = uint(p.x) * 77u ^ 5u; switch (p.y % 3) { case 0: o = vec4(b.a, 1.); break; default: o.xy = b.m[1] * vec2(h >> 2, ~p.x); } while (o.x > 1.) o.x *= .5; do { o.y--; } while (o.y > 0.); }"]
     return [bytes([0 if "gl_Position" in s else 1]) + s.encode() for s in found + old]
+
+
+def seeds_sheet():
+    text = open(os.path.join(ROOT, "user", "formula.c"), encoding="utf-8").read()
+    names = re.findall(r'F\(\w+, "([\w.]+)", (\d+)', text)
+    args = ["A1", "2", "A1:C3", '"a*"', "{1,2;3,4}", "-1.5", "TRUE", '"d"', "C:C"]
+    r = random.Random(3)
+    out = [b"\0" + "\n".join("=%s(%s)" % (f, ",".join(r.choice(args) for _ in range(max(1, int(k))))) for f, k in names[i:i + 5]).encode() for i in range(0, len(names), 5)]
+    out += [b"\0=1+2*3^-2%&\"x\"<>B6\n=IF(A1>2,SUM($A$1:A3),Sheet1!C2)\n=SUMPRODUCT((A1:A3>1)*(C1:C3))\n=B9+1\n=B8", b"\1a;b;c\n1,5;\"x;\"\"y\";2026-01-02\n00123;+49;50%\n", b"\1\xff\xfea\0,\0b\0",
+            b"\2#,##0.00;[Red](#,##0.00);\"zero\";@", b"\2yyyy-mm-dd [h]:mm:ss.00 AM/PM", b"\2# ??/16", b"\2[<10]0.0E+00;[$EUR-407] 000-00", b"\2" + "3 \u20ac".encode()]
+    rel = lambda i, t: '<Relationship Id="r%d" Target="%s"/>' % (i, t)
+    out.append(b"\3" + "\0".join(['<workbook><sheets><sheet name="A" r:id="r1"/></sheets><definedNames><definedName name="N">A!$A$1</definedName></definedNames></workbook>', rel(1, "worksheets/sheet1.xml"),
+        "<sst><si><t>a &amp; b</t></si><si><r><t>c</t></r></si></sst>", '<styleSheet><numFmts><numFmt numFmtId="170" formatCode="0.0"/></numFmts><fonts><font><b/><color theme="4" tint="-0.2"/></font></fonts><fills><fill><patternFill patternType="solid"><fgColor rgb="FF112233"/></patternFill></fill></fills><borders><border><top style="thin"/></border></borders><cellXfs><xf numFmtId="170" fontId="0" fillId="0" borderId="0"><alignment horizontal="center" wrapText="1"/></xf></cellXfs></styleSheet>',
+        '<worksheet><sheetViews><sheetView><pane xSplit="1" ySplit="2" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="2" width="12"/></cols><sheetData><row r="1" ht="20" customHeight="1"><c r="A1" t="s" s="0"><v>0</v></c><c r="B1"><f t="shared" si="0" ref="B1:B2">A2+N</f><v>1</v></c></row><row r="2"><c r="A2"><v>2.5</v></c><c r="B2"><f t="shared" si="0"/></c><c r="C2" t="str"><f>X(1)</f><v>q</v></c></row></sheetData><mergeCells><mergeCell ref="A3:B4"/></mergeCells><drawing r:id="r1"/></worksheet>',
+        rel(1, "../drawings/drawing1.xml"), '<wsDr><twoCellAnchor><from><col>3</col><row>1</row></from><to><col>9</col><row>12</row></to><chart r:id="r1"/></twoCellAnchor></wsDr>', rel(1, "../charts/chart1.xml"),
+        "<chartSpace><chart><title><t>T</t></title><plotArea><lineChart><ser><cat><f>A!$A$1:$A$2</f></cat><val><f>A!$B$1:$B$2</f></val></ser></lineChart></plotArea></chart></chartSpace>", '<theme><clrScheme><accent1><srgbClr val="123456"/></accent1></clrScheme></theme>']).encode())
+    return out
 
 
 def seeds_socket():

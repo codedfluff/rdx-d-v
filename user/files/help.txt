@@ -188,6 +188,12 @@ Type a sum as you would write it, 2(3+4)^2 - 10%, and press Enter; the result so
 "Programmer" is for whole numbers in base 16, 10, 8 and 2, with and, or, xor and shifts; click a bit to turn it over. "Graphs" draws up to four curves: write x^2 - 2, pull the paper with the mouse, turn the wheel to come nearer; zeros and highest and lowest places are marked. "Units" shows an amount in all units at once.
 
 The start menu's search and calc "5 km in miles" in a terminal answer the same questions.
+# The spreadsheet | sheet
+Tables that work things out. Type into a cell; Enter goes down, Tab to the right. What begins with = is a formula: =A1*1.2, =SUM(B2:B9), =IF(C2>10,"many","few"). While you write one, click the cells it is about; the first letters of a function show which there are, Tab writes the first one out. F2 changes a cell, F4 puts in the $ that keeps a row or column where it is when the formula is copied.
+
+Pull the little square at the corner of a cell to go on with it: 1, 2 becomes 3, 4, 5; Monday becomes Tuesday; formulas move along. The sigma button adds up what is above. "Format" shows numbers as money, percent, dates or times. "Chart" draws the chosen cells; a right click on the chart changes its kind and title, pull its corner to make it larger. A right click on cells has the rest: rows, columns, sorting, joining cells.
+
+It opens and saves .xlsx and .csv files. If a file has something RDX cannot keep (macros, pictures), it says so before saving over it. In a terminal, sheet --csv table.xlsx prints a table and sheet --calc "=PMT(4%/12,240,-200000)" works out a formula.
 # Sound recorder and volumes | recorder
 Records the microphone, or what the computer plays. The red button (or Space) starts and ends it; Enter plays. Pull over the picture of the sound to mark a part, then "Save part" makes a recording of its own from it. The recordings are FLAC files in Documents/Recordings.
 
