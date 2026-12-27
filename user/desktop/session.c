@@ -92,8 +92,8 @@ static void session_place(int slot) {
         awaited[i].used = 0;
         int x = awaited[i].x, y = awaited[i].y;
         if (x > screen.width - 60) x = screen.width - 60; /* (the screen may be smaller now) */
-        if (y > work_height() - 20) y = work_height() - 20;
-        if (y < TITLE_H + BORDER) y = TITLE_H + BORDER;
+        if (y > work_bottom() - 20) y = work_bottom() - 20;
+        if (y < work_top() + TITLE_H + BORDER) y = work_top() + TITLE_H + BORDER;
         resize_window(slot, x, y, w->resizable ? awaited[i].w : w->w, w->resizable ? awaited[i].h : w->h);
         if (awaited[i].zone != ZONE_NONE) put_in_zone(slot, awaited[i].zone);
         if (awaited[i].minimized) minimize(slot);

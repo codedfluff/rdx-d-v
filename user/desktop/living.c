@@ -71,7 +71,7 @@ static void living_tick(int busy) {
     u64 now = uptime_ms();
     if (!living || locked || blanked || see_through || busy || now < living_next) return;
     if (living == LIVING_LIGHT && own_picture.pixels) return; /* (a picture has no bands) */
-    Area all = {0, 0, screen.width, bar_top()};
+    Area all = {0, bar_there() && bar_first ? TASKBAR_H : 0, screen.width, low_end()};
     if (living_touch(all, window_count, 0) < area_size(&all) / 25) { living_next = now + 500; return; }
     draw_wallpaper((float)(now % 100000000) / 1000);
     living_touch(all, window_count, 1);

@@ -20,11 +20,11 @@ static void touch_gadget(int i) {
 }
 
 static void gadget_keep_in(int i) {
-    int x = screen.width - GADGETS[i].w, y = bar_place() - GADGETS[i].h;
+    int x = screen.width - GADGETS[i].w, y = work_bottom() - GADGETS[i].h;
     if (gadget[i].x > x) gadget[i].x = x;
     if (gadget[i].y > y) gadget[i].y = y;
     if (gadget[i].x < 0) gadget[i].x = 0;
-    if (gadget[i].y < 0) gadget[i].y = 0;
+    if (gadget[i].y < work_top()) gadget[i].y = work_top();
 }
 
 static void gadgets_save(void);

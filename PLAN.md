@@ -199,7 +199,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 9.8 Screenshot tool: part, window, delay, draw on it; screen recording to video (M)
 - [x] 9.9 Pointer themes and pointers for sizing, text and links (S)
 - [x] 9.10 Slide show, a different picture per desktop, living backgrounds (S)
-- [ ] 9.11 Taskbar at any side, small icons, hides by itself (S) (hiding and icons without titles are there; other sides are not)
+- [ ] 9.11 Taskbar at any side, small icons, hides by itself (S) (hiding, icons without titles, and the top of the screen are there; left and right are not)
 - [x] 9.12 Tiling mode, as in i3 and Hyprland, per desktop (M)
 - [x] 9.13 Shortcuts you can change; a list of them on Super+/ (M)
 - [x] 9.14 Sheets that slide down for "Save?", a common colour and font chooser, a print window (M)
@@ -405,3 +405,4 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27, 10.16: "Disk space" (`space`): every file as a rectangle as large as it is, folders to go into, the largest first in a list, into the Trash, and the disk's check. Formatting other disks is left out on purpose: RDX writes only to disks that are its own already, and `setup` prepares those.
 - 2026-12-27, 7.5 and part of 7.12: this computer can talk to itself (127.0.0.1, `localhost`, its own address), also without a network card: 440 MB/s and 0.6 ms for a small page. `netstat`, `traceroute`, `packets` (in words, or as a .pcap file; only for the system), and the window "Network activity" with the speed of each program. Found with it: `ping` handed its packet to the card without telling it, so it left up to a second late and the times shown were wrong. Connections that are over no longer count against the most there may be.
 - 2026-12-27, 9.14 done: questions slide down inside the window they are about (`gui_sheet`: Writer, spreadsheet, Paint, text editor; it had been written four times), and a window to choose a font in (Writer, Ctrl+D).
+- 2026-12-27, part of 9.11: the taskbar can be at the top of the screen (Control panel, Desktop); menus, small pictures, the overview, windows side by side and icons go by it. Left and right would need buttons and a clock drawn upright: not done.

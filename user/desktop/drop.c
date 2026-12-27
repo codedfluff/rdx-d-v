@@ -115,10 +115,10 @@ static int give_desktop(const char *path, const char *with) {
 
 /* What letting go at (x, y) does: says it, and does it with `now` set. */
 static void files_over(int x, int y, int now) {
-    int start, slot = y < bar_top() ? window_at(x, y) : -1;
+    int start, slot = !on_bar(y) ? window_at(x, y) : -1;
     files_say[0] = 0;
     files_into = -1;
-    if (y >= bar_top()) {
+    if (on_bar(y)) {
         int task = taskbar_hit(x, &start);
         const char *name = task >= 0 ? taker(tasks[task].program) : NULL;
         if (task != rest_task) {
@@ -186,7 +186,7 @@ static void files_over(int x, int y, int now) {
 static int files_move(int x, int y, int released) {
     if (files_from < 0 || files_from != mouse_target) return 0;
     const Window *w = &windows[files_from];
-    int out = window_at(x, y) != files_from || y >= bar_top() || !inside(x, y, w->x, w->y, w->w, w->h);
+    int out = window_at(x, y) != files_from || on_bar(y) || !inside(x, y, w->x, w->y, w->w, w->h);
     if (!out && !files_out) { /* (it draws them itself) */
         if (released) files_end();
         return 0;

@@ -193,7 +193,7 @@ static void set_clips(int open) {
     close_panel();
     clips_pick = 0;
     clips_x = pointer_x + CLIPS_W > screen.width - 12 ? screen.width - 12 - CLIPS_W : pointer_x;
-    clips_y = pointer_y + clips_h() > work_height() - 12 ? work_height() - 12 - clips_h() : pointer_y;
+    clips_y = pointer_y + clips_h() > work_bottom() - 12 ? work_bottom() - 12 - clips_h() : pointer_y;
     if (clips_y < 0) clips_y = 0;
     touch_clips();
 }

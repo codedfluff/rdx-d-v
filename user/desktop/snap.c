@@ -20,9 +20,9 @@ static void zone_rect(int zone, int *x, int *y, int *w, int *h) {
     };
     const unsigned char *p = PARTS[zone];
     *x = screen.width * p[0] / 6;
-    *y = work_height() * p[2] / 2;
+    *y = work_top() + work_height() * p[2] / 2;
     *w = screen.width * p[1] / 6 - *x;
-    *h = work_height() * p[3] / 2 - *y;
+    *h = work_top() + work_height() * p[3] / 2 - *y;
 }
 
 /* Where a window is, of the zones. */
@@ -86,8 +86,8 @@ static void touch_zone(int zone) {
 
 static int zone_at(int x, int y) {
     int corner = work_height() / 5;
-    if (x <= 1) return y < corner ? ZONE_TOP_LEFT : y > work_height() - corner ? ZONE_BOTTOM_LEFT : ZONE_LEFT;
-    if (x >= screen.width - 2) return y < corner ? ZONE_TOP_RIGHT : y > work_height() - corner ? ZONE_BOTTOM_RIGHT : ZONE_RIGHT;
+    if (x <= 1) return y < work_top() + corner ? ZONE_TOP_LEFT : y > work_bottom() - corner ? ZONE_BOTTOM_LEFT : ZONE_LEFT;
+    if (x >= screen.width - 2) return y < work_top() + corner ? ZONE_TOP_RIGHT : y > work_bottom() - corner ? ZONE_BOTTOM_RIGHT : ZONE_RIGHT;
     return y <= 1 ? ZONE_FULL : ZONE_NONE;
 }
 
@@ -118,8 +118,8 @@ static void drag_event(int x, int y, int released) {
         w->x = x - drag_dx;
         w->y = y - drag_dy;
         /* Keep the title bar where it can be grabbed again. */
-        if (w->y < TITLE_H + BORDER) w->y = TITLE_H + BORDER;
-        if (w->y > work_height()) w->y = work_height();
+        if (w->y < work_top() + TITLE_H + BORDER) w->y = work_top() + TITLE_H + BORDER;
+        if (w->y > work_bottom()) w->y = work_bottom();
         if (w->x + w->w < 60) w->x = 60 - w->w;
         if (w->x > screen.width - 60) w->x = screen.width - 60;
         touch_window(w);
@@ -179,7 +179,7 @@ static int size_edges, size_x, size_y;
 /* The window whose edge is at a point (and which edges), or -1. */
 static int edge_at(int px, int py, int *edges) {
     *edges = 0;
-    if (py >= bar_top()) return -1;
+    if (on_bar(py)) return -1;
     for (int i = window_count - 1; i >= 0; i--) {
         const Window *w = &windows[order[i]];
         if (!shown(w)) continue;
@@ -216,13 +216,13 @@ static void size_event(int x, int y, int released) {
     Window *w = &windows[sizing];
     touch_outline();
     if (size_edges & EDGE_RIGHT) size_w = clamp_w(x - w->x);
-    if (size_edges & EDGE_BOTTOM) size_h = clamp_h((y < work_height() ? y : work_height() - BORDER) - w->y);
+    if (size_edges & EDGE_BOTTOM) size_h = clamp_h((y < work_bottom() ? y : work_bottom() - BORDER) - w->y);
     if (size_edges & EDGE_LEFT) {
         size_w = clamp_w(w->x + w->w - x);
         size_x = w->x + w->w - size_w;
     }
     if (size_edges & EDGE_TOP) {
-        int top = y < BORDER ? BORDER : y;
+        int top = y < work_top() + BORDER ? work_top() + BORDER : y;
         size_h = clamp_h(w->y + w->h - top - TITLE_H);
         size_y = w->y + w->h - size_h;
     }

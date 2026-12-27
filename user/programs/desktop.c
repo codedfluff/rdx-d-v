@@ -158,7 +158,8 @@ static void touched(int x, int y, int w, int h) {
     touched(a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0);
 }
 
-static void touch_taskbar(void) { touched(0, screen.height - TASKBAR_H, screen.width, TASKBAR_H); }
+static int bar_first; /* the taskbar is at the top */
+static void touch_taskbar(void) { touched(0, bar_first ? 0 : screen.height - TASKBAR_H, screen.width, TASKBAR_H); }
 
 /* ---------------------------------------------------------------- programs */
 
@@ -204,7 +205,7 @@ static App APPS[] = {
 #define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))
 
 static void load_settings(void);
-static void bar_set(int hides);
+static void bar_set(int hides, int first);
 static void bar_look(void);
 static KeyChoice key_choice[KEY_CHOICES]; /* (read with the settings; see shot.c) */
 static int key_choices;
@@ -302,16 +303,22 @@ static int full_now(void) {
 }
 
 /* The taskbar can hide by itself: then windows have the whole screen, and it
-   comes over them while the pointer is at the lower edge or something of its
+   comes over them while the pointer is at its edge or something of its
    own is open. */
 static int bar_hides, bar_out, bar_icons; /* bar_icons: no titles on its buttons */
 static u64 bar_until;                     /* it stays that long after the pointer has left */
-/* As far down windows may go. */
-static int work_height(void) { return full_now() || bar_hides ? screen.height : screen.height - TASKBAR_H; }
-/* Where the taskbar begins now (screen.height: it is not there), and where
-   it is when it is there (menus and notifications stand on it). */
-static int bar_top(void) { return full_now() || (bar_hides && !bar_out) ? screen.height : screen.height - TASKBAR_H; }
-static int bar_place(void) { return full_now() ? screen.height : screen.height - TASKBAR_H; }
+/* Windows may be from here to there. */
+static int work_top(void) { return full_now() || bar_hides || !bar_first ? 0 : TASKBAR_H; }
+static int work_bottom(void) { return full_now() || bar_hides || bar_first ? screen.height : screen.height - TASKBAR_H; }
+static int work_height(void) { return work_bottom() - work_top(); }
+/* Is the taskbar there now, and is this on it? Where is it when it is there? */
+static int bar_there(void) { return !full_now() && (!bar_hides || bar_out); }
+static int on_bar(int y) { return bar_there() && (bar_first ? y < TASKBAR_H : y >= screen.height - TASKBAR_H); }
+static int bar_place(void) { return bar_first ? (full_now() ? -TASKBAR_H : 0) : full_now() ? screen.height : screen.height - TASKBAR_H; }
+/* As far down as nothing covers it; and the place for something that high
+   which belongs to the taskbar. */
+static int low_end(void) { return bar_there() && !bar_first ? screen.height - TASKBAR_H : screen.height; }
+static int beside_bar(int high, int gap) { return bar_first ? bar_place() + TASKBAR_H + gap : bar_place() - high - gap; }
 
 static void outer_rect(const Window *w, int *x, int *y, int *width, int *height) {
     if (w->full) {
@@ -565,13 +572,13 @@ static void create_window(int client, const gui_message *m) {
        so a new window never hides exactly behind or on top of another. */
     int low = !strcmp(clients[client].program, "run"); /* (the Run box: at the bottom left, where the start menu is) */
     w->x = BORDER + 8;
-    w->y = work_height() - w->h - BORDER - 8;
+    w->y = bar_first ? work_top() + TITLE_H + BORDER + 8 : work_bottom() - w->h - BORDER - 8;
     for (int step = 0; step < 16 && !low; step++) {
-        int x = 120 + (step % 8) * 32 + (step / 8) * 200, y = 40 + (step % 8) * 28 + TITLE_H;
+        int x = 120 + (step % 8) * 32 + (step / 8) * 200, y = work_top() + 40 + (step % 8) * 28 + TITLE_H;
         if (x + w->w + BORDER > screen.width) x = screen.width - w->w - BORDER;
-        if (y + w->h + BORDER > work_height()) y = work_height() - w->h - BORDER;
+        if (y + w->h + BORDER > work_bottom()) y = work_bottom() - w->h - BORDER;
         if (x < BORDER) x = BORDER;
-        if (y < TITLE_H + BORDER) y = TITLE_H + BORDER;
+        if (y < work_top() + TITLE_H + BORDER) y = work_top() + TITLE_H + BORDER;
         int taken = 0;
         for (int i = 0; i < window_count && !taken; i++) {
             const Window *o = &windows[order[i]];
@@ -798,7 +805,7 @@ static int icon_cols(void) { return (screen.width - 12) / ICON_CELL_W; }
 
 static void icon_cell(int i, int *x, int *y) {
     *x = 12 + icon_col[i] * ICON_CELL_W;
-    *y = 14 + icon_row[i] * ICON_CELL_H;
+    *y = work_top() + 14 + icon_row[i] * ICON_CELL_H;
 }
 
 static int icon_in_cell(int col, int row) {
@@ -966,7 +973,7 @@ static void remove_shortcut(int i) {
     shortcut_count--;
     save_icons();
     make_wallpaper();
-    touched(0, 0, screen.width, work_height());
+    touched(0, 0, screen.width, screen.height);
 }
 
 static int icon_at(int px, int py) {
@@ -1026,7 +1033,8 @@ static void load_settings(void) {
     usage_settings();
     load_pins();
     bar_icons = gui_setting("taskbar_icons", text, sizeof(text)) == 0 && atoi(text);
-    bar_set(gui_setting("taskbar_hides", text, sizeof(text)) == 0 && atoi(text));
+    int hides = gui_setting("taskbar_hides", text, sizeof(text)) == 0 && atoi(text);
+    bar_set(hides, gui_setting("taskbar_top", text, sizeof(text)) == 0 && atoi(text));
     night = gui_setting("night", text, sizeof(text)) == 0 ? atoi(text) : 0;
     sounds_on = gui_setting("sounds", text, sizeof(text)) == 0 ? atoi(text) : 1;
     motion_on = gui_setting("motion", text, sizeof(text)) == 0 ? atoi(text) : 1;
@@ -1085,7 +1093,7 @@ static void paint_wallpaper(int with_glass) {
     make_background(&wallpaper, with_glass);
     living_over(&wallpaper, light_at);
     int size = screen.height / 5;
-    if (!own_picture.pixels) ui_icon(&wallpaper, (screen.width - size) / 2, (work_height() - size) / 2 - 10, size, ICON_RDX);
+    if (!own_picture.pixels) ui_icon(&wallpaper, (screen.width - size) / 2, work_top() + (work_height() - size) / 2 - 10, size, ICON_RDX);
     for (int i = 0; i < icon_count(); i++) {
         int x, y;
         icon_cell(i, &x, &y);
@@ -1274,7 +1282,7 @@ static void show_popup(int x, int y) {
     int px, py, pw, ph;
     popup_rect(&px, &py, &pw, &ph);
     if (popup_x + pw > screen.width) popup_x = screen.width - pw;
-    if (popup_y + ph > bar_top()) popup_y = y - ph; /* (above the pointer, e.g. over the taskbar) */
+    if (popup_y + ph > low_end()) popup_y = y - ph; /* (above the pointer, e.g. over the taskbar) */
     if (popup_y < 0) popup_y = 0;
     popup_open = 1;
     popup_hover = -1;
@@ -1341,7 +1349,7 @@ static void popup_for_tools(void) {
     popup_add("Lock", ACT_LOCK);
     popup_add("Restart", ACT_RESTART);
     popup_add("Shut down", ACT_SHUT_DOWN);
-    show_popup(6, bar_place() - 2);
+    show_popup(6, beside_bar(0, 2));
 }
 
 /* Ctrl+Alt+Delete */
@@ -1357,7 +1365,7 @@ static void popup_for_trouble(void) {
     popup_add("Shut down", ACT_SHUT_DOWN);
     int x, y, w, h;
     popup_rect(&x, &y, &w, &h);
-    show_popup((screen.width - w) / 2, (work_height() - h) / 2);
+    show_popup((screen.width - w) / 2, work_top() + (work_height() - h) / 2);
 }
 
 /* Next to the Shut down button; its bottom right corner is given. */
@@ -1458,7 +1466,7 @@ static void popup_for_task(const Task *t, int x) {
     if (t->count) popup_add(NULL, ACT_NONE);
     if (t->count == 1) popup_window_items(t->windows[0]);
     else if (t->count) popup_add("Close all its windows", ACT_CLOSE_ALL);
-    show_popup(x, bar_place() - 2);
+    show_popup(x, beside_bar(0, 2));
 }
 
 /* (a window going away takes its menu with it) */
@@ -1639,7 +1647,7 @@ static int icon_drop_col, icon_drop_row;
 
 static void drop_cell_at(int x, int y, int *col, int *row) {
     *col = (x - 12) / ICON_CELL_W;
-    *row = (y - 14) / ICON_CELL_H;
+    *row = (y - work_top() - 14) / ICON_CELL_H;
     if (*col < 0) *col = 0;
     if (*row < 0) *row = 0;
     if (*col >= icon_cols()) *col = icon_cols() - 1;
@@ -1647,7 +1655,7 @@ static void drop_cell_at(int x, int y, int *col, int *row) {
 }
 
 static void touch_drop_outline(void) {
-    touched(12 + icon_drop_col * ICON_CELL_W - 2, 14 + icon_drop_row * ICON_CELL_H - 2, ICON_CELL_W + 4, ICON_CELL_H + 4);
+    touched(12 + icon_drop_col * ICON_CELL_W - 2, work_top() + 14 + icon_drop_row * ICON_CELL_H - 2, ICON_CELL_W + 4, ICON_CELL_H + 4);
 }
 
 /* A move or the release while an icon is pressed. */
@@ -1680,7 +1688,7 @@ static void icon_drag_event(int x, int y, int released) {
             icon_row[i] = icon_drop_row;
             save_icons();
             make_wallpaper();
-            touched(0, 0, screen.width, work_height());
+            touched(0, 0, screen.width, screen.height);
         }
     }
     icon_press = -1;
@@ -1688,7 +1696,7 @@ static void icon_drag_event(int x, int y, int released) {
 }
 
 static void draw_drop_outline(canvas *v, int ox, int oy) {
-    int x = 12 + icon_drop_col * ICON_CELL_W + ox, y = 14 + icon_drop_row * ICON_CELL_H + oy;
+    int x = 12 + icon_drop_col * ICON_CELL_W + ox, y = work_top() + 14 + icon_drop_row * ICON_CELL_H + oy;
     ui_box(v, x + 1, y - 2, ICON_CELL_W - 2, ICON_CELL_H - 4, 4, 0xA8CFE6FF, 0xC0CFE6FF);
     ui_frame(v, x + 1, y - 2, ICON_CELL_W - 2, ICON_CELL_H - 4, 4, 0x50FFFFFF);
     draw_icon(v, icon_press, x, y);
@@ -1859,7 +1867,7 @@ static void draw_area(int x0, int y0, int x1, int y1, int first) {
     if (overview) draw_overview(&v, -x0, -y0);
     draw_zone(&v, -x0, -y0);
     draw_outline(&v, -x0, -y0);
-    if (bar_top() < screen.height) draw_taskbar(&v, -x0, -y0);
+    if (bar_there()) draw_taskbar(&v, -x0, -y0);
     if (menu_open) draw_menu(&v, -x0, -y0);
     if (popup_open) draw_popup(&v, -x0, -y0);
     if (icon_dragging) draw_drop_outline(&v, -x0, -y0);
@@ -1970,7 +1978,7 @@ static unsigned pointer_ink(void) { return pointer_colour == 1 ? 0 : pointer_col
    says so. */
 static void shape_pointer(void) {
     int to = 0, slot = -1;
-    if (!pointer_edges && !locked_now() && !snipping && !menu_open && !popup_open && !panel && dragging < 0 && sizing < 0 && pointer_y < bar_top()) {
+    if (!pointer_edges && !locked_now() && !snipping && !menu_open && !popup_open && !panel && dragging < 0 && sizing < 0 && !on_bar(pointer_y)) {
         slot = mouse_target >= 0 ? mouse_target : toast_at(pointer_x, pointer_y) >= 0 ? -1 : window_at(pointer_x, pointer_y);
         if (slot >= 0) {
             const Window *w = &windows[slot];
@@ -2096,7 +2104,7 @@ static void window_press(int slot, int x, int y, int pressed, int now) {
 
 /* Tell the window under the pointer where it is, and the one it left. */
 static void tell_hover(int x, int y) {
-    int slot = y < bar_top() && !menu_open && !popup_open && !switching && toast_at(x, y) < 0 ? window_at(x, y) : -1, px, py, pw, ph;
+    int slot = !on_bar(y) && !menu_open && !popup_open && !switching && toast_at(x, y) < 0 ? window_at(x, y) : -1, px, py, pw, ph;
     if (peek_window_at(x, y, &px) >= 0) slot = -1;
     if (slot >= 0 && panel) {
         panel_rect(&px, &py, &pw, &ph);
@@ -2114,19 +2122,23 @@ static void tell_hover(int x, int y) {
 /* The bar comes and goes. */
 static void bar_look(void) {
     if (!bar_hides || locked) return;
-    int want = pointer_y >= (bar_out ? screen.height - TASKBAR_H - 4 : screen.height - 2) && mouse_target < 0 && dragging < 0 && sizing < 0;
+    int from_edge = bar_first ? pointer_y : screen.height - 1 - pointer_y;
+    int want = from_edge < (bar_out ? TASKBAR_H + 4 : 2) && mouse_target < 0 && dragging < 0 && sizing < 0;
     want |= menu_open || panel || peek[0] || overview || (popup_open && bar_out);
     if (want) bar_until = uptime_ms() + 500;
     if (want != bar_out && (want || uptime_ms() > bar_until)) bar_out = want, touch_taskbar();
 }
 /* Windows that fill (a part of) the screen fill what there is now. */
-static void bar_set(int hides) {
-    if (hides == bar_hides) return;
-    bar_hides = hides, bar_out = 0;
+static void bar_set(int hides, int first) {
+    if (hides == bar_hides && first == bar_first) return;
+    int down = work_top();
+    bar_hides = hides, bar_first = first, bar_out = 0;
+    down = work_top() - down;
     for (int i = 0; i < MAX_WINDOWS; i++) {
         Window *w = &windows[i];
         int x, y, width, height;
-        if (!w->used || w->full || zone_of(w) == ZONE_NONE) continue;
+        if (!w->used || w->full) continue;
+        if (zone_of(w) == ZONE_NONE) { w->y += down; continue; } /* (the others go with it) */
         zone_rect(zone_of(w), &x, &y, &width, &height);
         resize_window(i, x + BORDER, y + TITLE_H + BORDER, width - 2 * BORDER, height - TITLE_H - 2 * BORDER);
     }
@@ -2140,7 +2152,7 @@ static void mouse_event(const input_event *e) {
     touch_pointer();
     /* Buttons light up under the pointer: redraw the title bars and the taskbar it crosses. */
     int before = window_at(pointer_x, pointer_y), after = window_at(x, y);
-    int bar_before = pointer_y >= bar_top(), toast_before = toast_count && toast_at(pointer_x, pointer_y) >= 0;
+    int bar_before = on_bar(pointer_y), toast_before = toast_count && toast_at(pointer_x, pointer_y) >= 0;
     pointer_x = x;
     pointer_y = y;
     int edges;
@@ -2151,12 +2163,12 @@ static void mouse_event(const input_event *e) {
     if (before >= 0) touch_title(&windows[before]);
     if (after >= 0 && after != before) touch_title(&windows[after]);
     if (after >= 0) touch_title(&windows[after]);
-    light_icon(&icon_lit, after < 0 && y < bar_top() && !locked && !menu_open && !popup_open && !snipping ? icon_at(x, y) : -1);
+    light_icon(&icon_lit, after < 0 && !on_bar(y) && !locked && !menu_open && !popup_open && !snipping ? icon_at(x, y) : -1);
     if (toast_before || (toast_count && toast_at(x, y) >= 0)) touch_toasts(); /* (the little cross, the buttons) */
     if (clock_panel_open()) touch_panel();
     if (pressed) answer_left(); /* (a press on its line begins again) */
     bar_look();
-    if (y >= bar_top() || bar_before) touch_taskbar(); /* (its buttons light up too) */
+    if (on_bar(y) || bar_before) touch_taskbar(); /* (its buttons light up too) */
     if (pressed) hide_tip();
     if (locked) {
         if (pressed && !lock_has_password) unlock();
@@ -2176,12 +2188,12 @@ static void mouse_event(const input_event *e) {
     }
     if (help_open && pressed) {
         set_help(0);
-        int hy = (work_height() - HELP_H) / 2;
+        int hy = work_top() + (work_height() - HELP_H) / 2;
         if (inside(x, y, (screen.width - HELP_W) / 2, hy + HELP_H - 36, HELP_W, 36)) launch("keys");
         buttons = now;
         return;
     }
-    if (overview && y >= bar_top() && pressed) set_overview(0); /* (and the taskbar gets it) */
+    if (overview && on_bar(y) && pressed) set_overview(0); /* (and the taskbar gets it) */
     if (overview) {
         ov_mouse(x, y, pressed, released);
         buttons = now;
@@ -2250,8 +2262,8 @@ static void mouse_event(const input_event *e) {
         int mrx, mry, mrw, mrh;
         menu_rect(&mrx, &mry, &mrw, &mrh);
         if ((pressed & MOUSE_RIGHT) && !(menu_open && inside(x, y, mrx, mry, mrw, mrh))) { /* menus: the background, a taskbar button, a title bar */
-            int start, slot = y >= bar_top() ? -1 : window_at(x, y), task = y >= bar_top() ? taskbar_hit(x, &start) : -1;
-            if (y >= bar_top() && start) {
+            int start, slot = on_bar(y) ? -1 : window_at(x, y), task = on_bar(y) ? taskbar_hit(x, &start) : -1;
+            if (on_bar(y) && start) {
                 set_menu(0);
                 popup_for_tools();
                 buttons = now;
@@ -2265,7 +2277,7 @@ static void mouse_event(const input_event *e) {
                 buttons = now;
                 return;
             }
-            if (y < bar_top() && slot < 0) {
+            if (!on_bar(y) && slot < 0) {
                 set_menu(0);
                 set_focus(-1);
                 if (sticky_at(x, y) >= 0) popup_for_note(sticky_at(x, y), x, y);
@@ -2292,7 +2304,7 @@ static void mouse_event(const input_event *e) {
                 return;
             }
         }
-        if (y >= bar_top()) {
+        if (on_bar(y)) {
             if (pressed & (MOUSE_LEFT | MOUSE_MIDDLE)) taskbar_click(x, pressed & MOUSE_MIDDLE);
         } else {
             set_menu(0);
@@ -2361,7 +2373,7 @@ static void wheel_event(const input_event *e) {
         menu_hover(e->x, e->y);
         return;
     }
-    if (e->y >= bar_top()) { /* over the volume: louder and quieter; over the desktops: through them */
+    if (on_bar(e->y)) { /* over the volume: louder and quieter; over the desktops: through them */
         int what = tray_hit(e->x);
         if (what == TRAY_VOLUME) volume_key(e->dy < 0 ? KEY_VOLUME_UP : KEY_VOLUME_DOWN);
         else if (what >= TRAY_DESK) show_desk(desk + (e->dy < 0 ? -1 : 1));

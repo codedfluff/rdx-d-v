@@ -62,7 +62,7 @@ static int bar_at(int px, int py) {
     return -1;
 }
 
-static int on_bar(int px, int py) { return inside(px, py, (screen.width - bar_w()) / 2, BAR_Y, bar_w(), BAR_H); }
+static int on_tools(int px, int py) { return inside(px, py, (screen.width - bar_w()) / 2, BAR_Y, bar_w(), BAR_H); }
 
 static void snip_rect(int *x, int *y, int *w, int *h) {
     *x = snip_x < pointer_x ? snip_x : pointer_x;
@@ -73,7 +73,7 @@ static void snip_rect(int *x, int *y, int *w, int *h) {
 
 /* The window under the pointer, as far as it is on the screen. */
 static int snip_window_rect(int *x, int *y, int *w, int *h) {
-    int slot = on_bar(pointer_x, pointer_y) ? -1 : window_at(pointer_x, pointer_y);
+    int slot = on_tools(pointer_x, pointer_y) ? -1 : window_at(pointer_x, pointer_y);
     if (slot < 0) return -1;
     outer_rect(&windows[slot], x, y, w, h);
     if (*x < 0) *w += *x, *x = 0;
@@ -167,7 +167,7 @@ static void snip_event(int pressed, int released) {
         snip_video = on == BAR_VIDEO;
     } else if (on == BAR_CLOSE) {
         snipping = 0;
-    } else if (on_bar(pointer_x, pointer_y)) {
+    } else if (on_tools(pointer_x, pointer_y)) {
         return;
     } else if (snip_window) {
         int slot = snip_window_rect(&x, &y, &w, &h);
@@ -296,11 +296,11 @@ static const char *HELP[][3] = {
 
 static void set_help(int open) {
     help_open = open;
-    touch_card((screen.width - HELP_W) / 2, (work_height() - HELP_H) / 2, HELP_W, HELP_H);
+    touch_card((screen.width - HELP_W) / 2, work_top() + (work_height() - HELP_H) / 2, HELP_W, HELP_H);
 }
 
 static void draw_help(canvas *v, int ox, int oy) {
-    int x = (screen.width - HELP_W) / 2 + ox, y = (work_height() - HELP_H) / 2 + oy;
+    int x = (screen.width - HELP_W) / 2 + ox, y = work_top() + (work_height() - HELP_H) / 2 + oy;
     draw_card(v, x, y, HELP_W, HELP_H);
     ui_icon(v, x + 18, y + 10, 24, ICON_HELP);
     ui_text(v, x + 52, y + 14, "Keyboard shortcuts", 15, 1, UI_DARK);

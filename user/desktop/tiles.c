@@ -72,15 +72,15 @@ static void tiles_tick(void) {
         if (w->used && w->tiled && (w->floats || !(tiling >> w->desk & 1))) tile_free(i);
     }
     int n = tiles_list(list);
-    u64 now = (u64)desk * 31 + (u64)tile_share[desk] * 7919 + (u64)screen.width * 104729 + (u64)work_height();
+    u64 now = (u64)desk * 31 + (u64)tile_share[desk] * 7919 + (u64)screen.width * 104729 + (u64)work_height() + (u64)work_top() * 31337;
     for (int i = 0; i < n; i++) now = now * 1000003 + windows[list[i]].id * 2u + (unsigned)windows[list[i]].maximized;
     if (!n) now = 0;
     if (now == tile_laid) return;
     tile_laid = now;
     if (!n) return;
     int first = n > 1 ? screen.width * tile_share[desk] / 1000 : screen.width;
-    tile_put(list[0], 0, 0, first, work_height());
-    if (n > 1) tiles_split(list + 1, n - 1, first, 0, screen.width - first, work_height());
+    tile_put(list[0], 0, work_top(), first, work_height());
+    if (n > 1) tiles_split(list + 1, n - 1, first, work_top(), screen.width - first, work_height());
 }
 
 static void tiles_settings(void) {

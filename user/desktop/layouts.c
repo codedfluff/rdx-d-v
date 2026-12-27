@@ -43,13 +43,14 @@ static void open_layouts(int slot) {
     lay_y = y + bh + 6;
     if (lay_x + LAYS_W > screen.width - 6) lay_x = screen.width - 6 - LAYS_W;
     if (lay_x < 6) lay_x = 6;
-    if (lay_y + LAYS_H > work_height() - 6) lay_y = work_height() - 6 - LAYS_H;
+    if (lay_y + LAYS_H > work_bottom() - 6) lay_y = work_bottom() - 6 - LAYS_H;
     touch_layouts();
 }
 
 /* Where part `k` of layout `i` is drawn on the card. */
 static void lay_part(int i, int k, int *x, int *y, int *w, int *h) {
     zone_rect(LAYOUTS[i].zones[k], x, y, w, h);
+    *y -= work_top();
     int right = (*x + *w) * LAY_W / screen.width, low = (*y + *h) * LAY_H / work_height();
     *x = *x * LAY_W / screen.width;
     *y = *y * LAY_H / work_height();

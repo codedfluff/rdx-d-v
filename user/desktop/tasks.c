@@ -157,7 +157,7 @@ static void draw_taskbar(canvas *v, int ox, int oy) {
     ui_box(v, ox, y0 + oy, screen.width, 1, 0, 0x40081426, 0x40081426);
     ui_box(v, ox, y0 + 1 + oy, screen.width, 1, 0, 0x90FFFFFF, 0x90FFFFFF);
     ui_box(v, ox, y0 + 2 + oy, screen.width, TASKBAR_H / 2 - 3, 0, gloss(0xC8FFFFFF), gloss(0xECFFFFFF));
-    int on_bar = pointer_y >= bar_top(), start = 0, over = taskbar_hit(on_bar ? pointer_x : screen.width, &start);
+    int start = 0, over = taskbar_hit(on_bar(pointer_y) ? pointer_x : screen.width, &start);
     int orb = TASKBAR_H - 4, bx = 6 + (START_W - orb) / 2 + ox, by = y0 + 2 + oy;
     if (menu_open || start) ui_shadow(v, bx + 8, by + 8, orb - 16, orb - 16, 1, 0);
     ui_icon(v, bx, by, orb, ICON_RDX);
@@ -270,7 +270,7 @@ static int peek_rect(int *x, int *y, int *card) {
         *x = bx + bw / 2 - n * *card / 2;
         if (*x > screen.width - n * *card - 6) *x = screen.width - n * *card - 6;
         if (*x < 6) *x = 6;
-        *y = bar_place() - PEEK_H - 6;
+        *y = beside_bar(PEEK_H, 6);
         return i;
     }
     return -1;
@@ -306,7 +306,7 @@ static int peek_window_at(int px, int py, int *cross) {
 }
 
 static void peek_hover(int px, int py) {
-    see_through_hover(py >= bar_top() && tray_hit(px) == TRAY_SHOW && !menu_open && !popup_open && dragging < 0 && !buttons);
+    see_through_hover(on_bar(py) && tray_hit(px) == TRAY_SHOW && !menu_open && !popup_open && dragging < 0 && !buttons);
     if (menu_open || popup_open || panel) {
         hide_peek();
         return;
@@ -317,7 +317,7 @@ static void peek_hover(int px, int py) {
         touch_peek();
         return;
     }
-    int t = py >= bar_top() ? taskbar_hit(px, &start) : -1;
+    int t = on_bar(py) ? taskbar_hit(px, &start) : -1;
     if (t < 0 || !tasks[t].count) {
         peek_next[0] = 0;
         if (peek[0]) {
@@ -429,7 +429,7 @@ static void switch_rect(int *x, int *y, int *w, int *h) {
     if (*w < 440) *w = 440;
     *h = rows * CARD_H + 48;
     *x = (screen.width - *w) / 2;
-    *y = (work_height() - *h) / 2;
+    *y = work_top() + (work_height() - *h) / 2;
 }
 
 static void touch_switcher(void) {

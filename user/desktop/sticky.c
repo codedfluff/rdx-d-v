@@ -32,9 +32,9 @@ static void sticky_keep_in(note_look *l) {
     if (l->w > 600) l->w = 600;
     if (l->h > 600) l->h = 600;
     if (l->x > screen.width - l->w) l->x = screen.width - l->w;
-    if (l->y > work_height() - l->h) l->y = work_height() - l->h;
+    if (l->y > work_bottom() - l->h) l->y = work_bottom() - l->h;
     if (l->x < 0) l->x = 0;
-    if (l->y < 0) l->y = 0;
+    if (l->y < work_top()) l->y = work_top();
 }
 
 static void sticky_read(Sticky *s) {

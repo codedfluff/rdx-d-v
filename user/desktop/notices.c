@@ -108,11 +108,14 @@ static int toast_h(const Toast *t) {
     return (h < 56 ? 56 : h) + (n ? actions_h(n) : 0);
 }
 
+/* The notifications stand on this. */
+static int toast_floor(void) { return bar_first ? screen.height : bar_place(); }
+
 /* The whole stack's area (to redraw it). */
 static void touch_toasts(void) {
     int h = 0;
     for (int i = 0; i < toast_count; i++) h += toast_h(&toasts[i]) + 10;
-    touched(screen.width - TOAST_W - 24, bar_place() - h - 12, TOAST_W + 24, h + 12 + CARD_SHADOW);
+    touched(screen.width - TOAST_W - 24, toast_floor() - h - 12, TOAST_W + 24, h + 12 + CARD_SHADOW);
 }
 
 static void remove_toast(int i) {
@@ -123,7 +126,7 @@ static void remove_toast(int i) {
 
 /* Where toast i is (the newest is at the bottom). */
 static void toast_rect(int i, int *x, int *y, int *w, int *h) {
-    int bottom = bar_place() - 8;
+    int bottom = toast_floor() - 8;
     for (int k = toast_count - 1; k > i; k--) bottom -= toast_h(&toasts[k]) + 10;
     *w = TOAST_W;
     *h = toast_h(&toasts[i]);

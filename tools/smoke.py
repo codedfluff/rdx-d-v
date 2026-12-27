@@ -837,6 +837,7 @@ try:
         run("netbench 127.0.0.1 8099 /own.txt /browser.exe", "KB/s", 30)
         wait_for("rdx> ", 5)
         print("to itself:", re.findall(r"(\d+) KB/s", log[at:])[-1:], "KB/s")
+        check("3000 connections in a row, over sooner than they are forgotten", run("for i in $(seq 30); do netbench localhost 8099 /own.txt /own.txt | tail -1 >> /n.txt; done; wc -l < /n.txt; rm /n.txt", "\n30\r\n", 60) and wait_for("rdx> ", 5))
         run("pkill httpd; rm /own.txt /own2.txt /b.exe /h.txt", "rdx> ")
         at = len(log)
         check("what takes the space: a folder's largest things first", run("mkdir sp; mkdir sp/in; cp /edit.exe sp/in/a.bin; echo x > sp/b.txt; space --list sp", "in 2 files") and wait_for("rdx> ", 5)
@@ -2080,25 +2081,26 @@ try:
         run("grep -v ^living= ~/desktop.cfg > ~/d.new; mv ~/d.new ~/desktop.cfg", "rdx> ", 5)
         check(f"snow falls over the background if asked for (dots that changed: {moved})", moved[0] == 0 and moved[1] > 500)
         # A taskbar that hides leaves its place to the windows, and comes at the lower edge.
-        rows = []
-        for hides in "01":
-            run(f"echo taskbar_hides={hides} >> ~/desktop.cfg", "rdx> ", 5)
+        rows, left = [], []
+        for hides in "012":  # (2: it is at the top)
+            run(f"echo taskbar_{'top=1' if hides == '2' else 'hides=' + hides} >> ~/desktop.cfg", "rdx> ", 5)
             run("desktop terminal", "desktop: running on a", 15)
             time.sleep(2.0)
             tap("meta_l-up")
             time.sleep(1.0)
             type_keys("tty size > /tty.txt\r")
             time.sleep(1.0)
-            click_at(38, 799 if hides == "1" else 783)  # (the edge brings it, and the start button is there, too)
+            click_at(38, 799 if hides == "1" else 16 if hides == "2" else 783)  # (the edge brings it, and the start button is there, too)
             type_keys("log out\r")
-            wait_for("desktop: logged out", 10)
+            left.append(wait_for("desktop: logged out", 10))
             wait_for("rdx> ", 5)
             begin = len(log)
             run("cat /tty.txt; echo 'THE' END", "THE END\r\n", 5)
             wait_for("rdx> ", 5)
             rows += [int(n) for n in re.findall(r"\d+ (\d+)\r", log[begin:])[:1]]
-            run("grep -v taskbar_hides ~/desktop.cfg > /d.cfg; cp /d.cfg ~/desktop.cfg; rm /d.cfg /tty.txt", "rdx> ", 5)
-        check(f"a taskbar that hides leaves its place to the windows, and comes when the pointer is at the edge (rows: {rows})", len(rows) == 2 and rows[1] > rows[0])
+            run("grep -v taskbar_ ~/desktop.cfg > /d.cfg; cp /d.cfg ~/desktop.cfg; rm /d.cfg /tty.txt", "rdx> ", 5)
+        check(f"a taskbar that hides leaves its place to the windows, and comes when the pointer is at the edge (rows: {rows})", len(rows) == 3 and rows[1] > rows[0])
+        check("a taskbar at the top is no smaller a place for windows, and its start menu works", len(rows) == 3 and rows[2] == rows[0] and all(left))
         # Sound files of every kind: decoded, gone about in, found, played one after the other.
         check("MP3, FLAC, Ogg Vorbis and M4A are decoded, and gone about in to the sample",
               run("play -check snd1.mp3 snd2.flac snd3.ogg snd4.m4a snd5.mp3", "snd5.mp3: MP3, 26460 samples, loudness", 30) and wait_for("all right", 5) and wait_for("rdx> ", 5)

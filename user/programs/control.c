@@ -92,7 +92,7 @@ static const struct { const char *name, *words; int page; } SETTINGS[] = {
     {"Text size", "larger bigger letters font read small eyes", PAGE_SEEING}, {"Icon size", "larger bigger desktop icons small", PAGE_SEEING},
     {"Pointer size", "larger bigger mouse cursor arrow", PAGE_SEEING}, {"Magnifier", "zoom larger bigger screen", PAGE_SEEING},
     {"Start the desktop at boot", "startup console autostart", PAGE_DESKTOP}, {"Windows open again after a restart", "session restore reopen startup", PAGE_DESKTOP}, {"Lock screen password", "security lock", PAGE_DESKTOP},
-    {"Taskbar that hides", "auto hide panel icons only titles", PAGE_DESKTOP}, {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP}, {"Accounts", "users login password people family guest administrator", PAGE_ACCOUNTS},
+    {"Taskbar that hides", "auto hide panel icons only titles", PAGE_DESKTOP}, {"Taskbar at the top", "move edge side panel place", PAGE_DESKTOP}, {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP}, {"Accounts", "users login password people family guest administrator", PAGE_ACCOUNTS},
     {"Change your password", "account login security", PAGE_ACCOUNTS},
     {"Uninstall a program", "remove delete apps installed package size", PAGE_PROGRAMS}, {"Services", "background start boot daemon server", PAGE_SERVICES},
 };
@@ -138,7 +138,7 @@ enum {
     ID_ACCENT = 620,     /* + colour */
     ID_GLASS = 640,      /* + colour */
     ID_DARK = 660,       /* + 0 light, 1 dark */
-    ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN, ID_MOTION, ID_SESSION, ID_BAR_HIDES, ID_BAR_ICONS,
+    ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN, ID_MOTION, ID_SESSION, ID_BAR_HIDES, ID_BAR_ICONS, ID_BAR_TOP,
     ID_ACCOUNT = 700,    /* + row */
     ID_ACCOUNT_PASSWORD = 720, ID_ACCOUNT_OPEN, ID_ACCOUNT_PICTURE, ID_ACCOUNT_KIND, ID_ACCOUNT_REMOVE, ID_ACCOUNT_ADD, ID_ACCOUNT_ADMIN, ID_ACCOUNT_GUEST, ID_ACCOUNT_TAKE, ID_ACCOUNT_RESTART, ID_ACCOUNT_LAST,
 };
@@ -1559,13 +1559,14 @@ static const char *AFTER_NAMES[] = {"Never", "5 min", "15 min", "30 min"};
 #define AFTER_COUNT 4
 
 static int session_on = 1; /* windows come back after a restart */
-static int bar_hides, bar_icons;
+static int bar_hides, bar_icons, bar_first;
 
 static void load_desktop(void) {
     char text[64];
     session_on = gui_setting("session", text, sizeof(text)) != 0 || atoi(text);
     bar_hides = gui_setting("taskbar_hides", text, sizeof(text)) == 0 && atoi(text);
     bar_icons = gui_setting("taskbar_icons", text, sizeof(text)) == 0 && atoi(text);
+    bar_first = gui_setting("taskbar_top", text, sizeof(text)) == 0 && atoi(text);
     if (gui_setting("wallpaper", own_picture, sizeof(own_picture)) != 0) own_picture[0] = 0;
     background = gui_setting("background", text, sizeof(text)) == 0 ? atoi(text) : DESKTOP_BACKGROUND_FIRST;
     if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = DESKTOP_BACKGROUND_FIRST;
@@ -1670,8 +1671,9 @@ static void draw_desktop(canvas *c) {
     tick(c, LEFT, 206, "Open the windows again that were open before a restart", session_on, 0, ID_SESSION);
 
     heading(c, 466, "Taskbar");
-    tick(c, LEFT, 498, "It hides by itself, and comes when the pointer touches the lower edge", bar_hides, 0, ID_BAR_HIDES);
+    tick(c, LEFT, 498, "It hides by itself, and comes when the pointer touches its edge", bar_hides, 0, ID_BAR_HIDES);
     tick(c, LEFT, 522, "Only icons, without the windows' titles", bar_icons, 0, ID_BAR_ICONS);
+    tick(c, LEFT + 310, 522, "At the top of the screen", bar_first, 0, ID_BAR_TOP);
 
     heading(c, 240, "You and the lock screen");
     if (user_id()) {
@@ -2087,8 +2089,8 @@ static void theme_click(int id) {
         load_seeing();
     } else if (id == ID_SESSION) {
         look_set("session", session_on ? 0 : -1);
-    } else if (id == ID_BAR_HIDES || id == ID_BAR_ICONS) {
-        look_set(id == ID_BAR_HIDES ? "taskbar_hides" : "taskbar_icons", (id == ID_BAR_HIDES ? bar_hides : bar_icons) ? -1 : 1);
+    } else if (id == ID_BAR_HIDES || id == ID_BAR_ICONS || id == ID_BAR_TOP) {
+        look_set(id == ID_BAR_HIDES ? "taskbar_hides" : id == ID_BAR_TOP ? "taskbar_top" : "taskbar_icons", (id == ID_BAR_HIDES ? bar_hides : id == ID_BAR_TOP ? bar_first : bar_icons) ? -1 : 1);
         load_desktop();
     } else if (id == ID_MOTION) {
         look_set("motion", !window_motion);

@@ -348,7 +348,7 @@ static void menu_rect(int *x, int *y, int *w, int *h) {
     *w = MENU_W;
     *h = MENU_H;
     *x = 4;
-    *y = bar_place() - *h - 3;
+    *y = beside_bar(*h, bar_first ? 28 : 3); /* (the person's picture stands out at its top) */
 }
 
 static void menu_place_rect(int i, int *x, int *y, int *w, int *h) {

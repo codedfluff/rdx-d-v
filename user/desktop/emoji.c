@@ -103,7 +103,7 @@ static void set_emoji(int open) {
     emo_tab = emo_lately_count ? 0 : 1;
     emo_fill();
     emo_x = pointer_x + EMO_W > screen.width - 12 ? screen.width - 12 - EMO_W : pointer_x;
-    emo_y = pointer_y + EMO_H > work_height() - 12 ? work_height() - 12 - EMO_H : pointer_y;
+    emo_y = pointer_y + EMO_H > work_bottom() - 12 ? work_bottom() - 12 - EMO_H : pointer_y;
     if (emo_x < 0) emo_x = 0;
     if (emo_y < 0) emo_y = 0;
     touch_emoji();

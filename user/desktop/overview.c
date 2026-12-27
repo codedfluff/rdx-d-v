@@ -5,13 +5,13 @@
 
 #define OV_DESK_W 176
 #define OV_DESK_H 110
-#define OV_DESK_Y 24
-#define OV_TOP 170
+#define OV_DESK_Y (24 + work_top())
+#define OV_TOP (170 + work_top())
 
 static int overview, ov_count, ov_pick, ov_press = -1, ov_dragging, ov_from_x, ov_from_y;
 static int ov_list[MAX_WINDOWS]; /* the windows' slots */
 
-static void touch_overview(void) { touched(0, 0, screen.width, bar_place()); }
+static void touch_overview(void) { touched(0, 0, screen.width, screen.height); }
 
 static void ov_build(void) {
     ov_count = 0;
@@ -30,7 +30,7 @@ static void ov_cell(int i, int *x, int *y, int *w, int *h) {
     int columns = ov_columns(), rows = (ov_count + columns - 1) / columns, room = screen.width - 80;
     int in_row = i / columns == rows - 1 ? ov_count - (rows - 1) * columns : columns;
     *w = room / (columns < 2 ? 2 : columns);
-    *h = (bar_place() - OV_TOP - 16) / rows;
+    *h = (low_end() - OV_TOP - 16) / rows;
     *x = (screen.width - in_row * *w) / 2 + i % columns * *w;
     *y = OV_TOP + i / columns * *h;
 }
@@ -155,7 +155,7 @@ static void draw_overview(canvas *v, int ox, int oy) {
         }
         text_middle(v, x, OV_DESK_W, y + OV_DESK_H + 6, name, 0xFFFFFF);
     }
-    if (!ov_count) draw_centered(v, bar_place() / 2, "No windows on this desktop", 18, 0xE3ECF7, ox, oy);
+    if (!ov_count) draw_centered(v, screen.height / 2, "No windows on this desktop", 18, 0xE3ECF7, ox, oy);
     for (int i = 0; i < ov_count; i++) {
         int x, y, w, h;
         const Window *win = &windows[ov_list[i]];

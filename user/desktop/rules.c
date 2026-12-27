@@ -21,7 +21,7 @@ static void set_corner(int slot, int on) {
         w->corner = w->floats = 1;
         resize_window(slot, 0, TITLE_H + BORDER, width, height);
         touch_window(w);
-        w->x = screen.width - w->w - BORDER - 12, w->y = work_height() - w->h - BORDER - 12;
+        w->x = screen.width - w->w - BORDER - 12, w->y = work_bottom() - w->h - BORDER - 12;
         set_above(slot, 1);
     } else {
         w->corner = 0, w->floats = w->back[5];
@@ -67,7 +67,7 @@ static void rule_place(int slot) {
     }
     int width = w->resizable && n[2] >= 40 ? clamp_w(n[2]) : w->w, height = w->resizable && n[3] >= 20 ? clamp_h(n[3]) : w->h;
     int x = n[0] > screen.width - 60 ? screen.width - 60 : n[0] < 60 - width ? 60 - width : n[0];
-    int y = n[1] > work_height() - 20 ? work_height() - 20 : n[1] < TITLE_H + BORDER ? TITLE_H + BORDER : n[1];
+    int y = n[1] > work_bottom() - 20 ? work_bottom() - 20 : n[1] < work_top() + TITLE_H + BORDER ? work_top() + TITLE_H + BORDER : n[1];
     resize_window(slot, x, y, width, height);
     if (n[4] > ZONE_NONE && n[4] <= ZONE_TWO_RIGHT) put_in_zone(slot, n[4]);
     if (n[6]) set_above(slot, 1);

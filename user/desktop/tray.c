@@ -175,14 +175,14 @@ static int clock_panel_open(void) { return panel == TRAY_CLOCK; }
 /* The calendar, and as many notifications as there is room for. */
 static int clock_h(void) {
     int count;
-    return notice_count ? notice_layout(262 + diary_h(), bar_place() - 20, &count) + 8 : 266 + diary_h();
+    return notice_count ? notice_layout(262 + diary_h(), screen.height - TASKBAR_H - 20, &count) + 8 : 266 + diary_h();
 }
 
 static void panel_rect(int *x, int *y, int *w, int *h) {
     *w = panel == TRAY_CLOCK ? CLOCK_W : panel == TRAY_QUICK || panel == TRAY_VOLUME ? 300 : 260;
     *h = panel == TRAY_LAYOUT ? 52 + layouts_count * 30 : panel == TRAY_CLOCK ? clock_h() : panel == TRAY_VOLUME ? 84 + (sound_card ? mix_h() : 0) : panel == TRAY_QUICK ? QUICK_H : 60 + net_lines * 20 + 10;
     *x = screen.width - *w - 8;
-    *y = bar_place() - *h - 6;
+    *y = beside_bar(*h, 6);
 }
 
 static void touch_panel(void) {
@@ -401,7 +401,7 @@ static int panel_press(int px, int py) {
     int x, y, w, h;
     panel_rect(&x, &y, &w, &h);
     if (!inside(px, py, x, y, w, h)) {
-        if (py < bar_top()) close_panel();
+        if (!on_bar(py)) close_panel();
         return 0;
     }
     panel_until = 0;
@@ -466,7 +466,7 @@ static int panel_press(int px, int py) {
 
 static void draw_tray(canvas *v, int ox, int oy) {
     int y = bar_place() + oy, x = screen.width + ox - TRAY_STRIP, mid = y + TASKBAR_H / 2;
-    int over = pointer_y >= bar_top() ? tray_hit(pointer_x) : TRAY_NOTHING;
+    int over = on_bar(pointer_y) ? tray_hit(pointer_x) : TRAY_NOTHING;
     ui_box(v, x + 1, y + 1, TRAY_STRIP - 1, TASKBAR_H - 1, 0, over == TRAY_SHOW ? 0x80FFFFFF : 0xD0FFFFFF, over == TRAY_SHOW ? 0xB0FFFFFF : 0xE8FFFFFF);
     ui_box(v, x, y + 1, 1, TASKBAR_H - 1, 0, 0x60081426, 0x60081426);
     x -= TRAY_CLOCK_W;

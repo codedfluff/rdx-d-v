@@ -54,6 +54,7 @@ const NAMES: usize = 256;
 /// So many connections may be half open: more are only somebody's attempt to
 /// use up the memory.
 const HALF_OPEN: usize = 64;
+const LINGERING: usize = 1024;
 /// How long a connection its program has closed waits for the other side to
 /// end, and how long at most it goes on delivering, in microseconds.
 const LAST_WAIT: u64 = 10_000_000;
@@ -856,7 +857,7 @@ impl Net {
         });
         if let (Some(listener), true) = (listening, segment.flags & (tcp::SYN | tcp::ACK | tcp::RST) == tcp::SYN) {
             let half_open = self.sockets.iter().filter(|s| matches!(&s.kind, Kind::Tcp(t) if t.state == State::SynReceived)).count();
-            if half_open >= HALF_OPEN || self.sockets.len() >= 2048 || self.open() >= 512 {
+            if half_open >= HALF_OPEN || self.open() >= 512 {
                 return;
             }
             let tcp = Tcp::answer(&segment, source, self.first_sequence(segment.to_port, source, segment.from_port), listener); // (run_tcp sends the SYN+ACK)
@@ -1151,14 +1152,24 @@ impl Net {
         }
     }
 
-    /// How many are in use. (Those that are over only wait for late packets,
-    /// for two seconds, and hold nothing.)
-    fn open(&self) -> usize {
-        self.sockets.iter().filter(|s| !matches!(&s.kind, Kind::Tcp(t) if t.state == State::Closed && t.orphaned_at.is_some())).count()
+    /// How many are in use. Those that are over only wait two seconds for
+    /// late packets; when there are too many of them, the oldest go.
+    fn open(&mut self) -> usize {
+        let over = |s: &Socket| matches!(&s.kind, Kind::Tcp(t) if t.state == State::Closed && t.orphaned_at.is_some());
+        let mut lingering = self.sockets.iter().filter(|s| over(s)).count();
+        let open = self.sockets.len() - lingering;
+        if lingering >= LINGERING {
+            self.sockets.retain(|s| {
+                let goes = lingering >= LINGERING * 3 / 4 && over(s);
+                lingering -= goes as usize;
+                !goes
+            });
+        }
+        open
     }
 
-    fn full(&self) -> bool {
-        self.sockets.len() >= 2048 || self.open() >= 256
+    fn full(&mut self) -> bool {
+        self.open() >= 256
     }
 
     fn link_up(&self) -> bool {

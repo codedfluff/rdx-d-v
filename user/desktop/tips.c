@@ -78,7 +78,7 @@ static void describe(int x, int y, char *out, int max) {
     }
     int cross;
     if (peek_window_at(x, y, &cross) >= 0) return;
-    if (y >= bar_top()) {
+    if (on_bar(y)) {
         int start;
         int task = taskbar_hit(x, &start);
         if (task >= 0) { /* (one with windows has pictures of them) */
@@ -172,7 +172,7 @@ static void tip_tick(void) {
     tip_x = pointer_x + 6;
     tip_y = pointer_y + 22;
     if (tip_x + tip_w > screen.width - 4) tip_x = screen.width - 4 - tip_w;
-    if (pointer_y >= bar_top()) tip_y = bar_place() - tip_h - 6;
+    if (on_bar(pointer_y)) tip_y = beside_bar(tip_h, 6);
     else if (tip_y + tip_h > screen.height - 4) tip_y = pointer_y - tip_h - 6;
     touch_tip();
 }
