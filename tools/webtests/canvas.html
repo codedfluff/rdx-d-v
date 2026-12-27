@@ -1,0 +1,67 @@
+<!DOCTYPE html><html><head><title>Canvas</title><style>
+body { font: 14px sans-serif; margin: 10px; background: #f4f6fa } canvas { background: white; border: 1px solid #99a } #small { width: 160px; height: 120px } #pix { width: 120px; height: 120px; image-rendering: pixelated }
+</style></head><body><h3>Drawing with scripts</h3>
+<canvas id="a" width="320" height="240"></canvas> <canvas id="small" width="320" height="240"></canvas> <canvas id="pix" width="12" height="12"></canvas>
+<canvas id="t" width="620" height="110"></canvas> <canvas id="m" width="200" height="110"></canvas><canvas id="none"></canvas>
+<p id="out"></p><script>
+var bad = 0, out = "";
+function is(what, got, want) { if (!Object.is(got, want)) { bad++; out += "WRONG " + what + ": " + got + ", not " + want + "\n"; } }
+function near(what, got, want, by) { if (!(Math.abs(got - want) <= by)) { bad++; out += "WRONG " + what + ": " + got + ", not about " + want + "\n"; } }
+function throws(what, f, name) { try { f(); } catch (e) { return is(what, e.name, name); } is(what, "nothing", name); }
+function px(c, x, y) { return Array.from(c.getImageData(x, y, 1, 1).data).join(); }
+function fresh(w, h, o) { var v = document.createElement("canvas"); v.width = w || 100; v.height = h || 100; return v.getContext("2d", o); }
+var $ = function (i) { return document.getElementById(i); };
+// the element
+is("size", $("none").width + "x" + $("none").height, "300x150"); is("on the page", $("none").offsetWidth, 302); is("kept shape", $("small").clientHeight, 120);
+var c = fresh(20, 20); is("the same context", c.canvas.getContext("2d"), c); is("other kinds", c.canvas.getContext("nonsense"), null); is("class", c instanceof CanvasRenderingContext2D, true);
+c.fillRect(0, 0, 20, 20); c.lineWidth = 7; c.canvas.width = 20; is("cleared by its width", px(c, 5, 5), "0,0,0,0"); is("reset by its width", c.lineWidth, 1);
+c.canvas.width = -5; is("no such width", c.canvas.width, 300);
+// settings
+c = fresh(); c.fillStyle = "#FA0"; is("colour 1", c.fillStyle, "#ffaa00"); c.fillStyle = "rgba(10,20,30,.4)"; is("colour 2", c.fillStyle, "rgba(10, 20, 30, 0.4)"); c.fillStyle = "nonsense"; is("colour 3", c.fillStyle, "rgba(10, 20, 30, 0.4)");
+c.lineWidth = 3; c.lineWidth = -1; c.lineWidth = "x"; is("width", c.lineWidth, 3); c.globalAlpha = 2; is("alpha", c.globalAlpha, 1); c.lineCap = "round"; c.lineCap = "Round"; is("cap", c.lineCap, "round");
+c.setLineDash([1, 2, 3]); is("dash", c.getLineDash().join(), "1,2,3,1,2,3"); c.setLineDash([-1]); is("dash 2", c.getLineDash().length, 6);
+c.font = "italic 700 12.5px  Georgia, serif"; is("font", c.font, "italic bold 12.50px Georgia, serif".replace("12.50", "12.5")); c.font = "12"; is("font 2", c.font, "italic bold 12.5px Georgia, serif");
+c.save(); c.fillStyle = "red"; c.lineWidth = 9; c.font = "20px Arial"; c.translate(5, 6); c.save(); c.restore(); c.restore(); c.restore(); is("restored", c.fillStyle + c.lineWidth + c.font, "rgba(10, 20, 30, 0.4)3italic bold 12.5px Georgia, serif"); is("matrix back", c.getTransform().e, 0);
+var g = c.createLinearGradient(0, 0, 1, 0); c.strokeStyle = g; is("gradient", c.strokeStyle, g); throws("stop", function () { g.addColorStop(2, "red"); }, "IndexSizeError"); throws("stop 2", function () { g.addColorStop(0, "nonsense"); }, "SyntaxError"); throws("arc", function () { c.arc(0, 0, -1, 0, 1); }, "IndexSizeError"); throws("few", function () { c.fillRect(1, 2); }, "TypeError");
+// pixels
+c = fresh(); c.fillStyle = "rgb(200,100,50)"; c.fillRect(10, 10, 20, 20); is("inside", px(c, 10, 10), "200,100,50,255"); is("beside", px(c, 9, 10), "0,0,0,0"); c.fillRect(50.5, 10, 10, 10); is("half", px(c, 50, 12), "200,100,50,128");
+c.clearRect(15, 15, 5, 5); is("cleared", px(c, 17, 17), "0,0,0,0"); c.globalCompositeOperation = "lighter"; c.fillRect(10, 10, 5, 5); is("lighter", px(c, 12, 12), "255,200,100,255");
+c = fresh(); c.scale(2, 2); c.rotate(Math.PI / 2); c.fillRect(5, -20, 10, 10); is("turned", px(c, 25, 15) + " " + px(c, 25, 35), "0,0,0,255 0,0,0,0"); near("matrix", c.getTransform().b, 2, 1e-12);
+c.setTransform(new DOMMatrix([1, 0, 0, 1, 40, 50])); c.beginPath(); c.arc(0, 0, 20, 0, 2 * Math.PI); is("in path", c.isPointInPath(45, 55), true); is("in path 2", c.isPointInPath(5, 5), false); is("in line", c.isPointInStroke(60, 50), true);
+var p = new Path2D("M0 0h10v10h-10z"), q = new Path2D(p); q.addPath(p, new DOMMatrix().translate(20, 0)); c.resetTransform(); is("path", c.isPointInPath(q, 25, 5) && !c.isPointInPath(q, 15, 5), true); is("path rule", c.isPointInPath(q, 5, 5, "evenodd"), false || true);
+var d = c.createImageData(2, 1); d.data.set([1, 2, 3, 255, 9, 9, 9, 0]); c.putImageData(d, 90, 90); is("put", px(c, 90, 90) + " " + px(c, 91, 90), "1,2,3,255 0,0,0,0"); is("outside", px(c, -5, 5), "0,0,0,0"); is("data class", d instanceof ImageData && d.data instanceof Uint8ClampedArray, true);
+is("own data", new ImageData(new Uint8ClampedArray(16), 2).height, 2); throws("bad data", function () { new ImageData(new Uint8ClampedArray(15), 2); }, "InvalidStateError"); throws("no size", function () { c.getImageData(0, 0, 0, 5); }, "IndexSizeError");
+c = fresh(20, 20, { alpha: false }); is("black", px(c, 5, 5), "0,0,0,255"); c.fillStyle = "rgba(255,0,0,.5)"; c.fillRect(0, 0, 9, 9); is("on black", px(c, 5, 5), "128,0,0,255");
+c = fresh(); c.shadowColor = "blue"; c.shadowOffsetX = 50; c.fillRect(0, 0, 10, 10); is("shadow", px(c, 55, 5), "0,0,255,255");
+c = fresh(); c.beginPath(); c.rect(0, 0, 50, 100); c.clip(); c.fillRect(0, 0, 100, 100); is("clipped", px(c, 49, 5) + " " + px(c, 50, 5), "0,0,0,255 0,0,0,0");
+var o = new OffscreenCanvas(30, 20), oc = o.getContext("2d"); oc.fillStyle = "lime"; oc.fillRect(0, 0, 30, 20); c = fresh(); c.drawImage(o, 5, 5); is("offscreen", px(c, 6, 6), "0,255,0,255"); var bm = o.transferToImageBitmap(); is("bitmap", bm.width + "x" + bm.height + " " + px(oc, 1, 1), "30x20 0,0,0,0"); c.drawImage(bm, 60, 60, 30, 30); is("bitmap drawn", px(c, 88, 88), "0,255,0,255"); bm.close(); throws("closed", function () { c.drawImage(bm, 0, 0); }, "InvalidStateError");
+var pat = c.createPattern(o, "no-repeat"); is("pattern", pat instanceof CanvasPattern, true); c.fillStyle = "#010203"; is("url", c.canvas.toDataURL().slice(0, 30), "data:image/png;base64,iVBORw0K");
+is("DOMMatrix", String(new DOMMatrix("translate(10px, 5px) scale(2)").translate(1, 1)), "matrix(2, 0, 0, 2, 12, 7)"); is("inverse", String(new DOMMatrix([2, 0, 0, 4, 6, 8]).inverse()), "matrix(0.5, 0, 0, 0.25, -3, -2)"); is("3d", new DOMMatrix().rotateAxisAngle(1, 0, 0, 90).is2D, false);
+// text
+c = $("t").getContext("2d"); c.font = "20px Arial"; var w = c.measureText("Hello canvas"); near("text width", w.width, 114, 8); is("text height", w.actualBoundingBoxAscent > 12 && w.actualBoundingBoxAscent < 18 && w.fontBoundingBoxAscent > w.actualBoundingBoxAscent, true);
+c.textAlign = "right"; near("to the left", c.measureText("abc").actualBoundingBoxLeft, c.measureText("abc").width, 3); c.textAlign = "start";
+function ink(c, x, y, w, h) { var d = c.getImageData(x, y, w, h).data, n = 0; for (var i = 3; i < d.length; i += 4) n += d[i] > 60; return n; }
+c.fillStyle = "#123"; c.fillText("Hello canvas", 10, 30); is("written", ink(c, 10, 10, 120, 25) > 300, true); is("not beside", ink(c, 140, 0, 200, 110), 0);
+["top", "hanging", "middle", "alphabetic", "bottom"].forEach(function (b, i) { c.textBaseline = b; c.font = "14px serif"; c.fillText(b, 150 + i * 75, 50); }); c.fillStyle = "red"; c.fillRect(145, 50, 380, .5); c.textBaseline = "alphabetic";
+c.font = "bold 40px sans-serif"; c.lineWidth = 1.5; c.strokeStyle = "#06c"; c.strokeText("Outline & ä€😀", 10, 95); c.save(); c.translate(560, 90); c.rotate(-.9); c.font = "italic 24px Georgia"; var tg = c.createLinearGradient(0, 0, 90, 0); tg.addColorStop(0, "red"); tg.addColorStop(1, "blue"); c.fillStyle = tg; c.fillText("turned", 0, 0); c.restore(); c.font = "30px Arial"; c.fillText("squeezed text", 330, 95, 120); c.letterSpacing = "6px"; c.font = "14px Arial"; c.fillText("spaced", 460, 20);
+// what is looked at
+function scene(c) {
+  var sky = c.createLinearGradient(0, 0, 0, 240); sky.addColorStop(0, "#1e4a9a"); sky.addColorStop(.7, "#f6b26b"); sky.addColorStop(1, "#ffe0b0"); c.fillStyle = sky; c.fillRect(0, 0, 320, 240);
+  var sun = c.createRadialGradient(230, 120, 5, 230, 120, 60); sun.addColorStop(0, "#fff"); sun.addColorStop(.4, "rgba(255,240,150,.9)"); sun.addColorStop(1, "rgba(255,240,150,0)"); c.fillStyle = sun; c.fillRect(150, 40, 170, 170);
+  c.fillStyle = "#234d20"; c.beginPath(); c.moveTo(0, 190); for (var x = 0; x <= 320; x += 4) c.lineTo(x, 180 + 18 * Math.sin(x / 40) + 6 * Math.sin(x / 11)); c.lineTo(320, 240); c.lineTo(0, 240); c.fill();
+  c.save(); c.shadowColor = "rgba(0,0,0,.5)"; c.shadowBlur = 10; c.shadowOffsetY = 5; c.fillStyle = "#c0392b"; c.beginPath(); c.roundRect(60, 120, 80, 60, 8); c.fill(); c.restore(); c.fillStyle = "#6e2c00"; c.beginPath(); c.moveTo(50, 124); c.lineTo(100, 80); c.lineTo(150, 124); c.closePath(); c.fill(); c.strokeStyle = "#fff"; c.lineWidth = 3; c.strokeRect(85, 140, 25, 25);
+}
+scene($("a").getContext("2d")); scene($("small").getContext("2d"));
+c = $("pix").getContext("2d"); for (var i = 0; i < 144; i++) { c.fillStyle = "hsl(" + i * 2.5 + ",90%," + (i % 2 ? 40 : 65) + "%)"; c.fillRect(i % 12, i / 12 | 0, 1, 1); }
+// what comes later: files, pictures from them, frames
+var frames = 0, times = [], mc = $("m").getContext("2d");
+function frame(t) { times.push(t); mc.clearRect(0, 0, 200, 110); mc.fillStyle = "#06c"; mc.beginPath(); mc.arc(20 + frames * 4, 55, 15, 0, 7); mc.fill(); if (++frames < 30) requestAnimationFrame(frame); else done(); }
+function done() {
+  near("frame time", (times[29] - times[0]) / 29, 16.7, 8); var together = []; requestAnimationFrame(function (t) { together.push(t); }); requestAnimationFrame(function (t) { together.push(t); is("one time a frame", together[0], together[1]); finish(); });
+}
+function finish() { $("out").textContent = bad ? out + bad + " wrong" : "all canvas checks passed"; document.title = "Canvas done"; }
+$("a").toBlob(function (b) {
+  is("blob", b.type, "image/png");
+  createImageBitmap(b).then(function (i) { is("read back", i.width + "x" + i.height, "320x240"); var c = fresh(320, 240); c.drawImage(i, 0, 0); is("the same", px(c, 100, 150) + px(c, 3, 3), px($("a").getContext("2d"), 100, 150) + px($("a").getContext("2d"), 3, 3)); requestAnimationFrame(frame); }, function (e) { bad++; out += e; finish(); });
+});
+</script></body></html>

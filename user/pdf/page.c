@@ -428,7 +428,7 @@ static int tile_make(Run *r, Obj *pattern, const Ink *ink, Brush *b) {
         sub->base = sub->s.m = (Mat){w / xs, 0, 0, h / ys, (-bx + i * xs) * w / xs, (-by + j * ys) * h / ys};
         sub->s.clip = clip_new(0, 0, w, h, 0);
         sub->s.fill.space = sub->s.line.space = &GRAY;
-        sub->s.pen = (Pen){1, 10, 0, 0, {0}, 0, 0};
+        sub->s.pen = (Pen){1, 10, 0, 0, {0}, 0, 0, 0};
         sub->s.fill_alpha = sub->s.line_alpha = 1;
         sub->s.stretch = 1;
         if (int_of(p, pattern, "PaintType", 1) == 2 && ink->space->base) {
@@ -887,7 +887,7 @@ static void show(Run *r, const Obj *string) {
                 r->s.m = mat_mul(own, whole);
                 r->s.line = r->s.fill;
                 r->s.line_alpha = r->s.fill_alpha;
-                r->s.pen = (Pen){1, 10, 0, 0, {0}, 0, 0};
+                r->s.pen = (Pen){1, 10, 0, 0, {0}, 0, 0, 0};
                 r->forms++;
                 run_stream(r, proc, a->resources && a->resources->type ? a->resources : &NOTHING);
                 r->forms--;
@@ -1454,7 +1454,7 @@ static void run_page(Pdf *p, int at, Layer *to, double scale, double dx, double 
     r->s.m = r->base;
     r->s.clip = to ? clip_new(to->x, to->y, to->x + to->w, to->y + to->h, 0) : clip_new(0, 0, (int)w + 1, (int)h + 1, 0);
     r->s.fill.space = r->s.line.space = &GRAY;
-    r->s.pen = (Pen){1, 10, 0, 0, {0}, 0, 0};
+    r->s.pen = (Pen){1, 10, 0, 0, {0}, 0, 0, 0};
     r->s.fill_alpha = r->s.line_alpha = 1;
     r->s.stretch = 1;
     if (r->s.clip) {

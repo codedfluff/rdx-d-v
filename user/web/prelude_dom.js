@@ -361,15 +361,6 @@
   }
   define(win, "DOMRectReadOnly", DOMRectReadOnly);
   define(win, "DOMRect", class DOMRect extends DOMRectReadOnly {});
-  define(win, "DOMPoint", function DOMPoint(x, y, z, w) { this.x = x || 0; this.y = y || 0; this.z = z || 0; this.w = w === undefined ? 1 : w; });
-  define(win, "DOMMatrix", function DOMMatrix(init) {
-    var m = [1, 0, 0, 1, 0, 0];
-    if (Array.isArray(init)) m = init.length === 16 ? [init[0], init[1], init[4], init[5], init[12], init[13]] : init.slice(0, 6);
-    else if (typeof init === "string") { var t = /matrix\(([^)]*)\)/.exec(init); if (t) m = t[1].split(",").map(Number); }
-    this.a = this.m11 = m[0]; this.b = this.m12 = m[1]; this.c = this.m21 = m[2]; this.d = this.m22 = m[3]; this.e = this.m41 = m[4]; this.f = this.m42 = m[5];
-    this.is2D = true;
-  });
-  define(win, "WebKitCSSMatrix", win.DOMMatrix);
 
   // ---- observers of size and visibility: looked at after each layout and scroll
   var watchers = new Set(), soon = win.__rdxRenderSoon || function () {};

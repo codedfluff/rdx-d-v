@@ -184,6 +184,203 @@
   File.prototype.constructor = File;
   define(win, "File", File);
 
+  // Points and matrices (m: 16 numbers, column after column, as in CSS's matrix3d)
+  class DOMPoint {
+    constructor(x, y, z, w) { this.x = +x || 0; this.y = +y || 0; this.z = +z || 0; this.w = w === undefined ? 1 : +w; }
+    static fromPoint(p) { p = p || {}; return new this(p.x, p.y, p.z, p.w); }
+    matrixTransform(m) { return DOMMatrix.fromMatrix(m).transformPoint(this); }
+    toJSON() { return { x: this.x, y: this.y, z: this.z, w: this.w }; }
+  }
+  define(win, "DOMPoint", DOMPoint);
+  define(win, "DOMPointReadOnly", DOMPoint);
+  var ONE = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  function times(p, q) { // q first, then p
+    var r = [];
+    for (var c = 0; c < 4; c++) for (var i = 0; i < 4; i++) r[c * 4 + i] = p[i] * q[c * 4] + p[4 + i] * q[c * 4 + 1] + p[8 + i] * q[c * 4 + 2] + p[12 + i] * q[c * 4 + 3];
+    return r;
+  }
+  function flat(a, b, c, d, e, f) { return [a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, e, f, 0, 1]; }
+  function turned(x, y, z, deg) {
+    var len = Math.hypot(x, y, z);
+    if (!len) return ONE.slice();
+    x /= len; y /= len; z /= len;
+    var a = deg * Math.PI / 180, s = Math.sin(a), c = Math.cos(a), k = 1 - c;
+    if (deg % 90 === 0) { s = Math.round(s); c = Math.round(c); k = 1 - c; }
+    return [x * x * k + c, y * x * k + z * s, x * z * k - y * s, 0, x * y * k - z * s, y * y * k + c, y * z * k + x * s, 0, x * z * k + y * s, y * z * k - x * s, z * z * k + c, 0, 0, 0, 0, 1];
+  }
+  function inverse(m) {
+    var a = [], n = 4, i, j, k, t;
+    for (i = 0; i < n; i++) { a[i] = []; for (j = 0; j < n; j++) { a[i][j] = m[j * 4 + i]; a[i][j + n] = i === j ? 1 : 0; } }
+    for (i = 0; i < n; i++) {
+      var p = i;
+      for (j = i + 1; j < n; j++) if (Math.abs(a[j][i]) > Math.abs(a[p][i])) p = j;
+      if (!a[p][i] || a[p][i] !== a[p][i]) return null;
+      t = a[i]; a[i] = a[p]; a[p] = t;
+      t = a[i][i];
+      for (k = 0; k < 2 * n; k++) a[i][k] /= t;
+      for (j = 0; j < n; j++) if (j !== i && (t = a[j][i])) for (k = 0; k < 2 * n; k++) a[j][k] -= t * a[i][k];
+    }
+    var r = [];
+    for (i = 0; i < n; i++) for (j = 0; j < n; j++) r[j * 4 + i] = a[i][j + n] + 0;
+    return r;
+  }
+  function parseMatrix(text) {
+    var m = ONE.slice(), re = /([a-zA-Z0-9]+)\(([^)]*)\)/g, t, rest = text.replace(re, "").trim();
+    if (rest && rest !== "none") throw new DOMException("Failed to parse '" + text + "'.", "SyntaxError");
+    while ((t = re.exec(text))) {
+      var v = t[2].split(",").map(function (s) {
+        s = s.trim(); var n = parseFloat(s);
+        return /rad$/.test(s) && !/grad$/.test(s) ? n * 180 / Math.PI : /turn$/.test(s) ? n * 360 : /grad$/.test(s) ? n * 0.9 : n;
+      }), k = t[1].toLowerCase(), tan = function (d) { return Math.tan((d || 0) * Math.PI / 180); };
+      m = times(m, k === "matrix" ? flat.apply(null, v) : k === "matrix3d" ? v : k === "translate" || k === "translate3d" ? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, v[0], v[1] || 0, v[2] || 0, 1]
+        : k === "translatex" ? flat(1, 0, 0, 1, v[0], 0) : k === "translatey" ? flat(1, 0, 0, 1, 0, v[0]) : k === "scale" ? flat(v[0], 0, 0, v.length > 1 ? v[1] : v[0], 0, 0)
+        : k === "scalex" ? flat(v[0], 0, 0, 1, 0, 0) : k === "scaley" ? flat(1, 0, 0, v[0], 0, 0) : k === "rotate" || k === "rotatez" ? turned(0, 0, 1, v[0])
+        : k === "rotatex" ? turned(1, 0, 0, v[0]) : k === "rotatey" ? turned(0, 1, 0, v[0]) : k === "skewx" ? flat(1, 0, tan(v[0]), 1, 0, 0) : k === "skewy" ? flat(1, tan(v[0]), 0, 1, 0, 0)
+        : k === "skew" ? flat(1, tan(v[1]), tan(v[0]), 1, 0, 0) : ONE);
+    }
+    return m;
+  }
+  class DOMMatrixReadOnly {
+    constructor(init) {
+      var m;
+      if (init === undefined) m = ONE.slice();
+      else if (typeof init === "string") m = parseMatrix(init);
+      else {
+        m = Array.from(init, Number);
+        if (m.length === 6) m = flat.apply(null, m);
+        else if (m.length !== 16) throw new TypeError("Failed to construct 'DOMMatrix': The sequence must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix.");
+      }
+      Object.defineProperty(this, "_m", { value: m, writable: true });
+    }
+    get is2D() { var m = this._m; return !(m[2] || m[3] || m[6] || m[7] || m[8] || m[9] || m[11] || m[14] || m[10] !== 1 || m[15] !== 1); }
+    get isIdentity() { return this._m.every(function (v, i) { return v === ONE[i]; }); }
+    static fromMatrix(o) {
+      if (o && o._m) return new this(o._m);
+      o = o || {};
+      var get = function (long, short, d) { return o[long] !== undefined ? +o[long] : short && o[short] !== undefined ? +o[short] : d; };
+      return new this([get("m11", "a", 1), get("m12", "b", 0), get("m13", 0, 0), get("m14", 0, 0), get("m21", "c", 0), get("m22", "d", 1), get("m23", 0, 0), get("m24", 0, 0),
+        get("m31", 0, 0), get("m32", 0, 0), get("m33", 0, 1), get("m34", 0, 0), get("m41", "e", 0), get("m42", "f", 0), get("m43", 0, 0), get("m44", 0, 1)]);
+    }
+    static fromFloat32Array(a) { return new this(a); }
+    static fromFloat64Array(a) { return new this(a); }
+    transformPoint(p) {
+      p = p || {};
+      var m = this._m, x = p.x || 0, y = p.y || 0, z = p.z || 0, w = p.w === undefined ? 1 : p.w;
+      return new DOMPoint(m[0] * x + m[4] * y + m[8] * z + m[12] * w, m[1] * x + m[5] * y + m[9] * z + m[13] * w, m[2] * x + m[6] * y + m[10] * z + m[14] * w, m[3] * x + m[7] * y + m[11] * z + m[15] * w);
+    }
+    toFloat32Array() { return new Float32Array(this._m); }
+    toFloat64Array() { return new Float64Array(this._m); }
+    toString() { var m = this._m; return this.is2D ? "matrix(" + [m[0], m[1], m[4], m[5], m[12], m[13]].join(", ") + ")" : "matrix3d(" + m.join(", ") + ")"; }
+    toJSON() { var o = {}, me = this; ["a", "b", "c", "d", "e", "f"].concat(NAMES).forEach(function (k) { o[k] = me[k]; }); o.is2D = this.is2D; o.isIdentity = this.isIdentity; return o; }
+  }
+  class DOMMatrix extends DOMMatrixReadOnly {}
+  var NAMES = [];
+  for (var col = 1; col < 5; col++) for (var row = 1; row < 5; row++) NAMES.push("m" + col + row);
+  NAMES.concat(["a", "b", "c", "d", "e", "f"]).forEach(function (k, i) {
+    var at = i < 16 ? i : [0, 1, 4, 5, 12, 13][i - 16], get = function () { return this._m[at]; };
+    Object.defineProperty(DOMMatrixReadOnly.prototype, k, { get: get, configurable: true, enumerable: true });
+    Object.defineProperty(DOMMatrix.prototype, k, { get: get, set: function (v) { this._m[at] = +v; }, configurable: true, enumerable: true });
+  });
+  var CHANGES = {
+    multiply: function (m, o) { return times(m, DOMMatrix.fromMatrix(o)._m); },
+    translate: function (m, x, y, z) { return times(m, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, +x || 0, +y || 0, +z || 0, 1]); },
+    scale: function (m, x, y, z, ox, oy, oz) {
+      x = x === undefined ? 1 : +x; y = y === undefined ? x : +y; z = z === undefined ? 1 : +z; ox = +ox || 0; oy = +oy || 0; oz = +oz || 0;
+      return times(m, [x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, ox - x * ox, oy - y * oy, oz - z * oz, 1]);
+    },
+    scale3d: function (m, s, ox, oy, oz) { return CHANGES.scale(m, s, s, s === undefined ? 1 : s, ox, oy, oz); },
+    rotate: function (m, x, y, z) {
+      if (y === undefined && z === undefined) { z = x; x = y = 0; }
+      return times(times(times(m, turned(0, 0, 1, +z || 0)), turned(0, 1, 0, +y || 0)), turned(1, 0, 0, +x || 0));
+    },
+    rotateFromVector: function (m, x, y) { return times(m, turned(0, 0, 1, x || y ? Math.atan2(y, x) * 180 / Math.PI : 0)); },
+    rotateAxisAngle: function (m, x, y, z, a) { return times(m, turned(+x || 0, +y || 0, +z || 0, +a || 0)); },
+    skewX: function (m, a) { return times(m, flat(1, 0, Math.tan((+a || 0) * Math.PI / 180), 1, 0, 0)); },
+    skewY: function (m, a) { return times(m, flat(1, Math.tan((+a || 0) * Math.PI / 180), 0, 1, 0, 0)); },
+    inverse: function (m) { return inverse(m) || ONE.map(function () { return NaN; }); }
+  };
+  Object.keys(CHANGES).forEach(function (k) {
+    var f = CHANGES[k], own = k === "inverse" ? "invertSelf" : k + "Self";
+    define(DOMMatrixReadOnly.prototype, k, function () { return new DOMMatrix(f.apply(null, [this._m].concat(Array.prototype.slice.call(arguments)))); });
+    define(DOMMatrix.prototype, own, function () { this._m = f.apply(null, [this._m].concat(Array.prototype.slice.call(arguments))); return this; });
+  });
+  define(DOMMatrixReadOnly.prototype, "flipX", function () { return new DOMMatrix(times(this._m, flat(-1, 0, 0, 1, 0, 0))); });
+  define(DOMMatrixReadOnly.prototype, "flipY", function () { return new DOMMatrix(times(this._m, flat(1, 0, 0, -1, 0, 0))); });
+  define(DOMMatrix.prototype, "preMultiplySelf", function (o) { this._m = times(DOMMatrix.fromMatrix(o)._m, this._m); return this; });
+  define(DOMMatrix.prototype, "setMatrixValue", function (s) { this._m = parseMatrix(String(s)); return this; });
+  define(win, "DOMMatrixReadOnly", DOMMatrixReadOnly);
+  define(win, "DOMMatrix", DOMMatrix);
+  define(win, "WebKitCSSMatrix", DOMMatrix);
+
+  // WebAssembly: its errors, and what takes time
+  if (win.WebAssembly) (function () {
+    var W = win.WebAssembly;
+    ["CompileError", "LinkError", "RuntimeError"].forEach(function (name) {
+      var C = { [name]: class extends Error { constructor(message, options) { super(message, options); } } }[name];
+      Object.defineProperty(C.prototype, "name", { value: name, writable: true, configurable: true });
+      define(W, name, C);
+    });
+    var later = function (f) { return new Promise(function (yes, no) { Promise.resolve().then(function () { try { yes(f()); } catch (e) { no(e); } }); }); };
+    var named = function (e, from, to) { if (e instanceof Error && typeof e.message === "string") e.message = e.message.replace(from, to); return e; };
+    var compiled = function (bytes, who) { try { return new W.Module(bytes); } catch (e) { throw named(e, "WebAssembly.Module()", who); } };
+    var made = function (module, imports, who) { try { return new W.Instance(module, imports); } catch (e) { throw named(e, "WebAssembly.Instance()", who); } };
+    var streamed = function (source) {
+      return Promise.resolve(source).then(function (r) {
+        if (!(r instanceof Response)) throw new TypeError("WebAssembly.compileStreaming(): Argument 0 must be a Response or a Promise resolving to one");
+        if (!r.ok) throw new TypeError("WebAssembly.compileStreaming(): HTTP status code is not ok");
+        if ((r.headers.get("content-type") || "").toLowerCase().split(";")[0].trim() !== "application/wasm") throw new TypeError("WebAssembly.compileStreaming(): Incorrect response MIME type. Expected 'application/wasm'.");
+        return r.arrayBuffer();
+      });
+    };
+    define(W, "compile", function compile(bytes) { return later(function () { return compiled(bytes, "WebAssembly.compile()"); }); });
+    define(W, "instantiate", function instantiate(source, imports) {
+      if (source instanceof W.Module) return later(function () { return made(source, imports, "WebAssembly.instantiate()"); });
+      return later(function () { return compiled(source, "WebAssembly.instantiate()"); }).then(function (m) { return { module: m, instance: made(m, imports, "WebAssembly.instantiate()") }; });
+    });
+    define(W, "compileStreaming", function compileStreaming(source) { return streamed(source).then(function (b) { return compiled(b, "WebAssembly.compileStreaming()"); }); });
+    define(W, "instantiateStreaming", function instantiateStreaming(source, imports) {
+      return streamed(source).then(function (b) { var m = compiled(b, "WebAssembly.instantiateStreaming()"); return { module: m, instance: made(m, imports, "WebAssembly.instantiateStreaming()") }; });
+    });
+  })();
+
+  // Canvases as files, and pictures ready to be drawn
+  var canvasFile = win.__rdxCanvasFile, bitmap = win.__rdxBitmap;
+  delete win.__rdxCanvasFile;
+  delete win.__rdxBitmap;
+  if (win.HTMLCanvasElement) {
+    var C = win.HTMLCanvasElement.prototype;
+    define(C, "toDataURL", function toDataURL() { return canvasFile(this, true) || "data:,"; });
+    define(C, "toBlob", function toBlob(done) {
+      if (typeof done !== "function") throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': parameter 1 is not of type 'Function'.");
+      var file = canvasFile(this);
+      setTimeout(function () { done(file && new Blob([file], { type: "image/png" })); }, 0);
+    });
+  }
+  define(win.OffscreenCanvas.prototype, "convertToBlob", function convertToBlob() {
+    try {
+      var file = canvasFile(this);
+      if (!file) throw new DOMException("The canvas is empty.", "IndexSizeError");
+      return Promise.resolve(new Blob([file], { type: "image/png" }));
+    } catch (e) { return Promise.reject(e); }
+  });
+  define(win, "createImageBitmap", function createImageBitmap(source, x, y, w, h, options) {
+    var part = arguments.length >= 5;
+    if (!part) options = x;
+    options = options || {};
+    var make = function (from) {
+      return bitmap(from, part ? x : undefined, part ? y : undefined, part ? w : undefined, part ? h : undefined, options.resizeWidth, options.resizeHeight, options.imageOrientation === "flipY" ? 1 : 0,
+        options.resizeQuality === "pixelated" ? 0 : 1);
+    };
+    if (!(source instanceof Blob)) try { return Promise.resolve(make(source)); } catch (e) { return Promise.reject(e); }
+    if (typeof Image !== "function") return Promise.reject(new DOMException("The source image could not be decoded.", "InvalidStateError"));
+    return new Promise(function (yes, no) {
+      var i = new Image(), url = URL.createObjectURL(source);
+      i.onload = function () { URL.revokeObjectURL(url); try { yes(make(i)); } catch (e) { no(e); } };
+      i.onerror = function () { URL.revokeObjectURL(url); no(new DOMException("The source image could not be decoded.", "InvalidStateError")); };
+      i.src = url;
+    });
+  });
+
   var newDocument = win.__rdxDocument;
   delete win.__rdxDocument;
   function emptyDocument(type) {

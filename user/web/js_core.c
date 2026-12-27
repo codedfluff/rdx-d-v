@@ -576,7 +576,9 @@ static void put_utf8(Buf *b, unsigned code) {
 enum {
     CL_OBJECT, CL_ARRAY, CL_FUNCTION, CL_ERROR, CL_BOOLEAN, CL_NUMBER, CL_STRING, CL_DATE, CL_REGEXP,
     CL_ARGUMENTS, CL_MAP, CL_SET, CL_PROMISE, CL_BUFFER, CL_DATAVIEW, CL_TYPED /* a typed array */, CL_ITERATOR, CL_NODE, CL_STYLE, CL_CLASSLIST, CL_DATASET, CL_EVENT, CL_STORAGE,
-    CL_GENERATOR /* a generator (extra: its coroutine) */
+    CL_GENERATOR, /* a generator (extra: its coroutine) */
+    CL_CANVAS, /* a canvas context, gradient, path, bitmap (js_canvas.c) */
+    CL_WASM /* a WebAssembly module, instance, memory... (js_wasm.c) */
 };
 
 enum { P_HIDDEN = 1, P_ACCESSOR = 2, P_READONLY = 4, P_LOCKED = 8 /* not configurable */ };

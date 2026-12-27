@@ -1494,6 +1494,17 @@ wait for programs in the background: wait, wait %1
 waiting without asking again and again: locks and conditions
 between threads, poll for a process, and that a wait ends on time.
 
+#### wasm
+run a WebAssembly program (a .wasm file, as compilers make them
+for "wasm32-wasi"), or look into one.
+Usage: wasm FILE.wasm [ARGUMENTS]       run it
+       wasm --info FILE.wasm            what it needs and what it offers
+       wasm --call FUNCTION FILE.wasm [NUMBERS]   call one of its functions
+
+Such a program can only do what is offered to it here: read and write the
+terminal and the files of the current folder, read its arguments, the
+environment and the clock, get random numbers, and end.
+
 #### watch
 run something again and again and show what it says: watch free
 Usage: watch [-n SECONDS] COMMAND    (every 2 seconds; Ctrl+C or q ends it)

@@ -527,9 +527,10 @@ typedef struct {
 
 static FontSeg *font_segs;
 static int font_seg_count, font_seg_cap;
+static int font_keep_flat; /* level lines, too: the outlines are wanted whole */
 
 static void font_line(float x0, float y0, float x1, float y1) {
-    if (y0 == y1 || font_seg_count > 60000) return; /* (horizontal lines add no coverage; no letter has that many) */
+    if ((y0 == y1 && !font_keep_flat) || font_seg_count > 60000) return; /* (horizontal lines add no coverage; no letter has that many) */
     if (font_seg_count == font_seg_cap) {
         int cap = font_seg_cap ? font_seg_cap * 2 : 512;
         FontSeg *n = realloc(font_segs, sizeof(FontSeg) * (size_t)cap);

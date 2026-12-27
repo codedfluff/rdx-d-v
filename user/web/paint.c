@@ -48,6 +48,7 @@ static void fit_box(int fit, int iw, int ih, int *x, int *y, int *w, int *h) {
     *h = ph < 1 ? 1 : ph;
 }
 
+static void canvas_draw(canvas *v, const Node *n, int x, int y, int w, int h); /* (js_canvas.c) */
 static void draw_control(canvas *v, Item *it, int x, int y) {
     Node *n = it->node;
     if (is(n->tag, "video") || is(n->tag, "audio")) {
@@ -164,6 +165,10 @@ static void draw_control(canvas *v, Item *it, int x, int y) {
     /* svg: its drawing, once made; video, canvas, iframe, object: a labelled box */
     if (is(n->tag, "svg")) {
         if (n->img_state == 1 && n->img) image_draw(v, (image *)n->img, x, y, it->w, it->h);
+        return;
+    }
+    if (is(n->tag, "canvas")) {
+        canvas_draw(v, n, x, y, it->w, it->h);
         return;
     }
     if (is(n->tag, "iframe") && frame_paint(n, v, x, y)) return;

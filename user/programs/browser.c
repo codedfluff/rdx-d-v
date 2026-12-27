@@ -34,6 +34,9 @@
 #include "ui.h"
 char **folder_names(const char *path, int *count); /* (tools.c) */
 #include "media/player.h"
+#include "draw2d.h"
+#include "png.h"
+#include "webasm.h"
 
 /* The page code keeps its statics in the realm sections (web/realm.c):
    every frame and worker has its own copy. The networking is shared. */
@@ -71,6 +74,8 @@ static int my_realm_id(void); /* (realm.c) */
 #include "web/net.c"
 #include "web/js_coro.c"
 #include "web/svg.c"
+#include "web/js_canvas.c"
+#include "web/js_wasm.c"
 #pragma clang section bss="" data=""
 #include "web/realm.c"
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
@@ -1954,6 +1959,10 @@ static void show_offers(void) {
 static void draw_videos(void) {
     int several;
     Node *n = media_picture_due(&several);
+    int more;
+    Node *c0 = canvas_due(&more);
+    if (c0 && n) several = 1;
+    else if (c0) n = c0, several = more;
     if (!n || tab_hidden || (editing && offer_count)) return;
     int down = zoomed(seen_moved(n, scroll)) - zoomed(scroll), x = zoomed(n->x), y = zoomed(n->y) + down, r = zoomed(n->x + n->w), b = zoomed(n->y + n->h) + down;
     if (x < 0) x = 0;

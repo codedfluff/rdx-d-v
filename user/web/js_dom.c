@@ -400,6 +400,7 @@ static int same_attribute(const Node *n, const char *name, const char *value) {
     return !strcmp(old, value);
 }
 
+static void canvas_resized(Node *n);
 static void set_attribute(Node *n, const char *name, const char *value) {
     int len;
     int watched = attribute_watched(n);
@@ -424,6 +425,7 @@ static void set_attribute(Node *n, const char *name, const char *value) {
         int waits = attr(n, "loading", lazy, sizeof(lazy)) && !strcasecmp_word(lazy, "lazy");
         if (!waits && (!in_page || ((page_loaded || pictures_behind()) && is(name, "src") && !has_attr(n, "srcset")))) image_wanted(n);
     }
+    if (n->surface && (is(name, "width") || is(name, "height"))) canvas_resized(n);
     if (is(name, "src") && (is(n->tag, "video") || is(n->tag, "audio"))) media_wanted(n);
     if (!same || is(n->tag, "img")) page_touched(n);
     if (watched) attribute_changed(n, name, old);
@@ -2341,8 +2343,12 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
     }
     else if (key == K_naturalWidth || key == K_naturalHeight) *out = v_num(n->img_state == 1 ? (key == K_naturalWidth ? n->img_w : n->img_h) : 0);
     else if (key == K_complete) *out = v_bool(n->img_state == 1 || n->img_state == 2 || !has_attr(n, "src"));
-    else if (key == K_width || key == K_height) {
-        if (is(n->tag, "img") || is(n->tag, "canvas") || is(n->tag, "video")) {
+    else if ((key == K_width || key == K_height) && is(n->tag, "canvas")) {
+        int w, h;
+        canvas_size(n, &w, &h);
+        *out = v_num(key == K_width ? w : h);
+    } else if (key == K_width || key == K_height) {
+        if (is(n->tag, "img") || is(n->tag, "video")) {
             int wide = key == K_width;
             Value given = attr_value(n, wide ? "width" : "height");
             if (contains_node(document, n)) ensure_layout();
@@ -2607,6 +2613,11 @@ static int node_set(JsObj *o, Node *n, JsStr *key, Value v, int *handled) {
                   : (key == K_width || key == K_height) && (is(n->tag, "img") || is(n->tag, "canvas") || is(n->tag, "video") || is(n->tag, "iframe")) ? key->s
                                                                                                                                                        : reflected(key);
     if (a) {
+        if ((key == K_width || key == K_height) && is(n->tag, "canvas")) {
+            double d;
+            TRY(to_number(v, &d));
+            v = v_num(d >= 0 && d < 2147483648.0 ? (double)(int)d : d < 0 ? (key == K_width ? 300 : 150) : 0);
+        }
         TRY(to_string(v, &s));
         set_attribute(n, a, s->s);
         return C_NORMAL;
@@ -3372,6 +3383,7 @@ typedef struct {
     int id;
     u64 due;
     int interval; /* ms; 0: once */
+    int frame;    /* requestAnimationFrame */
     Value fn;     /* a function, or code as a string */
     JsObj *args;
 } Timer;
@@ -3393,11 +3405,12 @@ NATIVE(set_timer) {
     Timer *t = &timers[timer_count++];
     t->id = next_timer_id++;
     t->due = uptime_ms() + (u64)delay;
+    t->frame = mode == 2;
+    if (mode == 2) t->due = ((t->due - 16) * 60 / 1000 + 1) * 1000 / 60 + 1; /* (all that ask during a frame: at the next, 60 a second) */
     t->interval = mode == 1 ? (int)delay : 0;
     t->fn = fn;
     t->args = new_array(0);
     for (int i = 2; mode != 2 && i < argc; i++) arr_push(t->args, args[i]);
-    if (mode == 2) arr_push(t->args, v_num((double)uptime_ms()));
     *ret = v_num(t->id);
     return C_NORMAL;
 }
@@ -3485,6 +3498,7 @@ static int js_run_timers(void) {
         } else {
             timers[found] = timers[--timer_count];
         }
+        if (t.frame && t.args) t.args->alen = 0, arr_push(t.args, v_num((double)now)); /* (the same time for all of a frame) */
         if (t.fn.t == V_STR) {
             js_run_script(t.fn.u.s->s, t.fn.u.s->len, "timer");
         } else if (js_call_toplevel(t.fn, v_obj(global_obj), t.args ? t.args->arr : NULL, t.args ? t.args->alen : 0, NULL) != 0) {
@@ -3558,7 +3572,7 @@ NATIVE(window_match_media) {
 
 NATIVE(performance_now) {
     UNUSED;
-    *ret = v_num((double)uptime_ms());
+    *ret = v_num((double)(time_us() / 100) / 10);
     return C_NORMAL;
 }
 
@@ -4423,6 +4437,11 @@ static void mark_tree_of(Node *n) {
     if (n->gc_seen != gc_round) mark_tree(n);
 }
 
+static void wasm_free(JsObj *o); /* (js_wasm.c) */
+static void wasm_children(JsObj *o);
+static void wasm_mark(void);
+static void wasm_mark_running(void);
+static void wasm_page_start(void);
 static void gc_children(Gc *g) {
     if (g->kind == K_OBJ) {
         JsObj *o = (JsObj *)g;
@@ -4439,6 +4458,7 @@ static void gc_children(Gc *g) {
         if (o->target) gc_push(&o->target->gc);
         if (o->home) gc_push(&o->home->gc);
         for (int i = 0; i < o->nbound; i++) gc_value(o->bound[i]);
+        if (o->cls == CL_WASM) wasm_children(o);
         if (o->cls == CL_GENERATOR && o->extra) coro_gc_mark(o->extra); /* (its stack too; magic 2: an await's hold on it) */
         if ((o->cls == CL_MAP || o->cls == CL_SET) && o->extra) {
             Value *e = o->extra;
@@ -4452,6 +4472,9 @@ static void gc_children(Gc *g) {
     }
 }
 
+static void canvas_free(JsObj *o); /* (js_canvas.c) */
+static void canvas_mark(void);
+static void canvas_page_start(JsObj *w);
 static void gc_free(Gc *g) {
     if (g->kind == K_OBJ) {
         JsObj *o = (JsObj *)g;
@@ -4461,6 +4484,8 @@ static void gc_free(Gc *g) {
         free(o->bound);
         if (o->cls == CL_REGEXP) regex_free(o->extra);
         else if (o->cls == CL_MAP || o->cls == CL_SET || o->cls == CL_TYPED || (o->cls == CL_BUFFER && !o->magic)) free(o->extra);
+        else if (o->cls == CL_CANVAS) canvas_free(o);
+        else if (o->cls == CL_WASM) wasm_free(o);
         else if (o->cls == CL_GENERATOR && o->magic != 2) coro_free(o->extra); /* (magic 2: an await's holder, not the owner) */
         if (o->node && o->cls == CL_NODE && o->node->js == o) o->node->js = NULL;
     } else if (g->kind == K_ENV) {
@@ -4504,6 +4529,8 @@ static void gc_mark_roots(void) {
     frames_js_mark();
     net_mark();
     media_mark();
+    canvas_mark();
+    wasm_mark();
     JsObj *dom_roots[] = {ElementProto, HTMLElementProto, SVGElementProto, CharacterDataProto, TextProto, CommentProto, FragmentProto,
                           ShadowRootProto, EventTargetProto};
     for (size_t i = 0; i < sizeof(dom_roots) / sizeof(dom_roots[0]); i++)
@@ -4702,6 +4729,7 @@ __attribute__((noinline)) static void js_gc_during(void) {
     if (gc_build_index()) {
         gc_mark_roots();
         gc_scan_range((const char *)regs, current_coro_top()); /* the stack this runs on */
+        wasm_mark_running();
         coro_gc_roots(1);
         for (int i = 0; i < gc_extra_n; i++) gc_scan_range(gc_extra_lo[i], gc_extra_hi[i]);
         gc_finish();
@@ -5030,6 +5058,8 @@ static void js_page_start(void) {
     dom_interface("HTMLDocument", DocumentProto);
     dom_interface("Window", global_obj);
     dom_accessors_make();
+    canvas_page_start(w);
+    wasm_page_start();
     elements_start(w);
     define_method(w, "__rdxRenderSoon", render_soon, 1, 0);
     define_method(w, "__rdxAll", rdx_all, 1, 0);

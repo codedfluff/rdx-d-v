@@ -114,23 +114,18 @@ static void chunk_end(Out *o, size_t start) {
     big4(o, ~crc);
 }
 
-int png_save(const char *path, const canvas *c, int x, int y, int w, int h) {
-    if (x < 0) w += x, x = 0;
-    if (y < 0) h += y, y = 0;
-    if (w > c->width - x) w = c->width - x;
-    if (h > c->height - y) h = c->height - y;
-    if (w <= 0 || h <= 0) return -1;
-    size_t row = (size_t)w * 3 + 1, size = row * (size_t)h;
+unsigned char *png_encode(const unsigned *px, int w, int h, int stride, int alpha, size_t *len) {
+    size_t row = (size_t)w * (alpha ? 4 : 3) + 1, size = row * (size_t)h;
+    if (w <= 0 || h <= 0 || size > 0x70000000) return NULL;
     unsigned char *raw = malloc(size);
     Out o = {0};
     o.max = size + size / 8 + 1024; /* (the fixed code's worst case: 9 bits a byte) */
     o.data = malloc(o.max);
-    int *last = malloc(sizeof(int) << 15);
-    int result = -1;
+    int *last = malloc(sizeof(int) << 15), done = 0;
     if (raw && o.data && last) {
         unsigned char *p = raw;
         for (int j = 0; j < h; j++) {
-            const unsigned *now = c->pixels + (size_t)(y + j) * (size_t)c->stride + x, *up = j ? now - c->stride : NULL;
+            const unsigned *now = px + (size_t)j * (size_t)stride, *up = j ? now - stride : NULL;
             int same_up = 0, same_left = 0;
             for (int i = 1; i < w; i++) {
                 same_up += up && now[i] == up[i];
@@ -141,6 +136,7 @@ int png_save(const char *path, const canvas *c, int x, int y, int w, int h) {
             for (int i = 0; i < w; i++) {
                 unsigned v = now[i], base = filter == 2 ? up[i] : i ? now[i - 1] : 0;
                 for (int shift = 16; shift >= 0; shift -= 8) *p++ = (unsigned char)((v >> shift & 255) - (base >> shift & 255));
+                if (alpha) *p++ = (unsigned char)((v >> 24) - (base >> 24));
             }
         }
         static const unsigned char SIGNATURE[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
@@ -149,7 +145,7 @@ int png_save(const char *path, const canvas *c, int x, int y, int w, int h) {
         big4(&o, (unsigned)w);
         big4(&o, (unsigned)h);
         byte(&o, 8);
-        byte(&o, 2); /* red, green, blue */
+        byte(&o, alpha ? 6 : 2); /* red, green, blue (and alpha) */
         byte(&o, 0);
         byte(&o, 0);
         byte(&o, 0);
@@ -158,10 +154,27 @@ int png_save(const char *path, const canvas *c, int x, int y, int w, int h) {
         squeeze(&o, raw, (int)size, last);
         chunk_end(&o, start);
         chunk_end(&o, chunk(&o, "IEND"));
-        if (o.len <= o.max && file_write(path, (const char *)o.data, o.len) == 0) result = 0;
+        done = o.len <= o.max;
     }
     free(raw);
-    free(o.data);
     free(last);
+    if (!done) {
+        free(o.data);
+        return NULL;
+    }
+    *len = o.len;
+    return o.data;
+}
+
+int png_save(const char *path, const canvas *c, int x, int y, int w, int h) {
+    if (x < 0) w += x, x = 0;
+    if (y < 0) h += y, y = 0;
+    if (w > c->width - x) w = c->width - x;
+    if (h > c->height - y) h = c->height - y;
+    if (w <= 0 || h <= 0) return -1;
+    size_t len;
+    unsigned char *file = png_encode(c->pixels + (size_t)y * (size_t)c->stride + x, w, h, c->stride, 0, &len);
+    int result = file && file_write(path, (const char *)file, len) == 0 ? 0 : -1;
+    free(file);
     return result;
 }

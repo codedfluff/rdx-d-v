@@ -220,6 +220,14 @@ static void paint_row(const Target *t, const Paint *p, int y, int x0, int x1, co
     if (x1 > l->x + l->w) x1 = l->x + l->w;
     unsigned *px = l->px + (size_t)(y - l->y) * (size_t)l->w - l->x;
     const unsigned char *mask = c->mask ? c->mask + (size_t)(y - c->y0) * (size_t)(c->x1 - c->x0) - c->x0 : NULL;
+    if (!mask && !s && !p->kind && !p->blend && p->alpha == 255) { /* one solid colour: the usual thing */
+        unsigned solid = 0xFF000000u | (p->color & 0xFFFFFF);
+        for (int x = x0; x < x1; x++, cover++) {
+            if (*cover == 255) px[x] = solid;
+            else if (*cover) mix(&px[x], solid, *cover, 0);
+        }
+        return;
+    }
     for (int x = x0; x < x1; x++, cover++) {
         unsigned a = *cover;
         if (!a) continue;
@@ -279,7 +287,7 @@ static void fill_edges(const Target *t, const Paint *p, Edges *s, int even_odd, 
     if (y0 < c->y0) y0 = c->y0;
     if (y1 > c->y1) y1 = c->y1;
     if (x0 >= x1 || y0 >= y1) return;
-    int w = x1 - x0, fine = y1 - y0 < 300 ? 8 : 4;
+    int w = x1 - x0, fine = s->n < 3000 ? 16 : y1 - y0 < 300 ? 8 : 4;
     float *cov = calloc((size_t)w + 2, sizeof(float));
     unsigned char *row = malloc((size_t)w);
     int *live = malloc(sizeof(int) * (size_t)s->n);
@@ -336,7 +344,7 @@ done:
 }
 
 /* All of the clip. */
-static void fill_all(const Target *t, const Paint *p, volatile const int *stop) {
+__attribute__((unused)) static void fill_all(const Target *t, const Paint *p, volatile const int *stop) {
     const Clip *c = t->clip;
     if (c->x1 <= c->x0) return;
     unsigned char *row = malloc((size_t)(c->x1 - c->x0));
@@ -408,7 +416,7 @@ static void path_edges(const Path *o, const Mat *m, Edges *s) {
     }
 }
 
-typedef struct { double width, miter; int cap, join; double dash[16], phase; int dashes; } Pen;
+typedef struct { double width, miter; int cap, join; double dash[16], phase; int dashes, exact /* thin ones get no wider */; } Pen;
 
 /* A shape without dents, always the same way round: many of them together
    are filled as one. */
@@ -487,7 +495,7 @@ static void stroke_run(Edges *s, const Mat *m, const Pt *p, int n, int closed, d
 static void stroke_edges(const Path *o, const Mat *m, const Pen *pen, Edges *s) {
     double scale = mat_size(m), r = pen->width / 2;
     if (!(scale > 0)) return;
-    if (r * scale < 0.45) r = 0.45 / scale; /* (the thinnest lines can still be seen) */
+    if (r * scale < 0.45 && !pen->exact) r = 0.45 / scale; /* (the thinnest lines can still be seen) */
     double all = 0;
     for (int i = 0; i < pen->dashes; i++) all += pen->dash[i];
     int dashed = pen->dashes && all * scale > 0.3;
@@ -501,6 +509,10 @@ static void stroke_edges(const Path *o, const Mat *m, const Pen *pen, Edges *s) 
         for (int j = 0; j < n; j++) /* (no two in the same place) */
             if (!k || fabs(from[j].x - p[k - 1].x) + fabs(from[j].y - p[k - 1].y) > 1e-9) p[k++] = from[j];
         while (closed && k > 1 && fabs(p[0].x - p[k - 1].x) + fabs(p[0].y - p[k - 1].y) <= 1e-9) k--;
+        if (pen->exact && k < 2) { /* (the web's canvas: a line without length is none) */
+            free(p);
+            continue;
+        }
         if (closed && k < 3 && k > 1) p[k++] = p[0], closed = 0;
         if (!dashed) {
             stroke_run(s, m, p, k, closed && k > 2, r, pen, scale);

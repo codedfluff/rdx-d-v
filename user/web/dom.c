@@ -114,6 +114,7 @@ typedef struct {
     unsigned char display, position, floating, clear, box_sizing, overflow_hidden, clip_rect;
     int aspect;                     /* aspect-ratio: width / height * 100000; 0 none; below 0: only for what has no shape of its own (auto) */
     unsigned char object_fit;       /* FIT_... */
+    unsigned char pixelated;        /* image-rendering: pixelated */
     unsigned char plain;            /* appearance: none (a <select> without our arrow) */
     unsigned char overflow[2];      /* across, down: OV_... */
     unsigned char flow_root; /* display: flow-root (a block that contains its floats) */
@@ -200,6 +201,7 @@ struct Node {
     int link;
     /* <img> */
     void *img;               /* an image once loaded */
+    void *surface;           /* <canvas>: what is drawn on (js_canvas.c) */
     int img_state;           /* 0 not tried, 1 loaded, 2 failed, IMG_LOADING */
     unsigned char img_event; /* its load (or error) event is due */
     int img_w, img_h;        /* natural size once loaded */
@@ -338,6 +340,8 @@ static char *heap_began; /* (measured: set by main) */
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 static int heap_kib(void) { return (int)(((char *)sbrk(0) - heap_began) / 1024); }
 
+static void surface_drop(void *surface); /* (js_canvas.c) */
+static void canvas_size(Node *n, int *w, int *h);
 static void free_tree(Node *n) {
     if (!n) return;
     for (Node *c = n->first; c;) {
@@ -357,6 +361,7 @@ static void free_tree(Node *n) {
         image_free((image *)n->img);
         free(n->img);
     }
+    surface_drop(n->surface);
     free(n);
     node_count--;
 }

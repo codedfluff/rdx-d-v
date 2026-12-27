@@ -262,7 +262,11 @@ static void natural_size(Node *n, int *w, int *h) {
         *h = 54;
         return;
     }
-    *w = 300; /* video, canvas, iframe: the default object size */
+    if (is(n->tag, "canvas")) {
+        canvas_size(n, w, h);
+        return;
+    }
+    *w = 300; /* video, iframe: the default object size */
     *h = 150;
 }
 
@@ -336,6 +340,7 @@ static void replaced_size(Node *n, int cw, int *bw, int *bh) {
     Style *s = &n->style;
     int fw = frame_h(n, cw), fv = frame_v(n, cw);
     int own = nw > 0 && nh > 0 && n->img_state != 2 && !is(n->tag, "iframe");
+    if (is(n->tag, "canvas") && s->aspect < 0) own = 1; /* (an empty one, too) */
     if (s->aspect && (keeps_shape(n) || is(n->tag, "iframe")) && (s->aspect > 0 || !own)) { /* the shape the page gives it */
         int a = s->aspect < 0 ? -s->aspect : s->aspect;
         shaped = 1;

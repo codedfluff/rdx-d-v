@@ -356,7 +356,7 @@ static void media_run(void) {
         media_tell(due->node, "tick");
     }
     int several;
-    if (realm_now != shown_realm && media_picture_due(&several)) frames_changed = 1;
+    if (realm_now != shown_realm && (media_picture_due(&several) || canvas_due(&several))) frames_changed = 1;
 }
 
 /* ---------------------------------------------------------------- on the page */
@@ -373,6 +373,22 @@ static void media_time_text(long long t, char *out, size_t max) {
 static int media_track(int w, int *from) {
     *from = 36;
     return w - 36 - 108 > 20 ? w - 36 - 108 : 0;
+}
+
+/* The picture of now in its own size, for scripts (0xFFRRGGBB; to be freed); NULL: none. */
+static unsigned *video_frame(const Node *n, int *w, int *h) {
+    Media *m = media_of(n);
+    PlayerState s;
+    if (!m) return NULL;
+    player_state(m->p, &s);
+    if (s.width <= 0 || s.height <= 0) return NULL;
+    unsigned *px = malloc((size_t)s.width * (size_t)s.height * 4);
+    if (!px) return NULL;
+    memset(px, 0, (size_t)s.width * (size_t)s.height * 4);
+    player_draw(m->p, px, s.width, 0, 0, s.width, s.height, 0, 0, s.width, s.height);
+    for (size_t i = 0; i < (size_t)s.width * (size_t)s.height; i++) px[i] |= 0xFF000000u;
+    *w = s.width, *h = s.height;
+    return px;
 }
 
 static void video_draw(canvas *v, const Node *n, int x, int y, int w, int h) {

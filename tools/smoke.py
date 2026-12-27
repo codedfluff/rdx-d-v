@@ -136,7 +136,7 @@ for name, data in test_packages().items():
     with open(os.path.join(TEST_ESP, "bin", name), "wb") as f:
         f.write(data)
 for name in os.listdir(os.path.join(ROOT, "tools", "webtests")):  # pages for the browser's layout and scripts
-    if not os.path.isfile(os.path.join(ROOT, "tools", "webtests", name)):
+    if name.endswith(".c") or not os.path.isfile(os.path.join(ROOT, "tools", "webtests", name)):
         continue
     shutil.copyfile(os.path.join(ROOT, "tools", "webtests", name), os.path.join(TEST_ESP, "bin", name))
 with open(os.path.join(TEST_ESP, "bin", "csstest.html"), "w", newline="\n") as f:
@@ -1765,11 +1765,15 @@ try:
               and run("pdf --info broken.pdf", "it is damaged") and wait_for("rdx> ", 5) and run("pdf --text broken.pdf", "Text in here") and wait_for("rdx> ", 5))
         run("pdf --page 1 pics.pdf /a.png; pdf --page 1 trans.pdf /b.png", "drawn in")
         check("PDF pages are drawn as they should be: pictures of all kinds, transparency",
-              run("imgview --info /a.png", "checksum a98b65af") and wait_for("rdx> ", 5) and run("imgview --info /b.png", "checksum 916d2f24") and wait_for("rdx> ", 5))
+              run("imgview --info /a.png", "checksum 69493e30") and wait_for("rdx> ", 5) and run("imgview --info /b.png", "checksum 916d2f24") and wait_for("rdx> ", 5))
         run("rm /a.png /b.png", "rdx> ")
         # Sums, whole numbers and units (the same as in the calculator's window and the search).
         sums = [('"2(3+4)^2 - 10%"', "88.2"), ('"0.1+0.2-0.3"', "0"), ('"sin 30 + sqrt 16"', "4.5"), ('"(-8)^(1/3)"', "-2"), ('"choose(49,6)"', "13983816"), ('"1/3"', "0.333333333333"),
                 ('"5 km in miles"', "3.106855961 miles"), ('"100 f to c"', "37.77777778 \u00b0C"), ('--base 16 "ff and 3c << 4"', "C0"), ('--base 10 "1 << 63"', "-9223372036854775808")]
+        check("wasm runs WebAssembly programs (WASI): arguments, files, clock, the way out barred",
+              run('cd /; wasm wasi.wasm one "two three"; echo it said $?', "arguments: [one] [two three]\r\nthe file said: by WebAssembly\r\n[wasm.exe exited with code 7]\r\nit said 7") and wait_for("rdx> ", 5)
+              and run("wasm --info wasi.wasm", "offers  function  _start()") and wait_for("rdx> ", 5)
+              and run("wasm help.txt", "is not a WebAssembly program") and wait_for("rdx> ", 5))
         check("calc works out sums, whole numbers and units", all(run(f"calc {what}", f"\n{gives}\r\n") and wait_for("rdx> ", 5) for what, gives in sums)
               and run('calc "2+"', "calc: Something is missing at the end") and wait_for("rdx> ", 5))
         # The other way round: a text, a picture and a web page become PDF files.
@@ -2470,6 +2474,8 @@ try:
                 run("unset " + before.split("=")[0], "rdx> ")
             return ok and what in log[begin:]
 
+        check("canvas: shapes, colours, text, pictures, pixels, files, frames", page_says("canvas.html", "all canvas checks passed"))
+        check("WebAssembly: modules, calls both ways, memories, tables, errors, streams", page_says("wasm.html", "all WebAssembly checks passed"))
         check("numbers to the last bit, typed arrays, JSON to the letter", page_says("numbers.html", "all number checks passed"))
         check("custom elements, shadow trees, templates, MutationObserver", page_says("elements.html", "all element checks passed"))
         check("layers: z-index, fixed and sticky, scrolling boxes, flex columns, what is under a point",

@@ -1008,6 +1008,10 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
         if (!strcmp(name, "height")) s->height = parse_len(v, font, &ok);
         return;
     case 'i':
+        if (!strcmp(name, "image-rendering")) {
+            s->pixelated = word_is(v, "pixelated") || word_is(v, "crisp-edges");
+            return;
+        }
         if (!strcmp(name, "isolation")) s->isolate = word_is(v, "isolate");
         if (!strcmp(name, "inset")) { /* top right bottom left, written as margins are */
             char parts[4][64];
@@ -2631,6 +2635,7 @@ static char *default_css;
         (s)->list_none = (p)->list_none; \
         (s)->upper = (p)->upper;       \
         (s)->hidden = (p)->hidden;     \
+        (s)->pixelated = (p)->pixelated; \
         (s)->cursor_pointer = (p)->cursor_pointer; \
         (s)->no_pointer = (p)->no_pointer; \
         (s)->indent = (p)->indent;     \
@@ -2673,7 +2678,7 @@ static void presentational(Node *e, Style *s, Borders *b, const Style *parent) {
         }
     }
     if (is(e->tag, "table") || is(e->tag, "td") || is(e->tag, "th") || is(e->tag, "img") || is(e->tag, "col") ||
-        is(e->tag, "hr") || is(e->tag, "iframe") || is(e->tag, "canvas") || is(e->tag, "video") || is(e->tag, "embed") ||
+        is(e->tag, "hr") || is(e->tag, "iframe") || is(e->tag, "video") || is(e->tag, "embed") ||
         is(e->tag, "object") || is(e->tag, "svg")) {
         if (attr(e, "width", v, sizeof(v))) {
             Len l = parse_len(v, s->size, &ok);

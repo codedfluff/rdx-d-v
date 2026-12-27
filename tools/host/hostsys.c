@@ -429,6 +429,7 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
     case 0: profile_save(); ExitProcess((unsigned)a);
     case 3: Sleep((unsigned)a); return 0;
     case 4: return (i64)(now_us() / 1000) + 100000;
+    case 79: return (i64)now_us() + 100000000;
     case 5: return 42;
     case 6: {
         i64 old = (i64)heap_at;
@@ -585,6 +586,14 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
         ReleaseSRWLockExclusive(&word_lock);
         WakeAllConditionVariable(&word_changed);
         return 1;
+    case 84: { /* (only what is known about a file) */
+        i64 size = (u64)a > 1 ? -1 : host_file_read((const char *)b, 0, 0);
+        if (size < 0) return -1;
+        memset((void *)c, 0, 40); /* file_info: size, changed, made, owner, group, mode, kind */
+        *(i64 *)c = size;
+        ((unsigned *)c)[9] = 1;
+        return 0;
+    }
     case 71: return SystemFunction036((void *)a, (unsigned)b) ? 0 : -1;
     }
     printf("[host] system call %d is not here\n", (int)number);
