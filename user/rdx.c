@@ -426,7 +426,9 @@ canvas screen_canvas(const display_info *screen) {
 }
 
 int ping_send(const unsigned char ip[4], int sequence) { return (int)syscall(59, (i64)ip, sequence, 0); }
+int ping_send_far(const unsigned char ip[4], int sequence, int hops) { return (int)syscall(59, (i64)ip, sequence, hops); }
 i64 ping_reply(int sequence) { return syscall(60, sequence, 0, 0); }
+i64 ping_reply_from(int sequence, unsigned char who[5]) { return syscall(60, sequence, (i64)who, 0); }
 int file_rename(const char *from, const char *to) { return (int)syscall(73, (i64)from, (i64)to, 0); }
 int file_replace(const char *from, const char *to) { return (int)syscall(73, (i64)from, (i64)to, 1); }
 int file_set_time(const char *path, u64 when) { return (int)syscall(73, (i64)path, (i64)when, 2); }

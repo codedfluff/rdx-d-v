@@ -29,6 +29,7 @@
 #include "fileops.h"
 #include "gui.h"
 #include "print.h"
+#include "sheets.h"
 #include "ui.h"
 
 #define TOOLBAR_H 44
@@ -805,11 +806,10 @@ typedef struct {
     int x, w;
 } Button;
 
-static Button choice[3] = {{"Save", 0, 0}, {"Discard", 0, 0}, {"Cancel", 0, 0}};
 
 enum { NEW, OPEN, SAVE, SAVE_AS, UNDO, REDO, FIND, REPLACE, TOOLS };
 static Button tool[TOOLS] = {{"New", 0, 0}, {"Open", 0, 0}, {"Save", 0, 0}, {"Save as", 0, 0}, {"Undo", 0, 0}, {"Redo", 0, 0}, {"Find", 0, 0}, {"Replace", 0, 0}};
-static int hot = -1; /* the button the pointer is over: a tool, or 100 + a choice */
+static int hot = -1; /* the tool the pointer is over */
 
 /* Where the text begins, from the top. */
 static int text_top(void) { return BAR_TOP + (asking ? ASK_H : 0); }
@@ -829,9 +829,6 @@ static int under(int x, int y) {
     if (y >= 9 && y < 35)
         for (int i = 0; i < TOOLS; i++)
             if (x >= tool[i].x && x < tool[i].x + tool[i].w) return i;
-    if (asking == ASK_UNSAVED && y >= BAR_TOP + 6 && y < BAR_TOP + 32)
-        for (int i = 0; i < 3; i++)
-            if (x >= choice[i].x && x < choice[i].x + choice[i].w) return 100 + i;
     return -1;
 }
 
@@ -1040,21 +1037,12 @@ static void draw(void) {
     ui_text_fit(c, x + 10, 14, W - x - 20, path[0] ? path : "Not saved yet", UI_SIZE, 0, UI_FAINT);
     if (doc_count > 1) draw_tabs();
     if (asking) {
-        const char *q = asking == ASK_UNSAVED ? "Save the changes first?" : asking == ASK_LINE ? "Go to line"
+        const char *q = asking == ASK_LINE ? "Go to line"
                       : asking == ASK_FIND ? "Find" : asking == ASK_REPLACE ? "Replace" : asking == ASK_FILES ? files_question : "Replace it with";
         ui_surface(c, 0, BAR_TOP, W, ASK_H, 0, 0xFFF9E3, 0xFDF1C4);
         ui_surface(c, 0, BAR_TOP + ASK_H - 1, W, 1, 0, 0xD9C88C, 0xD9C88C);
         x = 12 + ui_text(c, 12, BAR_TOP + 11, q, UI_SIZE, 0, UI_INK) + 12;
-        if (asking == ASK_UNSAVED) {
-            for (int i = 0; i < 3; i++) {
-                choice[i].x = x;
-                choice[i].w = ui_text_width(choice[i].label, UI_SIZE, 0) + 28;
-                ui_button(c, x, BAR_TOP + 6, choice[i].w, 26, choice[i].label, (i ? 0 : UI_ON) | (hot == 100 + i ? UI_LIT : 0));
-                x += choice[i].w + 6;
-            }
-        } else {
-            ui_field(c, x, BAR_TOP + 6, W - x - 12, 26, field, field_len, "Enter goes on, Esc gives up");
-        }
+        ui_field(c, x, BAR_TOP + 6, W - x - 12, 26, field, field_len, "Enter goes on, Esc gives up");
     }
     /* The text. */
     keep_cursor_in_view();
@@ -1226,12 +1214,6 @@ static void answer(int button) { /* 0 save, 1 discard, 2 cancel */
 }
 
 static void field_key(int key) {
-    if (asking == ASK_UNSAVED) {
-        if (key == '\n' || key == '\r' || key == 's' || key == 'y') answer(0);
-        else if (key == 'd' || key == 'n') answer(1);
-        else if (key == KEY_ESCAPE || key == 'c') answer(2);
-        return;
-    }
     if (key == KEY_ESCAPE) {
         asking = 0;
         then = THEN_NOTHING;
@@ -1669,10 +1651,6 @@ static int scrolling; /* the scroll bar is held */
 /* Returns 1 if the press went into the text (a selection may follow). */
 static int click(int x, int y) {
     int on = under(x, y);
-    if (asking == ASK_UNSAVED) {
-        if (on >= 100) answer(on - 100);
-        return 0; /* (nothing else until it is answered) */
-    }
     if (y < TOOLBAR_H) {
         if (on < 0) return 0;
         asking = 0;
@@ -1789,6 +1767,18 @@ int main(int argc, char **argv) {
     for (;;) {
         gui_message m;
         static u64 kept_when;
+        while (asking == ASK_UNSAVED) { /* (once more for each text that is not saved) */
+            static const char *const A[] = {"Save", "Discard", "Cancel"};
+            char what[400];
+            asking = 0;
+            if (changes != kept) recover_keep();
+            draw();
+            snprintf(what, sizeof(what), "Save the changes to %s?\nWhat you changed since it was saved last is lost otherwise.", path[0] ? path_name(path) : "this new text");
+            int k = gui_sheet(win, draw, what, A, 3, NULL);
+            answer(k < 0 ? 2 : k);
+            draw();
+        }
+        if (closing) break;
         int to_keep = changes != kept && unsaved(doc);
         int got = gui_next(&m, waiting_count ? 0 : to_keep ? 1500 : -1);
         if (got < 0) return 0;

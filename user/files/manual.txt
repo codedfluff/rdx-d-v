@@ -862,6 +862,19 @@ Usage: netbench ADDRESS PORT [SMALL-PATH BIG-PATH]   (a web server)
        netbench -u ADDRESS PORT KILOBYTES   (sends so much to a server that
        answers with the number of bytes and the sum of them all)
 
+#### netstat
+what is connected to what: every open port and connection, with
+the program it belongs to and how much went through.
+Usage: netstat [-l]      -l: only ports that wait for somebody
+See also: netwatch (the same in a window, with speeds), packets, net.
+
+#### netwatch
+what goes over the network now: how fast, by which program,
+to where; and the packets themselves. Every second anew.
+F1, F2 and F3 (or a click) change between Programs, Connections and
+Packets. The packets are only for the system to see: sudo netwatch.
+See also: netstat, packets, traceroute, net.
+
 #### nice
 run a program that matters less, or more, than the others.
 Usage: nice [-n NICENESS] PROGRAM [arguments]   (10 if none is given)
@@ -931,6 +944,14 @@ Usage: open <program> [arguments]   a text program gets its own terminal
                                     (as a double click in Files does)
        open <http://... address>    shows it in the browser
 Returns at once: what it opened carries on by itself.
+
+#### packets
+shows the packets that come and go, in words, until Ctrl+C.
+Only the system may see them (sudo packets): others' are among them.
+Usage: packets [-n COUNT] [TEXT]     only those whose line has TEXT in it
+       packets --save FILE.pcap [-n COUNT]
+               keeps them (the first 200 bytes of each) for other programs,
+               such as Wireshark on another computer
 
 #### paint
 draw and change pictures: layers, transparency, brushes, shapes,
@@ -1369,6 +1390,19 @@ Usage: sort [-r] [-n] [-f] [-u] [-c] [-t CHARACTER] [-k FROM[,TO]] [-o FILE] [fi
 run the commands of a file in this shell: source file
 (It is part of the shell.)
 
+#### space
+what takes the space on the disk: every file as a rectangle, as
+large as the file is, coloured by its kind.
+Usage: space [FOLDER]
+       space --list [FOLDER]    (the same as text: the 20 largest things in it)
+
+A click chooses a file; the list at the right shows what is in the folder,
+the largest first. A double click goes into a folder or opens a file, the
+right button offers more (show it in Files, put it into the Trash).
+Backspace or "Up" goes back out. What came with the system from the start
+disk takes no space on this disk and is left out.
+"Check the disk" looks whether everything is where it should be (fsck).
+
 #### spawn
 start kernel worker threads, each of which prints five ticks a
 second apart. A test that the kernel's own threads share the processors
@@ -1533,6 +1567,13 @@ setting); later it is in the start menu.
 change, delete or squeeze characters: tr a-z A-Z, tr -d '\r', tr -s ' '
 Usage: tr [-c] [-d] [-s] SET [SET]    sets: a-z, \n, [:alpha:], abc
 
+#### traceroute
+the way to another machine: every router on it, and how long
+an answer from there takes.
+Usage: traceroute <address or name> [most routers, 30]
+Packets are sent that may go over one router, then two, and so on; the one
+where a packet's time is over says so. Some say nothing: "*".
+
 #### trap
 commands to run at a signal, or when the shell ends: trap 'rm tmp' EXIT
 (It is part of the shell.)
@@ -1676,7 +1717,8 @@ lists and links. Opens and saves .docx, .html and .txt, prints to .pdf.
   writer --text FILE               prints only its text
   writer --convert FROM TO         .docx, .html, .txt; TO may be a .pdf
 
-Ctrl+B, I, U make text bold, slanted, underlined; Ctrl+1, 2, 3 headings,
+Ctrl+B, I, U make text bold, slanted, underlined, Ctrl+D chooses the font;
+Ctrl+1, 2, 3 headings,
 Ctrl+0 plain text. "- " or "1. " at the beginning of a line starts a
 list, Tab goes deeper. Ctrl+Enter begins a page, Ctrl+K makes a link
 (Ctrl and a click opens it), Ctrl+F finds, Ctrl+H replaces, Ctrl+P

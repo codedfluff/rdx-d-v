@@ -207,6 +207,24 @@ pub fn run(arguments: &[u64]) {
                     53 if to == DEAD || to == NAMES => name_server(&wire, to, port(0), &body[8..]),
                     _ => {}
                 }
+            } else if p[9] == 1 && body.len() >= 8 && body[0] == 8 && (to == US || to[0] == 172) {
+                // Behind this machine is another router, and then 172.x.
+                let (from, kind) = match p[8] {
+                    _ if to == US => (US, 0),
+                    1 => (US, 11),
+                    2 => ([10, 8, 0, 1], 11),
+                    _ => (to, 0),
+                };
+                let mut r = vec![kind, 0, 0, 0];
+                if kind == 0 {
+                    r.extend_from_slice(&body[4..]);
+                } else {
+                    r.extend_from_slice(&[0; 4]);
+                    r.extend_from_slice(&p[..28]);
+                }
+                let sum = checksum(&r);
+                r[2..4].copy_from_slice(&sum.to_be_bytes());
+                wire.ip(from, THEM, 1, &r);
             } else if p[9] == PROTO_TCP && to == US && !rng.chance(*loss) {
                 let Some(s) = Segment::parse(body) else { continue };
                 if s.flags & (SYN | ACK) == SYN {

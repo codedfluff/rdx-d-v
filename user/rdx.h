@@ -366,6 +366,11 @@ void reboot(void);
    address yet, -3 still finding the way there (try again in a moment). */
 int ping_send(const unsigned char ip[4], int sequence);
 i64 ping_reply(int sequence);                   /* uptime_ms() when the answer came, or -1 */
+/* The same over at most `hops` routers; the one where it ends says so. who:
+   the address of the one that answered, then 1 if that is where the request
+   was going (0: it is a router on the way). */
+int ping_send_far(const unsigned char ip[4], int sequence, int hops);
+i64 ping_reply_from(int sequence, unsigned char who[5]);
 /* Kernel self-tests: 0 starts a kernel worker thread, 1 a kernel thread
    that crashes, 2 panics the kernel. Returns the new thread's ID. */
 int kernel_debug(int what);

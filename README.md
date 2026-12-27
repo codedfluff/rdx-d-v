@@ -101,6 +101,7 @@ What's in it:
   - the windows that were open come back after a restart, where they were;
   - work that is not saved stops a restart or shutdown, and Paint asks before
     it closes;
+  - what takes the space on the disk, as a map; which program uses the network, and how much;
   - backgrounds that move: drifting light, stars, snow;
   - how long each program was used, and focus time without notifications;
   - "Open with" in Files, once or always for that kind of file;

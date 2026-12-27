@@ -18,7 +18,7 @@ pub const DIR: &str = "proc";
 
 /// The files in /proc.
 pub const ENTRIES: &[&str] = &[
-    "about", "boot", "cpu", "disk", "disks", "display", "displaymodes", "fsck", "layouts", "log", "mem", "memmap", "net", "netinfo", "pci", "settings", "sound", "uptime",
+    "about", "boot", "cpu", "disk", "disks", "display", "displaymodes", "fsck", "layouts", "log", "mem", "memmap", "net", "netinfo", "packets", "pci", "settings", "sockets", "sound", "uptime",
     "usb", "usbdevices", "version",
 ];
 
@@ -63,6 +63,10 @@ pub fn read(name: &str) -> Option<String> {
         "memmap" => memmap(),
         "net" => lines(net::status()),
         "netinfo" => lines(net::info()),
+        // (what others send and read is nobody's business but the system's)
+        "packets" if crate::sched::who().0 != 0 => String::from("only the system can see the packets (try: sudo packets)\n"),
+        "packets" => lines(net::packets()),
+        "sockets" => lines(net::sockets()),
         "pci" => lines(crate::pci::describe()),
         "settings" => crate::sysconf::list(),
         "sound" => lines(crate::sound::status()),

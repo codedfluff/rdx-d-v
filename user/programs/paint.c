@@ -30,6 +30,7 @@
 #include "photo.h"
 #include "png.h"
 #include "print.h"
+#include "sheets.h"
 #include "ui.h"
 
 int paint_on_screen(void); /* paintscreen.c */
@@ -534,10 +535,10 @@ static int save(int other_name) { /* 1: it is saved */
 }
 static int may_close(void) { /* also before another picture takes its place */
     if (D.changes == saved_changes) return 1;
-    const gui_menu_item items[] = {{.label = "This picture is not saved", .off = 1}, {0}, {.label = "Save it"}, {.label = "Go on without saving"}, {.label = "Cancel"}};
+    static const char *const A[] = {"Save", "Do not save", "Cancel"};
     draw();
-    int k = gui_menu(win, win->width / 2 - 100, win->height / 2 - 60, items, 5);
-    return k == 3 || (k == 2 && save(0));
+    int k = gui_sheet(win, draw, "Save this picture?\nWhat you changed since it was saved last is lost otherwise.", A, 3, NULL);
+    return k == 1 || (k == 0 && save(0));
 }
 
 /* ---------------------------------------------------------------- the menus */

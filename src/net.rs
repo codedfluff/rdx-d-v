@@ -16,6 +16,9 @@
 //! operation either completes or says "not yet", and the system call layer
 //! turns "not yet" into a short sleep and a retry.
 //!
+//! Packets for this machine itself (127.0.0.1, localhost, its own address) go
+//! round in here and never reach an adapter; that works without one, too.
+//!
 //! Simplifications worth knowing about: no IP fragmentation and no IPv6.
 
 use alloc::collections::VecDeque;
@@ -39,6 +42,11 @@ const ETHERTYPE_IP: u16 = 0x0800;
 const ETHERTYPE_ARP: u16 = 0x0806;
 const PROTO_ICMP: u8 = 1;
 const PROTO_UDP: u8 = 17;
+/// Packets to ourselves that may wait, and those the packet log keeps (of
+/// each its first bytes).
+const ROUND: usize = 4096;
+const LOGGED: usize = 1024;
+const LOGGED_BYTES: usize = 200;
 
 /// So many name servers are kept, and so many names remembered.
 const NAME_SERVERS: usize = 3;
@@ -138,6 +146,17 @@ enum Kind {
 struct Socket {
     id: u32,
     kind: Kind,
+    /// The program that opened it (or accepted it last).
+    owner: u32,
+    /// Bytes its programs have read and written.
+    taken: u64,
+    given: u64,
+}
+
+impl Socket {
+    fn new(id: u32, kind: Kind, owner: u32) -> Socket {
+        Socket { id, kind, owner, taken: 0, given: 0 }
+    }
 }
 
 /// What a program's descriptor holds. Closing the last copy closes the socket.
@@ -218,8 +237,28 @@ struct Lease {
     ask: u64,
 }
 
+/// An answer to an echo request.
+struct Echo {
+    sequence: u16,
+    tick: u64,
+    from: Ip,
+    /// It came from where the request was going (and not from a router on the
+    /// way, where its time was over).
+    there: bool,
+}
+
+/// A packet as the packet log has it.
+struct Logged {
+    us: u64,
+    out: bool,
+    length: usize,
+    start: Vec<u8>,
+}
+
 struct Net {
-    nic: Nic,
+    /// None: there is no adapter (or none this kernel knows).
+    nic: Option<Nic>,
+    mac: Mac,
     ip: Ip,
     mask: Ip,
     gateway: Ip,
@@ -243,8 +282,13 @@ struct Net {
     backlog: VecDeque<Vec<u8>>,
     /// When programs with a question open are woken next.
     nudge_at: u64,
-    /// Echo replies received: (sequence number, tick it arrived).
-    echo_replies: Vec<(u16, u64)>,
+    echo_replies: Vec<Echo>,
+    /// Packets from us to us: (address, protocol, contents).
+    round: VecDeque<(Ip, u8, Vec<u8>)>,
+    /// The packet log: kept until then; the number of the first one in it.
+    log_until: u64,
+    log: VecDeque<Logged>,
+    log_first: u64,
     sockets: Vec<Socket>,
     next_socket: u32,
     next_port: u16,
@@ -261,17 +305,30 @@ struct Net {
 
 static NET: IrqLock<Option<Net>> = IrqLock::new(None);
 
+/// Is this one of our own addresses, `ip` being the one we were given?
+fn is_own(ip: Ip, address: Ip) -> bool {
+    address[0] == 127 || (address == ip && ip != [0; 4])
+}
+
+/// The address we have for a conversation with `remote`: one with ourselves
+/// has the same at both ends.
+fn local_for(ip: Ip, remote: Ip) -> Ip {
+    if is_own(ip, remote) { remote } else { ip }
+}
+
 impl Net {
     fn send_frame(&mut self, to: Mac, ethertype: u16, payload: &[u8]) {
         let mut frame = Vec::with_capacity(14 + payload.len());
         frame.extend_from_slice(&to);
-        frame.extend_from_slice(&self.nic.mac);
+        frame.extend_from_slice(&self.mac);
         frame.extend_from_slice(&ethertype.to_be_bytes());
         frame.extend_from_slice(payload);
         if frame.len() > 1514 {
             return;
         }
-        if !self.backlog.is_empty() || !self.nic.send(&frame) {
+        self.note(true, &frame);
+        let Some(nic) = self.nic.as_mut() else { return };
+        if !self.backlog.is_empty() || !nic.send(&frame) {
             if self.backlog.len() < 1024 {
                 self.backlog.push_back(frame);
             }
@@ -283,8 +340,9 @@ impl Net {
 
     /// The adapter may have room again.
     fn send_backlog(&mut self) {
+        let Some(nic) = self.nic.as_mut() else { return };
         while let Some(frame) = self.backlog.front() {
-            if !self.nic.send(frame) {
+            if !nic.send(frame) {
                 break;
             }
             self.sent += 1;
@@ -293,10 +351,33 @@ impl Net {
         }
     }
 
+    /// A line for the packet log, if somebody reads it.
+    fn note(&mut self, out: bool, frame: &[u8]) {
+        if self.log_until == 0 {
+            return;
+        }
+        if arch::ticks() > self.log_until {
+            self.log_until = 0;
+            self.log_first += self.log.len() as u64;
+            self.log.clear();
+            return;
+        }
+        if self.log.len() >= LOGGED {
+            self.log.pop_front();
+            self.log_first += 1;
+        }
+        self.log.push_back(Logged { us: timer::now_us(), out, length: frame.len(), start: frame[..frame.len().min(LOGGED_BYTES)].to_vec() });
+    }
+
     /// Wrap `payload` in an IPv4 header and send it to hardware address `to`.
     fn send_ip(&mut self, to: Mac, source: Ip, destination: Ip, protocol: u8, payload: &[u8]) {
+        self.send_ip_far(to, source, destination, protocol, payload, 64);
+    }
+
+    /// The same, over at most `hops` routers.
+    fn send_ip_far(&mut self, to: Mac, source: Ip, destination: Ip, protocol: u8, payload: &[u8], hops: u8) {
         let total = (20 + payload.len()) as u16;
-        let mut packet = vec![0x45, 0, 0, 0, 0, 0, 0x40, 0, 64, protocol, 0, 0];
+        let mut packet = vec![0x45, 0, 0, 0, 0, 0, 0x40, 0, hops, protocol, 0, 0];
         packet[2..4].copy_from_slice(&total.to_be_bytes());
         packet.extend_from_slice(&source);
         packet.extend_from_slice(&destination);
@@ -310,7 +391,7 @@ impl Net {
     fn send_arp(&mut self, operation: u16, target_mac: Mac, target_ip: Ip) {
         let mut packet = vec![0, 1, 8, 0, 6, 4]; // Ethernet, IPv4, address sizes
         packet.extend_from_slice(&operation.to_be_bytes());
-        packet.extend_from_slice(&self.nic.mac);
+        packet.extend_from_slice(&self.mac);
         packet.extend_from_slice(&self.ip);
         packet.extend_from_slice(&if operation == 1 { [0; 6] } else { target_mac });
         packet.extend_from_slice(&target_ip);
@@ -372,6 +453,15 @@ impl Net {
 
     /// Send a queued packet, if its next hop's hardware address is known.
     fn deliver(&mut self, packet: &Outgoing) -> bool {
+        if is_own(self.ip, packet.to) {
+            if self.round.len() < ROUND {
+                self.round.push_back((packet.to, packet.protocol, packet.payload.clone()));
+            }
+            return true;
+        }
+        if self.dhcp != Dhcp::Bound {
+            return true; // (there is no way out: lost, as on any line)
+        }
         match self.mac_for(packet.to) {
             Some(mac) => {
                 let ip = self.ip;
@@ -422,7 +512,7 @@ impl Net {
         } else {
             m[10] = 0x80; // please reply by broadcast: we have no address yet
         }
-        m[28..34].copy_from_slice(&self.nic.mac);
+        m[28..34].copy_from_slice(&self.mac);
         m[236..240].copy_from_slice(&[99, 130, 83, 99]); // magic cookie
         m.extend_from_slice(&[53, 1, message_type]);
         if let Some((offered, server)) = requested {
@@ -661,6 +751,9 @@ impl Net {
             return Lookup::Found(ip);
         }
         let name = name.trim_end_matches('.').to_ascii_lowercase();
+        if name == "localhost" || name.ends_with(".localhost") {
+            return Lookup::Found([127, 0, 0, 1]);
+        }
         if self.dhcp != Dhcp::Bound || self.dns.is_empty() || name.is_empty() || name.len() > 253 || name.split('.').any(|l| l.is_empty() || l.len() > 63) {
             return Lookup::Failed;
         }
@@ -724,7 +817,7 @@ impl Net {
 
     fn handle_tcp(&mut self, source: Ip, segment: &[u8], out: &mut Vec<Outgoing>) {
         let Some(segment) = Segment::parse(segment) else { return };
-        let (local, now) = (self.ip, timer::now_us());
+        let (local, now) = (local_for(self.ip, source), timer::now_us());
         let syn = segment.flags & tcp::SYN != 0;
         let find = |sockets: &[Socket], over: bool| {
             sockets.iter().position(|s| match &s.kind {
@@ -763,12 +856,13 @@ impl Net {
         });
         if let (Some(listener), true) = (listening, segment.flags & (tcp::SYN | tcp::ACK | tcp::RST) == tcp::SYN) {
             let half_open = self.sockets.iter().filter(|s| matches!(&s.kind, Kind::Tcp(t) if t.state == State::SynReceived)).count();
-            if half_open >= HALF_OPEN || self.sockets.len() >= 512 {
+            if half_open >= HALF_OPEN || self.sockets.len() >= 2048 || self.open() >= 512 {
                 return;
             }
             let tcp = Tcp::answer(&segment, source, self.first_sequence(segment.to_port, source, segment.from_port), listener); // (run_tcp sends the SYN+ACK)
             let id = self.new_id();
-            self.sockets.push(Socket { id, kind: Kind::Tcp(tcp) });
+            let owner = self.sockets.iter().find(|s| s.id == listener).map_or(0, |s| s.owner);
+            self.sockets.push(Socket::new(id, Kind::Tcp(tcp), owner));
             return;
         }
         // Anything else gets a reset, so the sender knows nobody is here.
@@ -789,6 +883,9 @@ impl Net {
         let source: Ip = packet[12..16].try_into().unwrap();
         let destination: Ip = packet[16..20].try_into().unwrap();
         let payload = &packet[header..total];
+        if is_own(self.ip, source) || destination[0] == 127 {
+            return; // (what we say to ourselves does not come from outside)
+        }
         let for_us = destination == self.ip && self.ip != [0; 4];
         match packet[9] {
             PROTO_ICMP if for_us && payload.len() >= 8 => {
@@ -804,10 +901,17 @@ impl Net {
                     self.send_ip(from, ip, source, PROTO_ICMP, &reply);
                 } else if payload[0] == 0 {
                     let sequence = u16::from_be_bytes([payload[6], payload[7]]);
-                    if self.echo_replies.len() >= 64 {
-                        self.echo_replies.remove(0);
+                    self.echo_came(sequence, source, true);
+                } else if matches!(payload[0], 3 | 11) && payload.len() >= 36 {
+                    // Did not get there, or was on its way for too long. The
+                    // start of what we sent is in it.
+                    let sent = &payload[8..];
+                    let header = ((sent[0] & 0x0F) as usize) * 4;
+                    if sent[9] == PROTO_ICMP && sent.get(header..header + 6).is_some_and(|e| e[0] == 8 && e[4..6] == *b"RD") {
+                        if let Some(sequence) = sent.get(header + 6..header + 8) {
+                            self.echo_came(u16::from_be_bytes([sequence[0], sequence[1]]), source, false);
+                        }
                     }
-                    self.echo_replies.push((sequence, arch::ticks()));
                 }
             }
             // DHCP replies arrive before we have an address, so UDP is not
@@ -821,10 +925,34 @@ impl Net {
         }
     }
 
+    fn echo_came(&mut self, sequence: u16, from: Ip, there: bool) {
+        if self.echo_replies.len() >= 64 {
+            self.echo_replies.remove(0);
+        }
+        self.echo_replies.push(Echo { sequence, tick: arch::ticks(), from, there });
+    }
+
+    /// Take in what we have sent to ourselves. True: there was something.
+    fn go_round(&mut self, out: &mut Vec<Outgoing>) -> bool {
+        let packets = core::mem::take(&mut self.round);
+        let some = !packets.is_empty();
+        for (address, protocol, payload) in packets {
+            match protocol {
+                PROTO_TCP => self.handle_tcp(address, &payload, out),
+                // (not for the parts that ask others for addresses and names)
+                PROTO_UDP if payload.len() >= 8 && payload[2..4] != 68u16.to_be_bytes() => self.handle_udp(address, &payload),
+                PROTO_ICMP if payload.len() >= 8 && payload[0] == 8 => self.echo_came(u16::from_be_bytes([payload[6], payload[7]]), address, true),
+                _ => {}
+            }
+        }
+        some
+    }
+
     fn handle_frame(&mut self, frame: &[u8], out: &mut Vec<Outgoing>) {
         if frame.len() < 14 {
             return;
         }
+        self.note(false, frame);
         self.received += 1;
         self.received_bytes += frame.len() as u64;
         let from: Mac = frame[6..12].try_into().unwrap();
@@ -879,11 +1007,12 @@ impl Net {
     /// Let every connection send what it can, and free finished ones.
     /// Returns true if a connection was given up.
     fn run_tcp(&mut self, out: &mut Vec<Outgoing>) -> bool {
-        let (local, now) = (self.ip, timer::now_us());
+        let (ip, now) = (self.ip, timer::now_us());
         let mut lost = false;
         self.sockets.retain_mut(|socket| {
             let Kind::Tcp(tcp) = &mut socket.kind else { return true };
             let before = tcp.failed;
+            let local = local_for(ip, tcp.remote);
             tcp.output(local, now, out);
             lost |= tcp.failed != before;
             // One whose descriptor is closed stays until all is delivered and
@@ -910,7 +1039,8 @@ impl Net {
 
     /// Nothing is under way that depends on the time.
     fn quiet(&self) -> bool {
-        (self.fixed || self.dhcp == Dhcp::Bound)
+        (self.fixed || self.dhcp == Dhcp::Bound || self.nic.is_none())
+            && self.round.is_empty()
             && !self.asking()
             && self.held.is_empty()
             && self.backlog.is_empty()
@@ -933,7 +1063,7 @@ impl Net {
     fn poll(&mut self) {
         let mut out = Vec::new();
         let mut arrived = false;
-        while let Some(frame) = self.nic.receive() {
+        while let Some(frame) = self.nic.as_mut().and_then(|nic| nic.receive()) {
             self.handle_frame(&frame, &mut out);
             arrived = true;
         }
@@ -941,7 +1071,7 @@ impl Net {
         let now = arch::ticks();
         if now >= self.link_look {
             self.link_look = now + ms(1000);
-            let link = self.nic.link_up();
+            let link = self.link_up();
             if link && !self.link {
                 // The cable is in again, perhaps to another network: ask
                 // whether the address is still right.
@@ -962,7 +1092,7 @@ impl Net {
             self.nudge_at = now + ms(100);
             news = true;
         }
-        if !self.fixed && self.dhcp != Dhcp::Bound && now >= self.dhcp_next_try && self.nic.link_up() {
+        if !self.fixed && self.dhcp != Dhcp::Bound && now >= self.dhcp_next_try && self.link_up() {
             self.dhcp = Dhcp::Discovering;
             self.dhcp_id = random_u32();
             self.send_dhcp(1, None);
@@ -970,10 +1100,69 @@ impl Net {
         }
         news |= self.run_tcp(&mut out);
         self.flush(out);
-        self.nic.tell();
+        // (Not for ever: others wait for the lock. The rest is for next time.)
+        for _ in 0..16 {
+            let mut out = Vec::new();
+            if !self.go_round(&mut out) {
+                break;
+            }
+            news = true;
+            self.run_tcp(&mut out);
+            self.flush(out);
+        }
+        if let Some(nic) = self.nic.as_mut() {
+            nic.tell();
+        }
         if news {
             sched::wake(sched::Wait::Net);
         }
+    }
+
+    fn read(&mut self, id: u32, buf: &mut [u8]) -> Io {
+        match self.sockets.iter_mut().find(|s| s.id == id).map(|s| &mut s.kind) {
+            Some(Kind::Tcp(tcp)) => {
+                if tcp.recv_buf.is_empty() {
+                    let finished = tcp.peer_fin || tcp.failed || tcp.state == State::Closed;
+                    return if finished { Io::Closed } else { Io::WouldBlock };
+                }
+                let n = buf.len().min(tcp.recv_buf.len());
+                for (slot, byte) in buf.iter_mut().zip(tcp.recv_buf.drain(..n)) {
+                    *slot = byte;
+                }
+                Io::Done(n)
+            }
+            Some(Kind::Udp { queue, .. }) => match queue.pop_front() {
+                Some((_, _, data)) => {
+                    let n = buf.len().min(data.len());
+                    buf[..n].copy_from_slice(&data[..n]);
+                    Io::Done(n)
+                }
+                None => Io::WouldBlock,
+            },
+            _ => Io::Closed,
+        }
+    }
+
+    /// Programs have read and written so much.
+    fn count(&mut self, id: u32, taken: usize, given: usize) {
+        if let Some(socket) = self.sockets.iter_mut().find(|s| s.id == id) {
+            socket.taken += taken as u64;
+            socket.given += given as u64;
+        }
+    }
+
+    /// How many are in use. (Those that are over only wait for late packets,
+    /// for two seconds, and hold nothing.)
+    fn open(&self) -> usize {
+        self.sockets.iter().filter(|s| !matches!(&s.kind, Kind::Tcp(t) if t.state == State::Closed && t.orphaned_at.is_some())).count()
+    }
+
+    fn full(&self) -> bool {
+        self.sockets.len() >= 2048 || self.open() >= 256
+    }
+
+    fn link_up(&self) -> bool {
+        self.nic.as_ref().is_some_and(|nic| nic.link_up())
     }
 
     fn tcp_mut(&mut self, id: u32) -> Option<&mut Tcp> {
@@ -1012,7 +1201,7 @@ fn task() {
             let mut guard = NET.lock();
             let Some(net) = guard.as_mut() else { return };
             net.poll();
-            let quiet = REPORTS.load(Ordering::Relaxed) && net.quiet();
+            let quiet = (REPORTS.load(Ordering::Relaxed) || net.nic.is_none()) && net.quiet();
             RESTS.store(quiet, Ordering::SeqCst);
             quiet
         };
@@ -1025,14 +1214,17 @@ fn task() {
 /// Look for a network adapter and, if there is one, start the stack.
 /// Returns a description of what was found.
 pub fn start() -> Option<String> {
-    let nic = Nic::probe()?;
-    let mac = nic.mac;
-    let description = format!(
-        "Intel Ethernet (device {:04x}), address {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-        nic.model, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
-    );
+    let nic = Nic::probe();
+    let mac = nic.as_ref().map_or([0; 6], |nic| nic.mac);
+    let description = nic.as_ref().map(|nic| {
+        format!(
+            "Intel Ethernet (device {:04x}), address {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            nic.model, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+        )
+    });
     *NET.lock() = Some(Net {
         nic,
+        mac,
         ip: [0; 4],
         mask: [0; 4],
         gateway: [0; 4],
@@ -1050,6 +1242,10 @@ pub fn start() -> Option<String> {
         backlog: VecDeque::new(),
         nudge_at: 0,
         echo_replies: Vec::new(),
+        round: VecDeque::new(),
+        log_until: 0,
+        log: VecDeque::new(),
+        log_first: 0,
         sockets: Vec::new(),
         next_socket: 0,
         next_port: random_u32() as u16 % 16384,
@@ -1062,25 +1258,24 @@ pub fn start() -> Option<String> {
         fixed: false,
     });
     sched::spawn("net", task);
-    Some(description)
+    description
 }
 
 /// Lines describing the network for the shell's `net` command.
 pub fn status() -> Vec<String> {
     let guard = NET.lock();
-    let Some(net) = guard.as_ref() else {
-        return vec![String::from("No supported network adapter was found.")];
+    let Some(net) = guard.as_ref() else { return Vec::new() };
+    let m = net.mac;
+    let mut lines = match &net.nic {
+        Some(nic) => vec![
+            format!("adapter:  Intel Ethernet (device {:04x}), link {}", nic.model, if nic.link_up() { "up" } else { "down" }),
+            format!("hardware: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]),
+        ],
+        None => vec![String::from("No supported network adapter was found.")],
     };
-    let m = net.nic.mac;
-    let mut lines = vec![
-        format!(
-            "adapter:  Intel Ethernet (device {:04x}), link {}",
-            net.nic.model,
-            if net.nic.link_up() { "up" } else { "down" }
-        ),
-        format!("hardware: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]),
-    ];
-    if net.dhcp == Dhcp::Bound {
+    if net.nic.is_none() {
+        lines.push(String::from("address:  127.0.0.1 (this computer only)"));
+    } else if net.dhcp == Dhcp::Bound {
         lines.push(format!(
             "address:  {} (mask {}), {}",
             format_ip(net.ip),
@@ -1121,6 +1316,54 @@ pub fn status() -> Vec<String> {
     lines
 }
 
+/// /proc/sockets: what is open, a line each: protocol, our port, the other
+/// side ("-" if there is none), state, program (its number), bytes in, out.
+pub fn sockets() -> Vec<String> {
+    let guard = NET.lock();
+    let Some(net) = guard.as_ref() else { return Vec::new() };
+    net.sockets
+        .iter()
+        .map(|s| {
+            let (kind, port, remote, state) = match &s.kind {
+                Kind::Udp { port, .. } => ("udp", *port, String::from("-"), "open"),
+                Kind::Listener { port, .. } => ("tcp", *port, String::from("-"), "listening"),
+                Kind::Tcp(t) => (
+                    "tcp",
+                    t.local_port,
+                    format!("{}:{}", format_ip(t.remote), t.remote_port),
+                    match t.state {
+                        State::SynSent | State::SynReceived => "connecting",
+                        State::Established if t.orphaned_at.is_some() => "ending",
+                        State::Established => "connected",
+                        State::Closed => "closed",
+                    },
+                ),
+            };
+            format!("{}\t{}\t{}\t{}\t{}\t{}\t{}", kind, port, remote, state, s.owner, s.taken, s.given)
+        })
+        .collect()
+}
+
+/// /proc/packets: the packets of late, "number microseconds in|out length
+/// start-in-hex". They are kept while somebody reads this, and for a few
+/// seconds after.
+pub fn packets() -> Vec<String> {
+    let mut guard = NET.lock();
+    let Some(net) = guard.as_mut() else { return Vec::new() };
+    net.log_until = arch::ticks() + ms(5000);
+    let mut lines = Vec::with_capacity(net.log.len());
+    for (i, p) in net.log.iter().enumerate() {
+        let mut line = format!("{} {} {} {} ", net.log_first + i as u64, p.us, if p.out { "out" } else { "in" }, p.length);
+        for b in &p.start {
+            for d in [b >> 4, b & 15] {
+                line.push(b"0123456789abcdef"[d as usize] as char);
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
 /// /proc/netinfo: the same facts as name=value lines, for programs
 /// (the Control panel). "arp" lines are "address hardware-address".
 pub fn info() -> Vec<String> {
@@ -1128,14 +1371,17 @@ pub fn info() -> Vec<String> {
     let Some(net) = guard.as_ref() else {
         return vec![String::from("adapter=none")];
     };
-    let m = net.nic.mac;
+    let Some(nic) = net.nic.as_ref() else {
+        return vec![String::from("adapter=none")];
+    };
+    let m = net.mac;
     let bound = net.dhcp == Dhcp::Bound;
     let ip = |a: Ip| if bound && a != [0; 4] { format_ip(a) } else { String::new() };
     let mut lines = vec![
-        format!("adapter=Intel Ethernet (device {:04x})", net.nic.model),
+        format!("adapter=Intel Ethernet (device {:04x})", nic.model),
         format!("driver=e1000"),
         format!("mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]),
-        format!("link={}", if net.nic.link_up() { "up" } else { "down" }),
+        format!("link={}", if nic.link_up() { "up" } else { "down" }),
         format!("mode={}", if net.fixed { "fixed" } else { "dhcp" }),
         format!("state={}", if bound { "ready" } else { "waiting" }),
         format!("address={}", ip(net.ip)),
@@ -1167,7 +1413,7 @@ pub fn info() -> Vec<String> {
 /// Use a fixed address (mask, gateway and DNS server may be zero: none).
 pub fn set_fixed(ip: Ip, mask: Ip, gateway: Ip, dns: Vec<Ip>) -> bool {
     let mut guard = NET.lock();
-    let Some(net) = guard.as_mut() else { return false };
+    let Some(net) = guard.as_mut().filter(|net| net.nic.is_some()) else { return false };
     net.fixed = true;
     net.ip = ip;
     net.mask = mask;
@@ -1184,7 +1430,7 @@ pub fn set_fixed(ip: Ip, mask: Ip, gateway: Ip, dns: Vec<Ip>) -> bool {
 /// Get an address from DHCP (again): drops the current one and asks anew.
 pub fn renew() -> bool {
     let mut guard = NET.lock();
-    let Some(net) = guard.as_mut() else { return false };
+    let Some(net) = guard.as_mut().filter(|net| net.nic.is_some()) else { return false };
     net.fixed = false;
     net.ip = [0; 4];
     net.mask = [0; 4];
@@ -1217,18 +1463,35 @@ pub enum PingError {
 /// Try to send one ICMP echo request. Ok(false) means "not yet": the next
 /// hop's hardware address is still being looked up, so try again shortly.
 /// Use `ping_reply` to see whether (and when) the answer came back.
-pub fn ping_try(destination: Ip, sequence: u16) -> Result<bool, PingError> {
+/// With `hops` it goes over so many routers at most, and the one where it
+/// ends says so.
+pub fn ping_try(destination: Ip, sequence: u16, hops: u8) -> Result<bool, PingError> {
     let mut guard = NET.lock();
     let net = guard.as_mut().ok_or(PingError::NoAdapter)?;
-    if net.dhcp != Dhcp::Bound {
-        return Err(PingError::NoAddress);
+    if !is_own(net.ip, destination) {
+        if net.nic.is_none() {
+            return Err(PingError::NoAdapter);
+        }
+        if net.dhcp != Dhcp::Bound {
+            return Err(PingError::NoAddress);
+        }
     }
     let mut echo = vec![8, 0, 0, 0, 0x52, 0x44]; // type 8, id "RD"
     echo.extend_from_slice(&sequence.to_be_bytes());
     echo.extend_from_slice(b"RDX ping payload, 32 bytes long!");
     let sum = checksum(&echo);
     echo[2..4].copy_from_slice(&sum.to_be_bytes());
-    Ok(net.deliver(&Outgoing { to: destination, protocol: PROTO_ICMP, payload: echo }))
+    net.echo_replies.retain(|e| e.sequence != sequence); // (an old one with this number)
+    if is_own(net.ip, destination) {
+        net.deliver(&Outgoing { to: destination, protocol: PROTO_ICMP, payload: echo });
+        net.poll();
+        return Ok(true);
+    }
+    let Some(mac) = net.mac_for(destination) else { return Ok(false) };
+    let ip = net.ip;
+    net.send_ip_far(mac, ip, destination, PROTO_ICMP, &echo, hops);
+    net.poll(); // (it also tells the adapter: the packet would lie there for up to a second)
+    Ok(true)
 }
 
 /// Send one ICMP echo request, waiting up to a second for the next hop to
@@ -1236,7 +1499,7 @@ pub fn ping_try(destination: Ip, sequence: u16) -> Result<bool, PingError> {
 pub fn ping(destination: Ip, sequence: u16) -> Result<(), PingError> {
     let started = arch::ticks();
     loop {
-        if ping_try(destination, sequence)? {
+        if ping_try(destination, sequence, 64)? {
             return Ok(());
         }
         if arch::ticks() > started + ms(1000) {
@@ -1246,9 +1509,10 @@ pub fn ping(destination: Ip, sequence: u16) -> Result<(), PingError> {
     }
 }
 
-/// The tick at which the reply to echo request `sequence` arrived, if it has.
-pub fn ping_reply(sequence: u16) -> Option<u64> {
-    NET.lock().as_ref()?.echo_replies.iter().find(|(s, _)| *s == sequence).map(|&(_, tick)| tick)
+/// The tick at which the reply to echo request `sequence` arrived, if it has;
+/// who sent it, and whether that is where the request was going.
+pub fn ping_reply(sequence: u16) -> Option<(u64, Ip, bool)> {
+    NET.lock().as_ref()?.echo_replies.iter().find(|e| e.sequence == sequence).map(|e| (e.tick, e.from, e.there))
 }
 
 // ---------------------------------------------------------------- socket API
@@ -1279,13 +1543,13 @@ pub fn lookup(name: &str) -> Lookup {
 /// poll `tcp_connected` for the outcome.
 pub fn tcp_open(ip: Ip, port: u16) -> Option<SocketHandle> {
     with_net(|net| {
-        if net.dhcp != Dhcp::Bound || net.sockets.len() >= 256 {
+        if (net.dhcp != Dhcp::Bound && !is_own(net.ip, ip)) || net.full() {
             return None;
         }
         let local_port = net.ephemeral_port(false);
         let iss = net.first_sequence(local_port, ip, port);
         let id = net.new_id();
-        net.sockets.push(Socket { id, kind: Kind::Tcp(Tcp::new(State::SynSent, local_port, ip, port, iss)) });
+        net.sockets.push(Socket::new(id, Kind::Tcp(Tcp::new(State::SynSent, local_port, ip, port, iss)), sched::current_pid()));
         Some(SocketHandle(id))
     })?
 }
@@ -1306,11 +1570,11 @@ pub fn tcp_connected(id: u32) -> Connect {
 pub fn tcp_listen(port: u16) -> Option<SocketHandle> {
     with_net(|net| {
         let taken = net.sockets.iter().any(|s| matches!(&s.kind, Kind::Listener { port: p, .. } if *p == port));
-        if taken || port == 0 || net.sockets.len() >= 256 {
+        if taken || port == 0 || net.full() {
             return None;
         }
         let id = net.new_id();
-        net.sockets.push(Socket { id, kind: Kind::Listener { port, ready: VecDeque::new() } });
+        net.sockets.push(Socket::new(id, Kind::Listener { port, ready: VecDeque::new() }, sched::current_pid()));
         Some(SocketHandle(id))
     })?
 }
@@ -1322,8 +1586,11 @@ pub fn tcp_accept(listener: u32) -> Result<Option<SocketHandle>, ()> {
         let socket = net.sockets.iter_mut().find(|s| s.id == listener).ok_or(())?;
         let Kind::Listener { ready, .. } = &mut socket.kind else { return Err(()) };
         let Some(id) = ready.pop_front() else { return Ok(None) };
-        if let Some(tcp) = net.tcp_mut(id) {
-            tcp.listener = None;
+        if let Some(socket) = net.sockets.iter_mut().find(|s| s.id == id) {
+            socket.owner = sched::current_pid();
+            if let Kind::Tcp(tcp) = &mut socket.kind {
+                tcp.listener = None;
+            }
         }
         Ok(Some(SocketHandle(id)))
     })
@@ -1348,11 +1615,11 @@ pub fn udp_open(port: u16) -> Option<SocketHandle> {
     with_net(|net| {
         let port = if port == 0 { net.ephemeral_port(true) } else { port };
         let taken = net.sockets.iter().any(|s| matches!(&s.kind, Kind::Udp { port: p, .. } if *p == port));
-        if taken || port == 68 || net.sockets.len() >= 256 {
+        if taken || port == 68 || net.full() {
             return None;
         }
         let id = net.new_id();
-        net.sockets.push(Socket { id, kind: Kind::Udp { port, queue: VecDeque::new() } });
+        net.sockets.push(Socket::new(id, Kind::Udp { port, queue: VecDeque::new() }, sched::current_pid()));
         Some(SocketHandle(id))
     })?
 }
@@ -1370,10 +1637,14 @@ pub fn udp_send(id: u32, to: Ip, to_port: u16, data: &[u8]) -> Io {
         }) else {
             return Io::Closed;
         };
-        if net.dhcp != Dhcp::Bound {
+        if net.dhcp != Dhcp::Bound && !is_own(net.ip, to) {
             return Io::Closed;
         }
-        if net.send_udp(to, port, to_port, data) { Io::Done(data.len()) } else { Io::WouldBlock }
+        if !net.send_udp(to, port, to_port, data) {
+            return Io::WouldBlock;
+        }
+        net.count(id, 0, data.len());
+        Io::Done(data.len())
     })
     .unwrap_or(Io::Closed)
 }
@@ -1406,27 +1677,12 @@ pub fn readiness(id: u32) -> (bool, bool, bool) {
 
 /// Read from a socket: bytes of a TCP stream, or one whole UDP datagram.
 pub fn read(id: u32, buf: &mut [u8]) -> Io {
-    with_net(|net| match net.sockets.iter_mut().find(|s| s.id == id).map(|s| &mut s.kind) {
-        Some(Kind::Tcp(tcp)) => {
-            if tcp.recv_buf.is_empty() {
-                let finished = tcp.peer_fin || tcp.failed || tcp.state == State::Closed;
-                return if finished { Io::Closed } else { Io::WouldBlock };
-            }
-            let n = buf.len().min(tcp.recv_buf.len());
-            for (slot, byte) in buf.iter_mut().zip(tcp.recv_buf.drain(..n)) {
-                *slot = byte;
-            }
-            Io::Done(n)
+    with_net(|net| {
+        let result = net.read(id, buf);
+        if let Io::Done(n) = result {
+            net.count(id, n, 0);
         }
-        Some(Kind::Udp { queue, .. }) => match queue.pop_front() {
-            Some((_, _, data)) => {
-                let n = buf.len().min(data.len());
-                buf[..n].copy_from_slice(&data[..n]);
-                Io::Done(n)
-            }
-            None => Io::WouldBlock,
-        },
-        _ => Io::Closed,
+        result
     })
     .unwrap_or(Io::Closed)
 }
@@ -1445,6 +1701,7 @@ pub fn write(id: u32, data: &[u8]) -> Io {
             if n == 0 && !data.is_empty() {
                 return Io::WouldBlock;
             }
+            net.count(id, 0, n);
             Io::Done(n)
         }
         None => Io::Closed,

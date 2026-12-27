@@ -5,7 +5,8 @@
      writer --text FILE               prints only its text
      writer --convert FROM TO         .docx, .html, .txt; TO may be a .pdf
 
-   Ctrl+B, I, U make text bold, slanted, underlined; Ctrl+1, 2, 3 headings,
+   Ctrl+B, I, U make text bold, slanted, underlined, Ctrl+D chooses the font;
+   Ctrl+1, 2, 3 headings,
    Ctrl+0 plain text. "- " or "1. " at the beginning of a line starts a
    list, Tab goes deeper. Ctrl+Enter begins a page, Ctrl+K makes a link
    (Ctrl and a click opens it), Ctrl+F finds, Ctrl+H replaces, Ctrl+P
@@ -14,6 +15,7 @@
 #include "gui.h"
 #include "libc/math.h"
 #include "oneline.h"
+#include "sheets.h"
 #include "png.h"
 #include "tools.h"
 #include "ui.h"
@@ -632,40 +634,8 @@ static void draw(void) {
 
 static void resized(void) { draw(); }
 
-/* A small window with a question and up to three answers, or a line to fill in. */
-static int question(const char *title, const char *what, const char *const *answers, int count, oneline *line) {
-    gui_window *w = gui_window_new(420, line ? 134 : 124, title);
-    if (!w) return -1;
-    gui_want_hover(w);
-    int x = -1, y = -1, picked = -2, down = 0;
-    while (picked == -2) {
-        canvas *c = &w->pixels;
-        ui_box(c, 0, 0, w->width, w->height, 0, UI_PANEL, UI_PANEL);
-        ui_paragraph(c, 18, 16, w->width - 36, what, UI_SIZE, UI_INK);
-        if (line) ui_field(c, 18, 44, w->width - 36, 28, line->text, line->caret, "");
-        int bx = w->width - 14, left[4];
-        for (int i = count - 1; i >= 0; i--) {
-            int bw = ui_text_width(answers[i], UI_SIZE, 0) + 34;
-            left[i] = bx -= bw;
-            ui_button(c, bx, w->height - 42, bw - 8, 28, answers[i], (i == 0 ? UI_ON : 0) | (y >= w->height - 42 && y < w->height - 14 && x >= bx && x < bx + bw - 8 ? UI_LIT : 0));
-        }
-        gui_update(w, 0, 0, w->width, w->height);
-        gui_message m;
-        if (gui_next(&m, -1) < 0) break;
-        if (m.window != w->id) { if (m.type == MSG_RESIZED && m.window == win->id) gui_resized(win, &m), draw(); if (m.type == MSG_CLOSE) gui_raise(w); continue; }
-        if (m.type == MSG_CLOSE) picked = -1;
-        if (m.type == MSG_KEY && m.a == KEY_ESCAPE) picked = -1;
-        else if (m.type == MSG_KEY && (m.a == '\n' || m.a == '\r')) picked = 0;
-        else if (m.type == MSG_KEY && line) oneline_key(line, m.a, m.d);
-        if (m.type == MSG_MOUSE) {
-            x = m.a, y = m.b;
-            if ((m.c & MOUSE_LEFT) && !down && y >= w->height - 42 && y < w->height - 14) for (int i = 0; i < count; i++) if (x >= left[i] && x < left[i] + ui_text_width(answers[i], UI_SIZE, 0) + 26) picked = i;
-            down = m.c & MOUSE_LEFT;
-        }
-    }
-    gui_window_close(w);
-    return picked < 0 ? -1 : picked;
-}
+/* A question, with up to four answers or a line to fill in. */
+static int question(const char *what, const char *const *answers, int count, oneline *line) { return gui_sheet(win, draw, what, answers, count, line); }
 
 static int ends(const char *s, const char *with) {
     size_t n = strlen(s), m = strlen(with);
@@ -701,13 +671,13 @@ static int save(int other_name) {
         if (!gui_choose_file(win, resized, 1, " .docx .html .txt", to, sizeof(to))) return 0;
     }
     if (!ends(to, ".docx") && strcmp(to, path)) {
-        static const char *const A[] = {"Save it like this", "Give up"};
-        if (question("Writer", ends(to, ".html") || ends(to, ".htm") ? "A web page keeps the text, its looks and the pictures, but not the pages: no paper, margins, header or footer." : "A .txt file holds only the letters: no fonts, colours, pictures or tables.", A, 2, NULL) != 0) return 0;
+        static const char *const A[] = {"Save it like this", "Cancel"};
+        if (question(ends(to, ".html") || ends(to, ".htm") ? "A web page keeps the text, its looks and the pictures, but not the pages: no paper, margins, header or footer." : "A .txt file holds only the letters: no fonts, colours, pictures or tables.", A, 2, NULL) != 0) return 0;
     }
     if (ends(to, ".docx") && doc->lost[0] && !strcmp(to, path)) {
-        static const char *const A[] = {"Save as another file", "Save all the same", "Give up"};
+        static const char *const A[] = {"Save as another file", "Save all the same", "Cancel"};
         snprintf(t, sizeof(t), "The file has something RDX does not know and cannot keep: %s. Save under another name?", doc->lost);
-        int k = question("Writer", t, A, 3, NULL);
+        int k = question(t, A, 3, NULL);
         if (k == 0) { doc->lost[0] = 0; return save(1); }
         if (k != 1) return 0;
     }
@@ -722,10 +692,10 @@ static int save(int other_name) {
 
 static int may_leave(void) {
     if (doc->changes == saved_changes) return 1;
-    static const char *const A[] = {"Save", "Do not save", "Give up"};
+    static const char *const A[] = {"Save", "Do not save", "Cancel"};
     char t[360];
-    snprintf(t, sizeof(t), "Save the changes to %s?", path[0] ? path_name(path) : "this new text");
-    int k = question("Writer", t, A, 3, NULL);
+    snprintf(t, sizeof(t), "Save the changes to %s?\nWhat you changed since it was saved last is lost otherwise.", path[0] ? path_name(path) : "this new text");
+    int k = question(t, A, 3, NULL);
     return k == 0 ? save(0) : k == 1;
 }
 
@@ -782,10 +752,20 @@ static int color_menu(int x, int y, const Color *c, const char *none) {
     return k < 0 ? -1 : k == 0 ? 0 : (int)(WORD_COLOR | c[k - 2].color);
 }
 
-static int ask_line_for(const char *title, const char *what, const char *now, oneline *line) {
-    static const char *const A[] = {"Use it", "Give up"};
+static int ask_line_for(const char *what, const char *now, oneline *line) {
+    static const char *const A[] = {"Use it", "Cancel"};
     oneline_set(line, now);
-    return question(title, what, A, 2, line) == 0;
+    return question(what, A, 2, line) == 0;
+}
+
+static void font_window(void) {
+    WordLook l = full_now();
+    gui_font f = {.face = l.font & 3, .size = l.size, .bold = l.bold == 1, .italic = l.italic == 1}, was = f;
+    if (!gui_choose_font(win, resized, &f)) return;
+    if (f.face != was.face) each_look(set_font, f.face);
+    if (f.size != was.size) each_look(set_size, f.size);
+    if (f.bold != was.bold) each_look(set_bold, f.bold ? 1 : 2);
+    if (f.italic != was.italic) each_look(set_italic, f.italic ? 1 : 2);
 }
 
 static void size_menu(int x, int y) {
@@ -797,7 +777,7 @@ static void size_menu(int x, int y) {
     char now[20];
     snprintf(now, sizeof(now), "%d", full_now().size / 2);
     if (k == 14) {
-        if (!ask_line_for("Writer", "How large, in points (4 to 400)", now, &line)) return;
+        if (!ask_line_for("How large, in points (4 to 400)", now, &line)) return;
         int v = atoi(line.text) * 2 + (strstr(line.text, ".5") || strstr(line.text, ",5"));
         if (v >= 8 && v <= 800) each_look(set_size, v);
     } else if (k >= 0) each_look(set_size, atoi(S[k]) * 2);
@@ -822,7 +802,7 @@ static void link_question(void) {
         while (b.at < p->len && doc->looks[p->looks[b.at]].link == l.link) b.at++;
         some = 1;
     }
-    if (!ask_line_for("Link", "The address it leads to (empty: no link)", l.link ? doc->links[l.link - 1] : "https://", &line)) return;
+    if (!ask_line_for("The address it leads to (empty: no link)", l.link ? doc->links[l.link - 1] : "https://", &line)) return;
     int n = strcmp(line.text, "https://") ? words_link(doc, line.text) : 0;
     begin(0);
     if (some) words_set_look(doc, a, b, set_link, n);
@@ -857,7 +837,7 @@ static void table_menu(int x, int y) {
         rows = T[k].rows, cols = T[k].cols;
         if (!rows) {
             oneline line;
-            if (!ask_line_for("Table", "Rows x columns (up to 500 x 32)", "10 x 5", &line)) return;
+            if (!ask_line_for("Rows x columns (up to 500 x 32)", "10 x 5", &line)) return;
             const char *s = line.text;
             rows = atoi(s);
             while (*s >= '0' && *s <= '9') s++;
@@ -911,8 +891,8 @@ static void page_menu(int x, int y) {
     if (k < 4) doc->page_w = wide ? P[k].h : P[k].w, doc->page_h = wide ? P[k].w : P[k].h;
     if (k == 5) { float t = doc->page_w; doc->page_w = doc->page_h, doc->page_h = t; }
     if (k >= 7 && k < 10) doc->left = doc->right = doc->top = doc->bottom = M[k - 7].m;
-    if (k == 11 && ask_line_for("Writer", "What stands at the top of every page", doc->header, &line)) snprintf(doc->header, sizeof(doc->header), "%s", line.text), utf8_trim(doc->header);
-    if (k == 12 && ask_line_for("Writer", "What stands at the foot of every page", doc->footer, &line)) snprintf(doc->footer, sizeof(doc->footer), "%s", line.text), utf8_trim(doc->footer);
+    if (k == 11 && ask_line_for("What stands at the top of every page", doc->header, &line)) snprintf(doc->header, sizeof(doc->header), "%s", line.text), utf8_trim(doc->header);
+    if (k == 12 && ask_line_for("What stands at the foot of every page", doc->footer, &line)) snprintf(doc->footer, sizeof(doc->footer), "%s", line.text), utf8_trim(doc->footer);
     if (k == 13) doc->numbers ^= 1;
     if (k == 14) { enter(MOD_CTRL); return; }
     doc->changes++, doc->laid_out = 0; /* (this is not taken back with Ctrl+Z) */
@@ -955,10 +935,12 @@ static void tool_does(int id, int x, int y) {
         break;
     }
     case T_FONT: {
-        gui_menu_item items[4];
+        gui_menu_item items[6];
         for (int i = 0; i < 4; i++) items[i] = (gui_menu_item){.label = FONT_NAMES[i]};
-        int k = gui_menu(win, x, y, items, 4);
-        if (k >= 0) each_look(set_font, k);
+        items[4] = (gui_menu_item){0}, items[5] = (gui_menu_item){.label = "Font, size and more...", .keys = "Ctrl+D"};
+        int k = gui_menu(win, x, y, items, 6);
+        if (k == 5) font_window();
+        else if (k >= 0) each_look(set_font, k);
         break;
     }
     case T_SIZE: size_menu(x, y); break;
@@ -1029,6 +1011,7 @@ static void key(int k, int mods) {
     int shift = mods & MOD_SHIFT, ctrl = mods & MOD_CTRL, alt = mods & MOD_ALT;
     if (ctrl && k == 6) { finding = finding ? finding : 1, find_row = 0, oneline_set(&find_line, find_line.text); return; }
     if (ctrl && k == 8) { finding = 2, find_row = 0; return; }
+    if (ctrl && k == 4) { font_window(); return; }
     if (finding && !(ctrl && (k == 19 || k == 26 || k == 25))) {
         if (k == KEY_ESCAPE) finding = 0;
         else if (k == '\t' && finding == 2) find_row ^= 1;

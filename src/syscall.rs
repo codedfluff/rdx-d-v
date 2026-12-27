@@ -1159,9 +1159,10 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         },
         // ping_send(ip, sequence): send one ICMP echo request. 0 sent,
         // -1 no adapter, -2 no address yet, -3 still finding the next hop
-        // (try again shortly).
+        // (try again shortly). With `hops` > 0 it goes over so many routers
+        // at most.
         59 => match user_ip(a) {
-            Some(ip) => match net::ping_try(ip, b as u16) {
+            Some(ip) => match net::ping_try(ip, b as u16, if (1..=255).contains(&c) { c as u8 } else { 64 }) {
                 Ok(true) => 0,
                 Ok(false) => (-3i64) as u64,
                 Err(net::PingError::NoAdapter) => ERROR,
@@ -1170,8 +1171,13 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             None => ERROR,
         },
         // ping_reply(sequence): uptime in ms at which the answer to that
-        // request arrived, or -1 if it has not
-        60 => net::ping_reply(a as u16).map_or(ERROR, |tick| tick * 1000 / TICK_HZ),
+        // request arrived, or -1 if it has not. `who` (5 bytes; may be 0) gets
+        // the address it came from, and 1 if that is where the request went
+        // (0: a router on the way sent it back)
+        60 => match net::ping_reply(a as u16) {
+            Some((tick, ip, there)) if b == 0 || copy_to_user(b, &[ip[0], ip[1], ip[2], ip[3], there as u8]) => tick * 1000 / TICK_HZ,
+            _ => ERROR,
+        },
         // poll(fds, count, timeout_ms): fds is an array of {int fd; short
         // events; short revents}. Waits until at least one of them is ready
         // (or timeout_ms passes; -1 = no limit), fills in revents and

@@ -133,7 +133,7 @@ enum {
     ID_DEVICE = 200,     /* + row */
     ID_MODE = 300,       /* + screen mode */
     ID_FOUND = 400,      /* + row of what the search found */
-    ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST, ID_OWN_PICTURE, ID_SOUNDS, ID_LIVING_PLACE, ID_MICROPHONE, ID_LOUD, ID_LOUD_MUTE = ID_LOUD + 4, ID_LOUD_END = ID_LOUD_MUTE + 4,
+    ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST, ID_OWN_PICTURE, ID_SOUNDS, ID_LIVING_PLACE, ID_SPACE_MAP, ID_MICROPHONE, ID_LOUD, ID_LOUD_MUTE = ID_LOUD + 4, ID_LOUD_END = ID_LOUD_MUTE + 4,
     ID_THEME = 600,      /* + theme */
     ID_ACCENT = 620,     /* + colour */
     ID_GLASS = 640,      /* + colour */
@@ -898,6 +898,7 @@ static void draw_storage(canvas *c) {
     else if (left) snprintf(line, sizeof(line), "Searching looks inside files: %d are known, %d still to be read", known, left);
     else snprintf(line, sizeof(line), "Searching looks inside files: all %d are known", known);
     put(c, LEFT, H - 168, line, C_TEXT);
+    button(c, LEFT + ROOM - 190, 14, 190, "What takes the space...", ID_SPACE_MAP, 1);
     button(c, LEFT + ROOM - 90, H - 174, 90, index_off() ? "Turn on" : "Turn off", ID_INDEX, 1);
     rule(c, H - 136);
     ui_paragraph(c, LEFT, H - 124, ROOM, "RDX only ever writes to a disk that starts with its own signature (RDXDISK); every other disk, like one with Windows or Linux on it, is left as it is. build.cmd makes the disk, \"run.cmd bigger\" makes it bigger. After a power cut it is checked by itself; \"fsck\" in a terminal does so at any time.", UI_SIZE, C_DIM);
@@ -2312,6 +2313,8 @@ static void click(int x, int y) {
         char text[8];
         int on = gui_setting("sounds", text, sizeof(text)) != 0 || atoi(text);
         if (gui_setting_set("sounds", on ? "0" : "1") == 0) gui_settings_changed();
+    } else if (id == ID_SPACE_MAP) {
+        gui_launch("space");
     } else if (id == ID_LIVING_PLACE) {
         gui_menu_item items[4];
         for (int i = 0; i < 4; i++) items[i] = (gui_menu_item){.label = LIVING_NAMES[i], .keys = i == living_now() ? "\xE2\x9C\x93" : NULL, .off = i == 1 && own_picture[0]};

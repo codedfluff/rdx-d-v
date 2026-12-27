@@ -39,6 +39,8 @@ static const struct { const char *label, *words, *command; } PAGES[] = {
     {"Date and time", "clock zone sync", "control time"},
     {"Help", "how to use manual guide keys shortcuts", "help"},
     {"Keyboard shortcuts", "keys change own hotkey super program", "keys"},
+    {"Disk space", "full large files storage map treemap free clean up fsck check", "space"},
+    {"Network activity", "netstat speed connections ports packets internet traffic", "netwatch"},
     {"Time and focus", "usage screen time how long used pomodoro undisturbed quiet", "usage"},
     {"Welcome tour", "first start introduction new", "tour"},
     {"Run", "command execute start box", "run"},

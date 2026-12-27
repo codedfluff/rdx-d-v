@@ -979,7 +979,7 @@ fn ping(args: &[&str]) {
         // Wait up to a second for the reply, then pause out the rest of it.
         let mut answered = None;
         while arch::ticks() < started + TICK_HZ {
-            answered = net::ping_reply(sequence);
+            answered = net::ping_reply(sequence).map(|(tick, ..)| tick);
             if answered.is_some() {
                 break;
             }

@@ -163,14 +163,14 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 7.2 DHCP renewal, a DNS cache, several DNS servers, `/etc/hosts` (S)
 - [ ] 7.3 IPv6 (L)
 - [ ] 7.4 Encrypted DNS (over HTTPS), as a choice (S)
-- [ ] 7.5 `netstat`, `traceroute`, a packet log with a window, a speed graph per program (M)
+- [x] 7.5 `netstat`, `traceroute`, a packet log with a window, a speed graph per program (M)
 - [ ] 7.6 HTTP/2 everywhere it is offered, then HTTP/3 with QUIC (L, XL)
 - [x] 7.7 WebSocket for programs and pages, if any part is missing (S)
 - [ ] 7.8 Shared folders: SMB client (Windows shares), then a server (L each)
 - [ ] 7.9 Other machines found by name (mDNS) (M)
 - [ ] 7.10 VPN with WireGuard (L)
 - [ ] 7.11 Remote desktop: see and use RDX from another machine (VNC), off by default (M)
-- [ ] 7.12 Loopback and several adapters at once (M)
+- [ ] 7.12 Loopback and several adapters at once (M) (loopback is there; one adapter at a time)
 
 **Check:** downloads as fast as the host's line allows, and half that at 2 % loss.
 
@@ -202,7 +202,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 9.11 Taskbar at any side, small icons, hides by itself (S) (hiding and icons without titles are there; other sides are not)
 - [x] 9.12 Tiling mode, as in i3 and Hyprland, per desktop (M)
 - [x] 9.13 Shortcuts you can change; a list of them on Super+/ (M)
-- [ ] 9.14 Sheets that slide down for "Save?", a common colour and font chooser, a print window (M)
+- [x] 9.14 Sheets that slide down for "Save?", a common colour and font chooser, a print window (M)
 - [x] 9.15 Undo in Files; copying with pause, speed graph and "replace or keep both?" (M)
 - [x] 9.16 Files: tabs, two panes, tags, picture and document previews, bulk rename (M)
 - [x] 9.17 Picture in picture, always on top, window rules (S)
@@ -229,7 +229,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 10.13 Notes with check lists; sticky notes on the desktop (S)
 - [x] 10.14 Calculator: scientific, programmer's, graphs, units (S)
 - [ ] 10.15 Password manager on top of 4.8 (M)
-- [ ] 10.16 Disk manager: what takes the space, health, formatting of marked RDX disks (M)
+- [x] 10.16 Disk manager: what takes the space, health, formatting of marked RDX disks (M)
 - [x] 10.17 Games: Snake, Minesweeper with sizes, Chess, 2048, FreeCell (S each)
 - [ ] 10.18 3D: a software OpenGL subset with a demo and a game (L)
 - [ ] 10.19 Opus sound (M). Its code tables have to come from the standard's text (RFC 6716)
@@ -402,3 +402,6 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27, 11.7 done: `rdx:site/HOST` (right click, "Settings for this site") lets a site run no scripts, load no pictures, keep cookies and storage only until the browser closes or not at all, and forgets what it kept; the page of bookmarks and history clears everything. With it came storage that lasts: `localStorage` had ended with each page, so sites forgot everything with every click; now it is kept for each site (5 MB), `sessionStorage` for each tab, and pages inside pages from elsewhere have a store of their own for each site. Not there: the `storage` event between tabs, IndexedDB.
 - 2026-12-27, 9.10 done: "Moving light", "Stars" and "Snow" (Control panel, Desktop). Only what no window covers is drawn; 8 % of one processor at 1280x800 in QEMU, at most an eighth of one.
 - 2026-12-27, found by the test with one processor: a program could wait for ever when it opened a second window. A window's pixels are memory with a name; a program that learnt late of a new size opened the old name again, which made it anew, and it stayed after logging out. A larger window with the same number then got none, and nobody told the program. Now programs can only open what the desktop made, old names are cleared away, and a window that cannot be had is an answer, not silence. `ps -l` says what each task waits for (made to find this). The test saves a picture of the screen (`build/fail-PART-N.ppm`) when a check fails.
+- 2026-12-27, 10.16: "Disk space" (`space`): every file as a rectangle as large as it is, folders to go into, the largest first in a list, into the Trash, and the disk's check. Formatting other disks is left out on purpose: RDX writes only to disks that are its own already, and `setup` prepares those.
+- 2026-12-27, 7.5 and part of 7.12: this computer can talk to itself (127.0.0.1, `localhost`, its own address), also without a network card: 440 MB/s and 0.6 ms for a small page. `netstat`, `traceroute`, `packets` (in words, or as a .pcap file; only for the system), and the window "Network activity" with the speed of each program. Found with it: `ping` handed its packet to the card without telling it, so it left up to a second late and the times shown were wrong. Connections that are over no longer count against the most there may be.
+- 2026-12-27, 9.14 done: questions slide down inside the window they are about (`gui_sheet`: Writer, spreadsheet, Paint, text editor; it had been written four times), and a window to choose a font in (Writer, Ctrl+D).

@@ -17,6 +17,7 @@
 #include "gui.h"
 #include "libc/math.h"
 #include "oneline.h"
+#include "sheets.h"
 #include "print.h"
 #include "tools.h"
 #include "ui.h"
@@ -1130,41 +1131,8 @@ static void find_next(void) {
 
 static void resized(void) { draw(); }
 
-/* A small window with a question and up to three answers, or a line to fill in. */
-static int question(const char *title, const char *what, const char *const *answers, int count, oneline *line) {
-    gui_window *w = gui_window_new(420, line ? 134 : 124, title);
-    if (!w) return -1;
-    gui_want_hover(w);
-    int x = -1, y = -1, picked = -2, down = 0;
-    while (picked == -2) {
-        canvas *c = &w->pixels;
-        ui_box(c, 0, 0, w->width, w->height, 0, UI_PANEL, UI_PANEL);
-        ui_paragraph(c, 18, 16, w->width - 36, what, UI_SIZE, UI_INK);
-        if (line) ui_field(c, 18, 44, w->width - 36, 28, line->text, line->caret, "");
-        int bx = w->width - 14;
-        int left[4];
-        for (int i = count - 1; i >= 0; i--) {
-            int bw = ui_text_width(answers[i], UI_SIZE, 0) + 34;
-            left[i] = bx -= bw;
-            ui_button(c, bx, w->height - 42, bw - 8, 28, answers[i], (i == 0 ? UI_ON : 0) | (y >= w->height - 42 && y < w->height - 14 && x >= bx && x < bx + bw - 8 ? UI_LIT : 0));
-        }
-        gui_update(w, 0, 0, w->width, w->height);
-        gui_message m;
-        if (gui_next(&m, -1) < 0) break;
-        if (m.window != w->id) { if (m.type == MSG_RESIZED && m.window == win->id) gui_resized(win, &m), draw(); if (m.type == MSG_CLOSE) gui_raise(w); continue; }
-        if (m.type == MSG_CLOSE) picked = -1;
-        if (m.type == MSG_KEY && m.a == KEY_ESCAPE) picked = -1;
-        else if (m.type == MSG_KEY && (m.a == '\n' || m.a == '\r')) picked = 0;
-        else if (m.type == MSG_KEY && line) oneline_key(line, m.a, m.d);
-        if (m.type == MSG_MOUSE) {
-            x = m.a, y = m.b;
-            if ((m.c & MOUSE_LEFT) && !down && y >= w->height - 42 && y < w->height - 14) for (int i = 0; i < count; i++) if (x >= left[i] && x < left[i] + ui_text_width(answers[i], UI_SIZE, 0) + 26) picked = i;
-            down = m.c & MOUSE_LEFT;
-        }
-    }
-    gui_window_close(w);
-    return picked < 0 ? -1 : picked;
-}
+/* A question, with up to four answers or a line to fill in. */
+static int question(const char *what, const char *const *answers, int count, oneline *line) { return gui_sheet(win, draw, what, answers, count, line); }
 
 static int save(int other_name) {
     char to[PATH_ROOM];
@@ -1177,14 +1145,14 @@ static int save(int other_name) {
     size_t n = strlen(to);
     int csv = n > 4 && (!strncasecmp(to + n - 4, ".csv", 5) || !strncasecmp(to + n - 4, ".tsv", 5));
     if (csv && strcmp(to, path)) {
-        static const char *const A[] = {"Save as .csv", "Give up"};
-        if (question("Spreadsheet", "A .csv file holds only what the cells of this one sheet show: no formulas, colours, charts or other sheets.", A, 2, NULL) != 0) return 0;
+        static const char *const A[] = {"Save as .csv", "Cancel"};
+        if (question("A .csv file holds only what the cells of this one sheet show: no formulas, colours, charts or other sheets.", A, 2, NULL) != 0) return 0;
     }
     if (!csv && book->lost[0] && !strcmp(to, path)) {
         char t[400];
-        static const char *const A[] = {"Save as another file", "Save all the same", "Give up"};
+        static const char *const A[] = {"Save as another file", "Save all the same", "Cancel"};
         snprintf(t, sizeof(t), "The file has something RDX does not know and cannot keep: %s. Save under another name?", book->lost);
-        int k = question("Spreadsheet", t, A, 3, NULL);
+        int k = question(t, A, 3, NULL);
         if (k == 0) { book->lost[0] = 0; return save(1); }
         if (k != 1) return 0;
     }
@@ -1201,11 +1169,11 @@ static int save(int other_name) {
 static int may_leave(void) {
     if (editing) edit_done();
     if (book->changes == saved_changes) return 1;
-    static const char *const A[] = {"Save", "Do not save", "Give up"};
+    static const char *const A[] = {"Save", "Do not save", "Cancel"};
     char t[360];
     const char *name = strrchr(path, '/');
-    snprintf(t, sizeof(t), "Save the changes to %s?", path[0] ? name ? name + 1 : path : "this new table");
-    int k = question("Spreadsheet", t, A, 3, NULL);
+    snprintf(t, sizeof(t), "Save the changes to %s?\nWhat you changed since it was saved last is lost otherwise.", path[0] ? name ? name + 1 : path : "this new table");
+    int k = question(t, A, 3, NULL);
     return k == 0 ? save(0) : k == 1;
 }
 
@@ -1348,9 +1316,9 @@ static void format_menu(int x) {
     int k = gui_menu(win, x, BAR - 4, items, N + 1);
     if (k == N) {
         oneline line;
-        static const char *const A[] = {"Use it", "Give up"};
+        static const char *const A[] = {"Use it", "Cancel"};
         oneline_set(&line, book->formats[cell_style(book, cell_at(sheet(), P.row, P.col))->format]);
-        if (question("Format", "The format, such as 0.0 \"kg\" or #,##0;[Red]-#,##0", A, 2, &line) == 0 && line.text[0]) each_style(set_format, book_format(book, line.text));
+        if (question("The format, such as 0.0 \"kg\" or #,##0;[Red]-#,##0", A, 2, &line) == 0 && line.text[0]) each_style(set_format, book_format(book, line.text));
     } else if (k >= 0) each_style(set_format, book_format(book, F[k][1]));
 }
 static void edge_menu(int x) {
@@ -1367,9 +1335,9 @@ static void shift(int columns, int at, int count) {
 }
 static void rename_sheet(int i) {
     oneline line;
-    static const char *const A[] = {"Rename", "Give up"};
+    static const char *const A[] = {"Rename", "Cancel"};
     oneline_set(&line, book->sheets[i].name);
-    if (question("Rename the sheet", "Its new name:", A, 2, &line) != 0 || !strcmp(line.text, book->sheets[i].name)) return;
+    if (question("Its new name:", A, 2, &line) != 0 || !strcmp(line.text, book->sheets[i].name)) return;
     book_step(book, 1);
     if (sheet_rename(book, i, line.text) != 0) say(book->trouble);
 }
@@ -1412,9 +1380,9 @@ static void chart_menu(int x, int y) {
     CellChart *c = &sheet()->charts[i];
     if (k == 6) {
         oneline line;
-        static const char *const A[] = {"Use it", "Give up"};
+        static const char *const A[] = {"Use it", "Cancel"};
         oneline_set(&line, c->title);
-        if (question("Chart", "The title (empty: none):", A, 2, &line) != 0) return;
+        if (question("The title (empty: none):", A, 2, &line) != 0) return;
         book_step(book, 1);
         c = &sheet()->charts[i];
         snprintf(c->title, sizeof(c->title), "%s", line.text), utf8_trim(c->title);
