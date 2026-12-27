@@ -96,6 +96,16 @@ if "apps" in PARTS:
 SOUNDS_LOUD = [2733, 3029, 3056, 3031, 2729]  # (what play says of them: how loud they are on the whole)
 FORMULAS = mktable.formulas(os.path.join(TEST_ESP, "bin", "formulas.xlsx"))
 mktable.foreign(os.path.join(TEST_ESP, "bin", "foreign.xlsx"))
+def camera_photo():
+    """photo.jpg as a camera held upright writes it: lying, with a note to turn it."""
+    import struct
+    text = b"2026:12:20 10:11:12\0"
+    tiff = b"II*\0" + struct.pack("<I", 8) + struct.pack("<H", 2) + struct.pack("<HHIHH", 0x112, 3, 1, 6, 0) + struct.pack("<HHII", 0x8769, 4, 1, 38) + struct.pack("<I", 0)
+    tiff += struct.pack("<H", 1) + struct.pack("<HHII", 0x9003, 2, len(text), 56) + struct.pack("<I", 0) + text
+    d = open(os.path.join(ROOT, "tools", "webtests", "photo.jpg"), "rb").read()
+    return d[:2] + b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\0\0" + tiff + d[2:]
+with open(os.path.join(TEST_ESP, "bin", "held.jpg"), "wb") as f:
+    f.write(camera_photo())
 mkdoc.foreign(os.path.join(TEST_ESP, "bin", "foreign.docx"))
 with open(os.path.join(TEST_ESP, "bin", "desktop.cfg"), "w", newline="\n") as f:
     f.write("toured=1\n")  # (no welcome window over what is tested)
@@ -1842,6 +1852,28 @@ try:
         check("chess by mouse: the computer answers, the game is kept; 2048: two of the same become one",
               run("cat ~/chess.pgn; grep 2048= ~/desktop.cfg; echo 'THE' END", "THE END\r\n") and wait_for("rdx> ", 5)
               and re.search(r"\n1\. e4 [KQRBN]?[a-h][1-8x]", log[begin:].replace("\r", "")) and re.search(r"2048=8 4 0 2 ", log[begin:]))
+        # Photos: what a camera wrote, a corrected copy; in the window a favourite is turned and saved, the old one is in the Trash.
+        check("photos: a picture held upright stands upright; a corrected copy has the right size and keeps its date",
+              run("photos --info /held.jpg", "300 x 400\r\ntaken   2026-12-20 10:11:12\r\n") and wait_for("rdx> ", 5)
+              and run("photos --edit /held.jpg /o.jpg turn=1 left=10 right=90 top=0 bottom=50 light=20 style=4; photos --info /o.jpg", "320 x 150\r\ntaken   2026-12-20 10:11:12\r\n", 10) and wait_for("rdx> ", 5))
+        run("mkdir /Pictures; mkdir /Pictures/trip; cp /held.jpg /Pictures/trip/held.jpg", "rdx> ", 5)
+        run('desktop "photos"', "desktop: running on a", 15)
+        time.sleep(3.5)
+        for key in ["right", "f", "ret", "e", "r", "ctrl-s"]:
+            tap(key)
+            time.sleep(0.8)
+        time.sleep(3.0)
+        tap("alt-f4")
+        time.sleep(0.5)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("photos in its window: a favourite, turned and saved, with the old one in the Trash",
+              run("photos --info /Pictures/trip/held.jpg", "400 x 300\r\ntaken   2026-12-20 10:11:12\r\n") and wait_for("rdx> ", 5)
+              and run("photos --info /Trash/held.jpg", "300 x 400\r\n") and wait_for("rdx> ", 5)
+              and run("cat /albums.cfg", "[Favourites]\r\n/Pictures/trip/held.jpg\r\n") and wait_for("rdx> ", 5))
+        run("rm -r /Pictures /Trash /albums.cfg /.photos /o.jpg", "rdx> ", 5)
         # Sound files of every kind: decoded, gone about in, found, played one after the other.
         check("MP3, FLAC, Ogg Vorbis and M4A are decoded, and gone about in to the sample",
               run("play -check snd1.mp3 snd2.flac snd3.ogg snd4.m4a snd5.mp3", "snd5.mp3: MP3, 26460 samples, loudness", 30) and wait_for("all right", 5) and wait_for("rdx> ", 5)

@@ -9,6 +9,7 @@
 #include "brotli.h"
 #include "deflate.h"
 #include "image.h"
+#include "photo.h"
 #include "inflate.h"
 #include "package.h"
 #include "pattern.h"
@@ -32,6 +33,32 @@ static void fuzz_image(const unsigned char *d, size_t n) {
     image img;
     if (image_decode(d, n, &img, why) != 0) return;
     look(img.pixels, (size_t)img.width * (size_t)img.height * 4);
+    if ((size_t)img.width * (size_t)img.height < 4000) { /* corrected in some way, and written with what the camera said */
+        PhotoEdit e;
+        image out;
+        size_t len;
+        image_exif about;
+        const unsigned char *r = d + n - (n < 16 ? n : 16);
+        memset(&e, 0, sizeof(e));
+        if (n >= 16) {
+            float *all = &e.straighten;
+            e.turn = r[0] & 3, e.flip = r[0] >> 2 & 1, e.style = r[0] >> 3 & 7;
+            for (int i = 0; i < 14; i++) all[i] = i && i < 5 ? (float)r[i + 1] / 255 : (float)r[i + 1] * 0.78f - 100;
+            if (e.straighten < -45 || e.straighten > 45) e.straighten = 0;
+        }
+        image_exif_read(d, n, &about), look(&about, sizeof(about));
+        if (photo_make(&img, &e, r[0] & 64 ? 9 : 0, &out) == 0) {
+            look(out.pixels, (size_t)out.width * (size_t)out.height * 4);
+            unsigned char *j = jpeg_encode(out.pixels, out.width, out.height, out.width, r[0], d, n, &len);
+            image again;
+            if (j) {
+                if (image_decode(j, len, &again, why) != 0 || again.width != out.width || again.height != out.height) __builtin_trap(); /* (its own files it has to know) */
+                image_free(&again), free(j);
+            }
+            image_free(&out);
+        }
+        photo_auto(&img, &e);
+    }
     image_free(&img);
 }
 

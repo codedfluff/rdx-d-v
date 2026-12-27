@@ -174,6 +174,7 @@ static App APPS[] = {
     {"Writer", "writer", 0, ICON_WRITER, "Letters and texts with pictures and tables; opens and saves .docx"},
     {"Spreadsheet", "sheet", 0, ICON_TABLE, "Tables that work things out, with charts; opens .xlsx and .csv"},
     {"Paint", "paint", 'p', ICON_PAINT, "Draw pictures"},
+    {"Photos", "photos", 0, ICON_PHOTOS, "Your pictures by month, albums, crop and colours"},
     {"Calculator", "calc", 'c', ICON_CALCULATOR, "Work out sums"},
     {"Mines", "mines", 'g', ICON_MINES, "Find the mines without setting one off"},
     {"System monitor", "monitor", 'm', ICON_MONITOR, "What is running, and how much memory and processor it uses"},

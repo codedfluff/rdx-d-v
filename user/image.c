@@ -910,7 +910,104 @@ static int ppm_decode(const u8 *d, size_t len, image *out, char *error) {
 
 static u32 le32(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
 
-static int jpeg_decode(const u8 *d, size_t len, image *out, char *error) { return jpeg_read(d, len, out, error, NULL, NULL, -1); }
+
+/* ---------------------------------------------------------------- what the camera says */
+
+typedef struct { const u8 *d; size_t len; int big; } Tiff;
+static u32 tiff_get(const Tiff *t, size_t at, int bytes) {
+    u32 v = 0;
+    if (at > t->len || t->len - at < (size_t)bytes) return 0;
+    for (int i = 0; i < bytes; i++) v |= (u32)t->d[at + (size_t)i] << 8 * (t->big ? bytes - 1 - i : i);
+    return v;
+}
+static double tiff_ratio(const Tiff *t, size_t at) { double b = tiff_get(t, at + 4, 4); return b ? tiff_get(t, at, 4) / b : 0; }
+static void tiff_text(const Tiff *t, size_t entry, char *out, size_t max) {
+    u32 n = tiff_get(t, entry + 4, 4);
+    size_t at = n > 4 ? tiff_get(t, entry + 8, 4) : entry + 8, k = 0;
+    for (; k < n && k + 1 < max && at + k < t->len && t->d[at + k] >= 32 && t->d[at + k] < 127; k++) out[k] = (char)t->d[at + k];
+    while (k && out[k - 1] == ' ') k--;
+    out[k] = 0;
+}
+static void tiff_folder(const Tiff *t, size_t at, int which, image_exif *e) { /* which: 0 the first, 1 Exif, 2 GPS */
+    int n = (int)tiff_get(t, at, 2);
+    char s[60], south = 0, west = 0;
+    for (int i = 0; i < n && i < 500; i++) {
+        size_t x = at + 2 + (size_t)i * 12;
+        u32 tag = tiff_get(t, x, 2), kind = tiff_get(t, x + 2, 2), v = kind == 3 ? tiff_get(t, x + 8, 2) : tiff_get(t, x + 8, 4);
+        if (which == 2) {
+            if (tag == 1) south = (char)tiff_get(t, x + 8, 1) == 'S';
+            if (tag == 3) west = (char)tiff_get(t, x + 8, 1) == 'W';
+            if (tag == 2 || tag == 4) {
+                double deg = tiff_ratio(t, v) + tiff_ratio(t, (size_t)v + 8) / 60 + tiff_ratio(t, (size_t)v + 16) / 3600;
+                if (deg <= 180) { if (tag == 2) e->north = deg; else e->east = deg; e->has_place |= tag == 2 ? 1 : 2; }
+            }
+            continue;
+        }
+        if (tag == 0x112 && v >= 1 && v <= 8) e->turn = (int)v;
+        else if (tag == 0x10F && which == 0) tiff_text(t, x, e->camera, 40);
+        else if (tag == 0x110 && which == 0) { /* (many models begin with the maker's name) */
+            tiff_text(t, x, s, 38);
+            size_t k = strcspn(e->camera, " ");
+            if (k && !strncasecmp(s, e->camera, k)) strcpy(e->camera, s);
+            else snprintf(e->camera + strlen(e->camera), sizeof(e->camera) - strlen(e->camera), "%s%s", e->camera[0] ? " " : "", s);
+        } else if (tag == 0x9003 || (tag == 0x132 && !e->taken[0])) {
+            tiff_text(t, x, s, sizeof(s));
+            int good = strlen(s) == 19 && s[0] > '0';
+            for (int k = 0; k < 19 && good; k++) if ((k % 3 == 1 && k > 3) ? 0 : k != 4 && k != 7 && k != 10 && k != 13 && k != 16 && (s[k] < '0' || s[k] > '9')) good = 0;
+            if (good) s[4] = s[7] = '-', s[10] = ' ', s[13] = s[16] = ':', memcpy(e->taken, s, 20);
+        } else if (tag == 0x829A) e->exposure = tiff_ratio(t, v);
+        else if (tag == 0x829D) e->aperture = tiff_ratio(t, v);
+        else if (tag == 0x8827) e->iso = (int)v;
+        else if (tag == 0x920A) e->focal = tiff_ratio(t, v);
+        else if (tag == 0x8769 && which == 0) tiff_folder(t, v, 1, e);
+        else if (tag == 0x8825 && which == 0) tiff_folder(t, v, 2, e);
+    }
+    if (which == 2) {
+        if (south) e->north = -e->north;
+        if (west) e->east = -e->east;
+        e->has_place = e->has_place == 3;
+    }
+}
+int image_exif_read(const unsigned char *d, size_t len, image_exif *e) {
+    memset(e, 0, sizeof(*e));
+    e->turn = 1;
+    if (len < 4 || d[0] != 0xFF || d[1] != 0xD8) return 0;
+    for (size_t at = 2; at + 4 < len && d[at] == 0xFF;) {
+        unsigned kind = d[at + 1];
+        size_t size = (size_t)d[at + 2] << 8 | d[at + 3];
+        if (kind == 0xFF) { at++; continue; }
+        if (kind == 0xDA || size < 2) break;
+        if (kind == 0xE1 && size > 16 && at + 2 + size <= len && !memcmp(d + at + 4, "Exif\0\0", 6)) {
+            Tiff t = {d + at + 10, size - 8, d[at + 10] == 'M'};
+            if (tiff_get(&t, 2, 2) != 42) return 0;
+            tiff_folder(&t, tiff_get(&t, 4, 4), 0, e);
+            return 1;
+        }
+        at += 2 + size;
+    }
+    return 0;
+}
+/* Turn it as the camera was held. */
+static void stand_up(image *p, int turn) {
+    int w = p->width, h = p->height, swap = turn >= 5;
+    if (turn < 2 || turn > 8) return;
+    unsigned *o = malloc((size_t)w * (size_t)h * 4);
+    if (!o) return; /* (then it lies as it is) */
+    int ow = swap ? h : w;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int nx = turn == 2 || turn == 3 ? w - 1 - x : turn == 4 ? x : turn == 5 || turn == 8 ? y : h - 1 - y;
+            int ny = turn == 2 ? y : turn == 3 || turn == 4 ? h - 1 - y : turn == 5 || turn == 6 ? x : w - 1 - x;
+            o[(size_t)ny * (size_t)ow + (size_t)nx] = p->pixels[(size_t)y * (size_t)w + (size_t)x];
+        }
+    free(p->pixels), p->pixels = o, p->width = ow, p->height = swap ? w : h;
+}
+static int jpeg_decode(const u8 *d, size_t len, image *out, char *error) {
+    image_exif e;
+    int result = jpeg_read(d, len, out, error, NULL, NULL, -1);
+    if (result == 0 && image_exif_read(d, len, &e)) stand_up(out, e.turn);
+    return result;
+}
 
 unsigned char *jpeg_samples(const unsigned char *data, size_t len, int *w, int *h, int *n, int transform) {
     image img = {0};

@@ -169,6 +169,7 @@ A double click on a picture (PNG, JPEG, GIF, BMP) shows it. Page Up and Page Dow
 Paint draws with a pencil, lines, boxes, ellipses and a fill; the right button rubs out. Ctrl and Z undoes.
 
 > Open Paint | paint
+> Open Photos | photos
 # PDF files | pdf
 A double click on a PDF file shows its pages. The wheel goes down the pages, Ctrl and the wheel make them larger or smaller.
 

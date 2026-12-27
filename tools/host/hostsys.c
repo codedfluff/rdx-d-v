@@ -16,6 +16,7 @@ typedef void *HANDLE;
 #define API __declspec(dllimport)
 
 API void *VirtualAlloc(void *, u64, unsigned, unsigned);
+API int MoveFileExA(const char *, const char *, unsigned);
 API HANDLE CreateFileA(const char *, unsigned, unsigned, void *, unsigned, unsigned, HANDLE);
 API int ReadFile(HANDLE, void *, unsigned, unsigned *, void *);
 API int WriteFile(HANDLE, const void *, unsigned, unsigned *, void *);
@@ -458,6 +459,11 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
         starts[i] = (Start){a, b, c};
         threads[i] = CreateThread(0, 4 << 20, thread_main, &starts[i], 0, 0); /* (all committed: the code has no stack probes) */
         return i;
+    }
+    case 73: { /* another name for a file (c: over one that is there) */
+        char from[1024], to[1024];
+        host_path((const char *)a, from, sizeof(from)), host_path((const char *)b, to, sizeof(to));
+        return MoveFileExA(from, to, c ? 1 : 0) ? 0 : -1;
     }
     case 13: ExitThread(0);
     case 14:

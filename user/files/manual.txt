@@ -982,6 +982,22 @@ pkill (the same program under its other name) ends them.
 Usage: pgrep [-l] [-x] PATTERN     -l names too   -x the whole name
        pkill [-9] [-x] PATTERN
 
+#### photos
+your pictures by the month they were taken, albums, and
+corrections: crop, straighten, light and colours.
+Usage: photos [FILE]                    (without one: all in Pictures)
+       photos --info FILE               what the camera wrote into it
+       photos --edit FROM TO [NAME=NUMBER...]    for scripts; the names:
+          light contrast highlights shadows warmth tint color sharp
+          corners (-100 to 100), straighten (degrees), turn (quarters),
+          flip (0 or 1), style (1 to 8), left top right bottom (percent),
+          auto (0 or 1), size (its longer side at most)
+A click chooses, with Ctrl one more; a double click (or Enter) opens. f
+makes a favourite, Delete puts it in the Trash. Opened: Left and Right go
+on, e corrects it, F5 shows them all one after the other, Escape goes
+back. "Save" puts the picture as it was in the Trash. Pictures dropped on
+the window are copied to the folder Pictures.
+
 #### ping
 check that another machine answers.
 Usage: ping <address or name>     e.g. ping 10.0.2.2

@@ -16,6 +16,18 @@ void image_free(image *img);
 /* Draw it scaled to w x h at (x, y), letting the background show through
    transparent parts. Clipped to the canvas. */
 void image_draw(canvas *c, const image *img, int x, int y, int w, int h);
+/* What a camera wrote into a JPEG (Exif). Texts are "" and numbers 0 if it
+   did not. turn: how it has to be turned to stand upright, 1 to 8 as in the
+   standard (1: not at all); image_decode does that already. 1: there is some. */
+typedef struct {
+    int turn, iso;
+    char taken[20];             /* 2026-12-27 14:05:33 */
+    char camera[80];
+    double exposure, aperture, focal;   /* seconds, f-number, mm */
+    int has_place;
+    double north, east;         /* degrees */
+} image_exif;
+int image_exif_read(const unsigned char *data, size_t len, image_exif *out);
 /* Is this a picture file (by its first bytes)? */
 int image_sniff(const unsigned char *data, size_t len);
 /* A JPEG's numbers as they are, 1, 3 or 4 bytes for each pixel (malloc'd): for

@@ -340,6 +340,8 @@ static const Shape SHAPES[ICON_BUILT_IN][24] = {
         {LINE, WHITE, WHITE, {39, 38, 48, 38, 2.4f}}, {LINE, WHITE, WHITE, {48, 38, 48, 43, 2.4f}}, {LINE, WHITE, WHITE, {48, 43, 39, 43, 2.4f}}, {LINE, WHITE, WHITE, {39, 43, 39, 49, 2.4f}}, {LINE, WHITE, WHITE, {39, 49, 48, 49, 2.4f}}},
     [ICON_FREECELL] = {{BOX, 0xA0000000, 0xA0000000, {8, 8, 36, 50, 5}}, {BOX, 0x5FBF7E, 0x1F7A41, {5, 5, 36, 50, 5}}, {BOX, 0x90FFFFFF, 0xB0FFFFFF, {9, 9, 28, 42, 3}}, {BOX, 0xA0000000, 0xA0000000, {23, 14, 36, 48, 5}}, {BOX, WHITE, 0xE8EEF5, {21, 12, 36, 48, 5}},
         {POLY, 0xE24A3C, 0xB82218, {39, 22, 49, 36, 39, 50, 29, 36, -1, -1}}},
+    [ICON_PHOTOS] = {{BOX, 0xA0000000, 0xA0000000, {17, 9, 40, 34, 3}}, {BOX, WHITE, 0xE2E8F0, {15, 6, 40, 34, 3}}, {BOX, 0xF7C873, 0xE58A3C, {18, 9, 34, 28, 1}}, {BOX, 0xA0000000, 0xA0000000, {9, 22, 42, 37, 3}}, {BOX, WHITE, 0xE8EDF4, {7, 19, 42, 37, 3}}, {BOX, 0x7CC4F2, 0xCDEBFB, {10, 22, 36, 28, 1}},
+        {OVAL, 0xFFE27A, 0xF7B531, {38, 29, 4, 4}}, {POLY, 0x4E9A56, 0x2C6B3A, {10, 50, 22, 33, 34, 50, -1, -1}}, {POLY, 0x6DBB6A, 0x3E8848, {24, 50, 34, 39, 46, 50, -1, -1}}},
     [ICON_CARDS] = {{BOX, 0xA0000000, 0xA0000000, {10, 9, 34, 48, 5}}, {BOX, 0x5AA6E8, 0x1D4F91, {7, 6, 34, 48, 5}}, {BOX, 0x90FFFFFF, 0xB0FFFFFF, {11, 10, 26, 40, 3}},
         {BOX, 0x8A98AA, 0x8A98AA, {22, 12, 36, 48, 5}}, {BOX, WHITE, 0xEEF2F7, {23, 13, 34, 46, 4}}, {POLY, 0xE24B3B, 0xB3261A, {40, 22, 50, 36, 40, 50, 30, 36, -1, -1}}},
     [ICON_BLOCKS] = {{BOX, 0x24456E, 0x0B1A2E, {4, 4, 56, 56, 7}}, {BOX, 0x7CCBF2, 0x2A8FC4, {24, 9, 15, 15, 3}}, {BOX, 0x7CCBF2, 0x2A8FC4, {24, 25, 15, 15, 3}}, {BOX, 0x7CCBF2, 0x2A8FC4, {40, 25, 15, 15, 3}},
@@ -617,7 +619,7 @@ int ui_icon_for_command(const char *command) {
         {"calc", ICON_CALCULATOR}, {"mines", ICON_MINES}, {"monitor", ICON_MONITOR}, {"control", ICON_CONTROL}, {"settings", ICON_CONTROL},
         {"imgview", ICON_PICTURE}, {"logview", ICON_LOG}, {"desktop", ICON_RDX}, {"about", ICON_RDX}, {"play", ICON_SOUND}, {"volume", ICON_SOUND},
         {"media", ICON_VIDEO}, {"clock", ICON_CLOCK}, {"solitaire", ICON_CARDS}, {"blocks", ICON_BLOCKS}, {"doom", ICON_DOOM},
-        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS}, {"pdf", ICON_PDF}, {"recorder", ICON_MICROPHONE}, {"sheet", ICON_TABLE}, {"writer", ICON_WRITER}, {"chess", ICON_CHESS}, {"snake", ICON_SNAKE}, {"2048", ICON_2048}, {"freecell", ICON_FREECELL},
+        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS}, {"pdf", ICON_PDF}, {"recorder", ICON_MICROPHONE}, {"sheet", ICON_TABLE}, {"writer", ICON_WRITER}, {"photos", ICON_PHOTOS}, {"chess", ICON_CHESS}, {"snake", ICON_SNAKE}, {"2048", ICON_2048}, {"freecell", ICON_FREECELL},
         {"help", ICON_HELP}, {"tour", ICON_RDX}, {"run", ICON_TERMINAL}, {"crashlog", ICON_WARNING}, {"setup", ICON_PROGRAM}, {"copying", ICON_FOLDER},
     };
     char name[60];

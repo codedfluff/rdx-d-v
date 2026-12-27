@@ -163,6 +163,13 @@ def seeds_image():
     for kw in ({"subsampling": 0}, {"subsampling": 1}, {"subsampling": 2}, {"progressive": True}, {"restart_marker_blocks": 1}):
         yield save(small, "JPEG", quality=60, **kw)
     yield save(small.convert("L"), "JPEG")
+    from PIL.TiffImagePlugin import IFDRational
+    for turn in (3, 6):
+        ex = Image.Exif()
+        ex[0x112], ex[0x10F], ex[0x110] = turn, "MAKER", "MAKER 5"
+        ex.get_ifd(0x8769).update({0x9003: "2026:12:27 14:05:33", 0x829A: IFDRational(1, 250), 0x829D: IFDRational(28, 10), 0x8827: 400})
+        ex.get_ifd(0x8825).update({1: "S", 2: (33.0, 51.0, 30.0), 3: "E", 4: (151.0, 12.0, 36.0)})
+        yield save(small, "JPEG", exif=ex)
     yield save(small.convert("CMYK"), "JPEG")
     yield save(small, "GIF")
     yield save(small.convert("P"), "GIF", interlace=1, save_all=True, append_images=[small.rotate(90).convert("P")], transparency=3)
