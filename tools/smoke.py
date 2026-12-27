@@ -408,6 +408,12 @@ if HAVE_CERTS:
     HTTPS_12_EC_PORT = https_server("chain_ec.pem", "leaf_ec.key", tls12=True)
     HTTPS_P256_PORT = https_server("chain_rsa.pem", "leaf_rsa.key", curve="prime256v1")
     HTTPS_P384_PORT = https_server("chain_ec.pem", "leaf_ec.key", curve="secp384r1")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wsserver
+SOCKET_PORT = wsserver.start().server_address[1]
+SOCKET_TLS_PORT = None
+if HAVE_CERTS:
+    SOCKET_TLS_PORT = wsserver.start(chain=[os.path.join(CERTS, x) for x in ("chain_rsa.pem", "leaf_rsa.key")]).server_address[1]
 ECHO_PORT = serve(socketserver.ThreadingTCPServer(("127.0.0.1", 0), EchoHandler))
 UDP_PORT = serve(socketserver.ThreadingUDPServer(("127.0.0.1", 0), UdpHandler))
 NTP_PORT = serve(socketserver.ThreadingUDPServer(("127.0.0.1", 0), NtpHandler))
@@ -2499,6 +2505,13 @@ try:
         check("array holes as in the standard; bound constructors", page_says("holes.html", "holes ok") and page_says("bind.html", "bind ok"))
         check("fetch and XMLHttpRequest in the background: CORS, preflights, credentials, abort, streams, script order",
               page_says(f"net.html?{NET_PORT}", "all network checks passed", "BROWSER_WAIT=30000"))
+        check("WebSocket and EventSource: messages both ways, pieces, long ones, closing, broken rules, protocols",
+              page_says(f"socket.html?10.0.2.2:{SOCKET_PORT}", "All 35 checks of WebSocket are right.", "BROWSER_WAIT=30000"))
+        mark_ws = len(log)
+        check("ws: a message to a server and its answer, also encrypted",
+              run(f"ws -n 1 ws://10.0.2.2:{SOCKET_PORT}/echo 'there and back'", "connected", 20) and wait_for("rdx> ", 10) and "\nthere and back" in log[mark_ws:].replace("\r", "")
+              and run(f"ws -n 9 ws://10.0.2.2:{SOCKET_PORT}/no x", "the server answered 403", 20) and wait_for("rdx> ", 10)
+              and (not SOCKET_TLS_PORT or run(f"ws -q -n 1 wss://10.0.2.2:{SOCKET_TLS_PORT}/echo 'under lock and key'", "\nunder lock and key", 30) and wait_for("rdx> ", 10)))
         check("the cache on the disk: how long, asked whether still right, no-store, Vary; it outlasts the browser",
               page_says(f"cache.html?{NET_PORT}", "all cache checks passed", "BROWSER_WAIT=30000")
               and page_says(f"cache.html?{NET_PORT}", "from before: 1 of 1,0", "BROWSER_WAIT=30000"))

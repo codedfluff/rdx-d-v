@@ -413,6 +413,43 @@ static void fuzz_screen(const unsigned char *d, size_t n) {
     free(s);
 }
 
+#include "websocket.h"
+
+/* What a server sends over a WebSocket: its first lines (before a 0), then
+   frames, which come in pieces of any size and must read the same as in one. */
+static void fuzz_socket(const unsigned char *d, size_t n) {
+    char why[200], host[256], path[300];
+    int secure, port;
+    unsigned sums[2] = {7, 7};
+    if (n < 4) return;
+    char *head = malloc(n + 1);
+    memcpy(head, d, n), head[n] = 0;
+    ws_accepted(head, "dGhlIHNhbXBsZSBub25jZQ==", why);
+    if (ws_address(head, &secure, host, &port, path, sizeof(path)) == 0 && (port < 1 || port > 65535 || !host[0] || path[0] != '/')) __builtin_trap();
+    size_t skip = strlen(head) + 1, step = d[0] % 7 + 1;
+    free(head);
+    for (int way = 0; way < 2 && skip < n; way++) {
+        ws_reader r = {.most = 5000};
+        ws_message m;
+        int state = 0;
+        for (size_t at = skip; at < n && state >= 0;) {
+            size_t len = way && step < n - at ? step : n - at, used = 0;
+            unsigned char *own = malloc(len); /* (exactly as long as it is) */
+            memcpy(own, d + at, len);
+            for (size_t in = 0;;) {
+                state = ws_read(&r, own + in, len - in, &used, &m);
+                in += used, at += used;
+                if (state) sums[way] = (sums[way] ^ (unsigned)(m.kind * 1000003 + m.code)) * 16777619u;
+                for (size_t i = 0; state == 1 && i < m.len; i++) sums[way] = (sums[way] ^ m.data[i]) * 16777619u;
+                if (state != 1) break;
+            }
+            free(own);
+        }
+        ws_reader_free(&r);
+    }
+    if (sums[0] != sums[1]) __builtin_trap();
+}
+
 #include "softgl.h"
 
 char *strdup(const char *s);
@@ -590,6 +627,6 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
     guard_try(data, size);
     TARGET(data, size);
     guard_done();
-    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound, (void)fuzz_pdf, (void)fuzz_glsl, (void)fuzz_gl;
+    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound, (void)fuzz_pdf, (void)fuzz_socket, (void)fuzz_glsl, (void)fuzz_gl;
     return 0;
 }

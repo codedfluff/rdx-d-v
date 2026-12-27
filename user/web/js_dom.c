@@ -3441,6 +3441,10 @@ static void net_mark(void);
 static void net_page_start(JsObj *w);
 static void net_page_end(void);
 static void net_deliver(void);
+static void sockets_page_start(JsObj *w); /* (socket.c) */
+static void sockets_page_end(void);
+static void sockets_deliver(void);
+static int sockets_next(void);
 static int waiting_scripts_n;
 static int images_due; /* pictures fetched with the page have load events due */
 static int load_wanted; /* the load event is due, once the scripts being fetched have run */
@@ -3457,7 +3461,8 @@ static int js_fire(Node *target, const char *type, int bubbles, int cancelable);
 /* Milliseconds until the next timer (-1: none). */
 static int js_next_timer(void) {
     if (images_due || render_wanted() || page_scrolled || elements_scrolled || (load_wanted && load_ready())) return 0;
-    int net = net_next(), media = media_next();
+    int net = net_next(), media = media_next(), stay = sockets_next();
+    if (stay >= 0 && (net < 0 || stay < net)) net = stay;
     if (media >= 0 && (net < 0 || media < net)) net = media;
     if (!timer_count && !refresh_due) return net;
     u64 now = uptime_ms(), soonest = refresh_due ? refresh_due : timers[0].due;
@@ -3473,6 +3478,7 @@ static int js_next_timer(void) {
 #define TIMERS_MS 40
 static int js_run_timers(void) {
     net_deliver();
+    sockets_deliver();
     media_run();
     if (images_due) image_events();
     if (load_wanted && load_ready()) page_finish();
@@ -5021,6 +5027,7 @@ static void js_page_start(void) {
     define_method(url_c, "createObjectURL", object_url, 1, 0);
     define_method(url_c, "revokeObjectURL", object_url, 1, 1);
     net_page_start(w);
+    sockets_page_start(w);
     media_page_start(w);
     define_method(w, "__rdxBytes", rdx_bytes, 1, 0);
     define_method(w, "__rdxBuffer", rdx_bytes, 1, 1);
@@ -5111,6 +5118,7 @@ static void js_page_end(void) {
     global_obj = NULL;
     location_obj = NULL;
     elements_end();
+    sockets_page_end();
     net_page_end();
     media_page_end();
     load_wanted = dom_interactive = 0;

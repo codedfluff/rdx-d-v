@@ -310,6 +310,7 @@ Most commands say how they are used when they are started without anything to wo
 
 ## Network
 = ping, nslookup, wget, nc | Reach, find, fetch, talk to computers
+= ws | Talk with a web server that sends when it likes (WebSocket)
 = httpd | A small web server for a folder
 # Writing programs | c-comp
 There are two ways to write programs on RDX itself.

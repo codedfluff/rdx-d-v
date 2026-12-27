@@ -503,6 +503,20 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
         if (WSAPoll(&w, 1, 0) <= 0) return -2;
         return recv(fds[a].sock, (char *)b, (int)c, 0);
     }
+    case 19: { /* a pipe: two ends of a connection to itself */
+        HANDLE ws = GetModuleHandleA("ws2_32.dll");
+        int (*bind_)(u64, const void *, int) = GetProcAddress(ws, "bind"), (*listen_)(u64, int) = GetProcAddress(ws, "listen"), (*name_)(u64, void *, int *) = GetProcAddress(ws, "getsockname");
+        u64 (*accept_)(u64, void *, int *) = GetProcAddress(ws, "accept");
+        unsigned char at[16] = {2, 0, 0, 0, 127, 0, 0, 1};
+        int size = 16, on = 1;
+        u64 l = socket(2, 1, 6), w = socket(2, 1, 6), r = ~0ull;
+        if (l != ~0ull && w != ~0ull && !bind_(l, at, 16) && !listen_(l, 1) && !name_(l, at, &size) && !connect(w, at, 16)) r = accept_(l, 0, 0);
+        closesocket(l);
+        if (r == ~0ull) return closesocket(w), -1;
+        setsockopt(w, 6, 1, &on, 4);
+        ((int *)a)[0] = (int)fd_new(FD_SOCKET, r), ((int *)a)[1] = (int)fd_new(FD_SOCKET, w);
+        return 0;
+    }
     case 20: {
         if (a < 0 || a > 255) return -1;
         if (fds[a].kind == FD_SOCKET) closesocket(fds[a].sock);

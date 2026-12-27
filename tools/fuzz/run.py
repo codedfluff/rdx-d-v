@@ -32,7 +32,7 @@ FOUND = os.path.join(HERE, "found")
 LLVM = os.environ.get("LLVM", r"C:\Program Files\LLVM\bin")
 CLANG = os.path.join(LLVM, "clang.exe")
 # target: longest input
-TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000, "pdf": 6000, "glsl": 3000, "gl": 1200,
+TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000, "pdf": 6000, "socket": 700, "glsl": 3000, "gl": 1200,
            "html": 3000, "css": 2000, "js": 1500, "svg": 2000, "font": 60000, "jsparse": 5000, "regex": 150}
 BROWSER = ("html", "css", "js", "svg", "font", "jsparse", "regex")  # (browser.c here; the others are in targets.c)
 WORDY = ("glsl", "html", "css", "js", "svg", "jsparse", "regex")
@@ -426,6 +426,13 @@ def seeds_glsl():
            "attribute vec4 a; uniform mat4 m; varying float w; void main(){ w = length(a); gl_Position = m * a; }",
            "#version 300 es\nprecision highp float; layout(std140) uniform B { vec3 a; mat2 m[2]; } b; out vec4 o; void main(){ ivec2 p = ivec2(gl_FragCoord.xy); uint h = uint(p.x) * 77u ^ 5u; switch (p.y % 3) { case 0: o = vec4(b.a, 1.); break; default: o.xy = b.m[1] * vec2(h >> 2, ~p.x); } while (o.x > 1.) o.x *= .5; do { o.y--; } while (o.y > 0.); }"]
     return [bytes([0 if "gl_Position" in s else 1]) + s.encode() for s in found + old]
+
+
+def seeds_socket():
+    head = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n\0"
+    frame = lambda first, data: bytes([first, len(data)]) + data if len(data) < 126 else bytes([first, 126, len(data) >> 8, len(data) & 255]) + data
+    return [head + frame(0x81, b"hello") + frame(0x82, bytes(range(200))), b"ws://a.b:81/c?d\0" + frame(1, b"one \xe2\x82") + frame(0x89, b"ping") + frame(0, b"\xac") + frame(0x80, b" end") + frame(0x88, b"\x03\xe8bye"),
+            b"x\0" + bytes([0x82, 127, 0, 0, 0, 0, 0, 0, 0, 3]) + b"abc" + frame(0x8A, b"") + frame(0x81, b"")]
 
 
 def seeds_gl():

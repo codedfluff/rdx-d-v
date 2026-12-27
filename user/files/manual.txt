@@ -1538,6 +1538,13 @@ the name of the account that is working here ("system" where there are none)
 create or replace a file with one line of text.
 Usage: write <file> <text...>
 
+#### ws
+talk with a web server over a WebSocket.
+Usage: ws [-n COUNT] [-q] <url> [message...]
+  ws wss://example.com/chat          what you type is sent, line by line; what comes is shown
+  ws -n 1 ws://host:8000/ hello      send "hello", show one answer, and end
+  -q                                 only the messages: nothing about the connection
+
 #### xargs
 words from the input become arguments: ls | grep tmp | xargs rm
 Usage: xargs [-n N] [-I {}] [-0] [-r] [-t] [PROGRAM [arguments]]

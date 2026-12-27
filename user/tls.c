@@ -1588,6 +1588,8 @@ int tls_write(tls_session *t, const void *data, size_t len) {
     return 0;
 }
 
+int tls_waiting(const tls_session *t) { return t->data_at < t->data_len || t->finished || t->failed; }
+
 i64 tls_read(tls_session *t, void *buf, size_t max, int timeout_ms) {
     for (;;) {
         if (t->data_at < t->data_len) {

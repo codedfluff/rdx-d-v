@@ -41,6 +41,9 @@ int tls_write(tls_session *t, const void *data, size_t len);
    the number of bytes, 0 when the server has finished, -1 on an error or
    if the time runs out. */
 i64 tls_read(tls_session *t, void *buf, size_t max, int timeout_ms);
+/* Is something here already that tls_read gives without waiting? (poll() on
+   the connection does not know of it.) */
+int tls_waiting(const tls_session *t);
 /* Say goodbye (close_notify) and free the session. Does not close fd. */
 void tls_close(tls_session *t);
 /* "encrypted (TLS 1.3, AES-128-GCM), identity verified by Let's Encrypt",

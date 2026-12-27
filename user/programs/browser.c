@@ -38,6 +38,7 @@ char **folder_names(const char *path, int *count); /* (tools.c) */
 #include "png.h"
 #include "webasm.h"
 #include "softgl.h"
+#include "websocket.h"
 
 /* The page code keeps its statics in the realm sections (web/realm.c):
    every frame and worker has its own copy. The networking is shared. */
@@ -73,6 +74,7 @@ static int print_asked;   /* a script called print() */
 static int my_realm_id(void); /* (realm.c) */
 #include "web/js_elements.c"
 #include "web/net.c"
+#include "web/socket.c"
 #include "web/js_coro.c"
 #include "web/svg.c"
 #include "web/js_canvas.c"

@@ -370,6 +370,135 @@
   define(win, "XMLHttpRequestUpload", XMLHttpRequestUpload);
   define(win, "XMLHttpRequest", XMLHttpRequest);
 
+  // ---- WebSocket and EventSource (web/socket.c)
+  var socket = win.__rdxSocket, socketSend = win.__rdxSocketSend, textBytes = new TextEncoder();
+  delete win.__rdxSocket; delete win.__rdxSocketSend;
+  var named = function (c, names) { names.forEach(function (n, i) { [c, c.prototype].forEach(function (o) { Object.defineProperty(o, n, { value: i, enumerable: true }); }); }); };
+  class WebSocket extends EventTarget {
+    constructor(url, protocols) {
+      if (!arguments.length) throw new TypeError("Failed to construct 'WebSocket': 1 argument required, but only 0 present.");
+      super();
+      var at, list = protocols === undefined ? [] : typeof protocols === "string" ? [protocols] : Array.from(protocols, String), said = "Failed to construct 'WebSocket': ", me = this;
+      try { at = new URL(String(url), win.document ? document.baseURI : location.href); } catch (e) { throw failure(said + "The URL '" + url + "' is invalid.", "SyntaxError"); }
+      if (at.protocol === "http:") at = new URL("ws:" + at.href.slice(5));
+      else if (at.protocol === "https:") at = new URL("wss:" + at.href.slice(6));
+      if (at.protocol !== "ws:" && at.protocol !== "wss:") throw failure(said + "The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '" + at.protocol.slice(0, -1) + "' is not allowed.", "SyntaxError");
+      if (at.hash || /#$/.test(at.href)) throw failure(said + "The URL contains a fragment identifier ('" + at.hash.slice(1) + "'). Fragment identifiers are not allowed in WebSocket URLs.", "SyntaxError");
+      list.forEach(function (p, i) { if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(p) || list.indexOf(p) !== i) throw failure(said + "The subprotocol '" + p + "' is " + (list.indexOf(p) !== i ? "duplicated." : "invalid."), "SyntaxError"); });
+      if (at.protocol === "ws:" && location.protocol === "https:" && !/^(localhost|127\.\d+\.\d+\.\d+)$/.test(at.hostname)) throw failure(said + "An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.", "SecurityError");
+      define(this, "_s", { url: at.href, state: 0, protocol: "", binary: "blob", id: 0, waiting: 0, asked: list });
+      this.onopen = this.onmessage = this.onerror = this.onclose = null;
+      this._s.id = socket(at.href, list.length ? "Sec-WebSocket-Protocol: " + list.join(", ") + "\r\n" : "", false, true, function (kind, data, code) { me._came(kind, data, code); });
+      if (!this._s.id) setTimeout(function () { me._came(3, "0", 1006); }, 0);
+    }
+    get url() { return this._s.url; }
+    get readyState() { return this._s.state; }
+    get protocol() { return this._s.protocol; }
+    get extensions() { return ""; }
+    get bufferedAmount() { var s = this._s; return s.state === 1 ? socketSend(s.id, "", 0) : s.waiting; }
+    get binaryType() { return this._s.binary; }
+    set binaryType(v) { if (v === "blob" || v === "arraybuffer") this._s.binary = v; }
+    send(data) {
+      var s = this._s;
+      if (!arguments.length) throw new TypeError("Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.");
+      if (s.state === 0) throw failure("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", "InvalidStateError");
+      var bytes = data instanceof Blob ? data._text : data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? rawBytes(data) : null;
+      if (bytes === null) data = String(data);
+      if (s.state === 1) socketSend(s.id, bytes === null ? data : bytes, bytes === null ? 1 : 2);
+      else s.waiting += bytes === null ? textBytes.encode(data).length : bytes.length;
+    }
+    close(code, reason) {
+      var s = this._s, why = reason === undefined ? "" : String(reason);
+      if (code !== undefined) {
+        code = Math.min(Math.max(Math.round(+code) || 0, 0), 65535);
+        if (code !== 1000 && !(code >= 3000 && code <= 4999)) throw failure("Failed to execute 'close' on 'WebSocket': The close code must be either 1000, or between 3000 and 4999. " + code + " is neither.", "InvalidAccessError");
+      }
+      why = textBytes.encode(why);
+      if (why.length > 123) throw failure("Failed to execute 'close' on 'WebSocket': The close reason must not be greater than 123 UTF-8 bytes.", "SyntaxError");
+      if (s.state >= 2) return;
+      if (s.state === 0) { var me = this; s.state = 2; if (s.id) socketSend(s.id, "", -1); setTimeout(function () { me._came(3, "0", 1006); }, 0); return; }
+      s.waiting = this.bufferedAmount;
+      s.state = 2;
+      if (code === undefined && why.length) code = 1000;
+      var b = new Uint8Array(code === undefined ? 0 : 2 + why.length);
+      if (code !== undefined) { b[0] = code >> 8; b[1] = code; b.set(why, 2); }
+      socketSend(s.id, b, 8);
+    }
+    _came(kind, data, code) {
+      var s = this._s;
+      if (s.state === 3) return;
+      if (kind === 0) {
+        if (data ? s.asked.indexOf(data) < 0 : s.asked.length && data) { socketSend(s.id, "", -1); return this._came(3, "0", 1006); }
+        s.state = 1; s.protocol = data;
+        this.dispatchEvent(new Event("open"));
+      } else if (kind === 3) {
+        var broke = data[0] === "0", clean = data[0] === "1";
+        if (broke && s.state < 2) console.log("WebSocket connection to '" + s.url + "' failed: " + (data.slice(1) || "the connection was lost"));
+        s.state = 3;
+        if (broke) this.dispatchEvent(new Event("error"));
+        this.dispatchEvent(new CloseEvent("close", { wasClean: clean, code: code, reason: clean ? data.slice(1) : "" }));
+      } else if (s.state === 1) this.dispatchEvent(new MessageEvent("message", { data: kind === 1 ? data : s.binary === "blob" ? new Blob([data]) : data, origin: s.url.split("/").slice(0, 3).join("/") }));
+    }
+  }
+  named(WebSocket, ["CONNECTING", "OPEN", "CLOSING", "CLOSED"]);
+  Object.defineProperty(WebSocket.prototype, Symbol.toStringTag, { value: "WebSocket", configurable: true });
+  define(win, "WebSocket", WebSocket);
+
+  class EventSource extends EventTarget {
+    constructor(url, options) {
+      if (!arguments.length) throw new TypeError("Failed to construct 'EventSource': 1 argument required, but only 0 present.");
+      super();
+      var at;
+      try { at = absolute(url); } catch (e) { throw failure("Failed to construct 'EventSource': Cannot open an EventSource to '" + url + "'. The URL is invalid.", "SyntaxError"); }
+      define(this, "_s", { url: at, state: 0, cookies: !!(options && options.withCredentials), id: 0, last: "", retry: 3000, timer: 0 });
+      this.onopen = this.onmessage = this.onerror = null;
+      this._ask();
+    }
+    get url() { return this._s.url; }
+    get readyState() { return this._s.state; }
+    get withCredentials() { return this._s.cookies; }
+    close() { var s = this._s; clearTimeout(s.timer); s.state = 2; if (s.id) socketSend(s.id, "", -1); s.id = 0; }
+    _ask() {
+      var s = this._s, me = this, decode = new TextDecoder(), rest = "", data = "", type = "", id = s.last, origin = "", first = true, cut = false;
+      var line = function (l) {
+        if (!l) {
+          s.last = id;
+          var d = data, t = type;
+          data = type = "";
+          if (d && s.state === 1) me.dispatchEvent(new MessageEvent(t || "message", { data: d.slice(0, -1), origin: origin, lastEventId: id }));
+          return;
+        }
+        var c = l.indexOf(":"), k = c < 0 ? l : l.slice(0, c), v = c < 0 ? "" : l.slice(l[c + 1] === " " ? c + 2 : c + 1);
+        if (k === "data") data += v + "\n";
+        else if (k === "event") type = v;
+        else if (k === "id") { if (v.indexOf("\0") < 0) id = v; }
+        else if (k === "retry" && /^\d+$/.test(v)) s.retry = +v;
+      };
+      s.state = 0;
+      s.id = socket(s.url, s.last ? "Last-Event-ID: " + s.last + "\r\n" : "", true, s.cookies, function (kind, got, code) {
+        if (kind === 0) { origin = new URL(got).origin; s.state = 1; me.dispatchEvent(new Event("open")); }
+        else if (kind === 2) {
+          got = decode.decode(got, { stream: true });
+          if (first && got) { first = false; if (got[0] === "\ufeff") got = got.slice(1); }
+          if (cut && got[0] === "\n") got = got.slice(1);
+          if (got) cut = got[got.length - 1] === "\r";
+          var lines = (rest + got).split(/\r\n|\r|\n/);
+          rest = lines.pop();
+          for (var i = 0; i < lines.length && s.state !== 2; i++) line(lines[i]);
+        } else if (kind === 3 && s.state !== 2) {
+          s.id = 0;
+          s.state = code === 1000 ? 2 : 0;
+          if (!s.state) s.timer = setTimeout(function () { me._ask(); }, s.retry);
+          me.dispatchEvent(new Event("error"));
+        }
+      });
+      if (!s.id) { s.state = 2; setTimeout(function () { me.dispatchEvent(new Event("error")); }, 0); }
+    }
+  }
+  named(EventSource, ["CONNECTING", "OPEN", "CLOSED"]);
+  Object.defineProperty(EventSource.prototype, Symbol.toStringTag, { value: "EventSource", configurable: true });
+  define(win, "EventSource", EventSource);
+
   if (win.navigator) define(navigator, "sendBeacon", function sendBeacon(url, data) {
     var b = bytesOf(data);
     return net(absolute(url), "POST", b && b.type ? ["content-type", b.type] : [], b ? b.text : null, 1, true, function () {}) > 0;

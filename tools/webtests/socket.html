@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<title>WebSocket test</title>
+<body>
+<h3>WebSocket and EventSource, with tools/wsserver.py (its address comes after the ?)</h3>
+<p id="out">running</p>
+<script>
+var base = location.search.slice(1) || "127.0.0.1:47932", wrong = [], count = 0;
+function is(name, got, want) { count++; got = String(got); want = String(want); if (got !== want) wrong.push(name + ": " + got + " instead of " + want); }
+function open(path, protocols) { return new Promise(function (ok) { var w = protocols === undefined ? new WebSocket("ws://" + base + path) : new WebSocket("ws://" + base + path, protocols), l = w.log = [], wait = []; w.binaryType = "arraybuffer";
+  w.next = function () { return new Promise(function (r) { if (l.length) r(l.shift()); else wait.push(r); }); };
+  var got = function (x) { if (wait.length) wait.shift()(x); else l.push(x); };
+  w.onopen = function () { w.opened = true; ok(w); }; w.onmessage = function (e) { got(e.data); }; w.onerror = function () { got("error"); }; w.onclose = function (e) { got("closed " + e.code + " " + e.reason + " " + e.wasClean + " " + w.readyState); if (!w.opened) ok(w); }; }); }
+function throws(f) { try { f(); return "nothing"; } catch (e) { return e.name; } }
+(async function () {
+  is("constants", [WebSocket.CONNECTING, WebSocket.OPEN, WebSocket.CLOSING, WebSocket.prototype.CLOSED], "0,1,2,3");
+  is("bad address", throws(function () { new WebSocket("ftp://x/"); }) + " " + throws(function () { new WebSocket("ws://x/#a"); }) + " " + throws(function () { new WebSocket("ws://x/", ["a", "a"]); }), "SyntaxError SyntaxError SyntaxError");
+  var w = new WebSocket("ws://" + base + "/echo"); is("at first", w.readyState + " " + throws(function () { w.send("x"); }), "0 InvalidStateError"); is("url", w.url, "ws://" + base + "/echo"); w.close(); is("closing", w.readyState, 2);
+  w = await open("/echo"); is("open", w.readyState + w.protocol, "1");
+  w.send("hello"); is("echo", await w.next(), "hello"); w.send("gr\u00fc\u00dfe \u20ac \ud83d\ude00"); is("letters", await w.next(), "gr\u00fc\u00dfe \u20ac \ud83d\ude00"); w.send(""); is("empty", await w.next(), "");
+  w.send(new Uint8Array([1, 0, 255, 128])); var b = await w.next(); is("bytes", b instanceof ArrayBuffer && Array.from(new Uint8Array(b)), "1,0,255,128");
+  w.send(new Blob(["blob"])); is("from a blob", new TextDecoder().decode(await w.next()), "blob"); w.binaryType = "blob"; w.send(new Uint8Array([65, 66]).buffer); b = await w.next(); is("a blob", b instanceof Blob && await b.text(), "AB"); w.binaryType = "arraybuffer";
+  w.send("pieces"); is("pieces", await w.next() + "; " + await w.next(), "one \u20ac two three; pong: there?");
+  w.send("big 3000000"); b = new Uint8Array(await w.next()); is("big", b.length + " " + b[1] + " " + b[2999807], "2999808 7 249");
+  var long = "0123456789".repeat(20000); w.send(long); is("waiting", w.bufferedAmount >= 0, true); is("long", (await w.next()) === long, true);
+  w.send("many 1000"); var ok = true; for (var i = 0; i < 1000; i++) if (await w.next() !== String(i)) ok = false; is("many in order", ok, true);
+  is("bad codes", throws(function () { w.close(1001); }) + " " + throws(function () { w.close(3000, "x".repeat(124)); }), "InvalidAccessError SyntaxError");
+  w.close(3001, "bye \u20ac"); is("closed by us", w.readyState + " " + await w.next(), "2 closed 3001 bye \u20ac true 3");
+  w = await open("/echo"); w.close(); is("without a code", await w.next(), "closed 1005  true 3"); w.send("late"); is("late", w.bufferedAmount, 4);
+  w = await open("/echo"); w.send("close 4001 go away"); is("closed by the server", await w.next(), "closed 4001 go away true 3");
+  w = await open("/echo"); w.send("cut"); is("cut off", await w.next(), "closed 1006  false 3");
+  w = await open("/echo"); w.send("wrong text"); is("bad text", await w.next() + "; " + await w.next(), "error; closed 1006  false 3");
+  w = await open("/echo"); w.send("wrong bits"); is("bad frame", await w.next() + "; " + await w.next(), "error; closed 1006  false 3");
+  w = await open("/hello"); is("with the greeting", await w.next(), "at once"); w.close();
+  w = await open("/no"); is("refused", !w.opened && await w.next() + "; " + await w.next(), "error; closed 1006  false 3");
+  w = await open("/liar"); is("a false proof", !w.opened && await w.next(), "error");
+  w = await open("/echo"); w.send("head cookie"); is("cookie", /socket=yes/.test(await w.next()), true); w.send("head origin"); is("origin", await w.next(), location.origin); w.close();
+  w = await open("/echo", ["one", "two"]); is("protocol", w.protocol, "two"); w.close();
+  var all = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(async function (n) { var w = await open("/echo"); w.send("n" + n); var r = await w.next(); w.close(); return r; })); is("eight at once", all, "n1,n2,n3,n4,n5,n6,n7,n8");
+  var e = new EventSource("http://" + base + "/events"), log = [];
+  await new Promise(function (r) { e.onopen = function () { log.push("open"); }; e.onmessage = function (m) { log.push(m.data + "#" + m.lastEventId); }; e.addEventListener("extra", function (m) { log.push("extra " + m.data.replace("\n", "|")); }); e.onerror = function () { log.push("again " + e.readyState); if (log.length > 8) { e.close(); r(); } }; setTimeout(r, 8000); });
+  is("events", log.join(", "), "open, first#1, extra two| lines \u20ac#, last#1, again 0, open, first#2, extra two| lines \u20ac#, last#2, again 0".replace(/#,/g, ","));
+  is("events over", e.readyState, 2);
+  e = new EventSource("http://" + base + "/events-no"); await new Promise(function (r) { e.onerror = r; setTimeout(r, 5000); }); is("no events", e.readyState, 2);
+})().catch(function (e) { wrong.push("stopped: " + e + " " + (e.stack || "")); }).then(function () { document.getElementById("out").textContent = wrong.length ? wrong.length + " of " + count + " wrong: " + wrong.join("; ") : "All " + count + " checks of WebSocket are right."; document.title = "done"; });
+</script>
+</body>

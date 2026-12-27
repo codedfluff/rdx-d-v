@@ -165,7 +165,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 7.4 Encrypted DNS (over HTTPS), as a choice (S)
 - [ ] 7.5 `netstat`, `traceroute`, a packet log with a window, a speed graph per program (M)
 - [ ] 7.6 HTTP/2 everywhere it is offered, then HTTP/3 with QUIC (L, XL)
-- [ ] 7.7 WebSocket for programs and pages, if any part is missing (S)
+- [x] 7.7 WebSocket for programs and pages, if any part is missing (S)
 - [ ] 7.8 Shared folders: SMB client (Windows shares), then a server (L each)
 - [ ] 7.9 Other machines found by name (mDNS) (M)
 - [ ] 7.10 VPN with WireGuard (L)
@@ -383,3 +383,4 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27: 11.9, first part, canvas: all of the 2D context with a drawing library of its own (`draw2d.c`): transforms, clips, gradients, patterns, shadows, all 26 ways to mix, text, pictures, pixels, files, OffscreenCanvas on the page. 48 scenes held against another browser: colours within 2 levels, mixed colours at soft edges within 23. 60 pictures a second in QEMU. Not there: `filter`, JPEG files, canvases in workers.
 - 2026-12-27: 11.9, second part, WebAssembly: an engine of its own (`webasm.c`; version 2 without vectors), for pages and as the command `wasm` (WASI). Held against node: every instruction with 136,225 calls, 380 random programs, 2,000 damaged modules: the same everywhere. It interprets: 4 to 26 times slower than node's machine code. Not there: vectors (SIMD), threads, exceptions, tail calls.
 - 2026-12-27: 11.9, third part, WebGL 1 and 2 without a graphics card: a compiler for shaders (`glsl.c`, versions 1.00 and 3.00, 64 pixels at once), OpenGL ES 2 and 3 on all processors (`softgl.c`), and what pages see of it (`web/js_webgl.c`). 60-odd scenes held against another browser: the same within rounding, but for texels hit exactly on their border; 17,000 random calls: 71 answered differently (corner cases). Found on the way: use of freed objects (fixed), two new fuzz targets (`gl`, `glsl`). Speed in QEMU at 800x600 with 4 processors: a textured picture 6 ms, 51,200 triangles 13 ms; with one processor 26 and 24 ms. Not there: antialiasing, compressed textures, the events for a lost context, contexts in workers. Not tried: a real site or a 3D library.
+- 2026-12-27: 7.7, WebSocket: all of it was missing. A library (`websocket.h`), the command `ws`, and in pages `WebSocket` and `EventSource`. 35 checks against a server of our own pass here and in another browser; 736,000 damaged streams: nothing found. Not there: compressed messages (permessage-deflate). Not tried: a real chat.
