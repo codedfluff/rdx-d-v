@@ -37,6 +37,7 @@ static void line(const char *fmt, ...) {
 int main(int argc, char **argv) {
     static const char *states[] = TASK_STATES;
     int rounds = argc > 2 && strcmp(argv[1], "-n") == 0 ? atoi(argv[2]) : -1;
+    if (rounds < 0 && !isatty(1)) rounds = 1; /* (into a pipe or a file: once) */
     interactive = rounds < 0;
     sys_info sys;
     u64 before_ms = uptime_ms();

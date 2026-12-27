@@ -170,7 +170,13 @@ Paint draws with a pencil, lines, boxes, ellipses and a fill; the right button r
 
 > Open Paint | paint
 # Music and video | media
-The Media player plays WAV, MP4 and M4A files (H.264 pictures, AAC sound). MP3 is not known yet.
+Music plays what is in the folder Music: MP3, FLAC, Ogg Vorbis, M4A and WAV files. It lists songs, albums and artists with their covers, follows the folder by itself, and goes from one song to the next without a gap.
+"New playlist" makes a list; songs are dragged onto its name, and dragged about in it. A right click on a song has more. The equalizer makes low or high sounds louder.
+In a terminal, play plays a file, play -info says what is in it, and play -to new.wav file makes a WAV file of it.
+
+> Open Music | music
+
+The Media player is for videos: MP4 files (H.264 pictures, AAC sound).
 
 > Open the Media player | media
 

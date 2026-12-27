@@ -709,6 +709,7 @@ void gui_frame(gui_window *w) {
 
 int gui_frame_ready(const gui_window *w) { return !w->frame_out; }
 
+void gui_raise(gui_window *w) { tell(MSG_UNSAVED, w->id, 3, NULL); }
 void gui_stay(gui_window *w) { tell(MSG_UNSAVED, w->id, 2, NULL); }
 
 void gui_unsaved(gui_window *w, int on) {
@@ -881,7 +882,7 @@ static int has_ending(const char *s, const char *tail) {
 }
 
 static const struct { const char *program, *label; } OPENERS[] = {
-    {"notepad", "Text editor"}, {"imgview", "Pictures"}, {"paint", "Paint"}, {"browser", "Web browser"}, {"media", "Media player"}, {"doom", "Doom"}, {"calendar", "Calendar"}, {"contacts", "Contacts"},
+    {"notepad", "Text editor"}, {"imgview", "Pictures"}, {"paint", "Paint"}, {"browser", "Web browser"}, {"media", "Media player"}, {"music", "Music"}, {"doom", "Doom"}, {"calendar", "Calendar"}, {"contacts", "Contacts"},
 };
 
 const char *gui_opener(int i, const char **label) {
@@ -935,7 +936,9 @@ int gui_open(const char *path) {
         program = "imgview";
     else if (has_ending(path, ".html") || has_ending(path, ".htm"))
         program = "browser";
-    else if (has_ending(path, ".wav") || has_ending(path, ".mp4") || has_ending(path, ".m4a") || has_ending(path, ".m4v") || has_ending(path, ".mov"))
+    else if (has_ending(path, ".mp3") || has_ending(path, ".flac") || has_ending(path, ".ogg") || has_ending(path, ".oga") || has_ending(path, ".m4a") || has_ending(path, ".wav") || has_ending(path, ".m3u"))
+        program = "music";
+    else if (has_ending(path, ".mp4") || has_ending(path, ".m4v") || has_ending(path, ".mov"))
         program = "media";
     else if (has_ending(path, ".wad") || has_ending(path, ".wad.gz"))
         program = "doom";

@@ -31,7 +31,7 @@ FOUND = os.path.join(HERE, "found")
 LLVM = os.environ.get("LLVM", r"C:\Program Files\LLVM\bin")
 CLANG = os.path.join(LLVM, "clang.exe")
 # target: longest input
-TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000,
+TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000,
            "html": 3000, "css": 2000, "js": 1500, "svg": 2000, "font": 60000, "jsparse": 5000, "regex": 150}
 BROWSER = ("html", "css", "js", "svg", "font", "jsparse", "regex")  # (browser.c here; the others are in targets.c)
 WORDY = ("html", "css", "js", "svg", "jsparse", "regex")
@@ -245,6 +245,20 @@ def seeds_h264():
     for opts in ("cabac=0:bframes=0:8x8dct=0", "cabac=1:bframes=2:8x8dct=1", "cabac=0:bframes=2:weightb=1:ref=3", "cabac=1:bframes=3:b-pyramid=normal:direct=temporal:weightp=2",
                  "cabac=1:slices=2:partitions=all", "cabac=0:qp=0:bframes=1", "cabac=1:keyint=1"):
         yield b"\0" + ffmpeg(*source, "-pix_fmt", "yuv420p", "-c:v", "libx264", "-x264-params", opts + ":crf=30:sei=0" if "qp" not in opts else opts, "-f", "h264")[:5900]
+
+
+def seeds_sound():
+    import tempfile
+    two = "aevalsrc=0.4*sin(2764*t)|0.3*sin(4147*t)+0.2*sin(9000*t*t):d=%s:s=%d"
+    with tempfile.TemporaryDirectory() as at:
+        for name, rate, length, args in (("a.mp3", 44100, 0.15, ["-c:a", "libmp3lame", "-b:a", "128k", "-metadata", "title=T\u00f6st", "-metadata", "genre=Rock"]), ("b.mp3", 22050, 0.4, ["-c:a", "libmp3lame", "-q:a", "7", "-id3v2_version", "3"]),
+                                         ("c.mp3", 32000, 0.2, ["-c:a", "libmp3lame", "-b:a", "64k", "-ac", "1", "-write_xing", "0"]), ("a.flac", 44100, 0.05, ["-metadata", "artist=Me", "-metadata", "REPLAYGAIN_TRACK_GAIN=-3 dB"]),
+                                         ("b.flac", 48000, 0.05, ["-compression_level", "12", "-exact_rice_parameters", "1", "-sample_fmt", "s32"]), ("c.flac", 8000, 0.2, ["-compression_level", "0", "-ac", "1"]),
+                                         ("a.ogg", 44100, 0.15, ["-c:a", "libvorbis", "-metadata", "album=Three"]), ("b.ogg", 22050, 0.3, ["-c:a", "libvorbis", "-ac", "1"]), ("c.ogg", 44100, 0.3, ["-c:a", "vorbis", "-strict", "-2"]),
+                                         ("a.m4a", 44100, 0.3, ["-b:a", "48k", "-metadata", "title=Four"]), ("a.wav", 8000, 0.1, []), ("b.wav", 8000, 0.05, ["-c:a", "pcm_f32le"])):
+            path = os.path.join(at, name)
+            sh(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", two % (length, rate)] + args + [path])
+            yield open(path, "rb").read()[:7900]
 
 
 def seeds_aac():

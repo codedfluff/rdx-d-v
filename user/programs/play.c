@@ -1,9 +1,13 @@
-/* play - play a sound file (WAV: 8, 16, 24 or 32 bits, one channel or more),
-   or a tone.
+/* play - play sound files (MP3, FLAC, Ogg Vorbis, M4A, WAV), or a tone.
 
-   play music.wav
-   play -tone 440 500     440 Hz for 500 ms */
+   play song.mp3 other.flac   one after the other; Ctrl+C ends it
+   play -info song.mp3        only say what it is
+   play -to new.wav song.mp3  turn it into a WAV file
+   play -check song.mp3       go to many places in it and see that the same
+                              is heard there as when all of it is played
+   play -tone 440 500         440 Hz for 500 ms */
 #include "rdx.h"
+#include "media/audio.h"
 
 /* Hand samples to the sound card, waiting while it has enough. */
 static int feed(int card, const short *samples, int count) {
@@ -63,65 +67,141 @@ static int tone(int hz, int ms) {
     return 0;
 }
 
-static unsigned le(const unsigned char *p, int bytes) {
-    unsigned v = 0;
-    for (int i = 0; i < bytes; i++) v |= (unsigned)p[i] << (8 * i);
-    return v;
-}
-
 static int wrong(const char *path, const char *why) {
     eprintf("play: %s: %s\n", path, why);
     return 1;
 }
 
+static void describe(const char *path, const AudioInfo *a) {
+    int s = (int)(a->frames / a->rate);
+    printf("%s: %s, %d:%02d, %d Hz, %d channel%s\n", path, a->kind, s / 60, s % 60, a->rate, a->channels, a->channels == 1 ? "" : "s");
+    if (a->title[0]) printf("  title   %s\n", a->title);
+    if (a->artist[0]) printf("  artist  %s\n", a->artist);
+    if (a->album[0]) printf("  album   %s%s%s%s\n", a->album, a->year[0] ? " (" : "", a->year, a->year[0] ? ")" : "");
+    if (a->track) printf("  track   %d\n", a->track);
+    if (a->genre[0]) printf("  genre   %s\n", a->genre);
+    if (a->cover) printf("  cover   %d bytes\n", (int)a->cover_len);
+}
+
+static void to_shorts(const float *in, short *out, int n) {
+    for (int i = 0; i < n; i++) {
+        float v = in[i] * 32768;
+        out[i] = (short)(v >= 32767 ? 32767 : v <= -32768 ? -32768 : v < 0 ? v - 0.5f : v + 0.5f);
+    }
+}
+
+static void put(unsigned char *p, unsigned v, int n) {
+    for (int i = 0; i < n; i++) p[i] = (unsigned char)(v >> (8 * i));
+}
+
+/* Play a file, or write it to `to` (as WAV) if that is not NULL. */
+static int one(const char *path, const char *to) {
+    size_t len;
+    const char *why;
+    unsigned char *data = (unsigned char *)read_all(path, &len);
+    if (!data) return wrong(path, "cannot be read");
+    Audio *a = audio_open(data, len, &why);
+    if (!a) return free(data), wrong(path, why);
+    const AudioInfo *info = audio_info(a);
+    describe(path, info);
+    float sound[2048];
+    short out[2048];
+    int n, bad = 0;
+    if (to) {
+        int fd = open(to, OPEN_WRITE);
+        unsigned char head[44] = "RIFF    WAVEfmt \20\0\0\0\1\0\2\0        \4\0\20\0data";
+        if (fd < 0) return wrong(to, last_error());
+        unsigned bytes = 0;
+        u64 began = uptime_ms();
+        put(head + 24, (unsigned)info->rate, 4);
+        put(head + 28, (unsigned)info->rate * 4, 4);
+        fd_write(fd, head, 44);
+        while ((n = audio_read(a, sound, 1024)) > 0 && !bad) {
+            to_shorts(sound, out, n * 2);
+            bad = fd_write(fd, out, (size_t)n * 4) < 0;
+            bytes += (unsigned)n * 4;
+        }
+        put(head + 4, bytes + 36, 4);
+        put(head + 40, bytes, 4);
+        file_seek(fd, 0, SEEK_SET);
+        fd_write(fd, head, 44);
+        close(fd);
+        u64 took = uptime_ms() - began;
+        if (bad) wrong(to, last_error());
+        else printf("written to %s, %d times as fast as it plays\n", to, (int)((u64)bytes / 4 * 1000 / (u64)info->rate / (took ? took : 1)));
+    } else {
+        int card = sound_open(info->rate);
+        if (card < 0) bad = wrong(path, "there is no sound card RDX can use, or not at this rate (cat /proc/sound)");
+        while (!bad && (n = audio_read(a, sound, 1024)) > 0) {
+            to_shorts(sound, out, n * 2);
+            bad = feed(card, out, n) < 0;
+        }
+        if (card >= 0) finish(card);
+    }
+    audio_free(a);
+    free(data);
+    return bad;
+}
+
+static int check(const char *path) {
+    size_t len;
+    const char *why;
+    unsigned char *data = (unsigned char *)read_all(path, &len);
+    if (!data) return wrong(path, "cannot be read");
+    Audio *a = audio_open(data, len, &why);
+    if (!a) return free(data), wrong(path, why);
+    i64 all = 0, room = audio_info(a)->frames + 65536, said = audio_info(a)->frames;
+    float *whole = malloc(sizeof(float) * 2 * (size_t)room), some[2048];
+    int n, bad = !whole;
+    while (!bad && all + 1024 <= room && (n = audio_read(a, whole + 2 * all, 1024)) > 0) all += n;
+    double energy = 0;
+    for (i64 i = 0; i < 2 * all; i++) energy += (double)whole[i] * whole[i];
+    unsigned at = 12345;
+    for (int turn = 0; turn < 60 && !bad && all > 2048; turn++) {
+        at = at * 1103515245 + 12345;
+        i64 to = turn == 0 ? 0 : turn == 1 ? all - 1000 : (i64)((u64)at * (u64)(all - 1024) >> 32);
+        audio_seek(a, to);
+        int got = 0;
+        while (got < 1000 && (n = audio_read(a, some, 1000 - got)) > 0) {
+            for (int i = 0; i < 2 * n; i++) {
+                float off = some[i] - whole[2 * (to + got) + i];
+                if ((off > 0.0002f || off < -0.0002f) && !bad) {
+                    printf("%s: %d samples after going to %d it is not the same (off by %d of 32768)\n", path, got + i / 2, (int)to, (int)(off * 32768));
+                    bad = 1;
+                }
+            }
+            got += n;
+        }
+        if (got < 1000 && !bad) bad = printf("%s: only %d samples after going to %d of %d\n", path, got, (int)to, (int)all) > 0;
+    }
+    if (!bad && said && (said - all > 2000 || all - said > 2000)) bad = printf("%s: %d samples, not %d as it says\n", path, (int)all, (int)said) > 0;
+    if (!bad) printf("%s: %s, %d samples, loudness %d: all right\n", path, audio_info(a)->kind, (int)all, (int)(energy * 100000 / (double)(2 * all)));
+    audio_free(a);
+    free(whole);
+    free(data);
+    return bad;
+}
+
 int main(int argc, char **argv) {
+    int bad = 0;
     if (argc == 4 && !strcmp(argv[1], "-tone")) return tone(atoi(argv[2]), atoi(argv[3]));
-    if (argc != 2) {
-        eprintf("usage: play <file.wav>\n       play -tone <hz> <milliseconds>\n");
+    if (argc == 4 && !strcmp(argv[1], "-to")) return one(argv[3], argv[2]);
+    if (argc > 2 && !strcmp(argv[1], "-check")) {
+        for (int i = 2; i < argc; i++) bad |= check(argv[i]);
+        return bad;
+    }
+    if (argc > 2 && !strcmp(argv[1], "-info")) {
+        for (int i = 2; i < argc; i++) {
+            AudioInfo info;
+            if (audio_look(argv[i], &info, 1)) bad = wrong(argv[i], "this is not a sound file that is known here");
+            else describe(argv[i], &info), audio_info_free(&info);
+        }
+        return bad;
+    }
+    if (argc < 2 || argv[1][0] == '-') {
+        eprintf("usage: play <files>\n       play -info <files>\n       play -to <new.wav> <file>\n       play -check <files>\n       play -tone <hz> <milliseconds>\n");
         return 1;
     }
-    size_t len;
-    unsigned char *data = (unsigned char *)read_all(argv[1], &len);
-    if (!data) return wrong(argv[1], "cannot be read");
-    if (len < 12 || memcmp(data, "RIFF", 4) || memcmp(data + 8, "WAVE", 4)) return wrong(argv[1], "is not a WAV file");
-    int kind = 0, channels = 0, rate = 0, bits = 0;
-    const unsigned char *sound = NULL;
-    size_t bytes = 0;
-    for (size_t at = 12; at + 8 <= len;) {
-        size_t size = le(data + at + 4, 4), room = len - at - 8;
-        const unsigned char *body = data + at + 8;
-        if (!memcmp(data + at, "fmt ", 4) && size >= 16 && room >= 16) {
-            kind = (int)le(body, 2);
-            channels = (int)le(body + 2, 2);
-            rate = (int)le(body + 4, 4);
-            bits = (int)le(body + 14, 2);
-            if (kind == 0xFFFE && size >= 26 && room >= 26) kind = (int)le(body + 24, 2);
-        } else if (!memcmp(data + at, "data", 4)) {
-            sound = body;
-            bytes = size < room ? size : room;
-            break;
-        }
-        if (size > room) break;
-        at += 8 + size + (size & 1);
-    }
-    if (!sound || !channels) return wrong(argv[1], "has no sound in it");
-    if (kind != 1 || (bits != 8 && bits != 16 && bits != 24 && bits != 32)) return wrong(argv[1], "is compressed in a way play does not know");
-    int card = sound_open(rate);
-    if (card < 0) return wrong(argv[1], "there is no sound card RDX can use, or not at this rate (cat /proc/sound)");
-    size_t width = (size_t)bits / 8, frame = width * (size_t)channels, frames = bytes / frame;
-    int seconds = (int)(frames / (size_t)rate);
-    printf("%s: %d:%02d, %d Hz, %d bits, %d channel%s\n", argv[1], seconds / 60, seconds % 60, rate, bits, channels, channels == 1 ? "" : "s");
-    short out[1024];
-    for (size_t at = 0; at < frames;) {
-        int n = 0;
-        for (; n < 512 && at < frames; n++, at++) {
-            for (int side = 0; side < 2; side++) {
-                const unsigned char *p = sound + at * frame + (side && channels > 1 ? width : 0);
-                out[n * 2 + side] = bits == 8 ? (short)((p[0] - 128) * 256) : (short)le(p + width - 2, 2);
-            }
-        }
-        if (feed(card, out, n) < 0) return 1;
-    }
-    finish(card);
-    return 0;
+    for (int i = 1; i < argc; i++) bad |= one(argv[i], NULL);
+    return bad;
 }

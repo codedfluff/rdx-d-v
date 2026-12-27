@@ -21,6 +21,7 @@ API int ReadFile(HANDLE, void *, unsigned, unsigned *, void *);
 API int WriteFile(HANDLE, const void *, unsigned, unsigned *, void *);
 API unsigned GetFileSize(HANDLE, unsigned *);
 API int CloseHandle(HANDLE);
+API int SetFilePointerEx(HANDLE, i64, i64 *, unsigned);
 API int DeleteFileA(const char *);
 API HANDLE GetStdHandle(unsigned);
 API void Sleep(unsigned);
@@ -78,7 +79,7 @@ static u64 heap_at = HEAP_BASE, heap_committed = HEAP_BASE, heap_max;
 static char root_dir[512];
 static i64 started, frequency;
 
-enum { FD_NONE, FD_OUT, FD_IN, FD_SOCKET, FD_GUI };
+enum { FD_NONE, FD_OUT, FD_IN, FD_SOCKET, FD_GUI, FD_FILE };
 static struct {
     int kind;
     u64 sock;
@@ -472,13 +473,27 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
             gui_write((const gui_message *)b);
             return c;
         }
+        if (fds[a].kind == FD_FILE) return WriteFile((HANDLE)fds[a].sock, (void *)b, (unsigned)c, &done, 0) ? c : -1;
         if (fds[a].kind == FD_SOCKET) return send(fds[a].sock, (const char *)b, (int)c, 0);
         return -1;
     case 18:
         if (a < 0 || a > 255) return -1;
         if (fds[a].kind == FD_GUI) return gui_read((char *)b, (u64)c);
+        if (fds[a].kind == FD_FILE) return ReadFile((HANDLE)fds[a].sock, (void *)b, (unsigned)c, &done, 0) ? done : -1;
         if (fds[a].kind == FD_SOCKET) return recv(fds[a].sock, (char *)b, (int)c, 0);
         return -1;
+    case 56: { /* open: 0 to read, 1 anew, 2 at the end, 3 to change */
+        char path[1024];
+        host_path((const char *)a, path, sizeof(path));
+        HANDLE h = CreateFileA(path, b ? 0xC0000000u : 0x80000000u, 1, 0, b == 1 ? 2 : b ? 4 : 3, 0, 0);
+        if (h == INVALID) return -1;
+        if (b == 2) SetFilePointerEx(h, 0, 0, 2);
+        return fd_new(FD_FILE, (u64)h);
+    }
+    case 76: {
+        i64 at;
+        return a >= 0 && a < 256 && fds[a].kind == FD_FILE && SetFilePointerEx((HANDLE)fds[a].sock, b, &at, (unsigned)c) ? at : -1;
+    }
     case 38: {
         if (a < 0 || a > 255 || fds[a].kind != FD_SOCKET) return -1;
         wpollfd w = {fds[a].sock, 0x300, 0};
@@ -488,6 +503,7 @@ i64 syscall5(i64 number, i64 a, i64 b, i64 c, i64 d, i64 e) {
     case 20: {
         if (a < 0 || a > 255) return -1;
         if (fds[a].kind == FD_SOCKET) closesocket(fds[a].sock);
+        if (fds[a].kind == FD_FILE) CloseHandle((HANDLE)fds[a].sock);
         fds[a].kind = FD_NONE;
         return 0;
     }

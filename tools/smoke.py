@@ -83,6 +83,10 @@ TEST_ESP = os.path.join(ROOT, "build", "test-esp" + TAG)
 shutil.rmtree(TEST_ESP, ignore_errors=True)
 shutil.copytree(ESP, TEST_ESP, ignore=lambda at, names: [] if "doom" in PARTS else [n for n in names if n.startswith("freedoom")])  # (21 MB of memory)
 shtests.write_scripts(os.path.join(TEST_ESP, "bin"))
+if "apps" in PARTS:
+    for n in ("snd1.mp3", "snd2.flac", "snd3.ogg", "snd4.m4a", "snd5.mp3"):
+        shutil.copy(os.path.join(ROOT, "tools", "testsounds", n), os.path.join(TEST_ESP, "bin"))
+SOUNDS_LOUD = [2733, 3029, 3056, 3031, 2729]  # (what play says of them: how loud they are on the whole)
 with open(os.path.join(TEST_ESP, "bin", "desktop.cfg"), "w", newline="\n") as f:
     f.write("toured=1\n")  # (no welcome window over what is tested)
 for name in ["hello", "primes", "wc", "uniq"]:
@@ -1728,6 +1732,25 @@ try:
         check("notes: lines to tick off, one on the desktop, a name from the first line",
               run("cat '/Notes/Desktop note.txt'; echo; cat ~/Notes/Call*; rm -r ~/Notes", "Shopping\r\n[x] milk\r\n[ ] bread\r\neggs\r\nCall Kim\r\n[ ] about tea\r\n[ ] and cake\r\nBye")
               and wait_for("rdx> ", 5))
+        # Sound files of every kind: decoded, gone about in, found, played one after the other.
+        check("MP3, FLAC, Ogg Vorbis and M4A are decoded, and gone about in to the sample",
+              run("play -check snd1.mp3 snd2.flac snd3.ogg snd4.m4a snd5.mp3", "snd5.mp3: MP3, 26460 samples, loudness", 30) and wait_for("all right", 5) and wait_for("rdx> ", 5)
+              and [int(n) for n in re.findall(r"samples, loudness (\d+): all right", log[-900:])][-5:] == SOUNDS_LOUD)
+        run("mkdir -p ~/Music/Kurz; cp snd1.mp3 snd2.flac snd3.ogg snd4.m4a ~/Music/Kurz; cp snd5.mp3 ~/Music", "rdx> ")
+        check("the music player knows what songs there are",
+              run("music --list", "Die Probe / Kurz / 1 / Eins  0:01\r\nDie Probe / Kurz / 2 / Zwei  0:01\r\nDie Probe / Kurz / 3 / Drei  0:01\r\nDie Probe / Kurz / 4 / Vier  0:01\r\nThe Others / ? / 5 / F\u00fcnf  0:01\r\n", 20))
+        wait_for("rdx> ", 10)
+        run('desktop "music /Music/Kurz"', "desktop: running on a", 15)
+        time.sleep(9.0)
+        tap("alt-f4")
+        time.sleep(1.0)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("a folder of songs is played to its end, and kept for the next time",
+              run("cat ~/music-queue.cfg", "3 1\r\n/Music/Kurz/snd1.mp3\r\n/Music/Kurz/snd2.flac\r\n/Music/Kurz/snd3.ogg\r\n/Music/Kurz/snd4.m4a") and wait_for("rdx> ", 5))
+        run("rm -r ~/Music ~/music.cfg ~/music-queue.cfg", "rdx> ")
         # The calendar: repeats, a reminder from while nothing was on, a click on it, a new event.
         run("printf 'BEGIN:VCALENDAR\\nBEGIN:VEVENT\\nUID:a\\nDTSTART:20270104T180000\\nDURATION:PT1H30M\\nSUMMARY:Choir\\\\, new\\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;COUNT=4\\nEXDATE:20270107T180000\\nEND:VEVENT\\nEND:VCALENDAR\\n' > /c.ics", "rdx> ")
         run("agenda import /c.ics", "1 event taken in")

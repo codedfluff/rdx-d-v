@@ -176,7 +176,8 @@ static App APPS[] = {
     {"System monitor", "monitor", 'm', ICON_MONITOR, "What is running, and how much memory and processor it uses"},
     {"Control panel", "control", 's', ICON_CONTROL, "Settings for the screen, network, sound, time and more"},
     {"Trash", "files ~/Trash", 0, ICON_TRASH, "What was deleted; it can be put back"},
-    {"Media player", "media", 'v', ICON_VIDEO, "Play music and videos"},
+    {"Media player", "media", 'v', ICON_VIDEO, "Watch videos, and play single sound files"},
+    {"Music", "music", 0, ICON_MUSIC, "Your music by song, album and artist, with playlists and an equalizer"},
     {"Clock", "clock", 'k', ICON_CLOCK, "Time in other cities, alarms, a timer and a stopwatch"},
     {"Solitaire", "solitaire", 'j', ICON_CARDS, "The card game: build the four suits from ace to king"},
     {"Blocks", "blocks", 'o', ICON_BLOCKS, "Falling blocks: fill rows to clear them"},
@@ -616,6 +617,10 @@ static void handle_message(int client, const gui_message *m) {
         answered(client);
         break;
     case MSG_UNSAVED:
+        if (slot >= 0 && m->a == 3) {
+            raise_window(slot);
+            break;
+        }
         if (slot >= 0) windows[slot].unsaved = m->a != 0;
         if (slot >= 0 && m->a == 2) leave_not();
         break;

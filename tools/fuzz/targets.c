@@ -296,6 +296,36 @@ static void fuzz_pattern(const unsigned char *d, size_t n) {
     free(text);
 }
 
+#include "media/audio.h"
+
+/* A sound file: played, gone about in, and played on. */
+static void fuzz_sound(const unsigned char *d, size_t n) {
+    const char *why;
+    unsigned char *own = malloc(n + 1); /* (exactly as long as it is) */
+    memcpy(own, d, n);
+    Audio *a = audio_open(own, n, &why);
+    if (a) {
+        float *out = malloc(sizeof(float) * 2 * 700);
+        i64 all = 0;
+        look(audio_info(a)->title, strlen(audio_info(a)->title));
+        for (int i = 0; i < 40; i++) {
+            int got = audio_read(a, out, 700);
+            if (got < 0 || got > 700) __builtin_trap();
+            if (!got) break;
+            look(out, sizeof(float) * 2 * (size_t)got);
+            all += got;
+        }
+        for (int i = 0; i < 4; i++) {
+            audio_seek(a, i == 3 ? 1ll << 40 : all * i / 3);
+            int got = audio_read(a, out, 700);
+            if (got < 0 || got > 700) __builtin_trap();
+        }
+        free(out);
+        audio_free(a);
+    }
+    free(own);
+}
+
 #include "../../user/terminal/screen.c"
 
 /* A terminal: how many columns and rows, then what programs send to it. */
@@ -339,6 +369,6 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
     guard_try(data, size);
     TARGET(data, size);
     guard_done();
-    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen;
+    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound;
     return 0;
 }

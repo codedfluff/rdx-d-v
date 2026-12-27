@@ -759,6 +759,18 @@ Updated every second. Escape closes the window.
 show a file (or standard input) one screen at a time.
 Space or Enter: next page.  q: quit.
 
+#### music
+the music player: everything in ~/Music by song, album and artist,
+playlists, an equalizer. Plays MP3, FLAC, Ogg Vorbis, M4A and WAV, one song
+after the other without a gap.
+
+music                 the player
+music FILE or FOLDER  play that (in the player that is open, if one is)
+music --list          only say what there is, as text
+
+Space pauses, Left and Right go 5 seconds, N and P to the next song and the
+one before, + and - make it louder and quieter, Ctrl+F searches.
+
 #### mv
 rename or move files and directories; into a directory they keep
 their names. A file that is there already is replaced.
@@ -945,11 +957,14 @@ With accounts this is for oneself (~/Apps); sudo pkg ... for everybody (/Apps).
 end the running programs whose names fit a pattern. (See pgrep.c.)
 
 #### play
-play a sound file (WAV: 8, 16, 24 or 32 bits, one channel or more),
-or a tone.
+play sound files (MP3, FLAC, Ogg Vorbis, M4A, WAV), or a tone.
 
-play music.wav
-play -tone 440 500     440 Hz for 500 ms
+play song.mp3 other.flac   one after the other; Ctrl+C ends it
+play -info song.mp3        only say what it is
+play -to new.wav song.mp3  turn it into a WAV file
+play -check song.mp3       go to many places in it and see that the same
+                           is heard there as when all of it is played
+play -tone 440 500         440 Hz for 500 ms
 
 #### poke
 look into a running program's memory, and change it.

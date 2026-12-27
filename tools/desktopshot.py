@@ -71,7 +71,7 @@ proc = subprocess.Popen([
     if os.environ.get("SHOT_USB") else
     ["-drive", f"format=raw,file={DISK}", "-device", "qemu-xhci", "-device", "usb-tablet"]
     ) + (["-netdev", "user,id=net0", "-device", "e1000,netdev=net0"] if os.environ.get("SHOT_NET") else ["-net", "none"]) + [
-    ] + (["-audiodev", f"wav,id=snd,path={os.environ['SHOT_SOUND']}", "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=snd"]
+    ] + (["-audiodev", f"wav,id=snd,out.frequency=48000,path={os.environ['SHOT_SOUND']}", "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=snd"]
          if os.environ.get("SHOT_SOUND") else []) + [
     "-no-reboot", "-display", "none",
     "-serial", f"tcp:127.0.0.1:{SERIAL_PORT},server=on,wait=off",
