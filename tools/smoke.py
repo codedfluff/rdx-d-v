@@ -3368,7 +3368,8 @@ try:
         check("reboots with the USB drive", wait_for("rdx> ", 60))
         time.sleep(2.0)
         check("files saved on the USB drive survived the reboot",
-              run("usb", "5 saved file(s) restored") and wait_for("rdx> ", 5)
+              run("usb", "6 saved file(s) restored") and wait_for("rdx> ", 5)
+              and run("ls /etc", "security.log") and wait_for("rdx> ", 5)  # (the sixth: sudo was used)
               and run("cat last.txt", "the last words\r\n") and wait_for("rdx> ", 5)
               and run("cat stick.txt", "kept on a usb stick\r\n") and wait_for("rdx> ", 5)
               and run("wc -l numbers.txt", "500 numbers.txt\r\n") and wait_for("rdx> ", 5)
