@@ -20,10 +20,14 @@ static void on_term(int signal_number) {
 static int run_as(const char *name, char **command) {
     account a;
     int user = 65534, group = 65534; /* nobody: owns nothing */
+    char home[64] = "/", path[200];
     if (strcmp(name, "nobody")) {
         if (account_find(name, &a) != 0) return eprintf("there is no account %s\n", name), 1;
         user = a.user, group = a.group;
+        account_home(&a, home);
     }
+    setenv("HOME", home), setenv("USER", name); /* (as when they log in: see login.c) */
+    if (strcmp(name, "nobody")) snprintf(path, sizeof(path), "/:/Apps/bin:%s/Apps/bin", home), setenv("PATH", path);
     if (user_become(user, group) != 0) return eprintf("%s\n", last_error()), 1;
     signal(SIGTERM, on_term);
     int child = spawn_args(command, 0, 1, 2);

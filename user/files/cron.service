@@ -1,0 +1,3 @@
+run=/cron.exe
+about=Starts tasks at their times (see the command tasks)
+start=on

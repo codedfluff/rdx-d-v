@@ -239,6 +239,10 @@ It plays the free Freedoom levels if their files are on the disk, or your own DO
 
 > Play Doom | doom
 > Solitaire | solitaire
+> FreeCell | freecell
+> Chess | chess
+> Snake | snake
+> 2048 | 2048
 > Mines | mines
 # Making it yours | control themes
 Themes change the colour of windows and glass, light or dark, and the background. Any picture can be the background.

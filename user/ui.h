@@ -31,7 +31,8 @@ void ui_mono_style(canvas *c, int x, int y, const char *text, int len, int cell,
 int ui_text_size(void);
 
 /* Text of a document, not of the program: just as large as said, its base
-   line at y. style: PDFOUT_... (pdfout.h), size: in 1/64 pixels. */
+   line at y. style: PDFOUT_... (pdfout.h), or 3 for DejaVu Sans with its many
+   signs; size: in 1/64 pixels. */
 void ui_letters(canvas *c, int x, int y, const char *text, int len, int style, int size, unsigned color);
 
 /* ---- shapes ---- */
@@ -56,7 +57,7 @@ enum {
     ICON_DOWNLOADS, ICON_COMPUTER, ICON_TRASH, ICON_TRASH_FULL, ICON_FILE, ICON_TEXT, ICON_CODE, ICON_SCRIPT, ICON_PICTURE,
     ICON_WEB, ICON_SOUND, ICON_VIDEO, ICON_FONT, ICON_SETTINGS_FILE, ICON_CERTIFICATE, ICON_USER, ICON_SEARCH, ICON_POWER,
     ICON_LOCK, ICON_LOG_OUT, ICON_RESTART, ICON_HELP, ICON_INFO, ICON_WARNING, ICON_LOG,
-    ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_MOUSE, ICON_CLOCK, ICON_SPEAKER, ICON_CARDS, ICON_BLOCKS, ICON_DOOM, ICON_NOTES, ICON_CALENDAR, ICON_CONTACTS, ICON_PDF, ICON_MICROPHONE, ICON_TABLE, ICON_WRITER, ICON_BUILT_IN
+    ICON_NETWORK, ICON_CHIP, ICON_USB, ICON_DISK, ICON_SCREEN, ICON_MOUSE, ICON_CLOCK, ICON_SPEAKER, ICON_CARDS, ICON_BLOCKS, ICON_DOOM, ICON_NOTES, ICON_CALENDAR, ICON_CONTACTS, ICON_PDF, ICON_MICROPHONE, ICON_TABLE, ICON_WRITER, ICON_CHESS, ICON_SNAKE, ICON_2048, ICON_FREECELL, ICON_BUILT_IN
 };
 
 /* Draw an icon size x size pixels. */

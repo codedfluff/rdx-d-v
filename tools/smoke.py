@@ -697,6 +697,10 @@ try:
         check("removing a package removes its service", run("pkg remove -y ticker parrot; service", "was removed") and wait_for("rdx> ", 5) and "Ticks" not in log[log.rindex("was removed"):]
               and run("service off long; sleep 1; rm -r /etc/services /etc/services.cfg /Apps shop; rm changed.rdxapp; service reload", "services are known") and wait_for("rdx> ", 5))
 
+        check("tasks at set times: understood, listed, taken away; a missed one is made up for",
+              run('tasks add "0,30 8-18 * * mon-fri" echo hm; tasks add "someday" x', 'tasks: "someday" is no time I understand') and wait_for("rdx> ", 5)
+              and run('tasks add "daily 0:00" "echo made up for > /late.txt"; service stop cron; sleep 1; echo 1000000000 > /etc/tasks.last; service start cron; sleep 2; cat late.txt', "\nmade up for\r\n", 12) and wait_for("rdx> ", 5)
+              and run("tasks off 1; tasks remove 2; tasks; rm /tasks.cfg /late.txt", "1  off ") and wait_for("rdx> ", 5) and "daily 0:00" not in log[log.rindex("1  off "):])
         check("exit leaves the shell and init starts a new one",
               run("set GONE=yes", "rdx> ") and run("exit", "Type 'help'", 10) and wait_for("rdx> ", 5)
               and run("echo [$GONE]", "[]\r\n") and wait_for("rdx> ", 5))
@@ -1266,8 +1270,8 @@ try:
         click_at(135, 300)                  # the terminal again
         type_keys("open monitor\r")
         time.sleep(1.5)
-        click_at(214, 306)                  # sort by name: desktop.exe, files.exe, ...
-        for key in [b"\x81", b"\x81", b"\x81", b"\x88"]:
+        click_at(214, 306)                  # sort by name: cron.exe, desktop.exe, files.exe, ...
+        for key in [b"\x81", b"\x81", b"\x81", b"\x81", b"\x88"]:
             send(key)                       # (desktop.exe is there twice) down to files.exe, Delete: end it
             time.sleep(0.5)
         time.sleep(1.5)
@@ -1808,6 +1812,36 @@ try:
         check("word processor by keyboard: heading, bold, a list, taken back, a table with a new row, saved",
               run("writer --convert /w.docx /w.html; cat /w.html; echo 'THE' END", "THE END\r\n", 10) and wait_for("rdx> ", 5)
               and (lambda s: all(x in s for x in ("<h1>heading</h1>", "<p><b>fat</b> thin</p>", "<ul><li>one</li>", "<li>two</li>", "<p>end</p>", "<td><p>a</p>", "<td><p>e</p>")) and "gone" not in s and s.count("<tr>") == 3)(log[begin:]))
+        # The games: how many ways to play there are, a mate to be found, a well-known deal; a game by mouse; 2048 kept.
+        check("chess: 197281 ways for four half moves, 97862 for three with every special one; a mate that has to be waited for; FreeCell deal 1",
+              run("chess --count 4", "\n197281\r\n", 30) and wait_for("rdx> ", 5)
+              and run("chess --count 3 r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", "\n97862\r\n", 30) and wait_for("rdx> ", 5)
+              and run("chess --best 2 kbK5/pp6/1P6/8/8/8/8/R7 w - - 0 1", "Ra6 (mate in 2)", 15) and wait_for("rdx> ", 5)
+              and run("freecell --deal 1", "JD 2D 9H JC 5D 7H 7C 5H\r\nKD KC 9S 5S AD QC KH 3H") and wait_for("rdx> ", 5))
+        run("echo 'chess=3 0 0' >> ~/desktop.cfg; echo '2048=8 0 0 1 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0' >> ~/desktop.cfg", "rdx> ", 5)
+        run('desktop "chess"', "desktop: running on a", 15)
+        time.sleep(4.0)
+        click_at(438, 550)
+        time.sleep(0.3)
+        click_at(438, 422)
+        time.sleep(4.0)
+        tap("alt-f4")
+        time.sleep(0.5)
+        click_at(38, 783)
+        type_keys("2048\r")
+        time.sleep(2.5)
+        tap("up")
+        time.sleep(1.0)
+        tap("alt-f4")
+        time.sleep(0.5)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        begin = len(log)
+        check("chess by mouse: the computer answers, the game is kept; 2048: two of the same become one",
+              run("cat ~/chess.pgn; grep 2048= ~/desktop.cfg; echo 'THE' END", "THE END\r\n") and wait_for("rdx> ", 5)
+              and re.search(r"\n1\. e4 [KQRBN]?[a-h][1-8x]", log[begin:].replace("\r", "")) and re.search(r"2048=8 4 0 2 ", log[begin:]))
         # Sound files of every kind: decoded, gone about in, found, played one after the other.
         check("MP3, FLAC, Ogg Vorbis and M4A are decoded, and gone about in to the sample",
               run("play -check snd1.mp3 snd2.flac snd3.ogg snd4.m4a snd5.mp3", "snd5.mp3: MP3, 26460 samples, loudness", 30) and wait_for("all right", 5) and wait_for("rdx> ", 5)
@@ -3306,6 +3340,11 @@ try:
         check("sudo asks for the password, and refuses a wrong one", typed("sudo whoami", "nonsense", "\x03", expect="was terminated"))
         wait_for("> ", 5)
         check("with the right one, the program runs as the system", typed("sudo whoami", "first-word", expect="system\r\n") and wait_for("> ", 5))
+        check("a task she set is done with her rights, also one that was missed while the machine was off",
+              run("tasks add 'daily 0:00' 'id > mine.txt; echo x > /etc/hers'", "The next time") and wait_for("> ", 5)
+              and typed("sudo sh -c 'service stop cron; sleep 1; echo 1000000000 > /etc/tasks.last; service start cron'", "first-word", expect="> ")
+              and run("sleep 3; cat mine.txt; ls /etc/hers", "uid=1000(anna) gid=100(users)", 10) and wait_for("> ", 5) and run("tasks log", "not allowed") and wait_for("> ", 5))
+        run("tasks remove 1; rm mine.txt tasks.cfg tasks.log", "> ")
         # Watching everything tells her nothing of what she may not see.
         run(" changes -d -n 3 / > seen & sleep 300ms", "> ")  # (blanks in front: or her history is what changes)
         typed(" sudo sh -c 'mkdir /tmp/shared; echo x > /home/ben/surprise-party; mkdir /home/ben/hidden; echo y > /tmp/shared/open'", "first-word", expect="> ")

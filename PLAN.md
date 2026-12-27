@@ -101,7 +101,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 3.8 All network and local calls sleep until woken instead of retrying (M)
 - [x] 3.9 Timers finer than 10 ms; no ticking when idle, so that an idle RDX uses next to no processor (M)
 - [x] 3.10 Services: described in files, started in order, restarted when they die, `service` and a Control panel page (M)
-- [ ] 3.11 Tasks at set times (cron) (S)
+- [x] 3.11 Tasks at set times (cron) (S)
 - [ ] 3.12 Shared libraries: one copy of `gui`, `ui` and `tls` for all programs (L)
 - [x] 3.13 Clean shutdown: programs are asked to save, files are written, then off (S)
 - [ ] 3.14 Faster start: measure each boot step, do the slow ones side by side (M)
@@ -230,7 +230,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 10.14 Calculator: scientific, programmer's, graphs, units (S)
 - [ ] 10.15 Password manager on top of 4.8 (M)
 - [ ] 10.16 Disk manager: what takes the space, health, formatting of marked RDX disks (M)
-- [ ] 10.17 Games: Snake, Minesweeper with sizes, Chess, 2048, FreeCell (S each)
+- [x] 10.17 Games: Snake, Minesweeper with sizes, Chess, 2048, FreeCell (S each)
 - [ ] 10.18 3D: a software OpenGL subset with a demo and a game (L)
 - [ ] 10.19 Opus sound (M). Its code tables have to come from the standard's text (RFC 6716)
 
@@ -386,3 +386,5 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27: 7.7, WebSocket: all of it was missing. A library (`websocket.h`), the command `ws`, and in pages `WebSocket` and `EventSource`. 35 checks against a server of our own pass here and in another browser; 736,000 damaged streams: nothing found. Not there: compressed messages (permessage-deflate). Not tried: a real chat.
 - 2026-12-27: 10.5, the spreadsheet `sheet`: about 200 functions, number formats, several sheets, charts (columns, bars, lines, pie, points), sorting, filling, printing, .xlsx and .csv both ways. 293 checks on the PC, 217 of them in RDX as well; a chain of 100,000 formulas takes 16 ms, 3,000 look-ups in 100,000 rows about a second (on the PC). Not there: filters, pivot tables, colours that depend on values, macros. Not tried: Excel or LibreOffice opening our files (neither is on this PC), and files they wrote.
 - 2026-12-27, 10.4 the word processor (`writer`): pages as they are printed, kinds of paragraphs, fonts, colours, lists, tables, pictures, links, find and replace, header, footer, page numbers; .docx, .html, .txt both ways, PDF out. 1,500 rounds of 60 random changes each, taken back and done again exactly and unchanged after a trip through a .docx; 429 pages laid out in 27 ms, a typed letter 0.1 ms, 738 kB saved in 0.2 s and opened in 0.04 s (on the PC); 38,955 fuzz tries found nothing. Not tested: files Word or LibreOffice wrote and our files opened there (neither is on this PC); footnotes, comments, columns, text boxes and charts are not known (it says so before saving over a file); no spelling check. On the way: the spreadsheet, too, now writes a file beside the old one before it takes its place.
+- 2026-12-27, 10.17 games: Chess (own rules and opponent, six strengths, hints, PGN and FEN on the clipboard), FreeCell with the well-known numbered deals, Snake, 2048 (Mines had its sizes already). The chess rules give the known number of ways to play for six hard positions (up to 4.9 million each); 111,454 moves by chance written, read and hashed right; it finds its mates. How strong it is against other programs was not measured; no clock, no opening book.
+- 2026-12-27, 3.11 tasks at set times: the service `cron` and the command `tasks` ("daily 7:30", "every 15m", "weekdays 8:00", or five fields); everybody's run with their own rights, what was missed while the machine was off is done once after the start. 42 times checked. Not tried: the change to summer time; there is no window for them yet.

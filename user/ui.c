@@ -36,7 +36,7 @@ int ui_text(canvas *c, int x, int y, const char *text, int size, int bold, unsig
 }
 
 void ui_letters(canvas *c, int x, int y, const char *text, int len, int style, int size, unsigned color) {
-    font_draw(c, x, y, text, len, (style & 7) == 1 ? FACE_SERIF : (style & 7) == 2 ? FACE_MONO : FACE_SANS, !!(style & 8), !!(style & 16), size, color);
+    font_draw(c, x, y, text, len, (style & 7) == 1 ? FACE_SERIF : (style & 7) == 2 ? FACE_MONO : (style & 7) == 3 ? FACE_WIDE : FACE_SANS, !!(style & 8), !!(style & 16), size, color);
 }
 int ui_text_width(const char *text, int size, int bold) { return font_width(FACE_SANS, bold, 0, wanted(size), text, (int)strlen(text)); }
 
@@ -332,6 +332,14 @@ static const Shape SHAPES[ICON_BUILT_IN][24] = {
         {OVAL, 0xFFDF7E, 0xE8A021, {39, 41, 8.5f, 8.5f}}, {OVAL, 0xFFF2C4, 0xFFD25A, {39, 41, 4.5f, 4.5f}}},
     [ICON_USER] = {{BOX, 0xF4F8FC, 0x9FB4CC, {2, 2, 60, 60, 7}}, {BOX, 0x9AD0F5, 0x2A6DB8, {5, 5, 54, 54, 4}}, {OVAL, 0xF8FBFF, 0xDCE8F4, {32, 53, 20, 10}}, {BOX, 0xE6EFF8, 0xC5D8EC, {12, 53, 40, 6, 0}},
         {OVAL, 0xFFFFFF, 0xD3E2F1, {32, 27, 12, 13.5f}}, {BOX, 0xA9BDD4, 0x9FB4CC, {5, 59, 54, 2.5f, 0}}},
+    [ICON_CHESS] = {TILE(0xF6E7CC, 0xE3C79C, 0x6B4A2B), {BOX, 0xB58A63, 0x966C48, {32, 6, 26, 26, 4}}, {BOX, 0xB58A63, 0x966C48, {6, 32, 26, 26, 4}},
+        {OVAL, 0x3A4048, 0x15181C, {32, 19, 8, 8}}, {POLY, 0x3A4048, 0x15181C, {28, 25, 36, 25, 41, 45, 23, 45, -1, -1}}, {BOX, 0x3A4048, 0x15181C, {24, 25, 16, 4, 2}}, {BOX, 0x3A4048, 0x15181C, {18, 44, 28, 8, 3}}, {OVAL, 0x90FFFFFF, 0xE0FFFFFF, {30, 16, 3, 3}}},
+    [ICON_SNAKE] = {TILE(0x2F6B45, 0x15402A, 0x0C2A1A), {LINE, 0x9BE07A, 0x55B34A, {14, 46, 44, 46, 8}}, {LINE, 0x9BE07A, 0x55B34A, {44, 46, 44, 32, 8}}, {LINE, 0x9BE07A, 0x55B34A, {44, 32, 20, 32, 8}}, {LINE, 0x9BE07A, 0x55B34A, {20, 32, 20, 19, 8}}, {LINE, 0x9BE07A, 0x55B34A, {20, 19, 32, 19, 8}},
+        {OVAL, 0xB8F09A, 0x6CC45A, {34, 19, 6.5f, 6.5f}}, {OVAL, 0x10261A, 0x10261A, {35, 17, 1.6f, 1.6f}}, {OVAL, 0xF26A5A, 0xC22E22, {48, 19, 4.5f, 4.5f}}},
+    [ICON_2048] = {TILE(0xCDBFAE, 0xB3A392, 0x7A6B5A), {BOX, 0xF0E6DA, 0xE4D8C8, {10, 10, 21, 21, 4}}, {BOX, 0xF5B27C, 0xE99455, {33, 10, 21, 21, 4}}, {BOX, 0xF5C95E, 0xEBB332, {10, 33, 21, 21, 4}}, {BOX, 0xF27A5E, 0xD9512F, {33, 33, 21, 21, 4}},
+        {LINE, WHITE, WHITE, {39, 38, 48, 38, 2.4f}}, {LINE, WHITE, WHITE, {48, 38, 48, 43, 2.4f}}, {LINE, WHITE, WHITE, {48, 43, 39, 43, 2.4f}}, {LINE, WHITE, WHITE, {39, 43, 39, 49, 2.4f}}, {LINE, WHITE, WHITE, {39, 49, 48, 49, 2.4f}}},
+    [ICON_FREECELL] = {{BOX, 0xA0000000, 0xA0000000, {8, 8, 36, 50, 5}}, {BOX, 0x5FBF7E, 0x1F7A41, {5, 5, 36, 50, 5}}, {BOX, 0x90FFFFFF, 0xB0FFFFFF, {9, 9, 28, 42, 3}}, {BOX, 0xA0000000, 0xA0000000, {23, 14, 36, 48, 5}}, {BOX, WHITE, 0xE8EEF5, {21, 12, 36, 48, 5}},
+        {POLY, 0xE24A3C, 0xB82218, {39, 22, 49, 36, 39, 50, 29, 36, -1, -1}}},
     [ICON_CARDS] = {{BOX, 0xA0000000, 0xA0000000, {10, 9, 34, 48, 5}}, {BOX, 0x5AA6E8, 0x1D4F91, {7, 6, 34, 48, 5}}, {BOX, 0x90FFFFFF, 0xB0FFFFFF, {11, 10, 26, 40, 3}},
         {BOX, 0x8A98AA, 0x8A98AA, {22, 12, 36, 48, 5}}, {BOX, WHITE, 0xEEF2F7, {23, 13, 34, 46, 4}}, {POLY, 0xE24B3B, 0xB3261A, {40, 22, 50, 36, 40, 50, 30, 36, -1, -1}}},
     [ICON_BLOCKS] = {{BOX, 0x24456E, 0x0B1A2E, {4, 4, 56, 56, 7}}, {BOX, 0x7CCBF2, 0x2A8FC4, {24, 9, 15, 15, 3}}, {BOX, 0x7CCBF2, 0x2A8FC4, {24, 25, 15, 15, 3}}, {BOX, 0x7CCBF2, 0x2A8FC4, {40, 25, 15, 15, 3}},
@@ -609,7 +617,7 @@ int ui_icon_for_command(const char *command) {
         {"calc", ICON_CALCULATOR}, {"mines", ICON_MINES}, {"monitor", ICON_MONITOR}, {"control", ICON_CONTROL}, {"settings", ICON_CONTROL},
         {"imgview", ICON_PICTURE}, {"logview", ICON_LOG}, {"desktop", ICON_RDX}, {"about", ICON_RDX}, {"play", ICON_SOUND}, {"volume", ICON_SOUND},
         {"media", ICON_VIDEO}, {"clock", ICON_CLOCK}, {"solitaire", ICON_CARDS}, {"blocks", ICON_BLOCKS}, {"doom", ICON_DOOM},
-        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS}, {"pdf", ICON_PDF}, {"recorder", ICON_MICROPHONE}, {"sheet", ICON_TABLE}, {"writer", ICON_WRITER},
+        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS}, {"pdf", ICON_PDF}, {"recorder", ICON_MICROPHONE}, {"sheet", ICON_TABLE}, {"writer", ICON_WRITER}, {"chess", ICON_CHESS}, {"snake", ICON_SNAKE}, {"2048", ICON_2048}, {"freecell", ICON_FREECELL},
         {"help", ICON_HELP}, {"tour", ICON_RDX}, {"run", ICON_TERMINAL}, {"crashlog", ICON_WARNING}, {"setup", ICON_PROGRAM}, {"copying", ICON_FOLDER},
     };
     char name[60];

@@ -1,3 +1,11 @@
+#### 2048
+push the numbers together.
+
+The arrows push all tiles to one side; two of the same become one of
+twice as much, and a new 2 or 4 appears. Make a 2048 (and go on, if you
+like). Ctrl+Z takes back, N begins anew. The game is there again the
+next time.
+
 #### about
 what this system is. The kernel keeps this as the file /proc/about.
 
@@ -197,6 +205,18 @@ Usage: changes [-d] [-n COUNT] [FOLDER]
   -d  also in the folders in it
   -n  end after so many changes (otherwise with Ctrl+C)
 
+#### chess
+against the computer or somebody beside you.
+
+  chess                      the window
+  chess --count DEPTH [FEN]  how many ways there are to play so many half moves
+  chess --best SECONDS FEN   the best move it finds
+
+Click a piece and where it goes, or drag it. Ctrl+Z takes back, F flips
+the board, H shows a good move, N begins anew. Ctrl+C copies the game as
+text (PGN), Ctrl+Shift+C only the position (FEN); Ctrl+V reads either.
+The game is there again the next time.
+
 #### chmod
 who may do what with a file.
 Usage: chmod [-R] [-v] MODE <file>...     -R what is in folders too, -v say what is changed
@@ -328,6 +348,15 @@ Usage: crashtest null | stack | smash | data | code | divide | thread
        crashtest memory [SECONDS]  take all there is, and keep it that long
        crashtest window [SECONDS]  a window that stops answering for that
                                    long at a key press (0: for good)
+
+#### cron
+starts tasks at their times (see tasks, which changes them). It is
+a service: there is no need to start it.
+
+Everybody's tasks.cfg in their home and /etc/tasks.cfg (the system's) are
+looked at every minute. What fell into a time in which the machine was
+off is done once, soon after the start. A task that still runs is not
+started a second time.
 
 #### cut
 a part of every line: cut -c 1-5, or -f 2,4- with -d for what parts the fields.
@@ -507,6 +536,19 @@ and again; those that start on the same memory must not see any of it.
 
 #### free
 memory in use.
+
+#### freecell
+the card game in which every card lies open.
+
+  freecell [NUMBER]          the window, with that deal
+  freecell --deal NUMBER     prints a deal
+
+Build the four piles at the top right from ace to king, one for each
+suit. In the columns cards go on one of the other colour that is one
+higher; the four places at the top left hold any one card each. Several
+cards move together as far as there is room to do it one by one. Drag
+cards, or double-click one to send it up (or to a free place). Ctrl+Z
+takes a move back, n deals a new game, r the same one again.
 
 #### fsck
 look the RDX disk over: is everything where it should be, and is
@@ -1262,6 +1304,13 @@ and the program reads again (type a line and it is echoed back).
 do nothing for a while: sleep 2, sleep 0.5, sleep 300ms, sleep 5m
 In seconds; or with ms, s, m, h or d behind it. Several are added up.
 
+#### snake
+eat, grow, do not bite yourself.
+
+The arrows (or W A S D) turn; Space stops for a while; N begins anew.
+1, 2 and 3 are how fast it goes. With "Walls" on they hurt; with them off
+it comes out on the other side. The best of each is kept.
+
 #### solitaire
 the card game (Klondike).
 
@@ -1320,6 +1369,21 @@ many files in one: tar -cf all.tar folder, tar -xf all.tar, tar -tf all.tar
 Usage: tar -c|-x|-t [-z] [-v] [-f ARCHIVE] [-C FOLDER] [files]
   -c make   -x take apart   -t list   -v say each name   -z with gzip (found out by
   itself when reading; and .tar.gz and .tgz are written with it)   -O to standard output
+
+#### tasks
+programs that run by themselves at set times.
+Usage: tasks                          what there is, and when it is next
+       tasks add WHEN COMMAND...      a new one
+       tasks remove N                 the number is in the list
+       tasks off N, tasks on N        for a while
+       tasks run N                    now
+       tasks log                      what they printed
+       tasks next WHEN                the next five such times
+WHEN, in quotes: "daily 7:30", "every 15m", "hourly", "weekdays 8:00",
+"monday,friday 18:00", "monthly 9:00", "once 2026-12-31 23:59", or as in
+cron: "0,30 8-18 * * mon-fri". A task missed because the machine was off
+is done after the next start. As the system (sudo tasks ...) they are the
+system's tasks. The list is the file tasks.cfg, in the home folder.
 
 #### tee
 copy standard input to standard output and also into files.
