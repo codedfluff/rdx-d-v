@@ -97,7 +97,10 @@ In the window: click the address bar (or Ctrl+L), type an address or what
 to search for, Enter. The buttons beside it go back (Backspace), forward,
 load the page again (Ctrl+R) and go home. Tabs: Ctrl+T or + makes one,
 Ctrl+W, a middle click or its x closes one, Ctrl+Shift+T brings it back,
-Ctrl+Tab and Ctrl+1 to 9 go to another. The star (Ctrl+D) keeps a page
+Ctrl+Tab and Ctrl+1 to 9 go to another. Ctrl+N is another window,
+Ctrl+Shift+N a private one: no history, cookies, stored pages or list of
+tabs stay from it (what is saved from it stays, and the sites and the
+network still see who asks). The star (Ctrl+D) keeps a page
 as a bookmark, shown in a bar under the address (Ctrl+Shift+B: not); the
 button with three lines (Ctrl+Shift+O) lists them and the pages visited; Ctrl or the middle button with a
 link opens it in a tab behind this one. The bar at the bottom says where
@@ -107,7 +110,7 @@ Home/End or the scroll bar. Click links, buttons, checkboxes; click a
 text field and type; Enter in a field submits its form; Tab moves to the
 next field.
 
-Usage: browser [address]          open a window (default: home.html)
+Usage: browser [--private] [address]          open a window (default: home.html)
        browser --dump <address>   print the page as text (for scripts)
        browser --print <address> <file.pdf>   print it into a PDF file
 
@@ -930,27 +933,30 @@ Usage: open <program> [arguments]   a text program gets its own terminal
 Returns at once: what it opened carries on by itself.
 
 #### paint
-draw with the mouse. RDX's first graphical program.
-Usage: paint [picture]     (or paint --screen)
+draw and change pictures: layers, transparency, brushes, shapes,
+writing.
+Usage: paint [picture]
+       paint --info PICTURE    (its size and layers, in the terminal)
+       paint --screen          (over the whole screen: a simple one, which
+                               also works without the desktop)
 
-On the desktop it opens a window; otherwise (or as `paint --screen`) it
-takes over the whole screen (the text console comes back when it
-exits). The left button draws with the chosen tool: pencil, line, box,
-ellipse, fill or eraser; the right button always rubs out.
+Tools (left): choose a part with a box, an oval, freely (Lasso) or by its
+colour (Alike); Shift adds to it, Alt takes away. Move takes what is
+chosen (or the whole layer) along; its corners change its size (Shift:
+freely). Brush, Pencil, Eraser, Fill, Fade (from the first colour to the
+second), Pick (the colour under the pointer), shapes and Text. The right
+button paints with the second colour.
 
-Arrow draws an arrow, Text writes where you click. Choose marks a part:
-Ctrl+C copies it, Ctrl+X cuts it out, dragging it moves it, Delete rubs
-it out; Ctrl+V puts in what was copied, to be dragged to its place.
-(Ctrl+C with nothing chosen copies the whole drawing.)
+Layers (right): each can be hidden, weaker, or mixed with those below in
+other ways. Menus at the top: Picture, Part, Layer, Looks.
 
-Keys: p l a b o f t m e choose the tool, 1-8 a colour, + and - the brush size,
-Ctrl+Z and Ctrl+Y undo and redo, c clears the picture, Ctrl+O opens one,
-s saves it as a PNG (it asks where, the first time; as paint.ppm without
-the desktop), q or Esc quits.
-
-How it draws: the drawing is a picture in memory of its own (`paper`).
-What changed of it is copied under the toolbar into `view` (the window's
-pixels, or a picture of the whole screen), and from there shown.
+Keys: b brush, p pencil, e eraser, f fill, g fade, i pick, l line, a arrow, r box,
+u round box, o ellipse, t text, m choose, n oval, j lasso, w alike, v move; x changes the two colours over,
+1-8 a colour, [ and ] the size; + and - or Ctrl+wheel look closer or from
+further away, 0 all of it, the middle button moves the paper.
+Ctrl+Z and Ctrl+Y undo and redo, Ctrl+C, X, V copy, cut, paste, Ctrl+A all,
+Ctrl+D nothing chosen, Delete rubs out; Ctrl+N, O, S, P: new, open, save, print.
+Files: .ora keeps the layers (Krita and GIMP know it), .png and .jpg do not.
 
 #### panic
 make the kernel panic on purpose, to see what that looks like.
@@ -1586,6 +1592,16 @@ Usage: unzip [-l] [-t] [-p] [-o] [-q] ARCHIVE [names] [-d FOLDER]
 
 #### uptime
 time since boot. The kernel keeps this as the file /proc/uptime.
+
+#### usage
+how long each program was used, and time to work undisturbed.
+Usage: usage                      the window: seven days, and what was
+                                  used on the one that is chosen
+       usage --list [DAYS]        the same as text (today, or DAYS days)
+       usage --focus MINUTES      no notifications for so long (0: stop)
+       usage --forget             begin anew
+What is counted is the program in front while somebody is there. It
+stays in ~/usage.cfg, for 60 days, and goes nowhere else.
 
 #### usb
 USB controllers, keyboards and drives. The kernel keeps this as the file /proc/usb.

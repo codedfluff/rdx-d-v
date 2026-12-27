@@ -773,9 +773,12 @@ typedef struct { const char *name; unsigned color; } Color;
 static const Color MARKS[] = {{"Yellow", 0xFFF06A}, {"Orange", 0xFBCB9A}, {"Red", 0xF6B1AC}, {"Green", 0xBDE6B0}, {"Blue", 0xB6D5F6}, {"Purple", 0xD9C8F0}, {"Grey", 0xDDE2E8}, {"Black", 0x000000}};
 static const Color INKS[] = {{"Black", 0x000000}, {"Red", 0xC02A20}, {"Orange", 0xC76A12}, {"Green", 0x2C7A36}, {"Blue", 0x1D5FA8}, {"Purple", 0x6A3FA0}, {"Grey", 0x66768C}, {"White", 0xFFFFFF}};
 static int color_menu(int x, int y, const Color *c, const char *none) {
-    gui_menu_item items[10] = {{.label = none}, {0}};
+    static unsigned own = 0x1D5FA8;
+    gui_menu_item items[12] = {{.label = none}, {0}};
     for (int i = 0; i < 8; i++) items[i + 2] = (gui_menu_item){.label = c[i].name};
-    int k = gui_menu(win, x, y, items, 10);
+    items[11] = (gui_menu_item){.label = "Another colour..."};
+    int k = gui_menu(win, x, y, items, 12);
+    if (k == 11) return gui_choose_color(win, resized, c == MARKS ? "The colour behind the text" : "The colour of the text", &own, 0) ? (int)(WORD_COLOR | (own & 0xFFFFFF)) : -1;
     return k < 0 ? -1 : k == 0 ? 0 : (int)(WORD_COLOR | c[k - 2].color);
 }
 

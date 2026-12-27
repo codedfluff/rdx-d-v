@@ -436,7 +436,7 @@ static void cache_open(int is_tab) {
         if (cache_writer_tid < 0) cache_room = 0;
         return;
     }
-    if (getenv("BROWSER_NO_CACHE") || sysinfo(&s) || !s.disk_capacity) return;
+    if (is_private || getenv("BROWSER_NO_CACHE") || sysinfo(&s) || !s.disk_capacity) return;
     u64 free_there = s.disk_capacity > s.disk_used ? s.disk_capacity - s.disk_used : 0;
     cache_room = free_there / 4 < CACHE_MOST ? free_there / 4 : CACHE_MOST;
     if (cache_room < (1 << 20)) cache_room = 0;

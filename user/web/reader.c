@@ -340,7 +340,7 @@ static void zoom_look(void) { /* the zoom of the page showing */
 static void zoom_set(int percent) {
     char host[90], path[200];
     zoom_host(current_url, host, sizeof(host));
-    zoom_count = -1; /* (another browser may have changed it) */
+    if (!is_private) zoom_count = -1; /* (another browser may have changed it) */
     int i = zoom_find(host), was = page_height > 0 ? page_height : 1, middle = scroll + view_height() / 2;
     if (percent == 100) {
         if (i >= 0) zooms[i] = zooms[--zoom_count];
@@ -352,6 +352,7 @@ static void zoom_set(int percent) {
         }
         zooms[i].percent = (short)percent;
     }
+    if (is_private) { fit_page(); return; } /* (which site it was is not written down) */
     Buf b = {0};
     char line[120];
     for (int k = 0; k < zoom_count; k++) snprintf(line, sizeof(line), "%d %s\n", zooms[k].percent, zooms[k].host), buf_c(&b, line);

@@ -178,7 +178,7 @@ static App APPS[] = {
     {"Text editor", "notepad", 'e', ICON_EDITOR, "Write notes and programs"},
     {"Writer", "writer", 0, ICON_WRITER, "Letters and texts with pictures and tables; opens and saves .docx"},
     {"Spreadsheet", "sheet", 0, ICON_TABLE, "Tables that work things out, with charts; opens .xlsx and .csv"},
-    {"Paint", "paint", 'p', ICON_PAINT, "Draw pictures"},
+    {"Paint", "paint", 'p', ICON_PAINT, "Draw and change pictures: layers, brushes, shapes, text; opens and saves .ora, .png, .jpg"},
     {"Photos", "photos", 0, ICON_PHOTOS, "Your pictures by month, albums, crop and colours"},
     {"Calculator", "calc", 'c', ICON_CALCULATOR, "Work out sums"},
     {"Mines", "mines", 'g', ICON_MINES, "Find the mines without setting one off"},
@@ -218,6 +218,8 @@ static void redraw(void);
 static int locked_now(void);
 static void shape_pointer(void);
 static void tiles_settings(void); /* (tiles.c) */
+static void usage_settings(void); /* (usage.c) */
+static u64 focus_until;
 static int backgrounds_differ(void); /* (slides.c) */
 static int blanked;                   /* the screen is black until the next input */
 static int overview_now(void);
@@ -1015,6 +1017,7 @@ static void load_settings(void) {
     strcpy(own_path, text);
     slides_settings();
     tiles_settings();
+    usage_settings();
     load_pins();
     bar_icons = gui_setting("taskbar_icons", text, sizeof(text)) == 0 && atoi(text);
     bar_set(gui_setting("taskbar_hides", text, sizeof(text)) == 0 && atoi(text));
@@ -1796,6 +1799,7 @@ static void draw_lock(canvas *v, int ox, int oy) {
 #include "desktop/session.c"
 #include "desktop/again.c"
 #include "desktop/drop.c"
+#include "desktop/usage.c"
 
 static int locked_now(void) { return locked; }
 static int overview_now(void) { return overview; }
@@ -2592,6 +2596,7 @@ int main(int argc, char **argv) {
         bar_look();
         slides_tick();
         tiles_tick();
+        usage_tick();
         shape_pointer(); /* (a window may have come or gone under it) */
         files_tick();
         tip_tick();
@@ -2642,6 +2647,7 @@ int main(int argc, char **argv) {
 
     stickies_save();
     if (quit >= 2) session_save();
+    usage_save();
     /* Log out: every program loses its connection (and so its windows and
        usually itself), and the console gets the screen back. */
     for (int i = 0; i < MAX_CLIENTS; i++) {

@@ -107,7 +107,7 @@ What's in it:
   - files can be dragged from window to window, onto programs, the taskbar,
     the Trash and the desktop (Ctrl copies; resting on a taskbar button
     brings its window up; Esc lets go);
-  - apps: terminal, file manager, web browser, text editor, paint,
+  - apps: terminal, file manager, web browser, text editor, Paint (layers, mixing, shapes, text, transparency; .ora, .png, .jpg),
     calculator (sums as written, whole numbers for programmers, graphs, units), a word processor (.docx, tables, pictures, PDF), a spreadsheet (200 functions, charts, .xlsx and .csv), sound recorder, photos (by month, albums, crop, colours), Mines, Solitaire, FreeCell, Chess, Snake, 2048, Blocks, Doom, a clock with alarms, a music player (library, playlists, covers, equalizer; MP3, FLAC, Ogg Vorbis, M4A), a PDF viewer (own renderer: search, copying, contents, links, locked files), a media player, system
     monitor and image viewer.
 - **Sound:** an Intel HD Audio driver with a mixer, so several programs can

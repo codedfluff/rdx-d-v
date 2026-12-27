@@ -14,7 +14,7 @@ static int sound_len, sound_at;
 static void sound_play(int which) {
     static const struct { int from_ms, tone; } NOTES[3][5] = {
         {{0, 659}, {110, 988}}, {{0, 440}, {170, 330}}, {{0, 392}, {150, 523}, {300, 659}, {480, 784}}};
-    if (!sounds_on || quiet || sound_stream >= 0) return;
+    if (!sounds_on || is_quiet() || sound_stream >= 0) return;
     if (!sound_wave && !(sound_wave = malloc(SOUND_MOST * sizeof(short)))) return;
     memset(sound_wave, 0, SOUND_MOST * sizeof(short));
     sound_len = 0;

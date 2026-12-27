@@ -179,7 +179,7 @@ static void visits_save(int now) {
 static void visit_note(const char *url, const char *title, int failed) {
     static char last[URL_MAX];
     static char last_title[128];
-    if (failed || (strncasecmp(url, "http://", 7) && strncasecmp(url, "https://", 8))) return;
+    if (is_private || failed || (strncasecmp(url, "http://", 7) && strncasecmp(url, "https://", 8))) return;
     int again = !strcmp(url, last);
     if (again && !strcmp(title, last_title)) return;
     snprintf(last, sizeof(last), "%s", url);

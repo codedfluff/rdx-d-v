@@ -3,6 +3,7 @@
    of one program together. A program can put buttons in one, or a line to
    write an answer in (gui_ask); it is told what was chosen. */
 
+static int is_quiet(void); /* (usage.c: that, or a focus time) */
 static int quiet; /* do not disturb: notifications only go into the clock's list */
 
 #include "desktop/sounds.c"
@@ -246,14 +247,14 @@ static Notice *new_notice(const char *program, const char *title, const char *te
 /* Show the newest. */
 static void show_notice(void) {
     const Notice *n = &notices[0];
-    if (!quiet) sound_play(n->icon == ICON_WARNING ? SOUND_WARNING : SOUND_NOTICE);
+    if (!is_quiet()) sound_play(n->icon == ICON_WARNING ? SOUND_WARNING : SOUND_NOTICE);
     if (clock_panel_open()) { /* (it is seen there) */
         touch_panel();
         return;
     }
     notice_unread++;
     touch_taskbar();
-    if (quiet && n->icon != ICON_WARNING) return; /* (it is in the clock's list) */
+    if (is_quiet() && n->icon != ICON_WARNING) return; /* (it is in the clock's list) */
     touch_toasts();
     if (toast_count == TOASTS) remove_toast(0); /* full: the oldest goes */
     Toast *t = &toasts[toast_count++];

@@ -34,7 +34,7 @@ FOUND = os.path.join(HERE, "found")
 LLVM = os.environ.get("LLVM", r"C:\Program Files\LLVM\bin")
 CLANG = os.path.join(LLVM, "clang.exe")
 # target: longest input
-TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000, "pdf": 6000, "sheet": 6000, "words": 6000, "socket": 700, "glsl": 3000, "gl": 1200,
+TARGETS = {"image": 6000, "drawing": 1500, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000, "pdf": 6000, "sheet": 6000, "words": 6000, "socket": 700, "glsl": 3000, "gl": 1200,
            "html": 3000, "css": 2000, "js": 1500, "svg": 2000, "font": 60000, "jsparse": 5000, "regex": 150}
 BROWSER = ("html", "css", "js", "svg", "font", "jsparse", "regex")  # (browser.c here; the others are in targets.c)
 WORDY = ("glsl", "html", "css", "js", "svg", "jsparse", "regex")
@@ -435,6 +435,15 @@ def seeds_glsl():
            "attribute vec4 a; uniform mat4 m; varying float w; void main(){ w = length(a); gl_Position = m * a; }",
            "#version 300 es\nprecision highp float; layout(std140) uniform B { vec3 a; mat2 m[2]; } b; out vec4 o; void main(){ ivec2 p = ivec2(gl_FragCoord.xy); uint h = uint(p.x) * 77u ^ 5u; switch (p.y % 3) { case 0: o = vec4(b.a, 1.); break; default: o.xy = b.m[1] * vec2(h >> 2, ~p.x); } while (o.x > 1.) o.x *= .5; do { o.y--; } while (o.y > 0.); }"]
     return [bytes([0 if "gl_Position" in s else 1]) + s.encode() for s in found + old]
+
+
+def seeds_drawing():
+    layer = b'<layer name="A &amp;amp; B" src="a.png" x="%d" y="0" opacity="0.5" visibility="hidden" composite-op="svg:multiply" selected="true"/>'
+    out = [b'\0<image version="0.0.3" w="30" h="20"><stack>' + layer % 2 + layer % -1 + b'</stack></image>']
+    rng = random.Random(5)
+    for k in range(40):
+        out.append(bytes([1 + k % 3, 60 + k]) + b"".join(bytes([rng.randrange(26)]) + rng.randbytes(7) for _ in range(12)))
+    return out
 
 
 def seeds_sheet():

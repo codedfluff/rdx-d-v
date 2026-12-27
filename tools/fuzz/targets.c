@@ -446,6 +446,81 @@ static void fuzz_screen(const unsigned char *d, size_t n) {
 #undef Cell
 #include "zipfile.h"
 
+/* Layered pictures. First byte 0: the list of layers in an .ora file; else
+   what a person does with a drawing, a few bytes for each thing. */
+#include "drawing.h"
+#include "png.h"
+static void fuzz_drawing(const unsigned char *d, size_t n) {
+    Drawing p;
+    char why[96];
+    if (n < 2) return;
+    if (!d[0]) {
+        static const unsigned dots[6] = {0xFF112233, 0x80445566, 0, 0x01FFFFFF, 0xFF000000, 0xFFFFFFFF};
+        ZipOut z = {0};
+        size_t len;
+        unsigned char *png = png_encode(dots, 3, 2, 3, 1, &len);
+        zip_put(&z, "a.png", png, len), zip_put(&z, "stack.xml", d + 1, n - 1);
+        free(png);
+        unsigned char *all = zip_done(&z, &len);
+        if (all && drawing_from_ora(&p, all, len, why) == 0) {
+            size_t again;
+            unsigned char *one = drawing_ora(&p, &again), *two = NULL;
+            Drawing q;
+            if (one && drawing_from_ora(&q, one, again, why) == 0) {
+                if (q.s.count != p.s.count || q.s.w != p.s.w || q.s.now != p.s.now) __builtin_trap();
+                for (int i = 0; i < q.s.count; i++) if (q.s.layers[i].strength != p.s.layers[i].strength || q.s.layers[i].mode != p.s.layers[i].mode || q.s.layers[i].hidden != p.s.layers[i].hidden) __builtin_trap();
+                drawing_free(&q);
+            } else if (one) __builtin_trap();
+            free(one), free(two);
+            drawing_free(&p);
+        }
+        free(all);
+        if (drawing_tiles()) __builtin_trap();
+        return;
+    }
+    if (drawing_new(&p, 1 + d[1] % 150, 1 + d[1] / 2, d[0] & 2 ? 0xFFFFFFFF : 0) != 0) return;
+    for (size_t i = 2; i + 7 < n && i < 400; i += 8) {
+        const unsigned char *c = d + i;
+        int x = c[1] - 40, y = c[2] - 40, x2 = c[3] - 40, y2 = c[4] - 40;
+        DrawBrush b = {(unsigned)c[5] << 24 | (unsigned)c[6] << 12 | c[7], c[6] & 1, 1 + c[7] % 60, c[6] % 101};
+        image img = {1 + c[5] % 20, 1 + c[6] % 20, NULL};
+        switch (c[0] % 26) {
+        case 0: if (drawing_begin(&p) == 0) drawing_line(&p, &b, x, y, x2, y2); break;
+        case 1: drawing_line(&p, &b, x, y, x2, y2); break;
+        case 2: if (drawing_begin(&p) == 0) drawing_shape(&p, &b, c[7] % DRAW_SHAPES, c[6] & 2, x, y, x2, y2); break;
+        case 3: drawing_shape(&p, &b, c[7] % DRAW_SHAPES, c[6] & 2, x, y, x2, y2); break;
+        case 4: if (drawing_begin(&p) == 0) drawing_gradient(&p, b.color, ~b.color, c[7] & 1, x, y, x2, y2); break;
+        case 5: drawing_end(&p); break;
+        case 6: drawing_fill(&p, x, y, b.color, c[3], c[4] & 1); break;
+        case 7: drawing_choose_shape(&p, c[7] % 3, c[6] & 1 ? DRAW_ELLIPSE : DRAW_BOX, x, y, x2, y2); break;
+        case 8: { float at[8]; for (int k = 0; k < 8; k++) at[k] = c[k] * 0.7f - 20; drawing_choose_around(&p, c[7] % 3, at, 1 + c[6] % 4); break; }
+        case 9: drawing_choose_alike(&p, c[7] % 3, x, y, c[3], c[4] & 1); break;
+        case 10: drawing_choose_others(&p); break;
+        case 11: drawing_lift(&p, c[1] & 1); break;
+        case 12: p.lx = x, p.ly = y; drawing_lift_size(&p, c[3], c[4]); break;
+        case 13: drawing_put_down(&p); break;
+        case 14: if ((img.pixels = calloc((size_t)(img.width * img.height), 4))) { memset(img.pixels, c[7], (size_t)(img.width * img.height) * 4); drawing_paste(&p, &img, x, y); free(img.pixels); } break;
+        case 15: if (drawing_copy(&p, c[1] & 1, &img) == 0) free(img.pixels); break;
+        case 16: drawing_erase(&p); break;
+        case 17: c[1] & 1 ? drawing_layer_add(&p, NULL) : drawing_layer_copy(&p); break;
+        case 18: c[1] & 1 ? drawing_layer_remove(&p) : drawing_layer_move(&p, (int)(c[2] % 5) - 2); break;
+        case 19: c[1] & 1 ? drawing_join_all(&p) : (void)drawing_layer_join(&p); break;
+        case 20: drawing_turn(&p, c[1] % 5); break;
+        case 21: drawing_scale(&p, c[1], c[2]); break;
+        case 22: drawing_paper(&p, c[1], c[2], x2, y2); break;
+        case 23: drawing_look(&p, c[1] % DRAW_LOOKS, (int)c[2] - 128); break;
+        case 24: c[1] & 1 ? drawing_undo(&p) : drawing_redo(&p); break;
+        case 25: p.s.now = c[1] % p.s.count, p.s.layers[p.s.now].hidden = c[2] & 1; break;
+        }
+        if (p.s.now < 0 || p.s.now >= p.s.count || p.s.count > DRAW_LAYERS) __builtin_trap();
+    }
+    image flat;
+    if (drawing_flat(&p, &flat) == 0) image_free(&flat);
+    while (drawing_undo(&p)) {}
+    drawing_free(&p);
+    if (drawing_tiles()) __builtin_trap();
+}
+
 /* Spreadsheets. First byte 0: a formula, on its own and in cells that mean
    each other; 1: .csv; 2: a number format; 3: the parts of an .xlsx, put
    together here, each after a 0; else: an .xlsx as it is. */
@@ -774,6 +849,6 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
     guard_try(data, size);
     TARGET(data, size);
     guard_done();
-    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound, (void)fuzz_pdf, (void)fuzz_sheet, (void)fuzz_words, (void)fuzz_socket, (void)fuzz_glsl, (void)fuzz_gl;
+    (void)fuzz_image, (void)fuzz_drawing, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound, (void)fuzz_pdf, (void)fuzz_sheet, (void)fuzz_words, (void)fuzz_socket, (void)fuzz_glsl, (void)fuzz_gl;
     return 0;
 }

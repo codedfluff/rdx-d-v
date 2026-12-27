@@ -289,6 +289,10 @@ unsigned gui_clipboard_serial(void);
    `parent` got a new size (gui_resized is already done): draw it all.
    parent may be NULL. */
 int gui_choose_file(gui_window *parent, void (*resized)(void), int saving, const char *kinds, char *path, int max);
+/* The window to choose a colour in, beginning with *color (0xRRGGBB; with
+   with_strength 0xAARRGGBB, AA 255 = solid). 1: *color is the new one; 0:
+   given up. parent and resized as above. */
+int gui_choose_color(gui_window *parent, void (*resized)(void), const char *title, unsigned *color, int with_strength);
 /* A menu at (x, y) in the window, for a right click: waits until something
    is chosen and returns its number, or -1 if nothing was. The window must
    have asked for gui_want_hover. A NULL label is a line between items. */

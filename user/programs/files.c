@@ -221,7 +221,7 @@ static int is_picture(const Entry *e) {
 
 static const char *kind_of(const Entry *e) {
     static const char *KINDS[][2] = {
-        {".exe", "Program"}, {".ics", "Calendar"}, {".vcf", "Contacts"}, {".docx", "Document"}, {".xlsx", "Table"}, {".xlsm", "Table"}, {".csv", "Table"}, {".tsv", "Table"}, {".pdf", "PDF document"}, {".txt", "Text"}, {".png", "Picture"}, {".jpg", "Picture"}, {".jpeg", "Picture"}, {".gif", "Picture"},
+        {".exe", "Program"}, {".ics", "Calendar"}, {".vcf", "Contacts"}, {".docx", "Document"}, {".ora", "Drawing"}, {".xlsx", "Table"}, {".xlsm", "Table"}, {".csv", "Table"}, {".tsv", "Table"}, {".pdf", "PDF document"}, {".txt", "Text"}, {".png", "Picture"}, {".jpg", "Picture"}, {".jpeg", "Picture"}, {".gif", "Picture"},
         {".ppm", "Picture"}, {".webp", "Picture"}, {".html", "Web page"}, {".htm", "Web page"}, {".c", "C source"}, {".h", "C source"}, {".rx", "rx script"},
         {".rc", "Shell script"}, {".wav", "Sound"}, {".mp4", "Video"}, {".ttf", "Font"}, {".wad", "Doom game or levels"}, {".wad.gz", "Doom game or levels"}, {".cfg", "Settings"}, {".zip", "Archive"}, {".tar", "Archive"}, {".tar.gz", "Archive"}, {".tgz", "Archive"}, {".rdxapp", "Program to install"}, {".theme", "Theme"}, {".pem", "Certificates"},
     };

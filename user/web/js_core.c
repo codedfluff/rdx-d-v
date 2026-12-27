@@ -161,6 +161,10 @@ static void free_args(Value *args, Value *small) {
 static void *js_alloc(size_t size, int kind) {
     if (heap_since_gc > GC_TRIGGER_BYTES) js_gc_during();
     Gc *g = js_oom || !grow((void **)&heap_blocks, &heap_cap, heap_n + 1, sizeof(Gc *)) ? NULL : malloc(size);
+    if (!g && !js_oom && heap_since_gc > ((size_t)1 << 20)) { /* before giving up: what is no longer used */
+        js_gc_during();
+        if (grow((void **)&heap_blocks, &heap_cap, heap_n + 1, sizeof(Gc *))) g = malloc(size);
+    }
     if (!g) {
         oom_size = size;
         js_oom_where(__LINE__);

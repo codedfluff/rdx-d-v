@@ -317,6 +317,9 @@ NET_PORT = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), NetHandler))
 FORUM_CONNECTIONS = set()  # the client ports /forum/ka was asked for on
 
 
+FORUM_ASKED = []  # (address, the cookies that came with it)
+
+
 class ForumHandler(http.server.BaseHTTPRequestHandler):
     """A pretend forum: HTTP/1.1 with kept-open connections and chunked
     replies, a login that sets cookies on a redirect, a meta refresh, a 307."""
@@ -351,6 +354,7 @@ class ForumHandler(http.server.BaseHTTPRequestHandler):
         return f"<html><head><title>{title}</title></head><body>{body}<script>{script}</script></body></html>".encode()
 
     def do_GET(self):
+        FORUM_ASKED.append((self.path, self.headers.get("Cookie") or ""))
         jar = self.cookies()
         if self.path == "/forum/":
             who = "Welcome back, alice" if jar.get("sid") == "s3cret" else "Hello guest"
@@ -591,6 +595,17 @@ def click_at(x, y, button=1):
         x, y = x - sx, y - sy
     mouse(*steps, f"mouse_button {button}", "mouse_button 0")
     time.sleep(0.4)
+
+def drag(x, y, to_x, to_y):
+    click_at(x, y, 0)  # (only goes there)
+    steps = []
+    while (x, y) != (to_x, to_y):
+        sx, sy = max(-100, min(100, to_x - x)), max(-100, min(100, to_y - y))
+        steps.append(f"mouse_move {sx} {sy}")
+        x, y = x + sx, y + sy
+    mouse("mouse_button 1", *steps, "mouse_button 0")
+    time.sleep(0.4)
+
 
 def type_keys(text):
     send(text.encode())
@@ -1976,6 +1991,45 @@ try:
         check(f"a window small in the corner and back, and one that always opens as it was told ({' '.join('x'.join(s) for s in sizes)})",
               len(sizes) == 4 and int(sizes[0][0]) < 45 and sizes[1] == sizes[3] == ("80", "25") and sizes[2] == sizes[0])
         run("rm /t?.txt", "rdx> ", 5)
+        # How long programs were used, and a focus time that ends with a notification.
+        run("usage --forget; usage --focus 1", "rdx> ", 5)
+        kept = run("cat ~/desktop.cfg", "focus_until=", 5) and wait_for("rdx> ", 5)
+        run("desktop calc", "desktop: running on a", 15)
+        time.sleep(6.0)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        begin = len(log)
+        run("usage --list; usage --focus 0; echo 'THE' END", "THE END\r\n", 5)
+        wait_for("rdx> ", 5)
+        said = re.search(r"Today: (\d+) s\r\n  Calculator +(\d+) s", log[begin:])
+        begin = len(log)
+        run("cat ~/desktop.cfg; echo 'THE' END", "THE END\r\n", 5)
+        wait_for("rdx> ", 5)
+        check(f"how long a program was used is counted, and a focus time is kept and stopped ({said and said.group(0).split()[1]} s)",
+              kept and said and 3 <= int(said.group(2)) <= 30 and "focus_until" not in log[begin:])
+        # Paint: a filled ellipse on a layer of its own, saved with its layers, opened again.
+        run("mkdir -p ~/Pictures; rm -f ~/Pictures/drawing.ora", "rdx> ", 5)
+        run("desktop paint", "desktop: running on a", 15)
+        time.sleep(5.0)
+        tap("ctrl-shift-n")
+        type_keys("o2")
+        drag(400, 250, 600, 400)
+        time.sleep(0.5)
+        tap("ctrl-s")
+        time.sleep(2.5)
+        type_keys("\r")
+        time.sleep(2.0)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        begin = len(log)
+        run("paint --info ~/Pictures/drawing.ora; echo 'THE' END", "THE END\r\n", 8)
+        wait_for("rdx> ", 5)
+        said = re.search(r"(\d+) x (\d+), 2 layers\r\n  Paper: 100 %, Normal, 0 % empty\r\n  Layer 2: 100 %, Normal, (\d+) %", log[begin:])
+        check(f"a drawing keeps its layers in its file ({said and said.group(0).split(chr(13))[0]})", said and 80 <= int(said.group(3)) < 100)
         # A taskbar that hides leaves its place to the windows, and comes at the lower edge.
         rows = []
         for hides in "01":
@@ -2631,6 +2685,30 @@ try:
         wait_for("rdx> ", 5)
         check("tabs come back, each page when it is looked at",
               run("cut -f2,3 /.browser/history", f"2\t{big}\r\n2\t{small}\r\n") and wait_for("rdx> ", 5))
+        # A private window leaves nothing behind: no visit, no tabs, no cookies, no stored page.
+        def left_behind():
+            at = len(log)
+            run("ls -aR /.browser; cat /.browser/history /browser.cookies; echo 'THE' END", "THE END\r\n", 10)
+            wait_for("rdx> ", 5)
+            return log[at:]
+        run("rm -f /browser.cookies; echo none > /browser.cookies", "rdx> ")
+        before = left_behind()
+        asked = len(FORUM_ASKED)
+        run(f'desktop "browser --private http://10.0.2.2:{FORUM_PORT}/forum/start"', "desktop: running on a", 15)
+        time.sleep(4.0)
+        tap("ctrl-t")
+        time.sleep(1.0)
+        type_keys(f"http://10.0.2.2:{FORUM_PORT}/forum/\r")
+        time.sleep(3.0)
+        tap("meta_l")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        cookies = [c for path, c in FORUM_ASKED[asked:] if path == "/forum/"]
+        check("a private window leaves nothing behind, and its tabs share their cookies",
+              left_behind() == before and len(cookies) >= 2 and "s3cret" in cookies[-1])
+        run("rm -f /browser.cookies", "rdx> ")
         # Each tab is a program of its own: one crashes and one hangs, the others go on.
         run("rm -f /.browser/bookmarks /.browser/tabs*", "rdx> ")
         run(f'desktop "browser {big}"', "desktop: running on a", 15)

@@ -121,7 +121,7 @@ static const char *tab_name(const Tab *t) { return t->title[0] ? t->title : t->u
 static void draw_strip(void) {
     canvas *c = &win->pixels;
     int w = strip_width(), width = win->width;
-    ui_surface(c, 0, 0, width, STRIP_H, 0, 0xBFD3E9, 0xA9C2DE);
+    ui_surface(c, 0, 0, width, STRIP_H, 0, is_private ? 0x6B5B8E : 0xBFD3E9, is_private ? 0x4E4070 : 0xA9C2DE);
     for (int i = 0; i < tab_count; i++) {
         int x = 6 + i * w, on = i == tab_shown, lit = strip_hot == HOT_TAB + i || strip_hot == HOT_CLOSE + i, tw = w - 3;
         canvas part = {c->pixels, width, STRIP_H, c->stride}; /* (the round corners at the bottom are cut off) */
@@ -141,7 +141,7 @@ static void draw_strip(void) {
     }
     int x = 6 + tab_count * w + 3;
     if (strip_hot == HOT_NEW) ui_surface(c, x, 8, 26, 20, 4, 0xE3EDF8, 0xD3E2F3);
-    ui_text(c, x + 8, 8, "+", 17, 0, tab_count < TABS_MAX ? UI_BLUE : ui_theme(0x8FA3BB));
+    ui_text(c, x + 8, 8, "+", 17, 0, is_private ? 0xFFFFFF : tab_count < TABS_MAX ? UI_BLUE : ui_theme(0x8FA3BB));
     gui_update(win, 0, 0, width, STRIP_H);
 }
 
@@ -258,6 +258,8 @@ static void tab_start(Tab *t) {
 static void window_name(void) {
     Tab *t = shown_tab();
     char title[40] = "Browser";
+    if (is_private) strcpy(title, "Private browser"); /* (the title is in the taskbar: not where one is) */
+    else
     if (t && t->title[0]) {
         snprintf(title, sizeof(title), "Browser - %s", t->title);
         int end = (int)strlen(title), at = end;
@@ -539,6 +541,7 @@ static void page_does(gui_message *m) {
 static char tabs_file[48];
 
 static void tabs_save(int now) {
+    if (is_private) return;
     static unsigned saved;
     static u64 last;
     static char out[TABS_MAX * 1200];
@@ -616,6 +619,7 @@ static int strip_key(int k, int mods) {
             free(old);
         }
     } else if (k == CTRL('W')) tab_close(tab_shown);
+    else if (k == CTRL('N')) gui_launch(mods & MOD_SHIFT ? "browser --private" : "browser");
     else if (k == KEY_PAGE_DOWN || (k == '\t' && !(mods & MOD_SHIFT))) to = (tab_shown + 1) % tab_count;
     else if (k == KEY_PAGE_UP || k == '\t') to = (tab_shown + tab_count - 1) % tab_count;
     else if (k >= '1' && k <= '8') to = k - '1';
@@ -723,7 +727,7 @@ static void keeper_handle(gui_message *m) {
 }
 
 static int keeper(const char *url) {
-    win = gui_window_new_resizable(win_w, win_h, "Browser");
+    win = gui_window_new_resizable(win_w, win_h, is_private ? "Private browser" : "Browser");
     if (!win) return 1;
     snprintf(keeper_name, sizeof(keeper_name), "browser-%d", getpid());
     keeper_listens = local_listen(keeper_name);
@@ -740,7 +744,7 @@ static int keeper(const char *url) {
     if (url && !strncmp(url, "--tabs=", 7)) {
         tabs_reopen(url + 7);
     } else {
-        tabs_of_last_time();
+        if (!is_private) tabs_of_last_time();
         tab_new(-1, url ? url : HOME, "", 0, 0);
         tab_show(0);
     }
@@ -767,7 +771,7 @@ static int keeper(const char *url) {
     tabs_save(1);
     char mine[80];
     snprintf(mine, sizeof(mine), "%s/%s", PLACES_FOLDER, tabs_file);
-    file_replace(mine, home_path(".browser/tabs"));
+    if (!is_private) file_replace(mine, home_path(".browser/tabs"));
     if (there) gui_window_close(win);
     win = NULL;
     while (tab_count) tab_leave(tabs[--tab_count]);

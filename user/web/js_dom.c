@@ -237,24 +237,29 @@ static unsigned dom_epoch; /* changes whenever nodes may have been freed */
    it (see window_alive). */
 static Node **buried;
 static int buried_n, buried_cap;
+static size_t buried_bytes; /* (their texts: a script may put a long one in its place again and again) */
+#define BURIED_MOST ((size_t)4 << 20)
 static int page_paintable; /* what was laid out last can still be drawn */
-
-static void tree_bury(Node *n) {
-    if (js_run_depth > 0 && page_paintable && buried_n < 20000 && grow((void **)&buried, &buried_cap, buried_n + 1, sizeof(Node *))) {
-        buried[buried_n++] = n;
-        return;
-    }
-    if (js_run_depth > 0) page_paintable = 0;
-    free_tree(n);
-}
 
 static void buried_free(void) {
     for (int i = 0; i < buried_n; i++) free_tree(buried[i]);
-    buried_n = 0;
+    buried_n = 0, buried_bytes = 0;
+}
+
+static void tree_bury(Node *n, int seen) {
+    if (!seen) { free_tree(n); return; }
+    for (Node *d = n; d; d = next_in_tree(d, n)) if (d->type == NODE_TEXT) buried_bytes += (size_t)d->text_len;
+    if (js_run_depth > 0 && page_paintable && buried_n < 20000 && buried_bytes < BURIED_MOST && grow((void **)&buried, &buried_cap, buried_n + 1, sizeof(Node *))) {
+        buried[buried_n++] = n;
+        return;
+    }
+    if (js_run_depth > 0) page_paintable = 0, buried_free();
+    free_tree(n);
 }
 
 /* Take a node out of the page for good. */
 static void drop_node(Node *n) {
+    int seen = !(n->type == NODE_TEXT && n->parent && (is(n->parent->tag, "style") || is(n->parent->tag, "script")));
     dom_epoch++;
     detach_node(n); /* (which marks the page changed) */
     for (Node *d = n; d; d = next_in_tree(d, n)) {
@@ -262,7 +267,7 @@ static void drop_node(Node *n) {
         if (d == current_script) current_script = NULL;
     }
     if (subtree_has_wrapper(n)) orphan_add(n);
-    else tree_bury(n);
+    else tree_bury(n, seen);
 }
 
 static void remove_all_children(Node *n) {
@@ -4567,6 +4572,24 @@ static void gc_mark_roots(void) {
     if (native_new_target) gc_push(&native_new_target->gc);
 }
 
+/* When to collect next, with `bytes` alive. */
+static void gc_trigger_set(size_t bytes) {
+    /* As much again as is alive, so that clean-ups cost a big page no more
+       than a small one; but no more than a sixteenth of the free memory
+       when that is short. */
+    sys_info memory;
+    size_t most = GC_TRIGGER_MAX;
+    if (bytes > most && sysinfo(&memory) == 0 && memory.mem_total > memory.mem_used && (memory.mem_total - memory.mem_used) / 16 > most)
+        most = (memory.mem_total - memory.mem_used) / 16;
+    size_t least = GC_TRIGGER_MIN;
+    static size_t all;
+    sys_info si;
+    if (!all) all = sysinfo(&si) == 0 && si.mem_total ? (size_t)si.mem_total : (size_t)1 << 40;
+    if (all / 8 < least) least = all / 8 < (size_t)3 << 20 ? (size_t)3 << 20 : all / 8; /* (a small machine: sooner) */
+    if (all / 4 < most) most = all / 4 < least ? least : all / 4;
+    gc_trigger = bytes < least ? least : bytes > most ? most : bytes;
+}
+
 /* Trace from what is marked, then free what is not. */
 static void gc_finish(void) {
     do {
@@ -4593,14 +4616,7 @@ static void gc_finish(void) {
     }
     heap_n = kept;
     heap_live = live;
-    /* As much again as is alive, so that clean-ups cost a big page no more
-       than a small one; but no more than a sixteenth of the free memory
-       when that is short. */
-    sys_info memory;
-    size_t most = GC_TRIGGER_MAX;
-    if (bytes > most && sysinfo(&memory) == 0 && memory.mem_total > memory.mem_used && (memory.mem_total - memory.mem_used) / 16 > most)
-        most = (memory.mem_total - memory.mem_used) / 16;
-    gc_trigger = bytes < GC_TRIGGER_MIN ? GC_TRIGGER_MIN : bytes > most ? most : bytes;
+    gc_trigger_set(bytes);
     heap_since_gc = 0;
     gc_index_fresh = 0;
 }
@@ -4612,7 +4628,7 @@ static void doomed_push(Node *n) {
     if (grow((void **)&doomed, &doomed_cap, doomed_n + 1, sizeof(Node *))) doomed[doomed_n++] = n;
 }
 static void doomed_free(void) {
-    for (int i = 0; i < doomed_n; i++) tree_bury(doomed[i]);
+    for (int i = 0; i < doomed_n; i++) tree_bury(doomed[i], 1);
     doomed_n = 0;
 }
 
@@ -4907,6 +4923,7 @@ NATIVE(random_uuid) {
 
 static void js_page_start(void) {
     js_init_builtins();
+    gc_trigger_set(0);
     init_dom_names();
     NodeProto = obj_new_raw(CL_OBJECT, ObjectProto);
     DocumentProto = obj_new_raw(CL_OBJECT, NodeProto);

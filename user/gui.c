@@ -970,6 +970,8 @@ int gui_open(const char *path) {
         program = "pdf";
     else if (has_ending(path, ".xlsx") || has_ending(path, ".xlsm") || has_ending(path, ".csv") || has_ending(path, ".tsv"))
         program = "sheet";
+    else if (has_ending(path, ".ora"))
+        program = "paint";
     else if (has_ending(path, ".docx"))
         program = "writer";
     else if (has_ending(path, ".vcf"))

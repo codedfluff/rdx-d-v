@@ -44,6 +44,7 @@ typedef struct {
     size_t len;
     char text[JAR_ROOM];
 } Shared;
+static int is_private; /* a private window: nothing about where one was is written down */
 static Shared *shared; /* NULL: this program is alone (browser --dump) */
 static unsigned jar_seen;
 
@@ -526,7 +527,7 @@ static void cookies_load(void) {
     if (!cookies_loaded) {
         cookies_loaded = 1;
         if (!shared || !shared->version) { /* the first one: from the disk */
-            char *data = read_all(COOKIE_FILE, NULL);
+            char *data = is_private ? NULL : read_all(COOKIE_FILE, NULL);
             if (data) cookies_parse(data, 0);
             free(data);
             cookies_dirty = 0;
@@ -626,7 +627,7 @@ static void jar_out(void) {
 /* Write the jar out if a lasting cookie changed (each save rewrites the
    disk's snapshot, so this is done once per page, not per cookie). */
 static void cookies_save(void) {
-    if (shared ? !shared->dirty : !cookies_dirty) return;
+    if (is_private || (shared ? !shared->dirty : !cookies_dirty)) return;
     jar_lock();
     cookies_load();
     cookies_expire();

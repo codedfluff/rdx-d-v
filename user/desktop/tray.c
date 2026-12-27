@@ -271,8 +271,8 @@ static void draw_volume(canvas *v, int x, int y, int w) {
 static void draw_quick(canvas *v, int x, int y, int w) {
     static const char *NAMES[] = {"Network", "Night light", "Dark colours", "Do not disturb", "Lock", "Part of the screen", "Themes", "All settings"};
     static const int ICONS[] = {ICON_NETWORK, ICON_SCREEN, ICON_RDX, ICON_INFO, ICON_LOCK, ICON_PICTURE, ICON_PAINT, ICON_CONTROL};
-    const char *says[] = {net_lines ? net_text[0] : "", night == 0 ? "Off" : night == 1 ? "On" : "In the evenings", ui_theme_dark() ? "On" : "Off", quiet ? "On" : "Off", "", "Save a picture", ui_color_name(ui_theme_accent()), ""};
-    int on[] = {net_up, night != 0, ui_theme_dark(), quiet, 0, 0, 0, 0};
+    const char *says[] = {net_lines ? net_text[0] : "", night == 0 ? "Off" : night == 1 ? "On" : "In the evenings", ui_theme_dark() ? "On" : "Off", focus_until ? "Focus time" : quiet ? "On" : "Off", "", "Save a picture", ui_color_name(ui_theme_accent()), ""};
+    int on[] = {net_up, night != 0, ui_theme_dark(), is_quiet(), 0, 0, 0, 0};
     for (int i = 0; i < QUICK_COUNT; i++) {
         int tx, ty, tw, th, px, py, pw, ph;
         quick_rect(i, &tx, &ty, &tw, &th);
@@ -383,7 +383,8 @@ static void quick_press(int what) {
         theme_changed();
         return;
     case QUICK_QUIET:
-        quiet = !quiet;
+        quiet = !is_quiet();
+        if (focus_until) focus_until = 0, gui_setting_set("focus_until", NULL);
         gui_setting_set("quiet", quiet ? "1" : "0");
         return;
     }
@@ -496,7 +497,7 @@ static void draw_tray(canvas *v, int ox, int oy) {
     for (int i = 0; i < 3; i++) { /* three little sliders */
         int ly = mid - 5 + i * 5;
         ui_box(v, x + 8, ly, 16, 1, 0, UI_LIGHT, UI_LIGHT);
-        ui_box(v, x + (i == 1 ? 17 : 10 + i), ly - 1, 3, 3, 0, quiet || night ? 0xFFD777 : UI_LIGHT, quiet || night ? 0xFFD777 : UI_LIGHT);
+        ui_box(v, x + (i == 1 ? 17 : 10 + i), ly - 1, 3, 3, 0, is_quiet() || night ? 0xFFD777 : UI_LIGHT, is_quiet() || night ? 0xFFD777 : UI_LIGHT);
     }
     if (layouts_count > 1) {
         const char *brief = layouts_used[layout_now].brief;

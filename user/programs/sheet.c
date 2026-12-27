@@ -1328,11 +1328,15 @@ typedef struct { const char *name; unsigned color; } Color;
 static const Color FILLS[] = {{"Yellow", 0xFFF2A8}, {"Orange", 0xFBD5B0}, {"Red", 0xF6C1BD}, {"Green", 0xCDE8C4}, {"Blue", 0xC7DDF4}, {"Purple", 0xDDD0EE}, {"Grey", 0xE1E5EA}, {"Dark blue", 0x24476F}};
 static const Color INKS[] = {{"Red", 0xC02A20}, {"Orange", 0xC76A12}, {"Green", 0x2C7A36}, {"Blue", 0x1D5FA8}, {"Purple", 0x6A3FA0}, {"Grey", 0x66768C}, {"White", 0xFFFFFF}, {"Black", 0x000000}};
 static void color_menu(int x, int ink) {
-    gui_menu_item items[10] = {{.label = ink ? "As usual" : "None"}, {0}};
+    static unsigned own = 0x1D5FA8;
+    gui_menu_item items[12] = {{.label = ink ? "As usual" : "None"}, {0}};
     const Color *c = ink ? INKS : FILLS;
     for (int i = 0; i < 8; i++) items[i + 2] = (gui_menu_item){.label = c[i].name};
-    int k = gui_menu(win, x, BAR - 4, items, 10);
-    if (k >= 0) each_style(ink ? set_ink : set_fill, k == 0 ? 0 : (int)(COLOR_SET | c[k - 2].color));
+    items[11] = (gui_menu_item){.label = "Another colour..."};
+    int k = gui_menu(win, x, BAR - 4, items, 12);
+    if (k == 11) {
+        if (gui_choose_color(win, resized, ink ? "The colour of the text" : "The colour behind the cells", &own, 0)) each_style(ink ? set_ink : set_fill, (int)(COLOR_SET | (own & 0xFFFFFF)));
+    } else if (k >= 0) each_style(ink ? set_ink : set_fill, k == 0 ? 0 : (int)(COLOR_SET | c[k - 2].color));
 }
 static void format_menu(int x) {
     static const char *const F[][2] = {{"As it is", "General"}, {"1235", "0"}, {"1234.50", "0.00"}, {"1,235", "#,##0"}, {"1,234.50", "#,##0.00"}, {"12%", "0%"}, {"12.35%", "0.00%"}, {"$1,234.50", "$#,##0.00"}, {"1,234.50 \xE2\x82\xAC", "#,##0.00 \xE2\x82\xAC"}, {"\xC2\xA3" "1,234.50", "\xC2\xA3#,##0.00"},

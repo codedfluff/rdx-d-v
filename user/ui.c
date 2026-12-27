@@ -619,7 +619,7 @@ int ui_icon_for_command(const char *command) {
         {"calc", ICON_CALCULATOR}, {"mines", ICON_MINES}, {"monitor", ICON_MONITOR}, {"control", ICON_CONTROL}, {"settings", ICON_CONTROL},
         {"imgview", ICON_PICTURE}, {"logview", ICON_LOG}, {"desktop", ICON_RDX}, {"about", ICON_RDX}, {"play", ICON_SOUND}, {"volume", ICON_SOUND},
         {"media", ICON_VIDEO}, {"clock", ICON_CLOCK}, {"solitaire", ICON_CARDS}, {"blocks", ICON_BLOCKS}, {"doom", ICON_DOOM},
-        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS}, {"pdf", ICON_PDF}, {"recorder", ICON_MICROPHONE}, {"sheet", ICON_TABLE}, {"writer", ICON_WRITER}, {"photos", ICON_PHOTOS}, {"keys", ICON_MOUSE}, {"chess", ICON_CHESS}, {"snake", ICON_SNAKE}, {"2048", ICON_2048}, {"freecell", ICON_FREECELL},
+        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS}, {"pdf", ICON_PDF}, {"recorder", ICON_MICROPHONE}, {"sheet", ICON_TABLE}, {"writer", ICON_WRITER}, {"photos", ICON_PHOTOS}, {"keys", ICON_MOUSE}, {"usage", ICON_CLOCK}, {"chess", ICON_CHESS}, {"snake", ICON_SNAKE}, {"2048", ICON_2048}, {"freecell", ICON_FREECELL},
         {"help", ICON_HELP}, {"tour", ICON_RDX}, {"run", ICON_TERMINAL}, {"crashlog", ICON_WARNING}, {"setup", ICON_PROGRAM}, {"copying", ICON_FOLDER},
     };
     char name[60];
@@ -643,7 +643,7 @@ int ui_icon_for_file(const char *path, int folder) {
         {"~/Documents", ICON_DOCUMENTS}, {"~/Pictures", ICON_PICTURES}, {"~/Music", ICON_MUSIC}, {"~/Downloads", ICON_DOWNLOADS}, {"~/Trash", ICON_TRASH}, {"/", ICON_COMPUTER},
     };
     static const struct { const char *tail; int icon; } KINDS[] = {
-        {".txt", ICON_TEXT}, {".ics", ICON_CALENDAR}, {".vcf", ICON_CONTACTS}, {".pdf", ICON_PDF}, {".xlsx", ICON_TABLE}, {".docx", ICON_WRITER}, {".xlsm", ICON_TABLE}, {".csv", ICON_TABLE}, {".tsv", ICON_TABLE}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
+        {".txt", ICON_TEXT}, {".ics", ICON_CALENDAR}, {".vcf", ICON_CONTACTS}, {".pdf", ICON_PDF}, {".xlsx", ICON_TABLE}, {".docx", ICON_WRITER}, {".ora", ICON_PAINT}, {".xlsm", ICON_TABLE}, {".csv", ICON_TABLE}, {".tsv", ICON_TABLE}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
         {".png", ICON_PICTURE}, {".jpg", ICON_PICTURE}, {".jpeg", ICON_PICTURE}, {".gif", ICON_PICTURE}, {".bmp", ICON_PICTURE}, {".ppm", ICON_PICTURE}, {".webp", ICON_PICTURE},
         {".html", ICON_WEB}, {".htm", ICON_WEB}, {".wav", ICON_SOUND}, {".mp3", ICON_SOUND}, {".flac", ICON_SOUND}, {".ogg", ICON_SOUND}, {".oga", ICON_SOUND}, {".m3u", ICON_SOUND}, {".m4a", ICON_SOUND}, {".mov", ICON_VIDEO}, {".m4v", ICON_VIDEO}, {".mp4", ICON_VIDEO}, {".webm", ICON_VIDEO},
         {".ttf", ICON_FONT}, {".wad", ICON_DOOM}, {".wad.gz", ICON_DOOM}, {".cfg", ICON_SETTINGS_FILE}, {".theme", ICON_PAINT}, {".pem", ICON_CERTIFICATE}, {".log", ICON_LOG}, {".rdxapp", ICON_PROGRAM}, {".zip", ICON_FOLDER}, {".tar", ICON_FOLDER}, {".tgz", ICON_FOLDER}, {".gz", ICON_FOLDER},

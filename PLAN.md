@@ -207,7 +207,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 9.16 Files: tabs, two panes, tags, picture and document previews, bulk rename (M)
 - [x] 9.17 Picture in picture, always on top, window rules (S)
 - [ ] 9.18 Touch and touchpad gestures (M)
-- [ ] 9.19 Focus time, and how long each program was used (S)
+- [x] 9.19 Focus time, and how long each program was used (S)
 - [x] 9.20 Run box (Super+R), Super+X menu, Super+I settings, Super+L lock: every well-known key does what people expect (S)
 
 **Check:** a person who knows Windows finds each of 40 everyday tasks without help.
@@ -222,7 +222,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 10.6 Mail: IMAP and SMTP, several accounts (L)
 - [x] 10.7 Calendar and contacts, with reminders (M)
 - [x] 10.8 Photos: library, crop, colours, albums (M)
-- [ ] 10.9 Paint: layers, shapes, text, selections, transparency (M)
+- [x] 10.9 Paint: layers, shapes, text, selections, transparency (M)
 - [x] 10.10 Music: library, playlists, covers, equalizer; MP3, FLAC, Ogg Vorbis (L)
 - [ ] 10.11 Video: subtitles, speed, more formats (VP9, AV1) (L)
 - [x] 10.12 Sound recorder; a mixer with a slider per program (M)
@@ -393,4 +393,9 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27, part of 9.11: the taskbar can hide by itself (windows then have the whole screen; it comes at the lower edge and with its menus) and can show only icons. Other sides of the screen: still open, many places count on the bottom.
 - 2026-12-27, part of 9.10: a background of one's own can go through its folder (every minute to every day) and be another one on each desktop; read by a thread, made smaller with the mean of its pixels. Found on the way: the button "Your own picture" of the Control panel had done nothing since 2026-12-25 (its number was taken for a search result), and menus opened by the left button closed when the mouse moved before it was let go. Both fixed.
 - 2026-12-27, 9.9, 9.12, 9.17: the pointer has shapes (text, hand, cross, move, not allowed, sizes) that programs ask for (`gui_pointer`) and web pages set (`cursor`), and three colours. Windows share a desktop by themselves (Super+Y, for each desktop; Super+arrows go between them, with Shift they change places, dragging one onto another too, the edge beside the first one sets its share, Super+G lets one float). Window menu: always above the others; small in the corner; always open here, like this. Looked at in screenshots; dragging tiles and their edges by mouse was not tried.
-- 2026-12-27, a script's time limit in the browser is 30 s instead of 8: it is measured by the clock, so on a busy computer honest scripts were stopped (seen twice in the test with 8 processors: the page was cut off at step 130 of 231). A tab is a process of its own and can be stopped by hand after 6 s.
+- 2026-12-27, a script's time limit in the browser is 30 s instead of 8: it is measured by the clock, so a busy computer could stop honest scripts. (Written here before as the reason why the style-sheet page was cut off in the test with 8 processors: that was wrong, see the next line.) A tab is a process of its own and can be stopped by hand after 6 s.
+- 2026-12-27, the style-sheet page that was cut off in the test with 8 processors ran out of memory. Text that scripts replace was kept until the page was laid out again, up to 20,000 pieces however long: a sheet that grew by 1,000 rules one at a time left 35 MB behind. Now what stands in `<style>` and `<script>` goes at once, everything else is limited to 4 MB; garbage is collected sooner on small machines, and once more before a script is stopped. The page passes with 200 MB of memory (before: not always with 256); with 170 MB it still does not.
+- 2026-12-27, 10.9: Paint is new. Layers with eight ways of mixing, transparency, soft brushes, fill and fade, shapes, text, choosing (box, oval, freely, alike), moving and resizing what is chosen, corrections with a live preview, any zoom, 100 steps back. Files: .ora (keeps layers), .png with transparency, .jpg. Tested with 11,794 random runs. Not tried: .ora files from Krita and GIMP, pictures over 16 million pixels (refused), dropping files.
+- 2026-12-27, part of 9.14: one colour chooser for Paint, Writer and the spreadsheet (`gui_choose_color`).
+- 2026-12-27, 9.19: "Time and focus" counts which program is in front (60 days, only on this computer, can be off) and keeps notifications back for a set time.
+- 2026-12-27, part of 11.7: private browser windows (`browser --private`, Ctrl+Shift+N) that write no cookies, history, cache or list of tabs. Settings per site and clearing of data are open.

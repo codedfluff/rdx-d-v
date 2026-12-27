@@ -11,7 +11,10 @@
    to search for, Enter. The buttons beside it go back (Backspace), forward,
    load the page again (Ctrl+R) and go home. Tabs: Ctrl+T or + makes one,
    Ctrl+W, a middle click or its x closes one, Ctrl+Shift+T brings it back,
-   Ctrl+Tab and Ctrl+1 to 9 go to another. The star (Ctrl+D) keeps a page
+   Ctrl+Tab and Ctrl+1 to 9 go to another. Ctrl+N is another window,
+   Ctrl+Shift+N a private one: no history, cookies, stored pages or list of
+   tabs stay from it (what is saved from it stays, and the sites and the
+   network still see who asks). The star (Ctrl+D) keeps a page
    as a bookmark, shown in a bar under the address (Ctrl+Shift+B: not); the
    button with three lines (Ctrl+Shift+O) lists them and the pages visited; Ctrl or the middle button with a
    link opens it in a tab behind this one. The bar at the bottom says where
@@ -21,7 +24,7 @@
    text field and type; Enter in a field submits its form; Tab moves to the
    next field.
 
-   Usage: browser [address]          open a window (default: home.html)
+   Usage: browser [--private] [address]          open a window (default: home.html)
           browser --dump <address>   print the page as text (for scripts)
           browser --print <address> <file.pdf>   print it into a PDF file */
 #include "gui.h"
@@ -3038,7 +3041,7 @@ static void page_menu(int x, int y) {
         if (own) return;
     }
     int web_link = !strncasecmp(link, "http", 4), web_picture = !strncasecmp(picture, "http", 4);
-    enum { M_TAB, M_SAVE, M_COPY, M_PICTURE, M_COPY_PICTURE, M_BACK, M_FORWARD, M_AGAIN, M_COPY_PAGE, M_COPY_TEXT, M_ALL, M_CUT, M_PASTE, M_COPY_IMAGE, M_FIND, M_READER, M_SAVE_PAGE, M_PRINT, M_BIGGER, M_SMALLER };
+    enum { M_TAB, M_SAVE, M_COPY, M_PICTURE, M_COPY_PICTURE, M_BACK, M_FORWARD, M_AGAIN, M_COPY_PAGE, M_COPY_TEXT, M_ALL, M_CUT, M_PASTE, M_COPY_IMAGE, M_FIND, M_READER, M_SAVE_PAGE, M_PRINT, M_BIGGER, M_SMALLER, M_PRIVATE_LINK, M_PRIVATE };
     gui_menu_item items[28];
     int what[28], n = 0;
     SelEnd sel_from, sel_to;
@@ -3063,6 +3066,7 @@ static void page_menu(int x, int y) {
     }
     if (link[0] && (web_link || link[0] == '/')) {
         ADD("Open in a new tab", "Ctrl+click", ICON_BROWSER, 0, M_TAB);
+        if (web_link && !is_private) ADD("Open in a private window", NULL, 0, 0, M_PRIVATE_LINK);
         if (web_link) ADD("Save what it leads to", NULL, ICON_DOWNLOADS, 0, M_SAVE);
         ADD("Copy the link's address", NULL, 0, 0, M_COPY);
         ADD(NULL, NULL, 0, 0, -1);
@@ -3085,12 +3089,20 @@ static void page_menu(int x, int y) {
     ADD("Print...", "Ctrl+P", 0, 0, M_PRINT);
     ADD("Bigger", "Ctrl++", 0, page_zoom >= 400, M_BIGGER);
     ADD("Smaller", "Ctrl+-", 0, page_zoom <= 30, M_SMALLER);
+    ADD(NULL, NULL, 0, 0, -1);
+    ADD("New private window", "Ctrl+Shift+N", 0, 0, M_PRIVATE);
 #undef ADD
     int chosen = gui_menu(win, x, y, items, n);
     if (chosen < 0) return;
     switch (what[chosen]) {
     case M_TAB: tab_ask(TAB_OPEN_BEHIND, link); break;
     case M_SAVE: download_start(link, NULL); break;
+    case M_PRIVATE: gui_launch("browser --private"); break;
+    case M_PRIVATE_LINK: {
+        char *args[] = {"browser", "--private", link, NULL};
+        spawn_args(args, 0, 1, 2);
+        break;
+    }
     case M_PICTURE: download_start(picture, NULL); break;
     case M_COPY_TEXT: sel_copy(); break;
     case M_ALL:
@@ -3339,6 +3351,11 @@ int main(int argc, char **argv) {
     if (getenv("BROWSER_CONSOLE")) console_echo = 1;
     if (getenv("BROWSER_TRACE")) js_trace_throws = 1;
     if (getenv("BROWSER_NOJS")) js_enabled = 0; /* scripts off */
+    if (argc > 1 && !strcmp(argv[1], "--private")) { /* (its tabs hear of it this way, too) */
+        setenv("BROWSER_PRIVATE", "1");
+        argv++, argc--;
+    }
+    is_private = getenv("BROWSER_PRIVATE") != NULL;
     if (argc > 2 && strcmp(argv[1], "--dump") == 0) {
         int r = dump(argv[2], NULL);
         cache_close(0);
