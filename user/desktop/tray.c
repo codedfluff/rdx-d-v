@@ -12,7 +12,7 @@ static key_layout layouts_used[LAYOUTS_USED]; /* those Super+Space goes through;
 static int layouts_count, layout_now;
 #define TRAY_LAYOUT_W (layouts_count > 1 ? 34 : 0)
 
-enum { TRAY_NOTHING, TRAY_SHOW, TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_QUICK, TRAY_LAYOUT, TRAY_RECORD, TRAY_DESK /* + which */ };
+enum { TRAY_NOTHING, TRAY_SHOW, TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_QUICK, TRAY_LAYOUT, TRAY_RECORD, TRAY_MIC, TRAY_DESK /* + which */ };
 
 /* (record.c: while the screen is being recorded) */
 static int rec_client;
@@ -20,7 +20,12 @@ static void draw_record(canvas *v, int x, int y, int lit);
 static void record_stop(void);
 #define TRAY_RECORD_W 72
 
-static int tray_x(void) { return screen.width - TRAY_W - TRAY_LAYOUT_W - (rec_client >= 0 ? TRAY_RECORD_W : 0); }
+static void touch_panel(void);
+static void close_panel(void);
+static void draw_card_button(canvas *v, int x, int y, int w, int h, const char *label, int on);
+#include "mixer.c"
+
+static int tray_x(void) { return screen.width - TRAY_W - TRAY_LAYOUT_W - (rec_client >= 0 ? TRAY_RECORD_W : 0) - (mic_users[0] ? TRAY_MIC_W : 0); }
 
 static int tray_hit(int px) {
     int right = screen.width - TRAY_STRIP;
@@ -32,11 +37,14 @@ static int tray_hit(int px) {
     if (px >= (right -= TRAY_LAYOUT_W)) return TRAY_LAYOUT;
     right -= DESKS * TRAY_DESK_W;
     if (px >= right) return TRAY_DESK + (px - right) / TRAY_DESK_W;
-    if (rec_client >= 0 && px >= right - TRAY_RECORD_W) return TRAY_RECORD;
+    if (rec_client >= 0 && px >= (right -= TRAY_RECORD_W)) return TRAY_RECORD;
+    if (mic_users[0] && px >= right - TRAY_MIC_W) return TRAY_MIC;
     return TRAY_NOTHING;
 }
 
 /* ---- what they show ---- */
+
+static int panel;            /* TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_QUICK, or 0 */
 
 static int volume = 70, muted, sound_card, net_up;
 static char net_text[5][60];
@@ -71,6 +79,8 @@ static void tray_refresh(void) {
         if (v[0]) volume = atoi(v);
         value_of(text, "muted", v, sizeof(v));
         muted = atoi(v);
+        if (panel == TRAY_VOLUME) touch_panel();
+        if (mix_read(text) && panel == TRAY_VOLUME) touch_panel(); /* (it may be higher now, or was) */
         free(text);
     }
     text = read_all("/proc/netinfo", NULL);
@@ -144,7 +154,6 @@ static void draw_network(canvas *v, int x, int y, unsigned color) { /* a screen 
 
 /* ---- the panels ---- */
 
-static int panel;            /* TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_QUICK, or 0 */
 static u64 panel_until;      /* it closes by itself then (0: it does not) */
 static int panel_dragging;   /* the volume is being dragged */
 static int cal_year, cal_month; /* the month the calendar shows */
@@ -170,8 +179,8 @@ static int clock_h(void) {
 }
 
 static void panel_rect(int *x, int *y, int *w, int *h) {
-    *w = panel == TRAY_CLOCK ? CLOCK_W : panel == TRAY_QUICK ? 300 : 260;
-    *h = panel == TRAY_LAYOUT ? 52 + layouts_count * 30 : panel == TRAY_CLOCK ? clock_h() : panel == TRAY_VOLUME ? 84 : panel == TRAY_QUICK ? QUICK_H : 60 + net_lines * 20 + 10;
+    *w = panel == TRAY_CLOCK ? CLOCK_W : panel == TRAY_QUICK || panel == TRAY_VOLUME ? 300 : 260;
+    *h = panel == TRAY_LAYOUT ? 52 + layouts_count * 30 : panel == TRAY_CLOCK ? clock_h() : panel == TRAY_VOLUME ? 84 + (sound_card ? mix_h() : 0) : panel == TRAY_QUICK ? QUICK_H : 60 + net_lines * 20 + 10;
     *x = screen.width - *w - 8;
     *y = work_height() - *h - 6;
 }
@@ -256,11 +265,7 @@ static void draw_volume(canvas *v, int x, int y, int w) {
     snprintf(text, sizeof(text), "Volume %d%%", volume);
     text_at(v, x + 16, y + 12, text, UI_DARK);
     draw_card_button(v, x + w - 84, y + 8, 70, 24, muted ? "Unmute" : "Mute", muted);
-    int bar = w - 32, at = bar * volume / 100;
-    ui_surface(v, x + 16, y + 54, bar, 6, 3, 0xC9D4E1, 0xE1E8F0);
-    if (at > 5) ui_box(v, x + 16, y + 54, at, 6, 3, ui_accent(muted ? 0xAAB6C4 : 0x6DB4EE), ui_accent(muted ? 0x93A1B2 : 0x2C78C4));
-    ui_surface(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0xFFFFFF, 0xD0DAE6);
-    ui_edge(v, x + 16 + at - 6, y + 46, 12, 22, 3, 0x4F6F96);
+    draw_slider(v, x + 16, y + 46, w - 32, volume, muted);
 }
 
 static void draw_quick(canvas *v, int x, int y, int w) {
@@ -297,6 +302,7 @@ static void draw_panel(canvas *v, int ox, int oy) {
             return;
         }
         draw_volume(v, x, y, w);
+        draw_mix(v, x, y + 84, w);
     } else if (panel == TRAY_QUICK) {
         draw_quick(v, x, y, w);
     } else if (panel == TRAY_LAYOUT) {
@@ -345,6 +351,11 @@ static void draw_panel(canvas *v, int ox, int oy) {
 static void panel_volume_to(int px) {
     int x, y, w, h;
     panel_rect(&x, &y, &w, &h);
+    if (panel_dragging > 1) {
+        int i = panel_dragging - 2;
+        if (i < mix_count) mix_set(i, (px - x - 54) * 100 / (w - 76), 0), touch_panel();
+        return;
+    }
     int to = (px - x - 16) * 100 / (w - 32);
     if (to < 0) to = 0;
     if (to > 100) to = 100;
@@ -406,7 +417,10 @@ static int panel_press(int px, int py) {
     }
     if (panel == TRAY_VOLUME || panel == TRAY_QUICK) {
         if (inside(px, py, x + w - 84, y + 8, 70, 24)) set_volume(volume, !muted);
-        else if (sound_card && py > y + 40) {
+        else if (panel == TRAY_VOLUME && py >= y + 84) {
+            if (sound_card) panel_dragging = mix_press(px - x, py - y - 84, w) + 2;
+            if (panel_dragging == 1) panel_dragging = 0;
+        } else if (sound_card && py > y + 40) {
             panel_dragging = 1;
             panel_volume_to(px);
         }
@@ -492,6 +506,7 @@ static void draw_tray(canvas *v, int ox, int oy) {
     }
     x -= DESKS * TRAY_DESK_W;
     if (rec_client >= 0) draw_record(v, x - TRAY_RECORD_W, y, over == TRAY_RECORD);
+    if (mic_users[0]) draw_mic(v, x - (rec_client >= 0 ? TRAY_RECORD_W : 0) - TRAY_MIC_W, y, over == TRAY_MIC);
     for (int i = 0; i < DESKS; i++) {
         int used = 0;
         for (int k = 0; k < window_count; k++) used |= windows[order[k]].desk == i;
@@ -507,6 +522,7 @@ static void tray_click(int what) {
         record_stop();
         return;
     }
+    if (what == TRAY_MIC) what = TRAY_VOLUME;
     if (what == TRAY_SHOW) show_desktop();
     else if (what >= TRAY_DESK) show_desk(what - TRAY_DESK);
     else if (what != TRAY_NOTHING) open_panel(what);

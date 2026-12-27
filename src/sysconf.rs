@@ -19,6 +19,9 @@
 //!                              /proc/displaymodes); kept on the RDX disk too
 //!   sound.volume=0-100         how loud everything is
 //!   sound.muted=0|1            silence, keeping the volume
+//!   sound.programs=music:80,browser:50m   volumes of single programs (m: muted)
+//!   sound.program=music:80     (action) change one of them
+//!   sound.microphone=0|1       may programs hear the microphone?
 //!   disk.eject=1               (action) save, then stop using the USB RDX disk
 //!
 //! Writes are all or nothing: if any line is wrong, nothing changes.
@@ -49,10 +52,12 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("display.mode", "auto"),
     ("sound.volume", "70"),
     ("sound.muted", "0"),
+    ("sound.programs", ""),
+    ("sound.microphone", "1"),
 ];
 
 /// Names that are actions rather than settings.
-const ACTIONS: &[&str] = &["net.renew", "clock.set", "disk.eject", "disk.check", "disk.repair"];
+const ACTIONS: &[&str] = &["sound.program", "net.renew", "clock.set", "disk.eject", "disk.check", "disk.repair"];
 
 static VALUES: IrqLock<Vec<(String, String)>> = IrqLock::new(Vec::new());
 
@@ -128,6 +133,11 @@ fn check(name: &str, value: &str) -> Result<(), &'static str> {
         }
         "sound.volume" => number(value, 0, 100, "sound.volume is 0 to 100"),
         "sound.muted" => number(value, 0, 1, "sound.muted is 0 or 1"),
+        "sound.microphone" => number(value, 0, 1, "sound.microphone is 0 or 1"),
+        "sound.programs" | "sound.program" => match crate::sound::parse_programs(value) {
+            Some(list) if name == "sound.programs" || list.len() == 1 => Ok(()),
+            _ => Err("sound.programs are name:volume with commas between them (music:80,browser:50m)"),
+        },
         "disk.eject" | "disk.check" | "disk.repair" => Ok(()),
         "display.mode" => {
             let mut parts = value.split('x');
@@ -161,6 +171,22 @@ fn set(values: &mut [(String, String)], name: &str, value: &str) {
     }
 }
 
+/// The volume of one program changes: "music:80". At 100 it need not be kept.
+fn set_program(values: &mut Vec<(String, String)>, change: &str) {
+    let name = change.rsplit_once(':').map_or("", |(name, _)| name);
+    let old = get(values, "sound.programs").to_string();
+    let mut list: Vec<&str> = old.split(',').filter(|p| !p.is_empty() && p.rsplit_once(':').map_or("", |(n, _)| n) != name).collect();
+    if !change.ends_with(":100") {
+        list.push(change);
+    }
+    let first = list.len().saturating_sub(64); // (the oldest are forgotten)
+    let new = list[first..].join(",");
+    match values.iter_mut().find(|(n, _)| n == "sound.programs") {
+        Some(entry) => entry.1 = new,
+        None => values.push(("sound.programs".to_string(), new)),
+    }
+}
+
 /// The layout in use is always one of those Super+Space goes through. If
 /// it is not, the list is what changes, or (`list_first`) the layout.
 fn match_layouts(values: &mut Vec<(String, String)>, list_first: bool) {
@@ -190,6 +216,7 @@ fn apply_others(values: &[(String, String)]) {
     keyboard::set_layout(get(values, "input.layout"));
     keyboard::set_ring(get(values, "input.layouts"));
     crate::sound::set_volume(get_number(values, "sound.volume") as u32, get(values, "sound.muted") == "1");
+    crate::sound::set_programs(crate::sound::parse_programs(get(values, "sound.programs")).unwrap_or_default(), get(values, "sound.microphone") != "0");
 }
 
 /// Make the network match the settings.
@@ -259,6 +286,10 @@ pub fn write(data: &[u8]) -> Result<(), &'static str> {
             eject |= name == "disk.eject";
             if name == "disk.check" || name == "disk.repair" {
                 fs::ask_check(name == "disk.repair")?;
+            }
+            if name == "sound.program" {
+                set_program(&mut values, &value);
+                others_changed = true;
             }
             if name == "clock.set" {
                 set_time = value.parse::<u64>().ok();

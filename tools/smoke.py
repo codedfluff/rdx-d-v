@@ -6,8 +6,10 @@ Usage: python tools/smoke.py     (after build.cmd)
 Exit code 0 = all checks passed.
 """
 import base64
+import array
 import codecs
 import filecmp
+import math
 import hashlib
 import os
 import re
@@ -547,6 +549,7 @@ def check(name, passed):
         failures.append(name)
         with open(os.path.join(ROOT, "build", f"serial{TAG}.log"), "w", encoding="utf-8", newline="") as so_far:
             so_far.write(log)  # (should this never end)
+    return passed
 
 
 def mouse(*commands):
@@ -1764,6 +1767,11 @@ try:
         check("PDF pages are drawn as they should be: pictures of all kinds, transparency",
               run("imgview --info /a.png", "checksum a98b65af") and wait_for("rdx> ", 5) and run("imgview --info /b.png", "checksum 916d2f24") and wait_for("rdx> ", 5))
         run("rm /a.png /b.png", "rdx> ")
+        # Sums, whole numbers and units (the same as in the calculator's window and the search).
+        sums = [('"2(3+4)^2 - 10%"', "88.2"), ('"0.1+0.2-0.3"', "0"), ('"sin 30 + sqrt 16"', "4.5"), ('"(-8)^(1/3)"', "-2"), ('"choose(49,6)"', "13983816"), ('"1/3"', "0.333333333333"),
+                ('"5 km in miles"', "3.106855961 miles"), ('"100 f to c"', "37.77777778 \u00b0C"), ('--base 16 "ff and 3c << 4"', "C0"), ('--base 10 "1 << 63"', "-9223372036854775808")]
+        check("calc works out sums, whole numbers and units", all(run(f"calc {what}", f"\n{gives}\r\n") and wait_for("rdx> ", 5) for what, gives in sums)
+              and run('calc "2+"', "calc: Something is missing at the end") and wait_for("rdx> ", 5))
         # The other way round: a text, a picture and a web page become PDF files.
         check("a text and a picture are printed into PDF files",
               run("printf 'One line\\n\\tG\u00f6teborg \u2713\\n' > /t.txt; pdf --make /t.txt /t.pdf", "/t.pdf: 1 page") and wait_for("rdx> ", 5)
@@ -2384,17 +2392,25 @@ try:
         tap("ctrl-t")
         time.sleep(1.5)
         type_keys(f"{pages}/slow.html\r")
-        time.sleep(2.5)
+        until = time.time() + 15
+        while "/slow.bin" not in ASKED_AT and time.time() < until: # (the download takes five seconds from here)
+            time.sleep(0.05)
+        time.sleep(1.0)
+        closed_at = time.time()
         tap("ctrl-w")
         time.sleep(6.5)
         tap("meta_l")
         time.sleep(0.5)
         type_keys("log out\r")
-        check("tabs share their cookies; a closed tab's download comes nevertheless",
+        there = check("tabs share their cookies; a closed tab's download comes nevertheless",
               wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5)
               and run("cut -f2 /.browser/tabs", "jar empty visible\r\njar seen=yes visible\r\n") and wait_for("rdx> ", 5)
               and run("wc -c /Downloads/slow.bin", "200000") and wait_for("rdx> ", 5)
               and run("cat /Downloads/made.txt; echo", "made here\r\n") and wait_for("rdx> ", 5))
+        if not there:
+            print("asked for:", {a: round(at - closed_at, 2) for a, at in ASKED_AT.items() if "slow" in a}, "seconds after closing")
+            run("ls -l /Downloads; dmesg | tail -5; ps", "ps.exe")
+            print(log[-1500:])
         run("rm -rf /.browser /Downloads", "rdx> ")
         # a script that runs for a minute (it is stopped after 8 s): an address typed meanwhile is gone to
         run(f'desktop "browser http://10.0.2.2:{PAGES_PORT}/busy.html?60000"', "desktop: running on a", 15)
@@ -2707,6 +2723,22 @@ try:
         check("volume sets the volume", run("volume 100", "volume 100%") and wait_for("rdx> ", 5)
               and run("cat /proc/settings", "sound.volume=100") and wait_for("rdx> ", 5))
         check("play plays a tone, for as long as it lasts", run("play -tone 440 1000", "rdx> ", 15) and "no sound" not in log[-200:])
+        # Every program has a volume of its own, and what is played can be
+        # recorded: at half volume a quarter as strong (12,000 of 32,768 is 36 %).
+        run("play -tone 440 6000 &", "rdx> ")
+        time.sleep(0.7)
+        check("what is played can be recorded, and a program has its own volume",
+              run("recorder --seconds 1 --playing /p.flac", "1.0 seconds, at most 36% loud") and wait_for("rdx> ", 5)
+              and run("volume play 50", "volume of play 50%") and wait_for("rdx> ", 5)
+              and run("recorder --seconds 1 --playing /p.wav", "1.0 seconds, at most 9% loud") and wait_for("rdx> ", 5)
+              and run("cat /proc/sound", "program\tplay\t50\t0") and wait_for("rdx> ", 5)
+              and run("cat /proc/settings", "sound.programs=play:50") and wait_for("rdx> ", 5)
+              and run("play -check /p.flac /p.wav", "48000 samples") and wait_for("48000 samples", 5) and wait_for("rdx> ", 5) and log[mark:].count("all right") >= 2)
+        run("volume play 100; rm /p.flac /p.wav", "rdx> ")
+        wait_for("rdx> ", 8)
+        check("without a microphone the recorder says so", run("recorder --seconds 1 /m.flac", "RDX finds no microphone") and wait_for("rdx> ", 5))
+        time.sleep(3)
+        run("play -tone 440 1000", "rdx> ", 15)  # (listened to below, once the machine is off)
         # Restart through ACPI. QEMU was started with -no-reboot, so it exits
         # instead of actually booting again.
         send(b"reboot\r")
@@ -2728,6 +2760,30 @@ try:
         tone = left[begins[-1]:heard[-1] + 1] if heard else []
         pitch = sum(1 for a, b in zip(tone, tone[1:]) if a < 0 <= b) * 44100 / max(len(tone), 1)
         check(f"it sounded right: {pitch:.0f} Hz for {len(tone) / 44100:.2f} s", 425 < pitch < 455 and 0.9 < len(tone) / 44100 < 1.15)
+
+    if "inputs" in PARTS:
+        # ================================================================ a microphone
+        # A pretend one: QEMU's sound library reads what it "hears" from a file.
+        heard_from = os.path.join(ROOT, "build", f"heard{TAG}.raw")
+        with open(heard_from, "wb") as f:
+            wave = array.array("h", (int(10000 * math.sin(2 * math.pi * 600 * k / 44100)) for k in range(441) for _ in range(2)))
+            f.write(wave.tobytes() * 6000)
+        os.environ.update(SDL_AUDIODRIVER="disk", SDL_DISKAUDIOFILEIN=heard_from, SDL_DISKAUDIOFILE=os.devnull)
+        start_qemu(extra=["-audiodev", "sdl,id=snd,in.frequency=44100,out.frequency=44100", "-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=snd"])
+        wait_for("rdx> ", 60)
+        mark = len(log)
+        check("the microphone is found and recorded",
+              run("cat /proc/sound", "1 output(s), microphone") and wait_for("microphone\ton", 5) and wait_for("rdx> ", 5)
+              and run("recorder --seconds 2 /m.flac", "2.0 seconds, at most 30% loud", 20) and wait_for("rdx> ", 5)
+              and run("play -check /m.flac", "96000 samples") and wait_for("all right", 5) and wait_for("rdx> ", 5))
+        check("switched off, programs hear nothing",
+              run("setting sound.microphone=0; recorder --seconds 1 /m.flac; setting sound.microphone=1", "1.0 seconds, at most 0% loud", 20) and wait_for("rdx> ", 5))
+        run("recorder --seconds 9 /m.flac &", "rdx> ")
+        time.sleep(1)
+        check("who records is to be seen", run("cat /proc/sound", "recording\trecorder\tmicrophone") and wait_for("rdx> ", 5)
+              and run("pkill recorder; sleep 2; cat /proc/sound", "microphone\ton") and wait_for("rdx> ", 5) and "recording" not in log[log.rindex("microphone\ton"):])
+        stop_qemu()
+        os.remove(heard_from)
 
     if "usb" in PARTS:
         # ================================================================ USB storage

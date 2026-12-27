@@ -8,6 +8,7 @@ rem   run.cmd big        a stronger virtual machine: 4 GB of memory, 8 cores
 rem                      (otherwise 2 GB and 4 cores)
 rem   run.cmd bigger     make the disk bigger first (8 GB; run.cmd bigger 20: 20 GB)
 rem                      (your files stay)
+rem   run.cmd mic        let RDX hear this PC's microphone (otherwise it has none)
 rem Options can be combined: run.cmd nobuild usb
 rem For other sizes set RDX_MEM (such as 6G) and RDX_CORES (16 at most) first.
 rem
@@ -22,6 +23,7 @@ set "USB="
 set "MEM=2G"
 set "CORES=4"
 set "BIGGER="
+set "SOUND=hda-output"
 for %%A in (%*) do (
     if /i "%%A"=="nobuild" set "BUILD=0"
     if /i "%%A"=="usb" set "USB=-device usb-kbd,bus=usb.0"
@@ -29,6 +31,7 @@ for %%A in (%*) do (
     if /i "%%A"=="bigger" set "BIGGER=8"
     if /i "%%A"=="big" set "MEM=4G"
     if /i "%%A"=="big" set "CORES=8"
+    if /i "%%A"=="mic" set "SOUND=hda-duplex"
 )
 if defined RDX_MEM set "MEM=%RDX_MEM%"
 if defined RDX_CORES set "CORES=%RDX_CORES%"
@@ -70,7 +73,7 @@ echo === Booting RDX in QEMU with %MEM% of memory and %CORES% cores (close the Q
     -drive "format=raw,file=fat:rw:build\esp" ^
     -drive "format=raw,file=build\disk.img" ^
     -netdev user,id=net0 -device e1000,netdev=net0 -no-reboot -serial stdio ^
-    -audiodev dsound,id=snd -device ich9-intel-hda -device hda-output,audiodev=snd ^
+    -audiodev dsound,id=snd -device ich9-intel-hda -device %SOUND%,audiodev=snd ^
     -device qemu-xhci,id=usb -device usb-tablet,bus=usb.0 %USB%
 if errorlevel 1 (
     echo.

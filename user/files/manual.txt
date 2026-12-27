@@ -134,13 +134,19 @@ a calendar: this month, cal 2027 (a whole year), cal 3 2027 (March).
 The weeks begin on Monday; -s: on Sunday. Today is in colour.
 
 #### calc
-a calculator in a window.
+a calculator: sums as one writes them, whole numbers for
+programmers, graphs and units.
 
-Click the buttons or type: digits, the point, + - * / and %, Enter or =
-for the result, Backspace to take back a digit, Esc or C to clear.
-Ctrl+C copies the number, Ctrl+V types the one that was copied.
-Each operation applies to the result so far (as on a pocket
-calculator: 2 + 3 * 4 = 20).
+  calc                       the window
+  calc "2(3+4)^2 - 10%"      works it out in the terminal
+  calc "5 km in miles"       units, too
+  calc --base 16 "ff << 4"   whole numbers (64 bits)
+
+Type the sum or press the buttons; Enter works it out, Up brings the ones
+before back. sin cos tan ln log sqrt cbrt abs round min(a,b) gcd(a,b)
+choose(n,k) root(x,n) pi e are known, "ans" is the last result. Ctrl+1 to
+Ctrl+4 choose the page. In the graph the mouse pulls the paper and the
+wheel makes it bigger. Ctrl+C copies the result.
 
 #### calendar
 what happens when: a month or a week, events that come again,
@@ -1049,6 +1055,18 @@ It ends with a click on the red dot in the taskbar, or Ctrl+C. The desktop
 lends its picture (desktop/record.c); what changed in it is written about
 thirty times a second as H.264. There is no sound in it.
 
+#### recorder
+records sound: from the microphone, or what the computer plays.
+
+  recorder                                 the window
+  recorder --seconds N [--playing] [FILE]  records without a window, into
+                                           FILE (.flac or .wav)
+
+Recordings are FLAC files in ~/Documents/Recordings. Space starts and ends
+one, Enter plays the chosen one, F2 gives it another name, Delete puts it
+into the Trash. A part marked in the picture of the sound can be saved by
+itself.
+
 #### renice
 change how much a running program matters.
 Usage: renice [-n] NICENESS PID... (-20: before all others, 0: usual,
@@ -1465,7 +1483,8 @@ USB controllers, keyboards and drives. The kernel keeps this as the file /proc/u
 
 #### volume
 show or set how loud RDX is: volume, volume 40, volume +10,
-volume -10, volume mute, volume unmute.
+volume -10, volume mute, volume unmute. volume music 50 (or mute, unmute)
+is for that program alone.
 
 #### wait
 wait for programs in the background: wait, wait %1

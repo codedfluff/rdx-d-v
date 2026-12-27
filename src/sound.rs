@@ -6,6 +6,10 @@
 //! Programs hand over samples with system call 72 at whatever rate they
 //! have; the mixer converts it. Nothing here uses interrupts.
 //!
+//! Every program has a volume of its own (the sound.programs setting), kept
+//! by its name. Programs can also record: from the microphone (a second ring,
+//! which the card fills), or what all programs together play.
+//!
 //! What is wired to the controller (the "codec" chip) describes itself as a
 //! graph of small parts: converters, mixers, selectors and pins (sockets,
 //! speakers). The driver looks for a way from each analog output pin back to
@@ -36,11 +40,27 @@ const RING: u64 = (PAGES * PAGE_SAMPLES) as u64;
 const AHEAD_FIRST: u64 = RATE * 40 / 1000;
 const AHEAD_MOST: u64 = RATE * 120 / 1000;
 const MAX_STREAMS: usize = 16;
+const MAX_RECORDERS: usize = 8;
+/// The numbers of recordings start here, those of streams at 0.
+const RECORDER: u64 = 0x100;
+/// How much a recording program may leave lying: two seconds.
+const RECORDED_MOST: usize = 2 * RATE as usize;
+/// The ring for the microphone, and how far behind the card it is read (the
+/// last few samples may still be on their way to memory).
+const IN_PAGES: usize = 16;
+const IN_RING: u64 = (IN_PAGES * PAGE_SAMPLES) as u64;
+const BEHIND: u64 = 64;
 
 // ---------------------------------------------------------------- streams
 
 struct Stream {
     pid: u32,
+    /// The program's name, by which its volume is kept.
+    name: String,
+    /// What each sample is multiplied by (of 10,000).
+    gain: i64,
+    /// How loud it was just now (of 2^27), falling slowly.
+    level: i32,
     rate: u32,
     paused: bool,
     /// Samples written but not mixed yet.
@@ -51,8 +71,31 @@ struct Stream {
     end: u64,
 }
 
+/// A program that records: always 48,000 stereo samples a second.
+struct Recorder {
+    pid: u32,
+    name: String,
+    microphone: bool,
+    queue: VecDeque<[i16; 2]>,
+}
+
+impl Recorder {
+    fn push(&mut self, sample: [i16; 2]) {
+        if self.queue.len() >= RECORDED_MOST {
+            self.queue.pop_front(); // (it does not keep up: the oldest is lost)
+        }
+        self.queue.push_back(sample);
+    }
+}
+
 struct Mixer {
     ready: bool,
+    /// There is a microphone (or a line input), and programs may hear it.
+    microphone: bool,
+    allowed: bool,
+    recorders: [Option<Recorder>; MAX_RECORDERS],
+    /// The volume (0 to 100) and muted, of the programs that are not at 100.
+    programs: Vec<(String, u32, bool)>,
     streams: [Option<Stream>; MAX_STREAMS],
     /// Samples the card has played, and samples mixed for it, since it started.
     played: u64,
@@ -65,6 +108,10 @@ struct Mixer {
 
 static MIXER: IrqLock<Mixer> = IrqLock::new(Mixer {
     ready: false,
+    microphone: false,
+    allowed: true,
+    recorders: [const { None }; MAX_RECORDERS],
+    programs: Vec::new(),
     streams: [const { None }; MAX_STREAMS],
     played: 0,
     mixed: 0,
@@ -95,7 +142,21 @@ impl Stream {
     }
 }
 
+/// Loudness is heard as a curve: squaring makes the steps feel even.
+fn gain_of(volume: u32, muted: bool) -> i64 {
+    if muted { 0 } else { (volume * volume) as i64 }
+}
+
 impl Mixer {
+    fn gain_for(&self, name: &str) -> i64 {
+        self.programs.iter().find(|p| p.0 == name).map_or(10_000, |p| gain_of(p.1, p.2))
+    }
+
+    fn my_recorder(&mut self, id: u64) -> Option<&mut Recorder> {
+        let pid = sched::current_pid();
+        self.recorders.get_mut(id.checked_sub(RECORDER)? as usize)?.as_mut().filter(|r| r.pid == pid)
+    }
+
     fn mine(&mut self, id: u64) -> Option<&mut Stream> {
         let pid = sched::current_pid();
         self.streams.get_mut(id as usize)?.as_mut().filter(|s| s.pid == pid)
@@ -105,18 +166,73 @@ impl Mixer {
     fn next(&mut self) -> [i16; 2] {
         let mut sum = [0i32; 2];
         let end = self.mixed + 1;
-        for stream in self.streams.iter_mut().flatten().filter(|s| !s.paused) {
-            if let Some(sample) = stream.next() {
+        for stream in self.streams.iter_mut().flatten() {
+            stream.level -= stream.level >> 12;
+            if stream.paused {
+                continue;
+            }
+            if let Some(mut sample) = stream.next() {
+                if stream.gain != 10_000 {
+                    sample = sample.map(|s| (s as i64 * stream.gain / 10_000) as i32);
+                }
                 sum[0] += sample[0];
                 sum[1] += sample[1];
+                stream.level = stream.level.max(sample[0].abs().max(sample[1].abs()) << 12);
                 stream.end = end;
             }
         }
         self.mixed = end;
-        // Loudness is heard as a curve: squaring makes the steps feel even.
-        let gain = if self.muted { 0 } else { (self.volume * self.volume) as i64 };
+        for recorder in self.recorders.iter_mut().flatten().filter(|r| !r.microphone) {
+            recorder.push(sum.map(|s| s.clamp(-32768, 32767) as i16));
+        }
+        let gain = gain_of(self.volume, self.muted);
         sum.map(|s| (s as i64 * gain / 10_000).clamp(-32768, 32767) as i16)
     }
+}
+
+/// The name a program's volume is kept by: that of its file, without .exe.
+fn my_name() -> String {
+    let file = sched::process(sched::current_pid()).map(|p| p.file.clone()).unwrap_or_default();
+    let name = file.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    String::from(name.strip_suffix(".exe").unwrap_or(&name))
+}
+
+/// A new recording for the calling process: from the microphone, or of what
+/// is played. None: no card, no microphone, too many.
+pub fn record(microphone: bool) -> Option<u64> {
+    let (pid, name) = (sched::current_pid(), my_name());
+    let queue = VecDeque::with_capacity(RECORDED_MOST + 1);
+    let mut mixer = MIXER.lock();
+    if !mixer.ready || (microphone && !mixer.microphone) {
+        return None;
+    }
+    let id = mixer.recorders.iter().position(|r| r.is_none())?;
+    mixer.recorders[id] = Some(Recorder { pid, name, microphone, queue });
+    Some(RECORDER + id as u64)
+}
+
+/// How many samples there are to take.
+pub fn recorded(id: u64) -> Option<usize> {
+    MIXER.lock().my_recorder(id).map(|r| r.queue.len())
+}
+
+/// The next samples of a recording, at most `most`.
+pub fn take(id: u64, most: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(most.min(RECORDED_MOST) * 4);
+    while bytes.len() / 4 < most.min(RECORDED_MOST) {
+        // (in portions: the lock holds off interrupts)
+        let mut mixer = MIXER.lock();
+        let recorder = mixer.my_recorder(id)?;
+        let count = recorder.queue.len().min(most - bytes.len() / 4).min(512);
+        for sample in recorder.queue.drain(..count) {
+            bytes.extend_from_slice(&sample[0].to_le_bytes());
+            bytes.extend_from_slice(&sample[1].to_le_bytes());
+        }
+        if count == 0 {
+            break;
+        }
+    }
+    Some(bytes)
 }
 
 /// A new stream for the calling process, or None (no card, too many streams).
@@ -125,13 +241,14 @@ pub fn open(rate: u64) -> Option<u64> {
         return None;
     }
     let queue = VecDeque::with_capacity(rate as usize / 5 + 1);
-    let pid = sched::current_pid();
+    let (pid, name) = (sched::current_pid(), my_name());
     let mut mixer = MIXER.lock();
     if !mixer.ready {
         return None;
     }
     let id = mixer.streams.iter().position(|s| s.is_none())?;
-    mixer.streams[id] = Some(Stream { pid, rate: rate as u32, paused: false, queue, fraction: 0, end: 0 });
+    let gain = mixer.gain_for(&name);
+    mixer.streams[id] = Some(Stream { pid, name, gain, level: 0, rate: rate as u32, paused: false, queue, fraction: 0, end: 0 });
     Some(id as u64)
 }
 
@@ -179,6 +296,13 @@ pub fn clear(id: u64) -> Option<u64> {
 
 pub fn close(id: u64) -> Option<u64> {
     let mut mixer = MIXER.lock();
+    if id >= RECORDER {
+        mixer.my_recorder(id)?;
+        let old = mixer.recorders[(id - RECORDER) as usize].take();
+        drop(mixer);
+        drop(old);
+        return Some(0);
+    }
     mixer.mine(id)?;
     let old = mixer.streams[id as usize].take();
     drop(mixer);
@@ -193,6 +317,36 @@ pub fn set_volume(volume: u32, muted: bool) {
     mixer.muted = muted;
 }
 
+/// The sound.programs setting: "music:80,browser:50m" (m: muted).
+pub fn parse_programs(value: &str) -> Option<Vec<(String, u32, bool)>> {
+    let mut list = Vec::new();
+    for part in value.split(',').filter(|p| !p.is_empty()) {
+        let (name, volume) = part.rsplit_once(':')?;
+        let (volume, muted) = volume.strip_suffix('m').map_or((volume, false), |v| (v, true));
+        let volume = volume.parse::<u32>().ok().filter(|&v| v <= 100)?;
+        if name.is_empty() || name.len() > 40 || !name.bytes().all(|c| c.is_ascii_graphic() && c != b':' && c != b'=') {
+            return None;
+        }
+        list.push((String::from(name), volume, muted));
+    }
+    if list.len() <= 64 { Some(list) } else { None }
+}
+
+/// The volumes of the programs, and whether the microphone may be heard.
+pub fn set_programs(programs: Vec<(String, u32, bool)>, allowed: bool) {
+    let mut mixer = MIXER.lock();
+    let old = core::mem::replace(&mut mixer.programs, programs);
+    mixer.allowed = allowed;
+    for i in 0..MAX_STREAMS {
+        let gain = mixer.streams[i].as_ref().map(|s| mixer.gain_for(&s.name));
+        if let (Some(stream), Some(gain)) = (mixer.streams[i].as_mut(), gain) {
+            stream.gain = gain;
+        }
+    }
+    drop(mixer);
+    drop(old);
+}
+
 /// /proc/sound: name, tab, value.
 pub fn status() -> Vec<String> {
     let mixer = MIXER.lock();
@@ -202,6 +356,21 @@ pub fn status() -> Vec<String> {
     lines.push(format!("muted\t{}", mixer.muted as u32));
     for s in mixer.streams.iter().flatten() {
         lines.push(format!("stream\tprocess {}, {} Hz{}", s.pid, s.rate, if s.paused { ", paused" } else { "" }));
+    }
+    // For the mixer: name, volume, muted, how loud it is just now (0 to 100).
+    let mut named: Vec<&str> = Vec::new();
+    for s in mixer.streams.iter().flatten() {
+        if named.contains(&s.name.as_str()) {
+            continue;
+        }
+        named.push(&s.name);
+        let level = mixer.streams.iter().flatten().filter(|o| o.name == s.name).map(|o| o.level).max().unwrap_or(0);
+        let (volume, muted) = mixer.programs.iter().find(|p| p.0 == s.name).map_or((100, false), |p| (p.1, p.2));
+        lines.push(format!("program\t{}\t{}\t{}\t{}", s.name, volume, muted as u32, (level >> 12) * 100 / 32767));
+    }
+    lines.push(format!("microphone\t{}", if !mixer.microphone { "none" } else if mixer.allowed { "on" } else { "off" }));
+    for r in mixer.recorders.iter().flatten() {
+        lines.push(format!("recording\t{}\t{}", r.name, if r.microphone { "microphone" } else { "what is played" }));
     }
     lines
 }
@@ -233,17 +402,25 @@ const SD_BDL: u64 = 0x18;
 
 /// 48 kHz, 16 bits, two channels.
 const FORMAT: u32 = 0x0011;
-/// The number the card's one stream goes by.
+/// The number the stream that plays goes by, and the one that records.
 const TAG: u32 = 1;
+const IN_TAG: u32 = 2;
+/// The registers of the first input stream.
+const IN_STREAM: u64 = 0x80;
 
 /// The running stream's control register, to stop it when the kernel stops.
 static RUNNING: AtomicU64 = AtomicU64::new(0);
+static HEARING: AtomicU64 = AtomicU64::new(0);
 
 /// Stop the card at once (the ring would be played over and over).
 pub fn silence() {
     let ctl = RUNNING.swap(0, Ordering::Relaxed);
     if ctl != 0 {
         unsafe { (ctl as *mut u32).write_volatile(TAG << 20) };
+    }
+    let ctl = HEARING.swap(0, Ordering::Relaxed);
+    if ctl != 0 {
+        unsafe { (ctl as *mut u32).write_volatile(IN_TAG << 20) };
     }
 }
 
@@ -263,6 +440,9 @@ struct Card {
     speakers: Vec<u32>,
     headphones: Vec<u32>,
     speakers_off: bool,
+    /// The microphone's ring; empty: there is none.
+    heard: Vec<u64>,
+    heard_position: u32,
 }
 
 /// A part of the codec.
@@ -282,6 +462,7 @@ impl Widget {
 }
 
 const CONVERTER: u32 = 0;
+const LISTENER: u32 = 1;
 const MIXER_PART: u32 = 2;
 const SELECTOR: u32 = 3;
 const PIN: u32 = 4;
@@ -344,6 +525,8 @@ impl Card {
             speakers: Vec::new(),
             headphones: Vec::new(),
             speakers_off: false,
+            heard: Vec::new(),
+            heard_position: 0,
         };
 
         // Reset: the codecs report in afterwards.
@@ -411,7 +594,67 @@ impl Card {
         card.w32(s + SD_BDL, list as u32);
         card.w32(s + SD_BDL + 4, (list >> 32) as u32);
         card.w32(s + SD_CTL, TAG << 20);
+        if inputs > 0 && !card.heard.is_empty() && !card.start_hearing(caps & 1 != 0) {
+            card.heard.clear();
+        }
         Ok(card)
+    }
+
+    /// Prepare the ring that the microphone fills. False: it cannot be used.
+    fn start_hearing(&mut self, wide: bool) -> bool {
+        let Some(list) = memory::try_alloc_zeroed_frame() else { return false };
+        self.heard.clear();
+        for i in 0..IN_PAGES as u64 {
+            let Some(page) = memory::try_alloc_zeroed_frame() else { return false };
+            if !wide && (page | list) >> 32 != 0 {
+                return false;
+            }
+            unsafe {
+                ((list + i * 16) as *mut u64).write_volatile(page);
+                ((list + i * 16 + 8) as *mut u64).write_volatile(PAGE_SAMPLES as u64 * 4);
+            }
+            self.heard.push(page);
+        }
+        let s = IN_STREAM;
+        self.w32(s + SD_CTL, 1);
+        wait(20, || self.r32(s + SD_CTL) & 1 != 0);
+        self.w32(s + SD_CTL, 0);
+        if !wait(20, || self.r32(s + SD_CTL) & 1 == 0) {
+            return false;
+        }
+        self.w32(s + SD_CBL, IN_RING as u32 * 4);
+        self.w16(s + SD_LVI, IN_PAGES as u16 - 1);
+        self.w16(s + SD_FMT, FORMAT as u16);
+        self.w32(s + SD_BDL, list as u32);
+        self.w32(s + SD_BDL + 4, (list >> 32) as u32);
+        self.w32(s + SD_CTL, IN_TAG << 20);
+        true
+    }
+
+    fn hear(&mut self, on: bool) {
+        self.w32(IN_STREAM + SD_CTL, IN_TAG << 20 | if on { 2 } else { 0 });
+        HEARING.store(if on { self.regs + IN_STREAM + SD_CTL } else { 0 }, Ordering::Relaxed);
+        self.heard_position = self.r32(IN_STREAM + SD_LPIB) % (IN_RING as u32 * 4) / 4;
+    }
+
+    /// Give what the microphone heard since last time to those who record.
+    fn pass_on(&mut self) {
+        let position = self.r32(IN_STREAM + SD_LPIB) % (IN_RING as u32 * 4) / 4;
+        let new = (position as u64 + IN_RING - self.heard_position as u64) % IN_RING;
+        let mut left = new.saturating_sub(BEHIND);
+        while left > 0 {
+            let count = left.min(128);
+            let mut mixer = MIXER.lock();
+            let allowed = mixer.allowed;
+            for _ in 0..count {
+                let i = self.heard_position as usize;
+                let page = self.heard[i / PAGE_SAMPLES] as *const [i16; 2];
+                let sample = if allowed { unsafe { page.add(i % PAGE_SAMPLES).read_volatile() } } else { [0, 0] };
+                self.heard_position = (self.heard_position + 1) % IN_RING as u32;
+                mixer.recorders.iter_mut().flatten().filter(|r| r.microphone).for_each(|r| r.push(sample));
+            }
+            left -= count;
+        }
     }
 
     fn start_rings(&mut self) -> Result<(), &'static str> {
@@ -552,10 +795,54 @@ impl Card {
                 }
             }
             if !self.speakers.is_empty() || !self.headphones.is_empty() {
+                if self.find_input(&mut parts, default_amp, default_input_amp) {
+                    self.heard.push(0); // (its ring comes when the stream is prepared)
+                }
                 return true;
             }
         }
         false
+    }
+
+    /// Look for the best microphone or line input with a way to a converter,
+    /// and open that way.
+    fn find_input(&mut self, parts: &mut [Widget], default_amp: u32, default_input_amp: u32) -> bool {
+        let mut best: Option<(u32, Vec<(usize, usize)>, u32)> = None;
+        for pin in 0..parts.len() {
+            if parts[pin].kind() != PIN || parts[pin].caps & 1 << 9 != 0 {
+                continue;
+            }
+            let id = parts[pin].id;
+            let pin_caps = self.parameter(id, 0x0C);
+            let wiring = self.command(id, 0xF1C00);
+            let what = wiring >> 20 & 0xF;
+            if pin_caps & 1 << 5 == 0 || wiring >> 30 == 1 || (what != 0xA && what != 0x8) {
+                continue;
+            }
+            // Something plugged in is wanted most, then what is built in; a
+            // microphone before a line input.
+            let tells = pin_caps & 1 << 2 != 0 && wiring >> 8 & 1 == 0;
+            let plugged = tells && self.command(id, 0xF0900) >> 31 != 0;
+            let worth = if plugged { 6 } else if wiring >> 30 == 2 { 4 } else if !tells { 2 } else { 0 } + (what == 0xA) as u32;
+            for listener in 0..parts.len() {
+                let mut path = Vec::new();
+                if parts[listener].kind() == LISTENER
+                    && parts[listener].caps & 1 << 9 == 0
+                    && find_input_path(parts, listener, pin, &mut path)
+                    && best.as_ref().map_or(true, |b| b.0 < worth)
+                {
+                    best = Some((worth, path, if what == 0xA { pin_caps >> 8 & 0xFF } else { 0 }));
+                }
+            }
+        }
+        let Some((_, path, bias)) = best else { return false };
+        for &(at, input) in &path {
+            self.open_part(&mut parts[at], input, default_amp, default_input_amp);
+        }
+        // The pin listens; a microphone gets its supply (80 % or 50 %).
+        let supply = if bias & 1 << 4 != 0 { 4 } else if bias & 1 << 1 != 0 { 1 } else { 0 };
+        self.command(parts[path[path.len() - 1].0].id, 0x70700 | 0x20 | supply);
+        true
     }
 
     /// Let sound through a part, from its input number `input`.
@@ -564,6 +851,12 @@ impl Card {
         if part.kind() == CONVERTER {
             self.command(id, 0x20000 | FORMAT);
             self.command(id, 0x70600 | TAG << 4);
+        } else if part.kind() == LISTENER {
+            self.command(id, 0x20000 | FORMAT);
+            self.command(id, 0x70600 | IN_TAG << 4);
+            if part.inputs.len() > 1 {
+                self.command(id, 0x70100 | input as u32);
+            }
         } else if part.kind() != MIXER_PART && part.inputs.len() > 1 {
             self.command(id, 0x70100 | input as u32);
         }
@@ -656,6 +949,31 @@ fn find_path(parts: &[Widget], at: usize, path: &mut Vec<(usize, usize)>) -> boo
     false
 }
 
+/// The same the other way: from converter `at` back to `pin`.
+fn find_input_path(parts: &[Widget], at: usize, pin: usize, path: &mut Vec<(usize, usize)>) -> bool {
+    if at == pin {
+        path.push((at, 0));
+        return true;
+    }
+    let part = &parts[at];
+    if path.len() > 6 || path.iter().any(|&(p, _)| p == at) || (!path.is_empty() && part.kind() != MIXER_PART && part.kind() != SELECTOR) {
+        return false;
+    }
+    for (i, id) in part.inputs.iter().enumerate() {
+        if part.chosen.is_some_and(|c| c != i) {
+            continue;
+        }
+        if let Some(next) = parts.iter().position(|p| p.id == *id) {
+            path.push((at, i));
+            if find_input_path(parts, next, pin, path) {
+                return true;
+            }
+            path.pop();
+        }
+    }
+    false
+}
+
 // ---------------------------------------------------------------- the mixing task
 
 pub fn start() {
@@ -670,15 +988,17 @@ fn probe() -> Option<Card> {
                 pci::claim(&device, "hda");
                 let id = card.parameter(0, 0);
                 let name = format!(
-                    "Intel HD Audio, codec {:04x}:{:04x}, {} output(s)",
+                    "Intel HD Audio, codec {:04x}:{:04x}, {} output(s){}",
                     id >> 16,
                     id & 0xFFFF,
-                    card.speakers.len() + card.headphones.len()
+                    card.speakers.len() + card.headphones.len(),
+                    if card.heard.is_empty() { "" } else { ", microphone" }
                 );
                 klog::write_fmt(format_args!("[sound] {}\n", name));
                 let mut mixer = MIXER.lock();
                 mixer.card = name;
                 mixer.ready = true;
+                mixer.microphone = !card.heard.is_empty();
                 return Some(card);
             }
             Err(why) => {
@@ -694,6 +1014,7 @@ fn probe() -> Option<Card> {
 fn task() {
     let Some(mut card) = probe() else { return };
     let mut running = false;
+    let mut hearing = false;
     let mut idle_since = 0;
     let mut checked = 0;
     let mut ahead = AHEAD_FIRST;
@@ -703,8 +1024,17 @@ fn task() {
             checked = now;
             card.check_sockets();
             // Streams of programs that ended without closing them.
-            let owners: Vec<u32> = MIXER.lock().streams.iter().flatten().map(|s| s.pid).collect();
+            let owners: Vec<u32> = {
+                let mixer = MIXER.lock();
+                mixer.streams.iter().flatten().map(|s| s.pid).chain(mixer.recorders.iter().flatten().map(|r| r.pid)).collect()
+            };
             for pid in owners.into_iter().filter(|&p| !sched::exists(p)) {
+                for id in 0..MAX_RECORDERS {
+                    let mut mixer = MIXER.lock();
+                    let gone = if mixer.recorders[id].as_ref().is_some_and(|r| r.pid == pid) { mixer.recorders[id].take() } else { None };
+                    drop(mixer);
+                    drop(gone);
+                }
                 for id in 0..MAX_STREAMS {
                     let mut mixer = MIXER.lock();
                     let gone = if mixer.streams[id].as_ref().is_some_and(|s| s.pid == pid) { mixer.streams[id].take() } else { None };
@@ -713,13 +1043,24 @@ fn task() {
                 }
             }
         }
-        let wanted = MIXER.lock().streams.iter().any(|s| s.is_some());
+        let (wanted, listening) = {
+            let mixer = MIXER.lock();
+            let playing = mixer.streams.iter().any(|s| s.is_some()) || mixer.recorders.iter().flatten().any(|r| !r.microphone);
+            (playing, mixer.recorders.iter().flatten().any(|r| r.microphone))
+        };
+        if listening != hearing {
+            card.hear(listening);
+            hearing = listening;
+        }
+        if hearing {
+            card.pass_on();
+        }
         if wanted {
             idle_since = now;
         }
         if !running {
             if !wanted {
-                sched::sleep_ms(20);
+                sched::sleep_ms(if hearing { 5 } else { 20 });
                 continue;
             }
             card.run(true);
@@ -733,6 +1074,10 @@ fn task() {
             let mut mixer = MIXER.lock();
             mixer.played += step;
             if mixer.mixed < mixer.played {
+                let missed = mixer.played - mixer.mixed;
+                for r in mixer.recorders.iter_mut().flatten().filter(|r| !r.microphone) {
+                    (0..missed.min(RATE / 10)).for_each(|_| r.push([0, 0]));
+                }
                 mixer.mixed = mixer.played; // (too late: what was missed stays silent)
                 ahead = (ahead + RATE * 20 / 1000).min(AHEAD_MOST);
             }

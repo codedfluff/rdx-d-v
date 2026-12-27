@@ -4168,7 +4168,8 @@ static int script_runs(Node *n) {
 #define PAGE_SCRIPT_MS 25000
 #define PAGE_SCRIPT_BYTES (64 * 1024 * 1024)
 #define SCRIPT_TREE_FACTOR 4             /* parsed (function bodies wait until called), script takes about this many times its size */
-#define MEMORY_RESERVE (48ull << 20)     /* kept free for laying out and drawing the page, and the stack */
+/* kept free for laying out and drawing the page, and the stack: 48 MB, or a tenth of a small machine's memory */
+#define MEMORY_RESERVE(total) ((total) / 10 < (48ull << 20) ? (total) / 10 : (48ull << 20))
 static u64 page_script_start;
 static size_t page_script_bytes;
 static int page_scripts_skipped;
@@ -4233,11 +4234,11 @@ static int memory_for_script(size_t len) {
     sys_info si;
     if (sysinfo(&si) != 0 || si.mem_total <= si.mem_used) return 1; /* (unknown: try) */
     u64 free_bytes = si.mem_total - si.mem_used + heap_free_bytes() / 2; /* (half: free blocks are of fixed sizes) */
-    if (free_bytes >= (u64)len * SCRIPT_TREE_FACTOR + MEMORY_RESERVE) return 1;
+    if (free_bytes >= (u64)len * SCRIPT_TREE_FACTOR + MEMORY_RESERVE(si.mem_total)) return 1;
     js_gc_during(); /* short: collect garbage first (safe even with scripts on the stack), then look again */
     if (sysinfo(&si) == 0 && si.mem_total > si.mem_used) {
         free_bytes = si.mem_total - si.mem_used + heap_free_bytes() / 2;
-        if (free_bytes >= (u64)len * SCRIPT_TREE_FACTOR + MEMORY_RESERVE) return 1;
+        if (free_bytes >= (u64)len * SCRIPT_TREE_FACTOR + MEMORY_RESERVE(si.mem_total)) return 1;
     }
     if (!memory_low && getenv("BROWSER_TIMING")) {
         size_t in_free_lists = heap_free_bytes();

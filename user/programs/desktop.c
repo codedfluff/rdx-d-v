@@ -35,6 +35,7 @@
 #include "oneline.h"
 #include "png.h"
 #include "ui.h"
+#include "sums.h"
 #include "image.h"
 #include "worldtime.h"
 #include "fileops.h"
@@ -178,6 +179,7 @@ static App APPS[] = {
     {"Trash", "files ~/Trash", 0, ICON_TRASH, "What was deleted; it can be put back"},
     {"Media player", "media", 'v', ICON_VIDEO, "Watch videos, and play single sound files"},
     {"Music", "music", 0, ICON_MUSIC, "Your music by song, album and artist, with playlists and an equalizer"},
+    {"Sound recorder", "recorder", 0, ICON_MICROPHONE, "Record the microphone, or what the computer plays"},
     {"Clock", "clock", 'k', ICON_CLOCK, "Time in other cities, alarms, a timer and a stopwatch"},
     {"Solitaire", "solitaire", 'j', ICON_CARDS, "The card game: build the four suits from ace to king"},
     {"Blocks", "blocks", 'o', ICON_BLOCKS, "Falling blocks: fill rows to clear them"},
@@ -2389,9 +2391,14 @@ int main(int argc, char **argv) {
             }
         }
         int playing = sound_tick();
-        int ready = poll(watch, n, snip_tick(play_tick(moving ? 8 : playing || peek_waits() || tip_at ? 60 : 250)));
+        int ready = poll(watch, n, snip_tick(play_tick(moving ? 8 : playing || peek_waits() || tip_at || (panel == TRAY_VOLUME && mix_count) ? 60 : 250)));
         if (ready == EINTR) continue;
 
+        static u64 levels_at;
+        if (panel == TRAY_VOLUME && mix_count && !panel_dragging && uptime_ms() - levels_at >= 60) {
+            levels_at = uptime_ms();
+            tray_refresh();
+        }
         /* The clock in the corner. */
         u64 second = time_now();
         if (second != last_second) {

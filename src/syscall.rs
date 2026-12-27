@@ -1376,7 +1376,8 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         },
         // sound(what, ...): streams of 16-bit stereo samples (see sound.rs).
         // open(rate); then with a stream's number: write(samples, count),
-        // waiting(), pause(on), clear(), close()
+        // waiting(), pause(on), clear(), close(); record(microphone) gives the
+        // number of a recording, with take(samples, count) and close()
         72 => {
             let answer = match a {
                 0 => sound::open(b),
@@ -1389,6 +1390,11 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 4 => sound::clear(b),
                 5 => sound::close(b),
                 6 => sound::queued(b),
+                7 => sound::record(b != 0),
+                8 => sound::recorded(b).and_then(|there| {
+                    let bytes = sound::take(b, there.min(d as usize))?;
+                    if copy_to_user(c, &bytes) { Some(bytes.len() as u64 / 4) } else { None }
+                }),
                 _ => None,
             };
             answer.unwrap_or(ERROR)

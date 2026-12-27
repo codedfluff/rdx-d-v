@@ -454,6 +454,12 @@ int sound_queued(int id);                       /* the part of those that is not
 int sound_pause(int id, int on);
 int sound_clear(int id);                        /* forget what is waiting */
 int sound_close(int id);
+/* Recording, always 48,000 stereo samples a second: from the microphone (1),
+   or what all programs together play (0). A number for sound_take and
+   sound_close, or -1 (no sound card; no microphone). The desktop shows that
+   somebody listens. */
+int sound_record(int microphone);
+int sound_take(int id, short *stereo, int frames); /* up to that many samples; how many there were (it does not wait), or -1 */
 
 /* ---- keys ----
 

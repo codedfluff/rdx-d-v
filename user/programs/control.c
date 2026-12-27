@@ -60,7 +60,7 @@ static const char *PAGE_ABOUT[PAGES] = {
     "The version, processors, memory and disk", "The adapter, its address, and whether the internet can be reached",
     "The hardware in this computer and its drivers", "What is plugged in, and safe removal", "Disks, and how full the RDX disk is",
     "How many pixels the screen shows", "Shut down, restart, and the screen going black", "Layout, key repeat, pointer and wheel",
-    "How loud RDX is, and a test sound", "The time zone, the clock, and time from the internet", "Background, start-up, your name and the lock screen",
+    "How loud everything is, single programs, and the microphone", "The time zone, the clock, and time from the internet", "Background, start-up, your name and the lock screen",
     "Colours, light or dark, and the glass of the windows",
     "Larger text, icons and pointer, and a magnifier", "Who may use this computer, with a home, a password and a picture each",
     "What was installed, how much room it takes, and removing it", "What works in the background, without a window"};
@@ -83,7 +83,8 @@ static const struct { const char *name, *words; int page; } SETTINGS[] = {
     {"Shut down or restart", "power off reboot turn", PAGE_POWER}, {"Screen goes black when idle", "blank sleep timeout power saving", PAGE_POWER},
     {"Keyboard layout", "language german french spanish russian accents dvorak keys switch", PAGE_INPUT}, {"Key repeat", "keyboard hold delay rate", PAGE_INPUT},
     {"Pointer speed", "mouse cursor fast slow", PAGE_INPUT}, {"Double-click speed", "mouse", PAGE_INPUT}, {"Wheel speed", "mouse scroll", PAGE_INPUT},
-    {"Volume", "sound loud quiet mute speaker", PAGE_SOUND}, {"Test the sound", "speaker sound card beep", PAGE_SOUND},
+    {"Volume", "sound loud quiet mute speaker", PAGE_SOUND}, {"Test the sound", "speaker sound card beep", PAGE_SOUND}, {"Volume of single programs", "mixer sound loud mute", PAGE_SOUND},
+    {"Microphone", "record privacy hear listen", PAGE_SOUND},
     {"Time zone", "clock utc hours", PAGE_TIME}, {"24-hour clock", "12 am pm time", PAGE_TIME}, {"Set the date and time", "clock calendar change", PAGE_TIME},
     {"Internet time", "sync ntp clock", PAGE_TIME}, {"Background", "wallpaper desktop picture colour theme", PAGE_DESKTOP},
     {"Themes", "look appearance style save open", PAGE_THEMES}, {"Dark colours", "night black mode light theme", PAGE_THEMES},
@@ -131,7 +132,7 @@ enum {
     ID_DEVICE = 200,     /* + row */
     ID_MODE = 300,       /* + screen mode */
     ID_FOUND = 400,      /* + row of what the search found */
-    ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST, ID_OWN_PICTURE, ID_SOUNDS,
+    ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST, ID_OWN_PICTURE, ID_SOUNDS, ID_MICROPHONE, ID_LOUD, ID_LOUD_MUTE = ID_LOUD + 4, ID_LOUD_END = ID_LOUD_MUTE + 4,
     ID_THEME = 600,      /* + theme */
     ID_ACCENT = 620,     /* + colour */
     ID_GLASS = 640,      /* + colour */
@@ -1218,21 +1219,55 @@ static void input_click(int id) {
 
 static int volume = 70, muted, volume_dragging;
 static char sound_card[80]; /* empty: there is none */
+static int microphone; /* 0: none, 1: programs may hear it, 2: they may not */
+/* The programs that play something now, and those that are not at 100 %. */
+#define SOUND_ROWS 4
+static struct { char name[42]; int volume, muted, playing; } loud[SOUND_ROWS];
+static int loud_count, loud_dragging = -1;
+
+static void add_loud(const char *name, int to, int mute, int playing) {
+    for (int i = 0; i < loud_count; i++) if (!strcmp(loud[i].name, name)) return;
+    if (loud_count == SOUND_ROWS || strlen(name) >= sizeof(loud[0].name)) return;
+    strcpy(loud[loud_count].name, name);
+    loud[loud_count].volume = to, loud[loud_count].muted = mute, loud[loud_count++].playing = playing;
+}
 
 static void load_sound(void) { /* (each line: name, tab, value) */
     char *text = slurp("/proc/sound");
     sound_card[0] = 0;
+    if (loud_dragging < 0) loud_count = 0;
     for (char *line = text; line && *line;) {
-        char *end = strchr(line, '\n'), *f[2];
+        char *end = strchr(line, '\n'), *f[5];
         if (end) *end = 0;
-        if (split_tabs(line, f, 2) == 2) {
+        int parts = split_tabs(line, f, 5);
+        if (parts >= 2) {
             if (!strcmp(f[0], "card") && strncmp(f[1], "none", 4) && strcmp(f[1], "starting")) snprintf(sound_card, sizeof(sound_card), "%s", f[1]);
             if (!strcmp(f[0], "volume") && !volume_dragging) volume = atoi(f[1]);
             if (!strcmp(f[0], "muted")) muted = atoi(f[1]);
+            if (!strcmp(f[0], "microphone")) microphone = !strcmp(f[1], "on") ? 1 : !strcmp(f[1], "off") ? 2 : 0;
+            if (parts == 5 && !strcmp(f[0], "program") && loud_dragging < 0) add_loud(f[1], atoi(f[2]), atoi(f[3]), 1);
         }
         line = end ? end + 1 : NULL;
     }
     free(text);
+    text = slurp("/proc/settings");
+    char *kept = text ? strstr(text, "sound.programs=") : NULL;
+    for (char *p = kept ? kept + 15 : NULL; p && *p && *p != '\n' && loud_dragging < 0;) {
+        char *end = p, *colon = NULL;
+        while (*end && *end != ',' && *end != '\n') if (*end++ == ':') colon = end - 1;
+        int more = *end == ',', mute = end > p && end[-1] == 'm';
+        *end = 0;
+        if (colon) *colon = 0, add_loud(p, atoi(colon + 1), mute, 0);
+        p = more ? end + 1 : NULL;
+    }
+    free(text);
+}
+
+static void set_loud(int i, int to, int mute) {
+    char text[80];
+    to = to < 0 ? 0 : to > 100 ? 100 : to;
+    snprintf(text, sizeof(text), "sound.program=%s:%d%s\n", loud[i].name, to, mute ? "m" : "");
+    if (file_write("/proc/settings", text, strlen(text)) == 0) loud[i].volume = to, loud[i].muted = mute;
 }
 
 static void set_sound(int to, int mute) {
@@ -1243,7 +1278,11 @@ static void set_sound(int to, int mute) {
 
 #define SLIDER_X (LEFT + 100)
 #define SLIDER_W 340
-static void volume_to(int x) { set_sound((x - SLIDER_X - 6) * 100 / (SLIDER_W - 12), 0); }
+static void volume_to(int x) {
+    int to = (x - SLIDER_X - 6) * 100 / (SLIDER_W - 12);
+    if (loud_dragging >= 0) set_loud(loud_dragging, to, 0);
+    else set_sound(to, 0);
+}
 
 /* Two soft notes, the first on the left and the second on the right. */
 static void test_sound(void) {
@@ -1292,17 +1331,28 @@ static void draw_sound(canvas *c) {
     snprintf(line, sizeof(line), "%d%%", volume);
     ui_text(c, SLIDER_X + SLIDER_W + 16, 58, line, 18, 0, muted ? C_DIM : UI_BLUE);
     tick(c, SLIDER_X, 96, "Mute", muted, 0, ID_MUTE);
-    put(c, LEFT, 132, "The volume keys on a keyboard and the speaker by the clock change it too.", C_DIM);
+    heading(c, 128, "Programs");
+    if (!loud_count) put(c, LEFT, 158, "Nothing plays now. A program that does is here, with a volume of its own.", C_DIM);
+    for (int i = 0; i < loud_count; i++) {
+        int y = 156 + i * 30;
+        ui_icon(c, LEFT, y, 20, !strcmp(loud[i].name, "desktop") ? ICON_RDX : ui_icon_for_command(loud[i].name));
+        ui_text_fit(c, LEFT + 26, y + 2, 70, loud[i].name, UI_SIZE, 0, loud[i].playing ? C_TEXT : C_DIM);
+        ui_slider(c, SLIDER_X, y, SLIDER_W, loud[i].volume, 100, loud[i].muted ? UI_OFF : lit(ID_LOUD + i));
+        hit(SLIDER_X, y - 2, SLIDER_W, 26, ID_LOUD + i);
+        snprintf(line, sizeof(line), "%d%%", loud[i].volume);
+        ui_text(c, SLIDER_X + SLIDER_W + 16, y + 2, line, UI_SIZE, 0, loud[i].muted ? C_DIM : UI_BLUE);
+        tick(c, SLIDER_X + SLIDER_W + 60, y + 1, "Mute", loud[i].muted, 0, ID_LOUD_MUTE + i);
+    }
 
-    heading(c, 172, "Sound card");
-    put(c, LEFT, 202, sound_card[0] ? sound_card : "None that RDX has a driver for (it drives Intel HD Audio).", sound_card[0] ? C_TEXT : C_DIM);
+    heading(c, 284, "Microphone");
+    if (microphone) tick(c, LEFT, 314, "Programs may hear the microphone (a sign in the taskbar shows when one does)", microphone == 1, 0, ID_MICROPHONE);
+    else put(c, LEFT, 314, "None that RDX knows.", C_DIM);
 
-    heading(c, 242, "Try it");
-    button(c, LEFT, 272, 120, "Play a test", ID_SOUND_TEST, sound_card[0] != 0);
-    put(c, LEFT + 134, 277, "Two soft notes: the left speaker, then the right", C_DIM);
-
-    heading(c, 322, "The desktop's sounds");
-    tick(c, LEFT, 354, "A sound at the start and with notifications", sounds, 0, ID_SOUNDS);
+    heading(c, 350, "Try it");
+    button(c, LEFT, 380, 120, "Play a test", ID_SOUND_TEST, sound_card[0] != 0);
+    put(c, LEFT + 134, 385, "Two soft notes: the left speaker, then the right", C_DIM);
+    tick(c, LEFT, 418, "The desktop makes a sound at the start and with notifications", sounds, 0, ID_SOUNDS);
+    put(c, LEFT, 448, sound_card[0] ? sound_card : "No sound card that RDX has a driver for (it drives Intel HD Audio).", C_DIM);
 }
 
 /* ---------------------------------------------------------------- Date and time */
@@ -2221,6 +2271,15 @@ static void click(int x, int y) {
         focus = -1;
         volume_dragging = 1;
         volume_to(x);
+    } else if (id >= ID_LOUD && id < ID_LOUD + SOUND_ROWS) {
+        focus = -1;
+        volume_dragging = 1;
+        loud_dragging = id - ID_LOUD;
+        volume_to(x);
+    } else if (id >= ID_LOUD_MUTE && id < ID_LOUD_MUTE + SOUND_ROWS) {
+        set_loud(id - ID_LOUD_MUTE, loud[id - ID_LOUD_MUTE].volume, !loud[id - ID_LOUD_MUTE].muted);
+    } else if (id == ID_MICROPHONE) {
+        if (set_kernel("sound.microphone", microphone == 2) == 0) load_sound();
     } else if (id == ID_MUTE) {
         set_sound(volume, !muted);
     } else if (id == ID_SOUND_TEST) {
@@ -2442,6 +2501,7 @@ int main(int argc, char **argv) {
                     draw();
                 } else {
                     volume_dragging = 0;
+                    loud_dragging = -1;
                     if (clear_dragging) { /* (let go: now it counts) */
                         clear_dragging = 0;
                         look_set("clear", glass_clear);

@@ -471,6 +471,8 @@ int sound_waiting(int id) { return (int)syscall5(72, 2, id, 0, 0, 0); }
 int sound_queued(int id) { return (int)syscall5(72, 6, id, 0, 0, 0); }
 int sound_pause(int id, int on) { return (int)syscall5(72, 3, id, on, 0, 0); }
 int sound_clear(int id) { return (int)syscall5(72, 4, id, 0, 0, 0); }
+int sound_record(int microphone) { return (int)syscall5(72, 7, microphone, 0, 0, 0); }
+int sound_take(int id, short *stereo, int frames) { return (int)syscall5(72, 8, id, (i64)stereo, frames, 0); }
 int sound_close(int id) { return (int)syscall5(72, 5, id, 0, 0, 0); }
 int kernel_debug(int what) { return (int)syscall(58, what, 0, 0); }
 

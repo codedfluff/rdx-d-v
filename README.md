@@ -106,11 +106,14 @@ What's in it:
     the Trash and the desktop (Ctrl copies; resting on a taskbar button
     brings its window up; Esc lets go);
   - apps: terminal, file manager, web browser, text editor, paint,
-    calculator, Mines, Solitaire, Blocks, Doom, a clock with alarms, a music player (library, playlists, covers, equalizer; MP3, FLAC, Ogg Vorbis, M4A), a PDF viewer (own renderer: search, copying, contents, links, locked files), a media player, system
+    calculator (sums as written, whole numbers for programmers, graphs, units), sound recorder, Mines, Solitaire, Blocks, Doom, a clock with alarms, a music player (library, playlists, covers, equalizer; MP3, FLAC, Ogg Vorbis, M4A), a PDF viewer (own renderer: search, copying, contents, links, locked files), a media player, system
     monitor and image viewer.
 - **Sound:** an Intel HD Audio driver with a mixer, so several programs can
-  play at once; `play file.wav`, `volume 50`. Tested in QEMU, not yet on a
-  real machine.
+  play at once, each with a volume of its own; recording from the microphone
+  (a sign in the taskbar shows who listens; `run.cmd mic` gives the virtual
+  machine yours) or of what is played; `play file.wav`, `volume 50`,
+  `volume music 50`, `recorder --seconds 5 a.flac`. Tested in QEMU, not yet
+  on a real machine.
 - **Settings for programs and scripts:** `cat /proc/settings` lists the
   kernel's settings, and writing `name=value` to it changes one (for
   example `write /proc/settings net.mode=dhcp`). They are kept in

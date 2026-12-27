@@ -182,6 +182,16 @@ The buttons beside "Open..." show the contents, or all pages small. The viewer r
 In a terminal, pdf --text file.pdf prints the text, and pdf --page 2 file.pdf page.png makes a picture of a page.
 
 > Open the PDF viewer | pdf
+# The calculator | calc
+Type a sum as you would write it, 2(3+4)^2 - 10%, and press Enter; the result so far is shown while you type. Up brings earlier sums back, and what you worked out stays in the list on the right. sin, cos, sqrt, ln and more have keys; "ans" is the last result. 200 + 10% is 220.
+
+"Programmer" is for whole numbers in base 16, 10, 8 and 2, with and, or, xor and shifts; click a bit to turn it over. "Graphs" draws up to four curves: write x^2 - 2, pull the paper with the mouse, turn the wheel to come nearer; zeros and highest and lowest places are marked. "Units" shows an amount in all units at once.
+
+The start menu's search and calc "5 km in miles" in a terminal answer the same questions.
+# Sound recorder and volumes | recorder
+Records the microphone, or what the computer plays. The red button (or Space) starts and ends it; Enter plays. Pull over the picture of the sound to mark a part, then "Save part" makes a recording of its own from it. The recordings are FLAC files in Documents/Recordings.
+
+A click on the speaker in the taskbar shows how loud everything is, and below it a slider for each program that plays something; a click on its picture silences it. While a program hears the microphone, a red one is in the taskbar. The Control panel (Sound) can keep the microphone from all programs.
 # Printing | pdf
 Ctrl and P prints in the browser, the text editor, Pictures, Paint, Notes, Help and the kernel log; in the terminal it is in the right click's menu. RDX has no printer drivers yet: what you print becomes a PDF file, which you can take to another computer.
 
