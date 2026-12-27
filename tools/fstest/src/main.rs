@@ -611,6 +611,37 @@ fn main() {
     sound(&mut d, "after deleting the big one");
     println!("ok: 3000 files, a file of 180 MiB, a disk grown from 20 to 400 MiB");
 
+    // Damaged bitmaps are made anew when something is saved.
+    let good = d.now.clone();
+    for i in 0..20 {
+        d.now.copy_from_slice(&good);
+        let maps: Vec<usize> = (0..d.now.len() / 4096).filter(|b| &good[b * 4096..b * 4096 + 4] == b"RXBM").collect();
+        assert!(maps.len() > 3);
+        for b in &maps {
+            d.now[b * 4096 + rng.below(4096) as usize] ^= 1 << rng.below(8);
+        }
+        // (Not from the log, which has the last save once more.)
+        d.now[3 * 4096..4 * 4096].fill(0);
+        let mut v = mount(&mut d).unwrap();
+        let mut want = m.clone();
+        let some = some_bytes(&mut rng, 100_000);
+        ask(&mut d, &mut v, |v| v.write_whole(ROOT, "after the damage", &some, 0)).unwrap();
+        want.insert("after the damage".into(), Thing::File(some));
+        let gone = m.iter().filter(|(p, t)| !p.contains('/') && matches!(t, Thing::File(_))).nth(i).unwrap().0.clone();
+        ask(&mut d, &mut v, |v| v.remove(ROOT, &gone, false, 0)).unwrap();
+        want.remove(&gone);
+        commit(&mut d, &mut |f| f(&mut v), i % 2 == 0).unwrap();
+        assert!(v.mended > 0);
+        // (The others, when they are needed; or by a repair.)
+        let left = check(&mut d, true, false);
+        assert!(left.problems.iter().all(|p| p.starts_with("bitmap ")), "{:?}", left.problems);
+        let mut v = mount(&mut d).unwrap();
+        let found = read_all(&mut d, &mut v).unwrap();
+        assert!(found == want, "after damaged bitmaps: {}", differ(&want, &found));
+    }
+    d.now.copy_from_slice(&good);
+    println!("ok: 20 disks with every bitmap damaged went on, nothing lost");
+
     // Damage: blocks of the tree and bitmaps overwritten, then repaired.
     let good = d.now.clone();
     let (mut lost, mut repaired) = (0, 0);

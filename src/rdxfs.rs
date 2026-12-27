@@ -461,6 +461,8 @@ pub struct Volume {
     undo: Undo,
     open: BTreeMap<u64, u32>,
     leftovers: bool,
+    /// How many damaged bitmaps were made anew (for whoever tells the user).
+    pub mended: usize,
     stage: Stage,
     /// Something waits for the next save.
     pub hurry: bool,
@@ -503,6 +505,7 @@ impl Volume {
             undo: Undo::default(),
             open: BTreeMap::new(),
             leftovers: true,
+            mended: 0,
             stage: Stage::Idle,
             hurry: false,
             changes: 0,
@@ -1929,6 +1932,7 @@ pub fn serve(device: &mut dyn BlockDevice, with: With) -> bool {
 pub fn commit(device: &mut dyn BlockDevice, with: With, closing: bool) -> Result<(), &'static str> {
     const FAILED: &str = "the disk could not be written";
     let mut turns = 0;
+    let mut mended = false;
     loop {
         let mut step = Ok(Step::Nothing);
         with(&mut |v| step = v.next_step(closing));
@@ -1942,6 +1946,10 @@ pub fn commit(device: &mut dyn BlockDevice, with: With, closing: bool) -> Result
                 continue;
             }
             Err(Error::Full) => return Err("the disk is full"),
+            Err(Error::Damaged) if !mended && mend_bitmaps(device, with) => {
+                mended = true;
+                continue;
+            }
             Err(_) => return Err("the disk is damaged"),
             Ok(Step::Data(batch, flush)) => {
                 for (start, pages) in batch.iter() {
@@ -1995,6 +2003,29 @@ pub fn commit(device: &mut dyn BlockDevice, with: With, closing: bool) -> Result
         }
         with(&mut |v| v.step_done());
     }
+}
+
+/// The bitmaps only repeat what the tree says: if some are damaged and the
+/// tree is not, make them anew. Between two saves, when the tree on the disk
+/// is the one of the last save. (Nothing can have been taken or given back
+/// since in a group whose bitmap could not be read; one that was changed
+/// stays in memory.) True if there was something to mend.
+fn mend_bitmaps(device: &mut dyn BlockDevice, with: With) -> bool {
+    let report = check(device, false, false);
+    if report.bitmaps.is_empty() || report.count != report.bitmaps.len() as u64 {
+        return false;
+    }
+    with(&mut |v| {
+        for (number, map) in &report.bitmaps {
+            v.bad.remove(&(0, *number));
+            if !v.nodes.contains_key(number) {
+                v.nodes.insert(*number, Slot { data: Arc::new(map.clone()), dirty: true, writing: false, used: true });
+                v.dirty_nodes.insert(*number);
+                v.mended += 1;
+            }
+        }
+    });
+    true
 }
 
 /// A drive may refuse once and do it the next time.
@@ -2225,6 +2256,8 @@ pub struct Report {
     pub dirs: u64,
     pub links: u64,
     pub used: u64,
+    /// What the damaged bitmaps should be.
+    bitmaps: Vec<(u64, Vec<u8>)>,
     /// Every item that could be read.
     items: Vec<(Key, Vec<u8>)>,
     /// Every block of the tree that could be read.
@@ -2404,15 +2437,25 @@ pub fn check(device: &mut dyn BlockDevice, contents: bool, keep: bool) -> Report
     let mut wrong = 0u64;
     for g in 0..v.blocks.div_ceil(GROUP) {
         let number = v.map_block(g);
-        let Some(map) = read_block(device, number).filter(|b| block_ok(b, BITMAP, number)) else {
-            r.say(format!("bitmap {} is damaged", g));
-            continue;
-        };
+        let map = read_block(device, number).filter(|b| block_ok(b, BITMAP, number));
+        let mut right = fresh(BITMAP, number);
+        let mut here = 0;
         for i in 0..GROUP {
             let b = g * GROUP + i;
             let is = b >= v.blocks || used[b as usize / 8] >> (b % 8) & 1 != 0;
-            free += !is as u64;
-            wrong += (is != (map[HEAD + (i / 8) as usize] >> (i % 8) & 1 != 0)) as u64;
+            here += !is as u64;
+            if is {
+                right[HEAD + (i / 8) as usize] |= 1 << (i % 8);
+            }
+            if let Some(map) = &map {
+                wrong += (is != (map[HEAD + (i / 8) as usize] >> (i % 8) & 1 != 0)) as u64;
+            }
+        }
+        free += here;
+        if map.is_none() {
+            r.say(format!("bitmap {} is damaged", g));
+            put32(&mut right, 28, here as u32);
+            r.bitmaps.push((number, right));
         }
     }
     r.used = v.blocks - free;

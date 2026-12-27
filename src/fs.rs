@@ -1376,6 +1376,7 @@ pub fn tend(device: &mut dyn BlockDevice) {
     }
     if save || stop {
         let result = rdxfs::commit(&mut Polite(device), &mut |f| with(f), stop);
+        mended();
         saved(result, stop, kind);
     }
     if let (Some(repair), false) = (job, stop) {
@@ -1389,6 +1390,16 @@ pub fn tend(device: &mut dyn BlockDevice) {
         watch::deliver();
         sched::wake(Wait::Disk);
     }
+}
+
+/// How many damaged bitmaps the last save has made anew.
+fn mended() -> usize {
+    let mut n = 0;
+    with(&mut |v| n = core::mem::take(&mut v.mended));
+    if n > 0 {
+        log(&format!("{} damaged bitmap(s), which say what is free, were made anew", n));
+    }
+    n
 }
 
 fn saved(result: Result<(), &'static str>, stop: bool, kind: &str) {
@@ -1433,9 +1444,13 @@ fn check(device: &mut dyn BlockDevice, repair: bool) -> String {
             s.frozen = true;
         }
     }
-    if let Err(e) = rdxfs::commit(&mut Polite(device), &mut |f| with(f), false) {
-        return format!("The disk could not be checked: {}.\n", e);
+    // (A damaged bitmap is mended by that. With worse damage the check goes
+    // on, but a repair would lose what is not saved.)
+    let unsaved = rdxfs::commit(&mut Polite(device), &mut |f| with(f), false).err();
+    if let Some(e) = unsaved.filter(|e| repair || !e.contains("damaged")) {
+        return format!("The disk could not be {}: what has changed since the last save cannot be saved ({}).\nIt is checked and repaired when RDX starts the next time.\n", if repair { "repaired" } else { "checked" }, e);
     }
+    let mended = mended();
     let r = rdxfs::check(&mut Polite(device), true, false);
     let mut text = format!(
         "{} files, {} links and {} directories in {} MiB, looked through in {} s.\n",
@@ -1445,6 +1460,9 @@ fn check(device: &mut dyn BlockDevice, repair: bool) -> String {
         r.used * BLOCK as u64 >> 20,
         (arch::ticks() - started) / arch::TICK_HZ
     );
+    if mended > 0 {
+        text.push_str(&format!("{} damaged bitmap(s), which say what is free, were made anew.\n", mended));
+    }
     if r.count == 0 {
         text.push_str("Everything is in order.\n");
         return text;
