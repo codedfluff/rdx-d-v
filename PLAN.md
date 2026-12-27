@@ -129,7 +129,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 5.1 Wildcards `*`, `?`, `[a-z]`, `{a,b}`, `~` (S)
 - [x] 5.2 `if`, `for`, `while`, `case`, functions, `$(...)`, `$((1+2))`, arguments, single quotes, here-documents (L)
 - [x] 5.3 Command lines of any length (now 250 characters) (S)
-- [ ] 5.4 Job control: Ctrl+Z, `jobs`, `fg`, `bg` (M)
+- [x] 5.4 Job control: Ctrl+Z, `jobs`, `fg`, `bg` (M)
 - [ ] 5.5 History kept across restarts, Ctrl+R search, grey suggestions, colours as you type, Tab for options (M)
 - [x] 5.6 Aliases, `~/.shrc`, a prompt you can change (S)
 - [x] 5.7 `2>`, `2>&1`, `|&` (S)

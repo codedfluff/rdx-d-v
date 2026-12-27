@@ -61,6 +61,7 @@
 //!  78 sync()                        79 time_us()   microseconds since boot
 //!  80 sleep_until_us(time)              81 priority(pid, what, niceness)
 //!  82 word_wait(addr, value, us)       83 word_wake(addr, count)
+//!  87 jobs, for shells (Ctrl+Z, fg, bg)
 //!  84 about files: links, owners, rights (see `about_file`)
 //!
 //! Calls that have to wait (for a key, a pipe, another process) do not block
@@ -90,6 +91,8 @@ use crate::pty::Pty;
 use crate::{clock, disk, fs, input, net, procmem, shm, smp, sound};
 
 const ERROR: u64 = u64::MAX;
+/// What wait returns, if asked to, when the program has been stopped.
+const STOPPED: i64 = -5;
 const MAX_IO: u64 = 1024 * 1024;
 /// How much of a file can be written in one call of file_write.
 const MAX_FILE: u64 = 64 * 1024 * 1024;
@@ -212,6 +215,9 @@ fn fd_write(fd: u64, data: &[u8]) -> Outcome {
 /// From a pseudo-terminal, `raw` takes keystrokes exactly as they come;
 /// otherwise it reads like the console does (a line at a time, echoed).
 fn fd_read(fd: u64, max: usize, raw: bool) -> Result<Vec<u8>, Outcome> {
+    if is_terminal(fd) && typing_is_for_others() {
+        return Err(Outcome::Retry(Wait::Input));
+    }
     let Some(process) = sched::current_process() else { return Err(Outcome::Value(ERROR)) };
     let mut fds = process.fds.lock();
     match fds.get_mut(fd as usize).and_then(|slot| slot.as_mut()) {
@@ -282,6 +288,20 @@ fn terminal() -> Term {
         }
     }
     Term::Console
+}
+
+/// The caller wants what is typed at a terminal, but that is another job's
+/// now (see `Foreground::not_yet`): it has been stopped until then.
+fn typing_is_for_others() -> bool {
+    match terminal() {
+        Term::Console => sched::foreground().not_yet(),
+        Term::Pty(pty) => pty.foreground().not_yet(),
+    }
+}
+
+/// Is this descriptor of the caller's a terminal?
+fn is_terminal(fd: u64) -> bool {
+    sched::current_process().is_some_and(|process| process.fds.lock().get(fd as usize).and_then(|slot| slot.as_ref()).is_some_and(|fd| fd.is_terminal()))
 }
 
 /// Screen control for a program whose terminal is a pty: the standard
@@ -459,6 +479,7 @@ fn string_to_user(text: &str, addr: u64, max: u64) -> u64 {
 fn task_record(t: &sched::TaskInfo) -> [u8; 64] {
     let mut record = [0u8; 64];
     let state: u32 = match t.state {
+        sched::State::Ready | sched::State::Sleeping | sched::State::Blocked if t.stopped => 5,
         sched::State::Ready => 0,
         sched::State::Running => 1,
         sched::State::Sleeping => 2,
@@ -601,6 +622,9 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // keyboard this is raw: no echo, and every key comes straight through.
         2 => {
             if stdin_is_console() {
+                if typing_is_for_others() {
+                    retry!(Wait::Input);
+                }
                 match input::pop() {
                     Some(ch) => ch as u64,
                     None => retry!(Wait::Input),
@@ -685,10 +709,14 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // pollchar: like getchar, but returns -1 instead of waiting
         11 => {
             if stdin_is_console() {
+                if typing_is_for_others() {
+                    retry!(Wait::Input);
+                }
                 input::pop().map_or(ERROR, |ch| ch as u64)
             } else {
                 match fd_read(0, 1, true) {
                     Ok(data) => data.first().map_or(ERROR, |&b| b as u64),
+                    Err(Outcome::Retry(on)) if sched::is_stopped(sched::current_pid()) => retry!(on),
                     Err(_) => ERROR,
                 }
             }
@@ -776,6 +804,10 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             if a as u32 != sched::current_pid() {
                 sched::reap();
                 if sched::exists(a as u32) {
+                    if b == 1 && sched::is_stopped(a as u32) {
+                        f.rax = STOPPED as u64;
+                        return frame;
+                    }
                     retry!(Wait::Exit);
                 }
             }
@@ -829,6 +861,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         },
         // console_key: wait for a key from the keyboard itself, even when
         // standard input is a pipe or a file (what a pager needs)
+        27 if typing_is_for_others() => retry!(Wait::Input),
         27 => match terminal() {
             Term::Console => match input::pop() {
                 Some(ch) => ch as u64,
@@ -956,7 +989,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         // the process when a signal arrives; 0 goes back to that default
         43 => {
             if a == 0 || memory::user_range_ok(memory::current_address_space(), a, 1, false) {
-                sched::set_signal_handler(a);
+                sched::set_signal_handler(a, b as u32);
                 0
             } else {
                 ERROR
@@ -972,9 +1005,11 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             ERROR
         }
         // kill(pid, signal): 2 interrupt, 15 terminate (both can be handled
-        // by the target), 9 kill (cannot)
+        // by the target), 9 kill (cannot); 19 stop, 18 go on. A pid below 0
+        // is a whole job (see 87).
         45 => {
-            let result = sched::send_signal(a as u32, b as u32).map_or_else(fail, |_| 0);
+            let sent = if (a as i64) < 0 { sched::signal_job((a as i64).unsigned_abs() as u32, b as u32) } else { sched::send_signal(a as u32, b as u32) };
+            let result = sent.map_or_else(fail, |_| 0);
             // The caller may just have ended itself.
             f.rax = result;
             return sched::schedule(frame, sched::Why::Turn);
@@ -1533,6 +1568,37 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 Err(reason) => fail(reason),
             },
             None => fail("bad file name"),
+        },
+        // jobs, for shells. 0: every program this one starts from now on is
+        // a job of its own (b: or no longer). 1: this program is not part of
+        // the job it was started in. 2: the processes Ctrl+C goes to now
+        // (pids, how many fit); returns how many there are. 3: stop the
+        // caller's own job, as Ctrl+Z would
+        87 => match a {
+            0 => {
+                sched::lead_jobs(b != 0);
+                0
+            }
+            1 => {
+                sched::leave_job();
+                0
+            }
+            3 => {
+                if !sched::stop_own_job() {
+                    return { f.rax = fail("there is no shell with jobs"); frame };
+                }
+                f.rax = 0;
+                return sched::schedule(frame, sched::Why::Turn);
+            }
+            2 => {
+                let pids = match terminal() {
+                    Term::Console => sched::foreground().pids,
+                    Term::Pty(pty) => pty.foreground().pids,
+                };
+                let bytes: Vec<u8> = pids.iter().take(c.min(32) as usize).flat_map(|pid| pid.to_le_bytes()).collect();
+                if copy_to_user(b, &bytes) { bytes.len() as u64 / 4 } else { ERROR }
+            }
+            _ => ERROR,
         },
         _ => ERROR,
     };

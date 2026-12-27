@@ -1,5 +1,6 @@
 /* edit.exe - a full-screen text editor. Usage: edit <file>
-   Arrows / Home / End / PgUp / PgDn move, Ctrl+S saves, Ctrl+Q quits. */
+   Arrows / Home / End / PgUp / PgDn move, Ctrl+S saves, Ctrl+Q quits.
+   Ctrl+Z goes back to the shell for a while (fg returns). */
 #include "rdx.h"
 
 typedef struct {
@@ -201,6 +202,7 @@ int main(int argc, char **argv) {
     }
     signal(SIGINT, on_interrupt);
     signal(SIGTERM, on_interrupt);
+    signal(SIGTSTP, SIG_IGN); /* (Ctrl+Z comes as a key: the screen is tidied first) */
     filename = argv[1];
     screen_size(&cols, &rows);
     load();
@@ -228,6 +230,13 @@ int main(int argc, char **argv) {
             if (!modified || armed) break;
             quit_armed = 1;
             strcpy(message, "unsaved changes - press ^Q again to discard them");
+        } else if (c == CTRL('Z')) {
+            screen_clear();
+            screen_mirror(1);
+            if (job_stop() != 0) strcpy(message, "there is no shell to go back to");
+            screen_size(&cols, &rows);
+            screen_mirror(0);
+            screen_clear();
         } else if (c == CTRL('S')) {
             save();
         } else if (c == KEY_UP) {

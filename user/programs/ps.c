@@ -6,7 +6,7 @@ int main(void) {
     proc_info p;
     printf(" PID  TID  STATE     CORE  RING  CPU(s)  NAME\n");
     for (int i = 0; proc_list(i, &p) == 0; i++) {
-        const char *state = states[p.state > 4 ? 4 : p.state];
+        const char *state = states[p.state > 5 ? 4 : p.state];
         printf("%4u %4u  %s", p.pid, p.tid, state);
         for (size_t pad = strlen(state); pad < 8; pad++) putchar(' ');
         if (p.cpu >= 0) printf("  %4d", p.cpu);

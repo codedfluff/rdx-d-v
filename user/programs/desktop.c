@@ -2301,6 +2301,7 @@ int main(int argc, char **argv) {
             return 0;
         }
     }
+    job_leave(); /* (Ctrl+Z at the text console is not for the desktop) */
     if (!itself && !again) return watch_over(argv, argc); /* (again.c) */
     int listener = local_listen(GUI_SERVICE);
     if (listener < 0) {

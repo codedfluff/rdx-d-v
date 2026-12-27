@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
                 const proc_info *p = &now[i];
                 u64 tenths = (p->cpu_ms - earlier_cpu(p)) * 1000 / elapsed;
                 if (tenths > 1000) tenths = 1000;
-                const char *state = states[p->state > 4 ? 4 : p->state];
+                const char *state = states[p->state > 5 ? 4 : p->state];
                 printf(" %4u %4u  %3llu.%llu  %s", p->pid, p->tid, tenths / 10, tenths % 10, state);
                 for (size_t pad = strlen(state); pad < 8; pad++) putchar(' ');
                 printf("  %s", p->name);

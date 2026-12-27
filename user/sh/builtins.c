@@ -29,36 +29,7 @@ static void locals_end(void) {
     local_depth--;
 }
 
-/* ---------------------------------------------------------------- programs in the background */
-
-#define MAX_JOBS 32
-static struct {
-    int pid;
-    char name[48];
-} jobs[MAX_JOBS];
-static int job_count;
-
-static int is_running(int pid) {
-    proc_info info;
-    for (int i = 0; proc_list(i, &info) == 0; i++)
-        if ((int)info.pid == pid && info.state != 4) return 1;
-    return 0;
-}
-
-static void add_job(int pid, const char *name) {
-    if (job_count == MAX_JOBS) memmove(jobs, jobs + 1, sizeof(jobs[0]) * --job_count);
-    jobs[job_count].pid = pid;
-    snprintf(jobs[job_count++].name, sizeof(jobs[0].name), "%s", name);
-}
-
-static void remove_job(int i) { memmove(jobs + i, jobs + i + 1, sizeof(jobs[0]) * (size_t)(--job_count - i)); }
-
 /* ---------------------------------------------------------------- the built-ins */
-
-static int usage(const char *text) {
-    complain("usage: %s", text);
-    return 2;
-}
 
 /* A number, or -1 after complaining. */
 static int count_of(const char *what, const char *s) {
@@ -742,6 +713,7 @@ static int do_return(char **argv, int argc) {
 }
 
 static int do_exit(char **argv, int argc) {
+    if (!may_leave()) return last_status;
     leave_shell(argc > 1 ? atoi(argv[1]) : last_status);
     return 0;
 }
@@ -792,40 +764,6 @@ static int do_exec(char **argv, int argc) {
     return status;
 }
 
-static int do_wait(char **argv, int argc) {
-    int status = 0;
-    if (argc == 1) {
-        while (job_count && !interrupted) {
-            wait_for(jobs[0].pid);
-            remove_job(0);
-        }
-        return 0;
-    }
-    for (int i = 1; i < argc; i++) {
-        int pid = argv[i][0] == '%' ? (atoi(argv[i] + 1) >= 1 && atoi(argv[i] + 1) <= job_count ? jobs[atoi(argv[i] + 1) - 1].pid : 0) : atoi(argv[i]);
-        status = pid > 0 ? wait_for(pid) : 127;
-        if (status == -1) status = 143;
-        for (int k = 0; k < job_count; k++)
-            if (jobs[k].pid == pid) remove_job(k--);
-    }
-    return status;
-}
-
-static int do_jobs(char **argv, int argc) {
-    (void)argv, (void)argc;
-    for (int i = 0; i < job_count; i++) {
-        int runs = is_running(jobs[i].pid);
-        say("[%d] %-8s %5d  %s\n", i + 1, runs ? "running" : "done", jobs[i].pid, jobs[i].name);
-        if (!runs) remove_job(i--);
-    }
-    return 0;
-}
-
-static const struct {
-    int number;
-    const char *name;
-} SIGNALS[] = {{0, "EXIT"}, {1, "HUP"}, {2, "INT"}, {9, "KILL"}, {15, "TERM"}, {-1, NULL}};
-
 static void on_signal(int number) {
     if (number == SIGINT && !traps[number]) interrupted = 1;
     else signalled[number & 31] = 1;
@@ -847,13 +785,7 @@ static int do_trap(char **argv, int argc) {
     int only = argc - from == 1; /* `trap INT` puts it back too */
     for (int i = from + !only; i < argc; i++) {
         const char *name = argv[i];
-        int number = -1;
-        if (digit(name[0])) number = atoi(name);
-        else {
-            if (starts_with(name, "SIG")) name += 3;
-            for (int k = 0; SIGNALS[k].name; k++)
-                if (!strcmp(SIGNALS[k].name, name)) number = SIGNALS[k].number;
-        }
+        int number = signal_number(name);
         if (number < 0 || number > 31) {
             complain("trap: %s: no such signal", argv[i]);
             status = 1;
@@ -1018,15 +950,16 @@ static const struct {
     Builtin run;
     int quiet;   /* only prints: $(...) needs no other shell for it */
 } BUILTINS[] = {
-    {":", do_nothing, 1}, {".", do_source, 0}, {"[", do_test, 1}, {"alias", do_alias, 0}, {"break", do_break, 0}, {"cd", do_cd, 0}, {"command", do_command, 0},
+    {":", do_nothing, 1}, {".", do_source, 0}, {"[", do_test, 1}, {"alias", do_alias, 0}, {"bg", do_bg, 0}, {"break", do_break, 0}, {"cd", do_cd, 0}, {"command", do_command, 0},
     {"continue", do_break, 0}, {"echo", do_echo, 1}, {"eval", do_eval, 0}, {"exec", do_exec, 0}, {"exit", do_exit, 0}, {"export", do_export, 0}, {"false", do_false, 1},
-    {"getopts", do_getopts, 0}, {"help", do_help, 0}, {"jobs", do_jobs, 1}, {"let", do_let, 0}, {"local", do_local, 0}, {"printf", do_printf, 1}, {"pwd", do_pwd, 1},
+    {"fg", do_fg, 0}, {"getopts", do_getopts, 0}, {"help", do_help, 0}, {"jobs", do_jobs, 1}, {"kill", do_kill, 0}, {"let", do_let, 0}, {"local", do_local, 0}, {"printf", do_printf, 1}, {"pwd", do_pwd, 1},
     {"read", do_read, 0}, {"readonly", do_readonly, 0}, {"return", do_return, 0}, {"run", do_command, 0}, {"set", do_set, 0}, {"shift", do_shift, 0},
     {"source", do_source, 0}, {"test", do_test, 1}, {"trap", do_trap, 0}, {"true", do_nothing, 1}, {"type", do_type, 1}, {"umask", do_umask, 1}, {"unalias", do_unalias, 0},
     {"unset", do_unset, 0}, {"wait", do_wait, 0}, {"__state", do_state, 0}, {NULL, NULL, 0},
 };
 
 static Builtin find_builtin(const char *name) {
+    if (name[0] == '%' && interactive) return do_fg; /* %1 alone */
     for (int i = 0; BUILTINS[i].name; i++)
         if (!strcmp(BUILTINS[i].name, name)) return BUILTINS[i].run;
     return NULL;

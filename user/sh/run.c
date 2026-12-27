@@ -19,6 +19,8 @@ static int tested;          /* in the condition of an if, && ...: set -e does no
 static char *traps[33];     /* what to run at a signal; 0: when the shell ends */
 static volatile int signalled[33];
 
+static const Node *front_node; /* the command that is being run: its text names the job */
+
 static int run(Node *n);
 static int run_text(const char *source, int typed);
 static int run_file(const char *path);
@@ -225,11 +227,14 @@ static int start(char **argv, int in, int out, int errors) {
     return -1;
 }
 
-static int wait_for(int pid) {
+/* Its exit code. stops: WAIT_STOPPED if it does not run for now. */
+static int wait_for(int pid, int stops) {
     int status;
-    while ((status = wait(pid)) == EINTR) {}
+    while ((status = stops ? wait_or_stop(pid) : wait(pid)) == EINTR) {}
     return status;
 }
+
+static void resume_job(struct Job *j);
 
 /* What a program's end says to the person who started it. */
 static void tell_end(const char *name, int status) {
@@ -243,8 +248,9 @@ static void tell_end(const char *name, int status) {
     screen_color(COLOR_DEFAULT);
 }
 
-/* Wait for programs that have the terminal; the last one's exit code. */
-static int wait_in_front(const int *pids, int count, const char *name) {
+/* Wait for programs that have the terminal; the last one's exit code.
+   again: this job had it before, and goes on now. */
+static int wait_with(const int *pids, int count, const char *name, struct Job *again) {
     int titled = interactive && !depth && getenv("TERM_WINDOW") != NULL;
     if (titled) { /* what is running, in the window's title bar */
         char label[80];
@@ -252,13 +258,16 @@ static int wait_in_front(const int *pids, int count, const char *name) {
         printf("\x1b]0;%s\x07", label);
         flush();
     }
-    to_foreground(pids, count);
-    int status = 0, worst = 0;
-    for (int i = 0; i < count; i++) {
-        status = wait_for(pids[i]);
+    int status = 0, worst = 0, at = 0;
+    if (again) resume_job(again);
+    else to_foreground(pids, count);
+    for (; at < count; at++) {
+        status = wait_for(pids[at], interactive);
+        if (status == WAIT_STOPPED) break;
         if (status) worst = status;
     }
-    if (option.pipefail && !status) status = worst;
+    if (status == WAIT_STOPPED) status = stopped_in_front(pids + at, count - at, again);
+    else if (option.pipefail && !status) status = worst;
     to_foreground(NULL, 0);
     if (titled) {
         printf("\x1b]0;\x07");
@@ -269,13 +278,15 @@ static int wait_in_front(const int *pids, int count, const char *name) {
         screen_color(COLOR_DEFAULT);
         flush();
     }
-    tell_end(name, status);
+    if (at == count) tell_end(name, status);
     if (status == -1) {
         interrupted = 1; /* (stopped with Ctrl+C: the rest too) */
         status = 130;
     }
     return status;
 }
+
+static int wait_in_front(const int *pids, int count, const char *name) { return wait_with(pids, count, name, NULL); }
 
 /* Another shell that goes on like this one and runs `n`: RDX has no fork. */
 static int start_shell(const Node *n, int in, int out, int errors, int behind) {
@@ -525,7 +536,7 @@ static int run_pipeline(Node *n) {
         int status = last_status ? last_status : 127;
         if (previous >= 0) close(previous);
         for (int i = 0; i < started; i++) kill(pids[i], SIGKILL); /* (no half pipelines) */
-        for (int i = 0; i < started; i++) wait_for(pids[i]);
+        for (int i = 0; i < started; i++) wait_for(pids[i], 0);
         return status;
     }
     return wait_in_front(pids, started, name);
@@ -543,10 +554,10 @@ static int run_behind(Node *n) {
     n->next = next;
     if (pid < 0) return last_status;
     last_background = pid;
-    add_job(pid, name);
+    int number = job_number(add_job(&pid, 1, n));
     if (interactive && !depth) {
         screen_color(DIM);
-        printf("[running in the background as process %d]\n", pid);
+        printf("[%d: running in the background as process %d]\n", number, pid);
         screen_color(COLOR_DEFAULT);
     }
     return 0;
@@ -596,7 +607,9 @@ static char *run_substitution(const char *source) {
                 const char *name;
                 int before = last_status;
                 Node *what = list->a->next || list->a->background ? list : list->a;
+                if (interactive) job_lead(0); /* (Ctrl+Z is not for it: its reader could not go on) */
                 int pid = start_part(what, fd_of[0], ends[1], fd_of[2], in_background, &name);
+                if (interactive) job_lead(1);
                 close(ends[1]);
                 if (pid > 0) {
                     to_foreground(&pid, 1);
@@ -604,7 +617,7 @@ static char *run_substitution(const char *source) {
                     i64 n;
                     while ((n = read(ends[0], piece, sizeof(piece))) > 0 || n == EINTR)
                         if (n > 0) text_add(&t, piece, (size_t)n);
-                    status = wait_for(pid);
+                    status = wait_for(pid, 0);
                     to_foreground(NULL, 0);
                     if (status == -1) interrupted = 1, status = 130;
                     last_status = before;
@@ -662,6 +675,7 @@ static int loop_ends(void) {
 
 static int run_node(Node *n) {
     int status = 0;
+    if (n->kind == SIMPLE || n->kind == PIPELINE || n->kind == SUBSHELL || n->kind == AS_TYPED) front_node = n;
     switch (n->kind) {
     case SIMPLE: return run_simple(n);
     case AS_TYPED: return run_as_typed(n);
@@ -855,6 +869,7 @@ static void leave_shell(int status) {
         last_status = status;
         run_text(text, 0);
     }
+    end_stopped_jobs();
     flush();
     exit(status & 255);
 }

@@ -93,6 +93,7 @@ int pipe(int fds[2]) { return (int)syscall(19, (i64)fds, 0, 0); }
 int close(int fd) { return (int)syscall(20, fd, 0, 0); }
 int spawn(const char *cmdline, int stdin_fd, int stdout_fd) { return (int)syscall(21, (i64)cmdline, stdin_fd, stdout_fd); }
 int wait(int pid) { return (int)syscall(22, pid, 0, 0); }
+int wait_or_stop(int pid) { return (int)syscall(22, pid, 1, 0); }
 static int console_byte(void) { return (int)syscall(27, 0, 0, 0); }
 int console_key(void) { return key_from(console_byte(), console_byte); }
 int open(const char *path, int mode) { return (int)syscall(56, (i64)path, mode, 0); }
@@ -136,6 +137,13 @@ int spawn_fds(const char *cmdline, int stdin_fd, int stdout_fd, int stderr_fd) {
     return (int)syscall5(64, (i64)cmdline, stdin_fd, stdout_fd, stderr_fd, 0);
 }
 int set_foreground(const int *pids, int count) { return (int)syscall(55, (i64)pids, count, 0); }
+int get_foreground(int *pids, int max) { return (int)syscall(87, 2, (i64)pids, max); }
+void job_lead(int on) { syscall(87, 0, on, 0); }
+int job_stop(void) {
+    flush();
+    return (int)syscall(87, 3, 0, 0);
+}
+void job_leave(void) { syscall(87, 1, 0, 0); }
 
 const char *last_error(void) {
     static char text[128];
@@ -1234,6 +1242,7 @@ static void signal_entry(int number) {
     sighandler_t handler = signal_handlers[number & 31];
     if (handler == SIG_IGN) return;
     if (handler == SIG_DFL) {
+        if (number == SIGCONT) return;
         syscall(0, 128 + number, 0, 0); /* end at once: no flushing, no waiting */
     }
     /* If this thread was interrupted while printing or allocating, it holds
@@ -1257,7 +1266,10 @@ sighandler_t signal(int number, sighandler_t handler) {
        any signal has a handler. */
     int any = 0;
     for (int i = 1; i < 32; i++) any |= signal_handlers[i] != SIG_DFL;
-    syscall(43, any ? (i64)signal_entry : 0, 0, 0);
+    int wanted = 0; /* (the kernel asks only about these) */
+    if (signal_handlers[SIGCONT] != SIG_DFL) wanted |= 1 << SIGCONT;
+    if (signal_handlers[SIGTSTP] != SIG_DFL) wanted |= 1 << SIGTSTP;
+    syscall(43, any ? (i64)signal_entry : 0, wanted, 0);
     return old;
 }
 

@@ -44,6 +44,8 @@ int close(int fd);
    descriptors of yours (-1 = same as your own). Returns its process ID. */
 int spawn(const char *cmdline, int stdin_fd, int stdout_fd);
 int wait(int pid);                              /* its exit code, or -1 if it was killed */
+#define WAIT_STOPPED (-5)
+int wait_or_stop(int pid);                      /* the same, but WAIT_STOPPED once it has been stopped (see job_lead) */
 #define CRASHED 139                             /* the exit code of a program that crashed (its report is in /crashes) */
 int console_key(void);                          /* a key from the keyboard even if stdin is a pipe */
 /* spawn returns SPAWN_NO_PROGRAM if nothing of that name was found, or
@@ -70,6 +72,15 @@ int open(const char *path, int mode);           /* descriptor, or -1 */
 /* Say which processes Ctrl+C should go to (count 0: none). A shell names
    the programs it has just started and is waiting for. */
 int set_foreground(const int *pids, int count);
+int get_foreground(int *pids, int max);         /* which those are now; how many */
+/* Jobs, for shells: with job_lead(1) every program this one starts is a job
+   of its own, together with all that it starts in turn. Ctrl+Z stops the
+   jobs that set_foreground named; a job that is not among them is stopped
+   when it wants to read from the terminal. kill(-pid, ...) is for the whole
+   job that began with pid. */
+void job_lead(int on);
+int job_stop(void);                             /* what Ctrl+Z does: returns 0 when it goes on; -1: there is no shell that could see to that */
+void job_leave(void);                           /* this program is not part of the job it was started in */
 /* Why the last system call that failed, failed - in plain words. */
 const char *last_error(void);
 /* Everything on the command line after the program's name, exactly as it
@@ -277,6 +288,8 @@ canvas screen_canvas(const display_info *screen);
    ended by it. With one, the handler runs - on the program's first thread,
    interrupting whatever that was doing, even a read() that was waiting -
    and the program then carries on where it was. SIGKILL cannot be handled.
+   Ctrl+Z stops the program (SIGSTOP): it does not run until SIGCONT. One
+   with a handler for SIGTSTP (or SIG_IGN) gets Ctrl+Z as a key instead.
 
    A call that was waiting when the handler ran (read, getchar, wait,
    tcp_accept, ...) does not go back to waiting: it returns EINTR, so a
@@ -288,6 +301,9 @@ canvas screen_canvas(const display_info *screen);
 #define SIGINT 2
 #define SIGKILL 9
 #define SIGTERM 15
+#define SIGCONT 18                              /* go on after having been stopped */
+#define SIGSTOP 19
+#define SIGTSTP 20                              /* Ctrl+Z */
 typedef void (*sighandler_t)(int signal_number);
 #define SIG_DFL ((sighandler_t)0)               /* the default: end the program */
 #define SIG_IGN ((sighandler_t)1)               /* ignore the signal */
@@ -322,7 +338,9 @@ typedef struct {
     unsigned user;                              /* 1 = a program, 0 = part of the kernel */
     char name[28];
 } proc_info;
-#define TASK_STATES {"ready", "running", "sleeping", "waiting", "dead"}
+#define TASK_STATES {"ready", "running", "sleeping", "waiting", "dead", "stopped"}
+#define TASK_DEAD 4
+#define TASK_STOPPED 5
 int proc_list(int index, proc_info *out);       /* 0, or -1 past the end */
 int proc_nice(int pid);                         /* how much it matters: -20 (most) to 19, usually 0; 100: no such program */
 int proc_nice_set(int pid, int nice);           /* 0, or -1 (pid 0: this program, in all of these) */

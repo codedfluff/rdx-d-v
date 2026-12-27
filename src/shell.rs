@@ -863,6 +863,7 @@ fn ps() {
     let me = sched::current_id();
     for t in sched::list() {
         let state = match t.state {
+            State::Ready | State::Sleeping | State::Blocked if t.stopped => "stopped",
             State::Ready => "ready",
             State::Running => "running",
             State::Sleeping => "sleeping",

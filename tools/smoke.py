@@ -706,6 +706,36 @@ try:
         check("ls: patterns, the newest first, folders apart",
               run("mkdir -p lt/sub; echo 1 > lt/a.txt; echo 22 > lt/b.txt; touch -d 1000 lt/a.txt; ls -t lt/*.txt; ls -S -1 lt", "lt/b.txt  lt/a.txt\r\n") and wait_for("rdx> ", 5)
               and run("ls -1r lt; rm -r lt", "sub/\r\nb.txt\r\na.txt\r\n") and wait_for("rdx> ", 5))
+        # ---- jobs: Ctrl+Z, jobs, fg, bg ----
+        prompt = lambda: wait_for("rdx> ", 5)
+        check("Ctrl+Z stops a program; bg, fg and jobs",
+              run("sleep 300", "sleep 300") and (time.sleep(0.5) or run("\x1a", "[1]+ stopped   sleep 300\r\n")) and prompt()
+              and run("jobs", "[1]+ stopped") and prompt() and run("ps", "stopped") and prompt()
+              and run("bg", "[1]+ sleep 300 &\r\n") and prompt() and run("jobs", "[1]+ running") and prompt()
+              and run("fg", "sleep 300\r\n") and (time.sleep(0.3) or run("\x03", "[sleep.exe was terminated]")) and prompt()
+              and run("jobs; echo no''ne", "jobs; echo no''ne\r\nnone\r\n") and prompt())
+        check("a stopped program does nothing, with all that it started, and then goes on",
+              run("sh -c 'i=0; while :; do i=$((i+1)); echo $i > n.txt; /true; done'", "done") and (time.sleep(1) or run("\x1a", "[1]+ stopped")) and prompt()
+              and run("sleep 0.3; a=$(cat n.txt); sleep 1; b=$(cat n.txt); [ $a -gt 3 ] && [ $a = $b ] && echo sti''ll", "still\r\n", 8) and prompt()
+              and run("bg; sleep 1; c=$(cat n.txt); [ $c -gt $b ] && echo go''es", "goes\r\n", 8) and prompt()
+              and run("kill %1; sleep 0.3; pgrep true; rm n.txt", "[1]+ ") and prompt())
+        check("a script that is stopped: what it runs too, and Ctrl+C reaches that again after fg",
+              run("sh -c 'sleep 301; echo go''ne on'", "on'") and (time.sleep(0.5) or run("\x1a", "[1]+ stopped")) and prompt()
+              and run("%1", "sleep 301") and (time.sleep(0.3) or run("\x03", "rdx> ")) and run("pgrep sleep || echo no''ne", "none\r\n") and prompt())
+        check("a pipeline is stopped and goes on as one",
+              run("cat | cat -n | cat", "| cat") and (time.sleep(0.5) or run("\x1a", "[1]+ stopped   cat | cat -n | cat\r\n")) and prompt()
+              and run("fg", "| cat") and (time.sleep(0.3) or run("some", "1\tsome")) and (send(b"\x04") or prompt()) and run("jobs; echo no''ne", "ne\r\nnone\r\n") and prompt())
+        check("a program behind that wants to read waits for its turn",
+              run("cat &", "rdx> ") and time.sleep(0.5) is None and run("jobs", "[1]+ stopped") and prompt() and run("echo ty''ped", "\r\ntyped\r\n") and prompt()
+              and run("fg", "cat") and (time.sleep(0.3) or run("ab", "ab\r\nab\r\n")) and (send(b"\x04") or prompt()))
+        check("the prompt says what has ended, exit asks about what is stopped",
+              run("sh -c 'sleep 0.3; exit 7' &", "rdx> ") and time.sleep(0.8) is None and run("", "[1]+ exit 7") and prompt()
+              and run("sh", "rdx> ", 8) and run("sleep 302", "302") and (time.sleep(0.5) or run("\x1a", "[1]+ stopped")) and prompt()
+              and run("exit", "Leave once more") and prompt() and run("exit", "rdx> ") and run("sleep 0.3; pgrep sleep || echo en''ded", "ended\r\n") and prompt())
+        check("the editor goes back to the shell and returns",
+              run("write je.txt some words", "rdx> ") and run("edit je.txt", "edit") and (time.sleep(1) or send(b"new ") or time.sleep(0.5) or send(b"\x1a") or wait_for("[1]+ stopped   edit je.txt", 5)) and prompt()
+              and run("cat je.txt", "\nsome words") and prompt() and run("fg", "edit") and (time.sleep(0.5) or send(b"er \x13") or time.sleep(0.5) or send(b"\x11") or prompt())
+              and run("cat je.txt; rm je.txt; jobs; echo no''ne", "new er some words\r\nnone\r\n") and prompt())
         check("Ctrl+C stops a loop", run("while :; do sleep 50ms; done", "done") and (time.sleep(0.5) or run("\x03", "rdx> ")) and run("echo $?", "130"))
         wait_for("rdx> ", 5)
         check("command lines may be long, arguments may hold anything",

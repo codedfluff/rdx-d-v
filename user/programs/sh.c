@@ -38,9 +38,14 @@
 
 static void locals_begin(void);
 static void locals_end(void);
-static void add_job(int pid, const char *name);
+struct Job;
+static int stopped_in_front(const int *pids, int count, struct Job *again);
+static struct Job *add_job(const int *pids, int count, const Node *n);
+static int job_number(const struct Job *j);
+static void end_stopped_jobs(void);
 
 #include "../sh/run.c"
+#include "../sh/jobs.c"
 #include "../sh/builtins.c"
 #include "../sh/edit.c"
 
@@ -54,7 +59,8 @@ static int do_help(char **argv, int argc) {
         {"source <file>", "run a file of commands (startup.rc runs at boot)"},
         {"exit", "leave this shell"},
         {"<program> [args]", "run a program (Ctrl+C stops it)"},
-        {"<program> &", "run it in the background (see ps; stop it with kill)"},
+        {"<program> &", "run it in the background (see jobs; stop it with kill %1)"},
+        {"Ctrl+Z, fg, bg, jobs", "stop a program for now; go on in front, or behind"},
         {"a | b, < in, > out", "connect programs with pipes; read or write files"},
         {"a ; b, a && b, a || b", "one after the other; b if a worked; b if it did not"},
         {"2> file, 2>&1", "the same for error messages; /dev/null swallows them"},
@@ -213,9 +219,11 @@ int main(int argc, char **argv) {
     snprintf(path, sizeof(path), "%s/.shrc", strcmp(home(), "/") ? home() : "");
     run_if_there(path); /* aliases, functions and a prompt of your own */
     printf("Type 'help' for a list of commands, 'ls' to see programs.\n\n");
+    job_lead(1);
     set_foreground(NULL, 0);
-    while (read_line()) {
+    while (read_line() || !may_leave()) {
         if (!cancelled) run_typed();
+        if (leave_warned) leave_warned--;
     }
     leave_shell(last_status);
 }

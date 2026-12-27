@@ -77,6 +77,12 @@ pub const SIGHUP: u32 = 1;
 pub const SIGINT: u32 = 2;
 pub const SIGKILL: u32 = 9;
 pub const SIGTERM: u32 = 15;
+/// Stopped programs keep everything they have, but do not run until they
+/// are told to go on.
+pub const SIGCONT: u32 = 18;
+pub const SIGSTOP: u32 = 19;
+/// The same as SIGSTOP, from the keyboard (Ctrl+Z).
+pub const SIGTSTP: u32 = 20;
 
 /// A blocked task is looked at again after this long even if nobody woke
 /// it: a safety net, not the mechanism.
@@ -125,6 +131,15 @@ pub struct Process {
     /// Address of the function to call when a signal arrives (0: none, so
     /// signals end the process).
     pub signal_handler: AtomicU64,
+    /// Which signals its handler cares about (bit n = signal n). Only asked
+    /// for SIGCONT and SIGTSTP: a program that knows nothing of them is not
+    /// disturbed.
+    pub signals_wanted: AtomicU32,
+    /// The job it belongs to: the process ID of the one an interactive shell
+    /// started, which all it starts in turn belong to as well (0: none).
+    pub job: AtomicU32,
+    /// It is such a shell: every program it starts is a job of its own.
+    pub leads: AtomicBool,
     /// Why the process's last failed system call failed, for error messages.
     pub last_error: IrqLock<&'static str>,
     threads: IrqLock<ThreadStacks>,
@@ -150,11 +165,38 @@ struct ThreadStacks {
     top_page: Vec<u64>,
 }
 
+impl Process {
+    /// Does its handler care about this signal?
+    fn wants(&self, signal: u32) -> bool {
+        self.signal_handler.load(Ordering::Relaxed) != 0 && self.signals_wanted.load(Ordering::Relaxed) & (1 << signal) != 0
+    }
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
         // Runs when the last thread has been reaped, so no CPU is using it.
         memory::free_address_space(self.space);
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stopped {
+    No,
+    /// Somebody said so.
+    Told,
+    /// It wants to read from the terminal, which another job has now.
+    WantsInput,
+}
+
+/// Who has a terminal.
+#[derive(Clone)]
+pub struct Foreground {
+    /// The processes Ctrl+C goes to.
+    pub pids: Vec<u32>,
+    /// The jobs Ctrl+Z stops: the others of `lead` may not read from here.
+    jobs: Vec<u32>,
+    /// The shell that said which these are (0: none).
+    lead: u32,
 }
 
 struct Task {
@@ -172,6 +214,8 @@ struct Task {
     polls: Vec<Wait>,
     /// Signals not yet delivered (bit n = signal n).
     signals: u32,
+    /// It does not run for now (see SIGSTOP).
+    stopped: Stopped,
     /// The interrupted state, while this task is inside a signal handler.
     in_handler: Option<Box<SavedContext>>,
     /// The task's last system call could not finish and is set to run
@@ -265,7 +309,11 @@ impl Task {
 
     /// Waiting for a processor?
     fn can_run(&self) -> bool {
-        !self.idle && self.state == State::Ready && self.on_cpu.is_none()
+        !self.idle && self.state == State::Ready && self.on_cpu.is_none() && self.stopped == Stopped::No
+    }
+
+    fn job(&self) -> u32 {
+        self.process.as_ref().map_or(0, |p| p.job.load(Ordering::Relaxed))
     }
 }
 
@@ -371,9 +419,68 @@ impl Scheduler {
         count
     }
 
+    /// Stop the programs that `whom` picks. How many threads that were.
+    fn stop(&mut self, how: Stopped, whom: impl Fn(&Task) -> bool) -> usize {
+        let me = arch::cpu_id();
+        let mut count = 0;
+        for t in self.tasks.iter_mut().filter(|t| t.process.is_some() && t.state != State::Dead && whom(t)) {
+            t.stopped = how;
+            count += 1;
+            // (On another CPU: it is interrupted, and then not chosen again.)
+            if let Some(cpu) = t.on_cpu.filter(|&cpu| cpu != me && !KICKED[cpu].swap(true, Ordering::Relaxed)) {
+                crate::timer::send_ipi(APIC_IDS[cpu].load(Ordering::Relaxed), crate::timer::VEC_RESCHEDULE as u32);
+            }
+        }
+        if count > 0 {
+            self.wake(Wait::Exit); // (the shell that waits for them)
+        }
+        count
+    }
+
+    /// Let those that `whom` picks go on. How many threads that were.
+    fn go_on(&mut self, whom: impl Fn(&Task) -> bool) -> usize {
+        let (mut count, mut ready) = (0, 0);
+        let mut tell = Vec::new();
+        for t in self.tasks.iter_mut().filter(|t| t.process.is_some() && t.state != State::Dead && whom(t)) {
+            count += 1;
+            if core::mem::replace(&mut t.stopped, Stopped::No) == Stopped::No {
+                continue;
+            }
+            if t.state == State::Ready {
+                t.vtime = t.vtime.max(self.vmin.saturating_sub(LEAD_US));
+                ready += 1;
+            }
+            if t.id == t.pid && t.process.as_ref().is_some_and(|p| p.wants(SIGCONT)) {
+                tell.push(t.pid);
+            }
+        }
+        self.nudge(ready);
+        for pid in tell {
+            self.deliver(pid, SIGCONT); // (to draw its screen again, say)
+        }
+        count
+    }
+
+    /// Is this process there, and stopped?
+    fn is_stopped(&self, pid: u32) -> bool {
+        let mut threads = self.tasks.iter().filter(|t| t.pid == pid && t.state != State::Dead).peekable();
+        threads.peek().is_some() && threads.all(|t| t.stopped != Stopped::No)
+    }
+
     /// Send a signal to a process. Returns false if there is no such live
     /// user process.
     fn signal(&mut self, pid: u32, signal: u32) -> bool {
+        match signal {
+            SIGCONT => self.go_on(|t| t.pid == pid) > 0,
+            SIGTSTP if self.tasks.iter().any(|t| t.pid == pid && t.process.as_ref().is_some_and(|p| p.wants(SIGTSTP))) => {
+                self.deliver(pid, signal)
+            }
+            SIGSTOP | SIGTSTP => self.stop(Stopped::Told, |t| t.pid == pid) > 0,
+            _ => self.deliver(pid, signal),
+        }
+    }
+
+    fn deliver(&mut self, pid: u32, signal: u32) -> bool {
         let Some(process) =
             self.tasks.iter().find(|t| t.pid == pid && t.state != State::Dead).and_then(|t| t.process.clone())
         else {
@@ -408,8 +515,8 @@ const NOT_PENDING: AtomicBool = AtomicBool::new(false);
 /// Per CPU: `schedule` left the lock held; `finish_switch` must release it.
 static UNLOCK_PENDING: [AtomicBool; MAX_CPUS] = [NOT_PENDING; MAX_CPUS];
 
-/// The processes that own the keyboard (one pipeline): Ctrl+C kills them.
-static FOREGROUND: IrqLock<Vec<u32>> = IrqLock::new(Vec::new());
+/// Who has the keyboard and the text screen.
+static FOREGROUND: IrqLock<Foreground> = IrqLock::new(Foreground::new());
 /// (process id, exit code) of recently finished processes, oldest first.
 static EXIT_CODES: IrqLock<Vec<(u32, i64)>> = IrqLock::new(Vec::new());
 
@@ -432,6 +539,7 @@ fn idle_task(id: u32, cpu: usize) -> Task {
         waiting: None,
         polls: Vec::new(),
         signals: 0,
+        stopped: Stopped::No,
         in_handler: None,
         retrying: false,
         deadline: 0,
@@ -485,10 +593,19 @@ extern "sysv64" fn task_entry(entry: usize) -> ! {
     exit()
 }
 
+/// What a new task belongs to.
+#[derive(PartialEq)]
+enum Job {
+    /// What its process says already.
+    Same,
+    /// The new program is one of its own.
+    Own,
+}
+
 /// Allocate a kernel stack and lay out an initial saved frame on it, so the
 /// first "return" into this task starts it running at `template.rip`.
 /// `pid` 0 means "a new process whose ID is this task's ID".
-fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Option<usize>, template: Frame) -> u32 {
+fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Option<usize>, template: Frame, job: Job) -> u32 {
     let stack = memory::KernelStack::new().expect("no room for another kernel stack");
     let top = stack.top() as usize;
     let frame = (top - core::mem::size_of::<Frame>()) as *mut Frame;
@@ -509,6 +626,12 @@ fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Opti
     let s = guard.as_mut().expect("scheduler not initialised");
     let id = s.next_id;
     s.next_id += 1;
+    if let Some(process) = process.as_ref().filter(|_| job == Job::Own) {
+        process.job.store(id, Ordering::Relaxed);
+    }
+    // (The rest of its job may have been stopped just now, on another CPU.)
+    let job = process.as_ref().map_or(0, |p| p.job.load(Ordering::Relaxed));
+    let stopped = s.tasks.iter().find(|t| job != 0 && t.job() == job && t.state != State::Dead).map_or(Stopped::No, |t| t.stopped);
     // A thread is like the others of its process; a program as unimportant
     // as the one that starts it, but not as important; and the kernel's own
     // work comes before programs, but for what can wait.
@@ -534,6 +657,7 @@ fn create(name: &str, pid: u32, process: Option<Arc<Process>>, stack_place: Opti
         waiting: None,
         polls: Vec::new(),
         signals: 0,
+        stopped,
         in_handler: None,
         retrying: false,
         deadline: 0,
@@ -571,7 +695,7 @@ pub fn spawn(name: &str, entry: fn()) -> u32 {
         ss: KERNEL_DS,
         ..Frame::default()
     };
-    create(name, 0, None, None, frame)
+    create(name, 0, None, None, frame, Job::Same)
 }
 
 fn user_frame(entry: u64, stack: u64, arg1: u64, arg2: u64) -> Frame {
@@ -604,6 +728,7 @@ pub fn spawn_process(
     trusted: bool,
 ) -> u32 {
     let starter = who();
+    let (job, leads) = current_process().map_or((0, false), |p| (p.job.load(Ordering::Relaxed), p.leads.load(Ordering::Relaxed)));
     let who = if trusted { (0, 0) } else { starter }; // (else as whoever starts it)
     let process = Arc::new(Process {
         space,
@@ -615,6 +740,9 @@ pub fn spawn_process(
         cwd: IrqLock::new(cwd),
         env: IrqLock::new(env),
         signal_handler: AtomicU64::new(0),
+        signals_wanted: AtomicU32::new(0),
+        job: AtomicU32::new(if leads { 0 } else { job }), // (0: see create)
+        leads: AtomicBool::new(false),
         last_error: IrqLock::new(""),
         threads: IrqLock::new(ThreadStacks { used: [false; MAX_THREADS], top_page: Vec::new() }),
         views: IrqLock::new(Vec::new()),
@@ -625,7 +753,8 @@ pub fn spawn_process(
         origin: AtomicU32::new(starter.0),
         group: AtomicU32::new(who.1),
     });
-    create(name, 0, Some(process), None, user_frame(entry, stack, arg, 0))
+    let job = if leads { Job::Own } else { Job::Same };
+    create(name, 0, Some(process), None, user_frame(entry, stack, arg, 0), job)
 }
 
 /// Start another thread in the calling process, running `entry(arg1, arg2)`
@@ -682,7 +811,7 @@ pub fn spawn_thread_in(process: Arc<Process>, pid: u32, entry: u64, arg1: u64, a
         ((top_page + PAGE - 56) as *mut u64).write(arg2);
     }
     let name = process.file.clone();
-    let id = create(&name, pid, Some(process), Some(place), user_frame(entry, stack, arg1, arg2));
+    let id = create(&name, pid, Some(process), Some(place), user_frame(entry, stack, arg1, arg2), Job::Same);
     // (Another program's may have ended meanwhile: then so does this.)
     let mut guard = SCHED.lock();
     let s = guard.as_mut()?;
@@ -750,7 +879,7 @@ pub fn schedule(frame: *mut Frame, why: Why) -> *mut Frame {
     let mut least = u64::MAX;
     for i in (1..=n).map(|i| (cur + i) % n) {
         let t = &s.tasks[i];
-        if t.idle || !matches!(t.state, State::Ready | State::Running) {
+        if t.idle || t.stopped != Stopped::No || !matches!(t.state, State::Ready | State::Running) {
             continue;
         }
         least = least.min(t.vtime);
@@ -1166,19 +1295,138 @@ pub fn thread_alive(tid: u32) -> bool {
     s.tasks.iter().any(|t| t.id == tid && t.pid == pid && t.state != State::Dead)
 }
 
-/// Say which processes Ctrl+C should kill (empty: none).
+impl Foreground {
+    pub const fn new() -> Foreground {
+        Foreground { pids: Vec::new(), jobs: Vec::new(), lead: 0 }
+    }
+
+    /// The caller says which processes Ctrl+C should go to (none: it is only
+    /// a key). When a shell with jobs says so, those are the jobs that have
+    /// the terminal from now on.
+    pub fn set(&mut self, pids: &[u32]) {
+        self.pids.clear();
+        self.pids.extend_from_slice(pids);
+        let mut guard = SCHED.lock();
+        let Some(s) = guard.as_mut() else { return };
+        let me = s.current();
+        let (lead, own) = (me.pid, me.job());
+        if !me.process.as_ref().is_some_and(|p| p.leads.load(Ordering::Relaxed)) {
+            return;
+        }
+        self.lead = lead;
+        self.jobs.clear();
+        for t in s.tasks.iter().filter(|t| t.pid != lead && pids.contains(&t.pid)) {
+            let job = t.job();
+            if job != 0 && job != own && !self.jobs.contains(&job) {
+                self.jobs.push(job);
+            }
+        }
+        let jobs = &self.jobs;
+        s.go_on(|t| t.stopped == Stopped::WantsInput && jobs.contains(&t.job()));
+    }
+
+    /// Ctrl+Z: stop the jobs that have the terminal. False if there are
+    /// none, or if the program there wants that key for itself.
+    pub fn stop(&self) -> bool {
+        let mut guard = SCHED.lock();
+        let Some(s) = guard.as_mut() else { return false };
+        let own = s.tasks.iter().any(|t| self.pids.contains(&t.pid) && t.process.as_ref().is_some_and(|p| p.wants(SIGTSTP)));
+        !own && !self.jobs.is_empty() && s.stop(Stopped::Told, |t| self.jobs.contains(&t.job())) > 0
+    }
+
+    /// The caller wants to read from this terminal. If another job of the
+    /// same shell has it now, the caller's is stopped until its turn comes
+    /// (true): what is typed is not for it.
+    pub fn not_yet(&self) -> bool {
+        let mut guard = SCHED.lock();
+        let Some(s) = guard.as_mut() else { return false };
+        let me = s.current();
+        let job = me.job();
+        if self.lead == 0 || job == 0 || self.jobs.contains(&job) || me.process.as_ref().is_some_and(|p| p.leads.load(Ordering::Relaxed)) {
+            return false;
+        }
+        let Some(lead) = s.tasks.iter().find(|t| t.pid == self.lead && t.state != State::Dead) else { return false };
+        if lead.job() == job {
+            return false; // (it started that shell)
+        }
+        s.stop(Stopped::WantsInput, |t| t.job() == job);
+        true
+    }
+}
+
+/// Say who has the keyboard.
 pub fn set_foreground(pids: &[u32]) {
-    let mut foreground = FOREGROUND.lock();
-    foreground.clear();
-    foreground.extend_from_slice(pids);
+    FOREGROUND.lock().set(pids);
+}
+
+pub fn foreground() -> Foreground {
+    FOREGROUND.lock().clone()
+}
+
+/// Is this process there, but stopped?
+pub fn is_stopped(pid: u32) -> bool {
+    SCHED.lock().as_ref().map_or(false, |s| s.is_stopped(pid))
+}
+
+/// The caller's programs are jobs of their own from now on (or no longer).
+pub fn lead_jobs(on: bool) {
+    if let Some(process) = current_process() {
+        process.leads.store(on, Ordering::Relaxed);
+    }
+}
+
+/// The caller is not part of what the shell that started it stops.
+pub fn leave_job() {
+    if let Some(process) = current_process() {
+        process.job.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Stop the job of the caller. False if it is in none.
+pub fn stop_own_job() -> bool {
+    let mut guard = SCHED.lock();
+    let Some(s) = guard.as_mut() else { return false };
+    let job = s.current().job();
+    job != 0 && s.stop(Stopped::Told, |t| t.job() == job) > 0
+}
+
+/// Stop a whole job, let it go on, or send another signal to all of it.
+pub fn signal_job(job: u32, signal: u32) -> Result<(), &'static str> {
+    if job == 0 || !(1..32).contains(&signal) {
+        return Err("no such signal");
+    }
+    let mut guard = SCHED.lock();
+    let Some(s) = guard.as_mut() else { return Err("no such job") };
+    let (me, all) = {
+        let by = s.current().process.as_ref().map_or(0, |p| p.user.load(Ordering::Relaxed));
+        (by, by == 0)
+    };
+    let mine = |t: &Task| {
+        t.job() == job && (all || t.process.as_ref().is_some_and(|p| p.user.load(Ordering::Relaxed) == me || p.origin.load(Ordering::Relaxed) == me))
+    };
+    let some = match signal {
+        SIGCONT => s.go_on(mine) > 0,
+        SIGSTOP | SIGTSTP => s.stop(Stopped::Told, mine) > 0,
+        _ => {
+            let mut pids: Vec<u32> = s.tasks.iter().filter(|t| t.state != State::Dead && mine(t)).map(|t| t.pid).collect();
+            pids.dedup();
+            pids.iter().fold(false, |any, &pid| s.deliver(pid, signal) | any)
+        }
+    };
+    if some { Ok(()) } else { Err("no such job") }
 }
 
 /// Ctrl+C from the keyboard or serial interrupt: every foreground process
 /// gets an interrupt signal, which ends it unless it has a handler. Returns
 /// true if there was a foreground process to signal.
 pub fn interrupt_foreground() -> bool {
-    let pids = FOREGROUND.lock().clone();
+    let pids = FOREGROUND.lock().pids.clone();
     signal_pids(&pids, SIGINT)
+}
+
+/// Ctrl+Z from the keyboard. True if it stopped something.
+pub fn stop_foreground() -> bool {
+    foreground().stop()
 }
 
 /// Send a signal to each of these processes. Returns true if any of them
@@ -1218,8 +1466,10 @@ pub fn send_signal(pid: u32, signal: u32) -> Result<(), &'static str> {
 }
 
 /// Install (or with 0, remove) the calling process's signal handler.
-pub fn set_signal_handler(handler: u64) {
+/// `wanted`: see `Process::signals_wanted`.
+pub fn set_signal_handler(handler: u64, wanted: u32) {
     if let Some(process) = current_process() {
+        process.signals_wanted.store(wanted, Ordering::Relaxed);
         process.signal_handler.store(handler, Ordering::Relaxed);
     }
 }
@@ -1373,6 +1623,7 @@ pub struct TaskInfo {
     pub pid: u32,
     pub name: String,
     pub state: State,
+    pub stopped: bool,
     pub cpu_us: u64,
     pub user: bool,
     pub cpu: Option<usize>,
@@ -1390,6 +1641,7 @@ pub fn list() -> Vec<TaskInfo> {
                 pid: t.pid,
                 name: t.name.clone(),
                 state: t.state,
+                stopped: t.stopped != Stopped::No,
                 cpu_us: t.cpu_us + if t.on_cpu.is_some() { crate::timer::now_us().saturating_sub(t.since) } else { 0 },
                 user: t.process.is_some(),
                 cpu: t.on_cpu,

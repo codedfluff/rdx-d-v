@@ -24,7 +24,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::pipe::{Fd, Transfer};
-use crate::sched::{self, Wait};
+use crate::sched::{self, Foreground, Wait};
 use crate::sync::IrqLock;
 
 /// How much each direction holds before the writer has to wait.
@@ -39,8 +39,8 @@ struct State {
     slaves: u32,
     cols: u16,
     rows: u16,
-    /// The programs Ctrl+C at this terminal goes to.
-    foreground: Vec<u32>,
+    /// The programs Ctrl+C and Ctrl+Z at this terminal go to.
+    foreground: Foreground,
 }
 
 pub struct Pty {
@@ -58,7 +58,7 @@ impl Pty {
                 slaves: 1,
                 cols: 80,
                 rows: 25,
-                foreground: Vec::new(),
+                foreground: Foreground::new(),
             }),
         });
         (Fd::PtyMaster(pty.clone()), Fd::PtySlave(pty))
@@ -93,7 +93,7 @@ impl Pty {
     }
 
     /// Keystrokes for the program. Ctrl+C becomes an interrupt signal for
-    /// the foreground programs, if there are any.
+    /// the foreground programs, if there are any; Ctrl+Z stops them.
     pub fn master_write(&self, data: &[u8]) -> Transfer {
         let mut interrupt = Vec::new();
         let mut used = 0;
@@ -103,8 +103,10 @@ impl Pty {
                 return Transfer::Closed;
             }
             for &b in data {
-                if b == 0x03 && !s.foreground.is_empty() {
-                    interrupt = s.foreground.clone();
+                if b == 0x03 && !s.foreground.pids.is_empty() {
+                    interrupt = s.foreground.pids.clone();
+                } else if b == 0x1A && s.foreground.stop() {
+                    // (Its programs have stopped: the key is used.)
                 } else if s.input.len() < CAPACITY {
                     s.input.push_back(b);
                 } else {
@@ -224,9 +226,11 @@ impl Pty {
     }
 
     pub fn set_foreground(&self, pids: &[u32]) {
-        let mut s = self.state.lock();
-        s.foreground.clear();
-        s.foreground.extend_from_slice(pids);
+        self.state.lock().foreground.set(pids);
+    }
+
+    pub fn foreground(&self) -> Foreground {
+        self.state.lock().foreground.clone()
     }
 
     // ------------------------------------------------------------ poll
@@ -261,7 +265,7 @@ impl Pty {
             let mut s = self.state.lock();
             if master {
                 s.masters -= 1;
-                if s.masters == 0 { core::mem::take(&mut s.foreground) } else { Vec::new() }
+                if s.masters == 0 { core::mem::take(&mut s.foreground.pids) } else { Vec::new() }
             } else {
                 s.slaves -= 1;
                 Vec::new()

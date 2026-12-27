@@ -49,8 +49,8 @@ pub fn key(code: u32) {
     };
     let b = bytes[0];
     // Ctrl+C goes to the kernel, not the queue, when a program has the
-    // keyboard: it interrupts that program.
-    if b == 0x03 && sched::interrupt_foreground() {
+    // keyboard: it interrupts that program. Ctrl+Z stops it for now.
+    if b == 0x03 && sched::interrupt_foreground() || b == 0x1A && sched::stop_foreground() {
         return;
     }
     {

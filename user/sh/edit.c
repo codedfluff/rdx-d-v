@@ -230,6 +230,7 @@ static void complete(void) {
 
 /* Read one command line into `line`. Returns 0 at end of input. */
 static int read_line(void) {
+    if (!unfinished) tell_jobs();
     prompt();
     line[0] = 0;
     length = cursor = cancelled = 0;
@@ -240,7 +241,10 @@ static int read_line(void) {
         char typed[5];
         int old_length = text_cells(line, length), old_cursor = text_cells(line, cursor), n;
         if (c == EINTR) continue;
-        if (c < 0 || (c == 4 && length == 0)) return 0; /* end of input, or Ctrl+D */
+        if (c < 0 || (c == 4 && length == 0)) { /* end of input, or Ctrl+D */
+            line[0] = 0;
+            return 0;
+        }
         if (c == '\n') {
             put(line + cursor, (size_t)(length - cursor)); /* leave the cursor after the text */
             put("\n", 1);
