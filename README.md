@@ -27,7 +27,7 @@ What's in it:
     a clock, hover details nearly everywhere, and right-click menus on the desktop, icons, title bars and
     taskbar buttons;
   - search in the start menu (press the Super/Windows key and type): programs,
-    Control panel pages, files, sums such as `12*7.5`, and Lock, Log out,
+    Control panel pages, files by their names and by the words in them, sums such as `12*7.5`, and Lock, Log out,
     Restart and Shut down;
   - windows that snap to halves and quarters of the screen (drag to an edge,
     or Super+arrows), four virtual desktops, Alt+Tab with pictures of the

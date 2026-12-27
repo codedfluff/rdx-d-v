@@ -31,7 +31,7 @@ FOUND = os.path.join(HERE, "found")
 LLVM = os.environ.get("LLVM", r"C:\Program Files\LLVM\bin")
 CLANG = os.path.join(LLVM, "clang.exe")
 # target: longest input
-TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500,
+TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000,
            "html": 3000, "css": 2000, "js": 1500, "svg": 2000, "font": 60000, "jsparse": 5000, "regex": 150}
 BROWSER = ("html", "css", "js", "svg", "font", "jsparse", "regex")  # (browser.c here; the others are in targets.c)
 WORDY = ("html", "css", "js", "svg", "jsparse", "regex")
@@ -373,6 +373,9 @@ def seeds_ics():
         "DTSTART;TZID=\"Europe/Paris\":20270104T180000\r\nDTEND:20270104T190000Z\r\nLOCATION:Here\\; there\r\nDESCRIPTION:one\\ntwo\r\n  three\r\nCOLOR:red\r\nRRULE:FREQ=MONTHLY;BYDAY=-1MO\r\nX-A:b\r\n",
         "DTSTART:20270104T180000\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\nBEGIN:VTIMEZONE\r\nBEGIN:STANDARD\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:a@b\r\nDTSTART:20270105T000000\r\nRECURRENCE-ID:20270105T180000\r\n")]
 
+
+def seeds_index():
+    return [b"RDXFIND1\x02\x02\x04/a/b\x05\x06\x04\x02/a\x00\x00\x02\x02be\x01\x00\x03abc\x02\x00\x01", b"q\"blue door\" The Caf\xc3\xa9 by the harbour has a blue door <b>x</b> <script>y</script> \xe6\x97\xa5\xe6\x9c\xac"]
 
 def seeds_vcf():
     return [b"BEGIN:VCARD\r\nVERSION:3.0\r\nN:Lee;Kim;;;\r\nFN:Kim Lee\r\nORG:Firm;Part\r\nTEL;TYPE=CELL,VOICE:+44 20 7946 0123\r\nitem1.EMAIL;TYPE=WORK:kim@example.com\r\nADR:;;12 High Street;Leeds;;LS1;UK\r\nBDAY:1990-12-27\r\nNOTE:a\\nb\r\nPHOTO;ENCODING=b:AAAA\r\n BBBB\r\nEND:VCARD\r\n",

@@ -111,6 +111,11 @@ int file_set_owner(const char *path, int owner, int group); /* -1: as it is */
 #define LINK_ROOM 404
 int file_link(const char *target, const char *path);        /* make a link at `path` */
 int file_link_target(const char *path, char *buf, size_t max); /* where it leads; its length, or -1 */
+/* Be told what changes in a folder (deep: and in the folders in it). Gives a
+   descriptor to read and poll; each line of it is a sign and a path from that
+   folder on: "+name" is there now, "*name" is different, "-name" is gone; a
+   line with only "!" means: look at everything again. -1 if it cannot be. */
+int file_watch(const char *path, int deep);
 /* Whom this program works for (0: the system), and whom the one does that
    started it: sudo, login and passwd always run as the system. */
 int user_id(void);

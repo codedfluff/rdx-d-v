@@ -1249,6 +1249,8 @@ int file_set_owner(const char *path, int owner, int group) { return (int)syscall
 int file_link(const char *target, const char *path) { return (int)syscall(84, 4, (i64)target, (i64)path); }
 int file_link_target(const char *path, char *buf, size_t max) { return (int)syscall5(84, 5, (i64)path, (i64)buf, (i64)max, 0); }
 
+int file_watch(const char *path, int deep) { return (int)syscall(86, (i64)path, deep, 0); }
+
 int user_id(void) { return (int)(unsigned)syscall(85, 0, 0, 0); }
 int user_group(void) { return (int)(syscall(85, 0, 0, 0) >> 32); }
 int user_origin(void) { return (int)syscall(85, 1, 0, 0); }

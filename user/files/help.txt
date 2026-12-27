@@ -92,6 +92,7 @@ The right mouse button has more: mark files with a colour (the colours are then 
 * Drag files onto a folder to move them, with Ctrl held to copy them.
 * The right button has a menu with everything you can do.
 * What you delete goes to the Trash. Open the Trash and choose Restore to have it back.
+* A search finds files by their names and by the words in them. Several words all have to be there; "in quotes" they have to be there exactly so. The start menu searches the same way.
 
 = Ctrl + C, X, V | Copy, cut, paste
 = Ctrl + Z | Undo the last move, rename or deletion
@@ -104,6 +105,7 @@ The right mouse button has more: mark files with a colour (the colours are then 
 
 ## Where files are kept
 On RDX's own disk, in a filesystem that keeps a journal: after a power cut everything saved is still whole. In the Control panel, Storage shows how full it is. USB drives can be used too; eject them before pulling them out.
+So that searching is quick, a list of the words in your files is kept in your home folder (.index), where only you can read it. Storage can turn that off.
 
 > Storage | control storage
 # The web browser | browser
@@ -219,6 +221,8 @@ Most commands say how they are used when they are started without anything to wo
 
 ## Files and folders
 = ls, tree, find | What is there; find by name, size, age
+= search | Find files by the words in them
+= changes | Say what changes in a folder, as it happens
 = cp, mv, rm | Copy, move or rename, delete (for good)
 = mkdir, rmdir, touch | Make a folder, remove one, make a file
 = cat, more, head, tail | Show files, a page at a time, the beginning, the end

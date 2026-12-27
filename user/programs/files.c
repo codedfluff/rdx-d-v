@@ -23,6 +23,7 @@
    Usage: files [folder] */
 #include "accounts.h"
 #include "fileops.h"
+#include "finder.h"
 #include "gui.h"
 #include "image.h"
 #include "png.h"
@@ -46,6 +47,7 @@ typedef struct {
     i64 size;
     u64 modified;
     int folder, chosen, link;
+    int says; /* found by what is in it: 1 + which of `said` */
 } Entry;
 enum { TO_FILE = 1, TO_FOLDER, TO_NOTHING }; /* Entry.link: what a link leads to */
 
@@ -60,7 +62,7 @@ static int sort_by, sort_down;                 /* 0 name, 1 size, 2 kind, 3 modi
 static char status[160];
 static char query[60];
 static int only_tag; /* not a folder, but what has this colour */
-static u64 seen;     /* the fingerprint when it was read */
+static int pane;     /* 1: the right one of two is in use */
 
 /* A view is a folder as it is shown. The one in use is in the variables
    above; the others wait in `views`. A tab has one, or two beside each
@@ -69,7 +71,6 @@ typedef struct {
     char here[PATH_ROOM], query[60], back[32][PATH_ROOM], ahead[32][PATH_ROOM];
     Entry *entries;
     int count, cursor, anchor, scroll, icons, sort_by, sort_down, back_count, ahead_count, only_tag;
-    u64 seen;
 } View;
 #define MOST_TABS 10
 static View *views[2 * MOST_TABS]; /* tab i has 2 * i and 2 * i + 1 (NULL: not divided) */
@@ -235,6 +236,7 @@ static int compare_names(const char *a, const char *b) { return text_order(a, b)
 
 static int before(const Entry *a, const Entry *b) {
     if (a->folder != b->folder) return a->folder; /* (folders first, whichever way) */
+    if (!a->says != !b->says) return !a->says;    /* (what has the name, then what has it inside) */
     i64 d = sort_by == 1 ? a->size - b->size : sort_by == 2 ? compare_names(kind_of(a), kind_of(b)) : sort_by == 3 ? (i64)a->modified - (i64)b->modified : 0;
     if (!d) d = compare_names(a->name, b->name);
     return sort_down ? d > 0 : d < 0;
@@ -294,6 +296,33 @@ static void gather(const char *within, int depth) {
     count = keep;
 }
 
+/* The files under this folder that have what is looked for in them: the
+   indexer knows (finder.h). */
+#define SAID_MOST 60
+static char said[2][SAID_MOST][120];
+
+static void gather_inside(void) {
+    static find_hit hits[SAID_MOST];
+    size_t top = strcmp(here, "/") ? strlen(here) : 0;
+    int n = strlen(query) < 2 ? 0 : find_files(query, here, hits, SAID_MOST, 500, NULL, NULL);
+    for (int i = 0; i < n && count < MAX_ENTRIES; i++) {
+        const char *name = hits[i].path + top + 1;
+        int there = strlen(name) >= sizeof(entries[0].name);
+        for (int k = 0; k < count && !there; k++) there = !strcmp(entries[k].name, name);
+        file_info f;
+        if (there || file_look(hits[i].path, &f, 0) != 0) continue;
+        Entry *e = &entries[count++];
+        memset(e, 0, sizeof(*e));
+        strcpy(e->name, name);
+        e->folder = f.kind == KIND_FOLDER;
+        e->size = e->folder ? 0 : f.size;
+        if (!hits[i].says[0]) continue;
+        snprintf(said[pane][i], sizeof(said[pane][i]), "%s", hits[i].says);
+        utf8_trim(said[pane][i]);
+        e->says = 1 + i;
+    }
+}
+
 /* What has the colour only_tag, wherever it is (`here` is / then). */
 static void gather_marked(void) {
     for (int i = 0; i < marked_count && count < MAX_ENTRIES; i++) {
@@ -323,7 +352,6 @@ static void keep_scroll(void) {
     if (scroll < 0) scroll = 0;
 }
 
-static u64 fingerprint(void);
 /* Read the folder again, keeping what was chosen. */
 static void load(void) {
     static char (*chosen)[128];
@@ -337,6 +365,7 @@ static void load(void) {
     tags_load();
     if (only_tag) gather_marked();
     else gather("", 6);
+    if (query[0] && !only_tag) gather_inside();
     chdir(here);
     for (int i = 0; i < count; i++) {
         char path[PATH_ROOM];
@@ -356,20 +385,47 @@ static void load(void) {
         if (at[0] && !strcmp(at, entries[i].name)) cursor = i;
     }
     keep_scroll();
-    seen = fingerprint();
 }
 
-/* Something that changes when the folder's contents do. */
-static u64 fingerprint(void) {
-    char name[128];
-    u64 h = 14695981039346656037ull;
-    i64 size;
-    chdir(here);
-    for (int i = 0; (size = file_list(i, name, sizeof(name))) != -1; i++) {
-        for (const char *p = name; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ull;
-        h = (h ^ (u64)size) * 1099511628211ull;
+/* The system says when something changes in the folders shown (both, if
+   there are two), and then they are read again: a moment later, as there
+   is often more to come. */
+static struct {
+    char path[PATH_ROOM];
+    int fd, deep, news;
+} told[2] = {{"", -1, 0, 0}, {"", -1, 0, 0}};
+static u64 read_at; /* when (0: nothing changed) */
+
+static void told_look(int p, const char *path, int deep) {
+    if (!strcmp(told[p].path, path) && told[p].deep >= deep) return;
+    if (told[p].fd >= 0) close(told[p].fd);
+    int first = !told[p].path[0];
+    strcpy(told[p].path, path);
+    told[p].deep = deep;
+    told[p].fd = path[0] ? file_watch(path, deep) : -1;
+    if (first || !path[0]) return;
+    told[p].news = 1; /* (it may have been waiting behind another tab for long) */
+    if (!read_at) read_at = uptime_ms() + 100;
+}
+
+static void told_both(void) {
+    const View *v = views[2 * tab + !pane];
+    told_look(pane, only_tag ? "" : here, query[0] != 0);
+    told_look(!pane, divided() && !v->only_tag ? v->here : "", v && v->query[0]);
+    int fds[2] = {told[0].fd, told[1].fd};
+    gui_also(fds, 2);
+}
+
+static void told_read(void) {
+    char buf[4096];
+    for (int p = 0; p < 2; p++) {
+        while (told[p].fd >= 0) {
+            i64 got = recv_nb(told[p].fd, buf, sizeof(buf));
+            if (got <= 0) break;
+            told[p].news = 1;
+        }
+        if (told[p].news && !read_at) read_at = uptime_ms() + (query[0] ? 1000 : 200);
     }
-    return h;
 }
 
 static int chosen_count(void) {
@@ -506,14 +562,14 @@ static void view_put(View *v) { /* the one in use, to wait */
     strcpy(v->here, here), strcpy(v->query, query);
     memcpy(v->back, back, sizeof(back)), memcpy(v->ahead, ahead, sizeof(ahead));
     v->entries = entries, v->count = count, v->cursor = cursor, v->anchor = anchor, v->scroll = scroll, v->icons = icons;
-    v->sort_by = sort_by, v->sort_down = sort_down, v->back_count = back_count, v->ahead_count = ahead_count, v->only_tag = only_tag, v->seen = seen;
+    v->sort_by = sort_by, v->sort_down = sort_down, v->back_count = back_count, v->ahead_count = ahead_count, v->only_tag = only_tag;
 }
 
 static void view_take(const View *v) {
     strcpy(here, v->here), strcpy(query, v->query);
     memcpy(back, v->back, sizeof(back)), memcpy(ahead, v->ahead, sizeof(ahead));
     entries = v->entries, count = v->count, cursor = v->cursor, anchor = v->anchor, scroll = v->scroll, icons = v->icons;
-    sort_by = v->sort_by, sort_down = v->sort_down, back_count = v->back_count, ahead_count = v->ahead_count, only_tag = v->only_tag, seen = v->seen;
+    sort_by = v->sort_by, sort_down = v->sort_down, back_count = v->back_count, ahead_count = v->ahead_count, only_tag = v->only_tag;
 }
 
 static void other_pane(void) {
@@ -1940,6 +1996,12 @@ static void draw_list(const char *onto) {
         draw_icon(x + 11, y + 2, 20, e);
         if (mark) draw_dot(col_size() - 28, y + 7, 10, mark);
         text_in(x + 38, y + 4, e->name, col_size() - x - (mark ? 70 : 54), UI_INK);
+        if (e->says && kind_w()) { /* (the words themselves instead of its kind and date) */
+            size_text(text, sizeof(text), e->size);
+            text_in(col_size(), y + 4, text, 76, UI_FAINT);
+            text_in(col_size() + 84, y + 4, said[pane][e->says - 1], x + w - col_size() - 92, UI_FAINT);
+            continue;
+        }
         if (!e->folder) {
             size_text(text, sizeof(text), e->size);
             text_in(col_size(), y + 4, text, 76, UI_FAINT);
@@ -2376,9 +2438,28 @@ int main(int argc, char **argv) {
     for (;;) {
         int more = small_work();
         if (more) draw();
-        int wait = !resting && moved_at ? 100 : 1500;
+        int free_now = !box && !carrying && !band && !menu_open, wait = !resting && moved_at ? 100 : -1;
+        told_both();
+        if (read_at && free_now && uptime_ms() >= read_at) {
+            read_at = 0;
+            if (told[pane].news) load();
+            if (told[!pane].news && divided()) {
+                other_pane();
+                load();
+                other_pane();
+                chdir(here);
+            }
+            told[0].news = told[1].news = 0;
+            draw();
+        }
+        if (read_at && free_now && (wait < 0 || wait > 50)) wait = 50;
         int got = gui_next(&m, more ? 0 : jobs_run() ? 50 : wait);
         if (got < 0) return 0;
+        if (got == 2) {
+            told_read();
+            got = 0;
+            if (!jobs_run()) continue;
+        }
         if (jobs_run()) {
             if (jobs_look()) draw();
             if (got == 0) continue;
@@ -2390,23 +2471,7 @@ int main(int argc, char **argv) {
             }
             continue;
         }
-        if (got == 0) { /* did another program change something here? */
-            u64 now = more ? seen : fingerprint();
-            if (now != seen && !box && !carrying && !band && !menu_open) {
-                load();
-                draw();
-            }
-            seen = now;
-            if (divided() && !box && !carrying && !band && !menu_open) {
-                other_pane();
-                int new = fingerprint() != seen;
-                if (new) load();
-                other_pane();
-                chdir(here);
-                if (new) draw();
-            }
-            continue;
-        }
+        if (got == 0) continue;
         if (m.type == MSG_CLOSE) break;
         if (m.type == MSG_RESIZED && gui_resized(win, &m) == 0) {
             W = win->width;

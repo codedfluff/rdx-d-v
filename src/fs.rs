@@ -24,14 +24,14 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::disk::{self, Prepared};
 use crate::rdxfs::{self, BlockDevice, Bytes, Error, Inode, Volume, BLOCK, DIR, FILE, LINK, ROOT};
 use crate::sched::{self, Wait};
 use crate::sync::IrqLock;
 use crate::uefi::BootInfo;
-use crate::{arch, clock, memory, procfs};
+use crate::{arch, clock, memory, procfs, watch};
 
 /// The disk the volume is on.
 #[derive(Clone)]
@@ -159,6 +159,8 @@ fn run_as<T>(here: bool, mut f: impl FnMut(&mut State) -> Result<T, Error>) -> R
             match result {
                 Ok(value) => {
                     s.settle();
+                    drop(guard);
+                    watch::deliver();
                     return Ok(value);
                 }
                 Err(e @ (Error::Miss | Error::Busy)) => {
@@ -331,6 +333,45 @@ impl State {
         if i.mode >> shift & want == want { Ok(()) } else { self.fail(DENIED) }
     }
 
+    /// Could `who` see for themselves what is at `key`, coming from the
+    /// folder `top`?
+    fn may_see(&mut self, who: (u32, u32), top: &str, key: &str) -> Result<bool, Error> {
+        if who.0 == 0 {
+            return Ok(true);
+        }
+        let parent = split_parent(key).0;
+        let mut folder = top;
+        loop {
+            let Some((dir, DIR)) = self.v.walk(folder)? else { return Err(Error::Missing) };
+            let i = self.v.inode(dir)?;
+            let shift = if i.owner == who.0 { 6 } else if i.group == who.1 { 3 } else { 0 };
+            if i.mode >> shift & (READ | PASS) != READ | PASS {
+                return Ok(false);
+            }
+            let Some(rest) = watch::within(folder, parent) else { return Ok(true) };
+            let here = parent.len() - rest.len();
+            folder = &parent[..rest.find('/').map_or(parent.len(), |n| here + n)];
+        }
+    }
+
+    /// Something changed at this key: tell those who watch. (`+` it is there
+    /// now, `*` it is different, `-` it is gone. They hear of it once the
+    /// files are not locked any more.)
+    fn tell(&mut self, what: char, key: &str) {
+        for w in watch::concerned(key) {
+            let line = match watch::within(&w.key, key) {
+                Some(rest) => match self.may_see(w.who, &w.key, key) {
+                    Ok(true) => format!("{}{}\n", what, rest),
+                    Ok(false) => continue,
+                    // (It would take the disk to find out.)
+                    Err(_) => String::from("!\n"),
+                },
+                None => String::from("!\n"),
+            };
+            watch::queue(w, line);
+        }
+    }
+
     /// May they make something at this key (and the folders on the way that
     /// are missing)?
     fn may_make(&mut self, key: &str) -> Result<(), Error> {
@@ -427,12 +468,21 @@ impl State {
     /// The directory at this key, made if it is not there.
     fn folder(&mut self, key: &str) -> Result<u64, Error> {
         let mut at = ROOT;
-        for part in key.split('/').filter(|p| !p.is_empty()) {
-            at = match self.v.find(at, part)? {
-                Some((dir, DIR)) => dir,
-                Some(_) => return self.fail("a file has the name of a directory on the way"),
-                None => self.v.create(at, part, DIR, clock::now())?,
-            };
+        let mut end = 0;
+        for part in key.split('/') {
+            end += part.len();
+            if !part.is_empty() {
+                at = match self.v.find(at, part)? {
+                    Some((dir, DIR)) => dir,
+                    Some(_) => return self.fail("a file has the name of a directory on the way"),
+                    None => {
+                        let dir = self.v.create(at, part, DIR, clock::now())?;
+                        self.tell('+', &key[..end]);
+                        dir
+                    }
+                };
+            }
+            end += 1;
         }
         Ok(at)
     }
@@ -499,13 +549,16 @@ impl State {
     }
 
     fn name_it(&mut self, key: &str, file: u64) -> Result<(), Error> {
-        if let Found::Dir(_) = self.find(key)? {
-            return self.fail("a directory with that name already exists");
-        }
+        let what = match self.find(key)? {
+            Found::Dir(_) => return self.fail("a directory with that name already exists"),
+            Found::Nothing => '+',
+            _ => '*',
+        };
         let (parent, name) = split_parent(key);
         let dir = self.folder(parent)?;
         self.v.replace(dir, name, file, clock::now())?;
         self.forget_boot(key);
+        self.tell(what, key);
         Ok(())
     }
 
@@ -656,6 +709,12 @@ pub fn may_enter(key: &str) -> Result<(), &'static str> {
     })
 }
 
+/// A descriptor that says what changes in this directory (see watch.rs).
+pub fn watch(key: &str, deep: bool) -> Result<crate::pipe::Fd, &'static str> {
+    may_enter(key)?;
+    watch::open(&follow(key, true)?, deep, sched::who())
+}
+
 /// Write a file, creating any parent directories. Fails if the path names
 /// an existing directory, or there is no room for it (then nothing changes).
 pub fn write(key: &str, data: &[u8]) -> Result<(), &'static str> {
@@ -681,7 +740,9 @@ fn write_as(here: bool, key: &str, data: &[u8]) -> Result<(), &'static str> {
         };
     }
     run_as(here, |s| {
-        match s.find(key)? {
+        let found = s.find(key)?;
+        let what = if let Found::Nothing = found { '+' } else { '*' };
+        match found {
             Found::Dir(_) => return s.fail("a directory with that name already exists"),
             Found::File(file) => s.may(file, WRITE)?,
             _ => s.may_make(key)?,
@@ -691,6 +752,7 @@ fn write_as(here: bool, key: &str, data: &[u8]) -> Result<(), &'static str> {
         let dir = s.folder(parent)?;
         s.v.write_whole(dir, name, data, clock::now())?;
         s.forget_boot(key);
+        s.tell(what, key);
         Ok(())
     })
 }
@@ -706,11 +768,14 @@ pub fn remove(key: &str) -> Result<(), &'static str> {
             let (parent, name) = split_parent(key);
             let dir = s.existing_folder(parent, "no such directory")?;
             s.may_take(dir, name)?;
-            s.v.remove(dir, name, false, clock::now())
+            s.v.remove(dir, name, false, clock::now())?;
+            s.tell('-', key);
+            Ok(())
         }
         Found::Boot(_) => {
             s.may(ROOT, WRITE)?;
             s.forget_boot(key);
+            s.tell('-', key);
             Ok(())
         }
         Found::Dir(_) => s.fail("that is a directory"),
@@ -752,6 +817,8 @@ pub fn rename(from: &str, to: &str, replace: bool) -> Result<(), &'static str> {
                 s.v.write_whole(to_dir, to_name, &data, clock::now())?;
                 s.forget_boot(from);
                 s.forget_boot(to);
+                s.tell('-', from);
+                s.tell('+', to);
                 Ok(())
             }
             _ if from.is_empty() => s.fail("the root directory cannot be moved"),
@@ -761,6 +828,8 @@ pub fn rename(from: &str, to: &str, replace: bool) -> Result<(), &'static str> {
                 s.may_take(dir, name)?;
                 s.v.rename((dir, name), (to_dir, to_name), replace, clock::now())?;
                 s.forget_boot(to);
+                s.tell('-', from);
+                s.tell('+', to);
                 Ok(())
             }
         }
@@ -780,7 +849,9 @@ pub fn set_time(key: &str, when: u64) -> Result<(), &'static str> {
             if s.may_govern(file).is_err() {
                 s.may(file, WRITE)?;
             }
-            s.v.set_time(file, when)
+            s.v.set_time(file, when)?;
+            s.tell('*', key);
+            Ok(())
         }
     })
 }
@@ -806,7 +877,9 @@ pub fn make_dir(key: &str) -> Result<(), &'static str> {
         let (parent, name) = split_parent(key);
         let dir = s.existing_folder(parent, "the parent directory does not exist")?;
         s.may(dir, WRITE)?;
-        s.v.create(dir, name, DIR, clock::now()).map(|_| ())
+        s.v.create(dir, name, DIR, clock::now())?;
+        s.tell('+', key);
+        Ok(())
     })
 }
 
@@ -831,7 +904,9 @@ pub fn remove_dir(key: &str, recursive: bool) -> Result<(), &'static str> {
         if recursive {
             s.may_clear(which)?;
         }
-        s.v.remove(dir, name, !recursive, clock::now())
+        s.v.remove(dir, name, !recursive, clock::now())?;
+        s.tell('-', key);
+        Ok(())
     })
 }
 
@@ -918,7 +993,9 @@ pub fn set_rights(key: &str, mode: Option<u16>, owner: Option<u32>, group: Optio
             if s.asks.0 != 0 && (owner.is_some_and(|o| o != s.asks.0) || group.is_some_and(|g| g != s.asks.1)) {
                 return s.fail("only the system can give a file to somebody else (sudo chown ...)");
             }
-            s.v.set_rights(file, mode, owner, group)
+            s.v.set_rights(file, mode, owner, group)?;
+            s.tell('*', key);
+            Ok(())
         }
     })
 }
@@ -944,7 +1021,9 @@ pub fn make_link(target: &str, key: &str) -> Result<(), &'static str> {
         let (parent, name) = split_parent(key);
         let dir = s.existing_folder(parent, "the parent directory does not exist")?;
         s.may(dir, WRITE)?;
-        s.v.link(dir, name, target, clock::now()).map(|_| ())
+        s.v.link(dir, name, target, clock::now())?;
+        s.tell('+', key);
+        Ok(())
     })
 }
 
@@ -1019,6 +1098,11 @@ pub struct Open {
     key: IrqLock<Option<String>>,
     who: (u32, u32),
     position: IrqLock<u64>,
+    /// Where it was when it was opened, for those who watch the folder; when
+    /// they were last told that it changed, and whether it did since.
+    path: String,
+    told: AtomicU64,
+    changed: AtomicBool,
 }
 
 /// What opening a file gives: the file, or (for /proc and boot files) its
@@ -1058,7 +1142,9 @@ pub fn open(key: &str, mode: Mode) -> Result<Opened, &'static str> {
             (Found::File(file) | Found::Link(file), _) => (file, false),
             (Found::Nothing, _) => {
                 let dir = s.folder(parent)?;
-                (s.v.create(dir, name, FILE, now)?, false)
+                let file = s.v.create(dir, name, FILE, now)?;
+                s.tell('+', key);
+                (file, false)
             }
             // A boot file is changed: that makes it one of yours.
             (Found::Boot(data), _) => {
@@ -1076,6 +1162,9 @@ pub fn open(key: &str, mode: Mode) -> Result<Opened, &'static str> {
             key: IrqLock::new(replaces.then(|| String::from(key))),
             who: s.asks,
             position: IrqLock::new(0),
+            path: String::from(key),
+            told: AtomicU64::new(0),
+            changed: AtomicBool::new(false),
         }))
     })
 }
@@ -1101,8 +1190,24 @@ impl Open {
             let at = if self.mode == Mode::Append { s.v.inode(file)?.size } else { *self.position.lock() };
             s.v.write_at(file, at, data, clock::now())?;
             *self.position.lock() = at + data.len() as u64;
+            self.tell_soon(s);
             Ok(())
         })
+    }
+
+    /// Its contents changed: say so at most once a second, and when it is
+    /// closed. (A file written from scratch is news when it gets its name.)
+    fn tell_soon(&self, s: &mut State) {
+        if self.mode == Mode::Replace {
+            return;
+        }
+        let now = arch::ticks();
+        let due = now >= self.told.load(Ordering::Relaxed);
+        self.changed.store(!due, Ordering::Relaxed);
+        if due {
+            self.told.store(now + arch::TICK_HZ, Ordering::Relaxed);
+            s.tell('*', &self.path);
+        }
     }
 
     /// Move to a place counted from the start (0), from here (1) or from
@@ -1136,6 +1241,7 @@ impl Open {
         run(|s| {
             let file = s.number(self.generation, self.file)?;
             while s.v.truncate(file, size, clock::now())? {}
+            self.tell_soon(s);
             Ok(())
         })
     }
@@ -1150,14 +1256,22 @@ impl Drop for Open {
     fn drop(&mut self) {
         let mut guard = STATE.lock();
         let Some(s) = guard.as_mut() else { return };
+        if self.changed.load(Ordering::Relaxed) {
+            s.tell('*', &self.path);
+        }
         s.closed.push_back(Closed { generation: self.generation, file: self.file, key: self.key.lock().take(), who: self.who });
         // Usually it can be finished at once; if not, the disk's thread will.
+        let mut kick = false;
         if !s.frozen && s.finish().is_ok() {
             s.settle();
-        } else if !core::mem::replace(&mut s.kicked, true) {
-            drop(guard);
+        } else {
+            kick = !core::mem::replace(&mut s.kicked, true);
+        }
+        drop(guard);
+        if kick {
             sched::wake(Wait::DiskWork);
         }
+        watch::deliver();
     }
 }
 
@@ -1239,6 +1353,7 @@ pub fn tend(device: &mut dyn BlockDevice) {
                 s.settle();
             }
         }
+        watch::deliver();
         if !serve(device) && !again {
             break;
         }
@@ -1270,6 +1385,8 @@ pub fn tend(device: &mut dyn BlockDevice) {
             s.job = None;
             s.frozen = false;
         }
+        watch::all_changed();
+        watch::deliver();
         sched::wake(Wait::Disk);
     }
 }
@@ -1555,6 +1672,8 @@ pub fn attach(device: &mut dyn BlockDevice, mut v: Volume, kind: &'static str, m
     s.retry_at = 0;
     s.settle();
     drop(guard);
+    watch::all_changed();
+    watch::deliver();
     sched::wake(Wait::Disk);
     Ok(Attached::Files(count))
 }
@@ -1579,6 +1698,8 @@ pub fn detach() {
     if let Some(s) = STATE.lock().as_mut() {
         s.let_go();
     }
+    watch::all_changed();
+    watch::deliver();
     sched::wake(Wait::Disk);
 }
 

@@ -95,6 +95,42 @@ impl Pipe {
         (Fd::PipeRead(pipe.clone()), Fd::PipeWrite(pipe))
     }
 
+    /// A pipe the kernel itself writes into (see watch.rs): its read end,
+    /// and the pipe. It never hangs up.
+    pub fn for_news() -> (Fd, Arc<Pipe>) {
+        let pipe = Pipe::bare();
+        {
+            let mut s = pipe.state.lock();
+            s.readers = 1;
+            s.writers = 1;
+        }
+        (Fd::PipeRead(pipe.clone()), pipe)
+    }
+
+    /// Does anybody still hold the read end?
+    pub fn is_read(&self) -> bool {
+        self.state.lock().readers > 0
+    }
+
+    /// Put this in as a whole if that leaves `spare` bytes; false: it did not fit.
+    pub fn tell(&self, data: &[u8], spare: usize) -> bool {
+        let wake = {
+            let mut s = self.state.lock();
+            if s.readers == 0 {
+                return true;
+            }
+            if s.data.len() + data.len() + spare > PIPE_CAPACITY {
+                return false;
+            }
+            s.data.extend(data);
+            core::mem::replace(&mut s.reader_waiting, false)
+        };
+        if wake {
+            sched::wake(self.channel());
+        }
+        true
+    }
+
     /// What a task waiting on this pipe blocks on.
     fn channel(&self) -> Wait {
         Wait::Pipe(self as *const Pipe as usize)

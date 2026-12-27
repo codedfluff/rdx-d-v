@@ -297,16 +297,26 @@ int gui_waiting(void) {
 
 void gui_put_back(const gui_message *m) { remember(m); }
 
+static int also[4], also_count;
+
+void gui_also(const int *fds, int count) {
+    also_count = 0;
+    for (int i = 0; i < count && i < 4; i++)
+        if (fds[i] >= 0) also[also_count++] = fds[i];
+}
+
 int gui_next(gui_message *m, int timeout_ms) {
     int got = gui_poll(m);
     if (got != 0) return got;
     u64 deadline = uptime_ms() + (u64)(timeout_ms < 0 ? 0 : timeout_ms);
     for (;;) {
         int left = timeout_ms < 0 ? -1 : (int)(deadline > uptime_ms() ? deadline - uptime_ms() : 0);
-        pollfd p = {connection, POLLIN, 0};
-        int ready = poll(&p, 1, left);
+        pollfd p[5] = {{connection, POLLIN, 0}};
+        for (int i = 0; i < also_count; i++) p[1 + i] = (pollfd){also[i], POLLIN, 0};
+        int ready = poll(p, 1 + also_count, left);
         if (ready == EINTR) return 0;
         if (ready <= 0) return 0;
+        if (!p[0].revents) return 2;
         got = receive(m, 1);
         if (got != 0) return got;
         if (queue_count) return gui_poll(m); /* (it came back, with news) */

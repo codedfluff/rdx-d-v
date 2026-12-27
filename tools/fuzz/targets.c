@@ -5,6 +5,7 @@
 #include "rdx.h"
 #include "agenda.h"
 #include "people.h"
+#include "finder.h"
 #include "brotli.h"
 #include "deflate.h"
 #include "image.h"
@@ -84,6 +85,46 @@ static void fuzz_ics(const unsigned char *d, size_t n) {
     free(first);
     agenda_free(&a);
     agenda_free(&b);
+}
+
+/* An index of words: a saved one that is damaged, and one made of anything. */
+static void fuzz_index(const unsigned char *d, size_t n) {
+    finder f = {0}, g = {0};
+    finder_match hits[8];
+    char query[64] = "", says[80];
+    if (n < 10) return;
+    char *copy = malloc(n + 8);
+    memcpy(copy, d, n);
+    if (d[0] & 1) { /* (with the sum it should have) */
+        u64 h = 14695981039346656037ull;
+        for (size_t i = 0; i < n; i++) h = (h ^ d[i]) * 1099511628211ull;
+        copy[0] = 'R';
+        h = 14695981039346656037ull;
+        for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)copy[i]) * 1099511628211ull;
+        memcpy(copy + n, &h, 8);
+        if (finder_unpack(&f, copy, n + 8) == 0) finder_ask(&f, "a be", "/a", hits, 8);
+        finder_tidy(&f);
+        finder_free(&f);
+    }
+    copy[n] = 0;
+    memcpy(query, copy + 1, n < 60 ? n - 1 : 60);
+    finder_add(&g, "/a/one.txt", 0, 1, 2, copy, n);
+    finder_add(&g, "/a", 1, 0, 0, NULL, 0);
+    finder_add(&g, "/a/two", 0, 3, 4, copy + n / 2, n - n / 2);
+    if (d[1] & 1) finder_remove(&g, d[1] & 2 ? "/a" : "/a/two");
+    int before = finder_ask(&g, query, d[1] & 4 ? "/a" : NULL, hits, 8);
+    size_t len;
+    char *file = finder_pack(&g, &len);
+    if (!file || finder_unpack(&f, file, len) != 0) __builtin_trap();
+    if (finder_ask(&f, query, d[1] & 4 ? "/a" : NULL, hits, 8) != before) __builtin_trap();
+    finder_exact(query);
+    finder_says(copy, query, says, sizeof(says));
+    finder_is_text(copy, n);
+    if (finder_strip(copy, n) > n) __builtin_trap();
+    free(file);
+    free(copy);
+    finder_free(&f);
+    finder_free(&g);
 }
 
 static void fuzz_vcf(const unsigned char *d, size_t n) {

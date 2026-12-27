@@ -28,6 +28,7 @@
    between boxes, Enter applies, Esc (or Ctrl+Q) closes. */
 #include "accounts.h"
 #include "package.h"
+#include "finder.h"
 #include "gui.h"
 #include "ntp.h"
 #include "tools.h"
@@ -115,7 +116,7 @@ enum {
     ID_DHCP, ID_FIXED, ID_APPLY, ID_RENEW, ID_TEST,
     ID_AUTOSTART, ID_LOCK_SET, ID_LOCK_REMOVE, ID_NAME_SET,
     ID_DELAY_DOWN, ID_DELAY_UP, ID_RATE_DOWN, ID_RATE_UP, ID_SPEED_DOWN, ID_SPEED_UP, ID_DCLICK_TEST,
-    ID_ZONE_DOWN, ID_ZONE_UP, ID_CLOCK24, ID_CLOCK12, ID_TIME_SET, ID_SYNC, ID_SYNC_START, ID_EJECT,
+    ID_ZONE_DOWN, ID_ZONE_UP, ID_CLOCK24, ID_CLOCK12, ID_TIME_SET, ID_SYNC, ID_SYNC_START, ID_EJECT, ID_INDEX,
     ID_RESTART, ID_SHUT_DOWN, ID_LOCK_NOW, ID_MODE_AUTO, ID_KLOG,
     ID_FIELD = 30,       /* + field number */
     ID_BACKGROUND = 40,  /* + background number */
@@ -810,6 +811,31 @@ static void draw_usb(canvas *c) {
     free(disks);
 }
 
+/* Is searching inside files off (see indexer.c)? */
+static int index_off(void) {
+    char text[8];
+    return gui_setting("index", text, sizeof(text)) == 0 && !strcmp(text, "off");
+}
+
+static void index_switch(void) {
+    int on = index_off();
+    if (gui_setting_set("index", on ? NULL : "off") < 0) {
+        say(C_BAD, "Could not save that");
+        return;
+    }
+    if (on) {
+        int nothing = open("/dev/null", OPEN_CHANGE);
+        spawn("indexer", nothing, nothing);
+        close(nothing);
+        return;
+    }
+    int fd = find_connect();
+    if (fd < 0) return;
+    fd_write(fd, "stop\n", 5);
+    close(fd);
+    say(C_GOOD, "The index is deleted");
+}
+
 static void draw_storage(canvas *c) {
     char *text = slurp("/proc/disks");
     sys_info info;
@@ -820,7 +846,7 @@ static void draw_storage(canvas *c) {
     snprintf(line, sizeof(line), "Disks: %d", count);
     heading(c, 22, line);
     int y = 58;
-    for (char *row = text; *row && y < H - 150;) {
+    for (char *row = text; *row && y < H - 260;) {
         char *end = strchr(row, '\n');
         if (end) *end = 0;
         char *f[6];
@@ -858,6 +884,19 @@ static void draw_storage(canvas *c) {
         row = end + 1;
     }
     if (count == 0) put(c, LEFT, y, "No disks were found.", C_DIM);
+    static int known = -1, left;
+    static u64 asked;
+    if (!index_off() && uptime_ms() - asked > 1500) { /* (how far it is) */
+        find_hit none;
+        asked = uptime_ms();
+        if (find_files("a", "/nowhere", &none, 1, 150, &known, &left) < 0) known = -1;
+    }
+    if (index_off()) snprintf(line, sizeof(line), "Searching finds files by their names only");
+    else if (known < 0) snprintf(line, sizeof(line), "Searching finds files by what is in them, too");
+    else if (left) snprintf(line, sizeof(line), "Searching looks inside files: %d are known, %d still to be read", known, left);
+    else snprintf(line, sizeof(line), "Searching looks inside files: all %d are known", known);
+    put(c, LEFT, H - 168, line, C_TEXT);
+    button(c, LEFT + ROOM - 90, H - 174, 90, index_off() ? "Turn on" : "Turn off", ID_INDEX, 1);
     rule(c, H - 136);
     ui_paragraph(c, LEFT, H - 124, ROOM, "RDX only ever writes to a disk that starts with its own signature (RDXDISK); every other disk, like one with Windows or Linux on it, is left as it is. build.cmd makes the disk, \"run.cmd bigger\" makes it bigger. After a power cut it is checked by itself; \"fsck\" in a terminal does so at any time.", UI_SIZE, C_DIM);
     free(text);
@@ -2271,6 +2310,7 @@ static void click(int x, int y) {
         case ID_NAME_SET: set_name(); break;
         case ID_LOCK_SET: set_password(); break;
         case ID_EJECT: eject(); break;
+        case ID_INDEX: index_switch(); break;
         case ID_MODE_AUTO: choose_mode("auto"); break;
         case ID_RESTART: gui_power(GUI_RESTART); break;
         case ID_SHUT_DOWN: gui_power(GUI_SHUT_DOWN); break;

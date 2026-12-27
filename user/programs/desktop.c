@@ -30,6 +30,7 @@
    the machine was started for the text console (/proc/boot says "text"),
    if there is no screen, or if a desktop is running already. */
 #include "accounts.h"
+#include "finder.h"
 #include "gui.h"
 #include "oneline.h"
 #include "png.h"
@@ -2287,6 +2288,7 @@ int main(int argc, char **argv) {
         if (gui_setting("toured", seen, sizeof(seen)) != 0 && file_stat(USES_FILE, NULL, NULL) < 0) launch("tour");
     }
 
+    finder_start();
     u64 last_second = time_now();
     input_event batch[64];
     while (!quit || unsaved_work()) {
@@ -2300,13 +2302,17 @@ int main(int argc, char **argv) {
         frames_shown();
 
         places_note();
-        pollfd watch[2 + MAX_CLIENTS];
-        int who[2 + MAX_CLIENTS];
+        pollfd watch[3 + MAX_CLIENTS];
+        int who[3 + MAX_CLIENTS];
         int n = 0;
         watch[n] = (pollfd){events, POLLIN, 0};
         who[n++] = -1;
         watch[n] = (pollfd){listener, POLLIN, 0};
         who[n++] = -2;
+        if (finder_fd >= 0) {
+            watch[n] = (pollfd){finder_fd, POLLIN, 0};
+            who[n++] = -3;
+        }
         for (int i = 0; i < MAX_CLIENTS; i++) {
             if (clients[i].fd >= 0) {
                 watch[n] = (pollfd){clients[i].fd, POLLIN, 0};
@@ -2383,6 +2389,8 @@ int main(int argc, char **argv) {
                         touched(0, 0, screen.width, screen.height);
                     }
                 }
+            } else if (who[i] == -3) {
+                finder_heard();
             } else if (who[i] == -2) {
                 int fd = local_accept(listener);
                 int slot = -1;

@@ -1525,6 +1525,15 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             }),
             _ => ERROR,
         },
+        // file_watch(path, deep): a descriptor that says what changes in this
+        // folder (deep: and in those in it); see watch.rs
+        86 => match resolve_user(a) {
+            Some(key) => match fs::watch(&key, b != 0) {
+                Ok(fd) => install(fd),
+                Err(reason) => fail(reason),
+            },
+            None => fail("bad file name"),
+        },
         _ => ERROR,
     };
     // Something had to come from the disk first: run the call again when it

@@ -285,6 +285,9 @@ typedef struct {
     int icon;         /* ICON_... (ui.h), or 0 */
     int off;          /* cannot be chosen now */
 } gui_menu_item;
+/* Have gui_next return 2 when one of these descriptors (up to 4; -1 for
+   none) has something to read. Read it all then. */
+void gui_also(const int *fds, int count);
 int gui_menu(gui_window *w, int x, int y, const gui_menu_item *items, int count);
 /* Have gui_next return this message again. */
 void gui_put_back(const gui_message *m);

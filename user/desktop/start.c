@@ -11,7 +11,8 @@ enum { FOUND_RUN, FOUND_OPEN, FOUND_COPY, FOUND_POWER, FOUND_FORGET };
 typedef struct {
     int kind;
     char label[48], detail[44];
-    char what[200]; /* the command, the path or the text to copy */
+    char what[400]; /* the command, the path or the text to copy */
+    char says[120]; /* the words around what was looked for, if it is inside a file */
     int icon;
 } Found;
 
@@ -108,6 +109,78 @@ static void add_found(int kind, const char *label, const char *detail, const cha
     snprintf(f->detail, sizeof(f->detail), "%s", detail);
     snprintf(f->what, sizeof(f->what), "%s", what);
     f->icon = icon;
+    f->says[0] = 0;
+}
+
+/* ---- what is inside files: the indexer knows (see finder.h) ----
+
+   It is asked at every letter, and what it answers is added at the end. */
+
+static int finder_fd = -1, finder_due; /* due: answers to be waited for; only the last one counts */
+static char finder_line[1400];
+static size_t finder_len;
+
+static int finder_off(void) {
+    char setting[8];
+    return gui_setting("index", setting, sizeof(setting)) == 0 && !strcmp(setting, "off");
+}
+
+static void finder_start(void) {
+    int nothing = open("/dev/null", OPEN_CHANGE);
+    if (nothing < 0 || finder_off()) return;
+    spawn("indexer", nothing, nothing);
+    close(nothing);
+}
+
+static void finder_gone(void) {
+    if (finder_fd >= 0) close(finder_fd);
+    finder_fd = -1;
+    finder_due = 0;
+    finder_len = 0;
+}
+
+static void finder_search(const char *what) {
+    if (strlen(what) < 2 || finder_due > 20) return;
+    if (finder_fd < 0) finder_fd = find_connect();
+    if (finder_fd < 0) return;
+    if (find_ask(finder_fd, what, NULL, 30) < 0) finder_gone();
+    else finder_due++;
+}
+
+static void finder_add_hit(const find_hit *hit) {
+    const char *name = strrchr(hit->path, '/');
+    if (!name || strlen(hit->path) >= sizeof(found[0].what)) return;
+    for (int i = 0; i < found_count; i++)
+        if (found[i].kind == FOUND_OPEN && !strcmp(found[i].what, hit->path)) return;
+    int before = found_count, folder = hit->kind == 'd';
+    add_found(FOUND_OPEN, name + 1, folder ? "Folder" : hit->kind == 'n' ? "File" : "", hit->path, ui_icon_for_file(hit->path, folder));
+    if (found_count == before) return;
+    snprintf(found[before].says, sizeof(found[before].says), "%s", hit->says);
+    utf8_trim(found[before].says);
+}
+
+static void touch_menu(void);
+
+static void finder_heard(void) {
+    char buf[4096];
+    i64 got = read(finder_fd, buf, sizeof(buf));
+    if (got <= 0) {
+        finder_gone();
+        return;
+    }
+    for (i64 i = 0; i < got; i++) {
+        if (buf[i] != '\n') {
+            if (finder_len < sizeof(finder_line) - 1) finder_line[finder_len++] = buf[i];
+            continue;
+        }
+        finder_line[finder_len] = 0;
+        finder_len = 0;
+        find_hit hit;
+        int what = find_line(finder_line, &hit, NULL, NULL);
+        if (what == 0 && finder_due > 0) finder_due--;
+        else if (what == 1 && finder_due == 1 && menu_open && menu_query[0]) finder_add_hit(&hit);
+        if (what == 0 && !finder_due && menu_open) touch_menu();
+    }
 }
 
 static int in_apps(const char *path) { return !strncmp(path, "/Apps/", 6) || !strncmp(path, home_path("Apps/"), strlen(home_path("Apps/"))); }
@@ -228,6 +301,7 @@ static void menu_search(void) {
             add_found(FOUND_OPEN, name, index_folder[i] ? "Folder" : "File", path, ui_icon_for_file(path, index_folder[i]));
         }
     }
+    finder_search(q);
 }
 
 /* ---- where things are ----
@@ -345,7 +419,8 @@ static void draw_menu(canvas *v, int ox, int oy) {
             text_right(v, lx + MENU_LEFT_W - 12 - bar, iy + 10, f->detail, UI_GREY);
             room -= text_w(f->detail) + 8;
         }
-        ui_text_fit(v, lx + 46, iy + 10, room, f->label, UI_SIZE, 0, UI_DARK);
+        ui_text_fit(v, lx + 46, iy + (f->says[0] ? 3 : 10), room, f->label, UI_SIZE, 0, UI_DARK);
+        if (f->says[0]) ui_text_fit(v, lx + 46, iy + 19, MENU_LEFT_W - 56 - bar, f->says, 11, 0, UI_GREY);
     }
     if (bar) {
         int all = MENU_ROWS * MENU_ITEM_H, size = all * MENU_ROWS / found_count;

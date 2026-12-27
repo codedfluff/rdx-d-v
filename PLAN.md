@@ -83,7 +83,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 2.10 ext4 and NTFS, reading only (L each)
 - [ ] 2.11 ISO files opened like folders (S)
 - [x] 2.12 `fsck`: check and repair, run after an unclean stop (M)
-- [ ] 2.13 Programs are told when a folder changes (file watching); Files updates by itself (M)
+- [x] 2.13 Programs are told when a folder changes (file watching); Files updates by itself (M)
 - [ ] 2.14 Restore points: snapshots of the whole tree, cheap because blocks are shared; earlier versions of a file in Files (L)
 - [ ] 2.15 Locks on files, so two programs do not spoil one another's work (S)
 
@@ -194,7 +194,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 9.3 Sharp scaling from 100 to 300 %, per program (M)
 - [x] 9.4 The first-start tour and a help app (S)
 - [x] 9.5 Notifications grouped by program, with buttons and answers; a calendar in the clock's panel (M)
-- [ ] 9.6 Search inside files: an index kept up to date by 2.13 (L)
+- [x] 9.6 Search inside files: an index kept up to date by 2.13 (L)
 - [x] 9.7 Clipboard: pictures and formatted text, history kept, pinned entries (M)
 - [x] 9.8 Screenshot tool: part, window, delay, draw on it; screen recording to video (M)
 - [ ] 9.9 Pointer themes and pointers for sizing, text and links (S)
@@ -364,3 +364,6 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27: 9.5 (part of Pleasant): notifications can have up to three buttons and a line to write back in (`gui_ask`, `notify --button Yes --button No`, `--answer`); what was chosen goes to the program that asked. The clock's panel has them by program, the newest of each or all, 24 at the most (before: the last 6), under the calendar that was there already. An alarm can be stopped or put off for 5 minutes from its notification. Looking up a name no longer gives up by the time alone, but only after each server was asked twice: in one of about 45 test runs a lookup failed, for a reason that was not found (38 more runs were fine); the test now writes down what the servers heard.
 - 2026-12-27: 10.13 (part of Pleasant): Notes: text files in ~/Notes, with lines to tick off, colours and a search; up to 16 of them as sticky notes on the desktop, written, ticked, moved and made larger there; the one note there was becomes the first of them. A shared box for several lines of text (textbox.c) with selection, clipboard and taking back.
 - 2026-12-27: 10.7 (part of Pleasant): Calendar (month, week, repeats, reminders, .ics) and Contacts (.vcf; birthdays are in the calendar), `agenda` in the terminal. The desktop gives the reminders, those missed while the computer was off, too (at most two days old), marks days in the clock's panel and lists today. 120 events with many kinds of repeats agree with a Python program on all 9,211 days of four years; that found one mistake (days left out were not counted in "9 times"). The readers of both files are in the fuzzer: 1.8 million tries at the end with nothing found; before that it found four small ones (a second reminder changed places with the first at every saving). Not done: an event of a series moved to another time in another calendar shows at both times; time zones named in a file are taken as the time here; "in 10 minutes" is forgotten when logging out; nothing is sent to or fetched from calendars on the network; files from real phones were not at hand.
+- 2026-12-27: 2.13 (part of Pleasant): file_watch: a program gets a pipe on which the kernel says what is new, changed or gone in a folder (and in those in it), only what its user may see; one that does not keep up is told to look again. Files uses it instead of looking every 1.5 seconds; `changes` shows it in the terminal. A file that was renamed while a program has it open is reported under its old name.
+- 2026-12-27: 9.6 (part of Pleasant): `indexer`, one for each user, keeps the words of all text files in the home folder (~/.index, readable by nobody else) and follows what changes; the start menu, Files and `search` ask it. RDX's own sources, 720 files: 0.1 s of a processor to read, 0.8 MB, 20 to 150 ms for an answer; 17 words found in the same files as by grep, except in fonts and other files that are no text. The saved index is in the fuzzer (290,000 tries; it found one overflow with file names of wrong letters before). Not done: what is in PDF, Word and packed files; more than 300,000 files or 16 million words in files are not taken in; 30,000 new files (65 MB of text) are known after 17 seconds, 5.6 of them work for one processor, and then an answer takes 0.09 s; hundreds of thousands were not tried.
+- 2026-12-27: Two network checks of the smoke test failed now and then though nothing was wrong: one counted packets on a line that loses some on purpose, the other measured the speed on such a line once.

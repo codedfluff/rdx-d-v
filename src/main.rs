@@ -61,6 +61,7 @@ mod sysconf;
 mod tcp;
 mod timer;
 mod uefi;
+mod watch;
 mod xhci;
 
 use core::panic::PanicInfo;
