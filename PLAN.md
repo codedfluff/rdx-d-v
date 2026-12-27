@@ -220,13 +220,13 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [ ] 10.4 Word processor: formatted text, pictures, `.docx` in and out (XL)
 - [ ] 10.5 Spreadsheet: formulas, charts, `.csv` and `.xlsx` (XL)
 - [ ] 10.6 Mail: IMAP and SMTP, several accounts (L)
-- [ ] 10.7 Calendar and contacts, with reminders (M)
+- [x] 10.7 Calendar and contacts, with reminders (M)
 - [ ] 10.8 Photos: library, crop, colours, albums (M)
 - [ ] 10.9 Paint: layers, shapes, text, selections, transparency (M)
 - [ ] 10.10 Music: library, playlists, covers, equalizer; MP3, FLAC, Ogg/Opus (L)
 - [ ] 10.11 Video: subtitles, speed, more formats (VP9, AV1) (L)
 - [ ] 10.12 Sound recorder; a mixer with a slider per program (M)
-- [ ] 10.13 Notes with check lists; sticky notes on the desktop (S)
+- [x] 10.13 Notes with check lists; sticky notes on the desktop (S)
 - [ ] 10.14 Calculator: scientific, programmer's, graphs, units (S)
 - [ ] 10.15 Password manager on top of 4.8 (M)
 - [ ] 10.16 Disk manager: what takes the space, health, formatting of marked RDX disks (M)
@@ -362,3 +362,5 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27: found by the smoke test with one processor: on a full disk a program could wait for ever. What a file without a name had held is only cleared away while saving, the disk's thread only saved when something had changed, and whoever wrote waited for the room. (In every version with the new file system; it took a full disk and nothing to save.) A check fills the disk again and again now.
 - 2026-12-27: 9.8 (part of Pleasant): Super+Shift+S opens a bar: a part, a window or the whole screen, right away or in 3, 5 or 10 seconds, as a picture or a video. The notification has a button that opens the picture in Paint. `record` writes H.264 in an MP4 file (its own encoder: unchanged blocks are skipped, others are guessed from what was there or from their neighbours); the encoder was tried with 16 videos of the desktop and of noise, and ffmpeg shows exactly what it says for each. 60 pictures of 1280x800 with a moving window: 217 KB, 34 ms on the PC. A red dot in the taskbar shows the time and ends it. No sound; a video that is cut off by a power loss is not there at all.
 - 2026-12-27: 9.5 (part of Pleasant): notifications can have up to three buttons and a line to write back in (`gui_ask`, `notify --button Yes --button No`, `--answer`); what was chosen goes to the program that asked. The clock's panel has them by program, the newest of each or all, 24 at the most (before: the last 6), under the calendar that was there already. An alarm can be stopped or put off for 5 minutes from its notification. Looking up a name no longer gives up by the time alone, but only after each server was asked twice: in one of about 45 test runs a lookup failed, for a reason that was not found (38 more runs were fine); the test now writes down what the servers heard.
+- 2026-12-27: 10.13 (part of Pleasant): Notes: text files in ~/Notes, with lines to tick off, colours and a search; up to 16 of them as sticky notes on the desktop, written, ticked, moved and made larger there; the one note there was becomes the first of them. A shared box for several lines of text (textbox.c) with selection, clipboard and taking back.
+- 2026-12-27: 10.7 (part of Pleasant): Calendar (month, week, repeats, reminders, .ics) and Contacts (.vcf; birthdays are in the calendar), `agenda` in the terminal. The desktop gives the reminders, those missed while the computer was off, too (at most two days old), marks days in the clock's panel and lists today. 120 events with many kinds of repeats agree with a Python program on all 9,211 days of four years; that found one mistake (days left out were not counted in "9 times"). The readers of both files are in the fuzzer: 1.8 million tries at the end with nothing found; before that it found four small ones (a second reminder changed places with the first at every saving). Not done: an event of a series moved to another time in another calendar shows at both times; time zones named in a file are taken as the time here; "in 10 minutes" is forgotten when logging out; nothing is sent to or fetched from calendars on the network; files from real phones were not at hand.

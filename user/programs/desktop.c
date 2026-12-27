@@ -155,6 +155,9 @@ static App APPS[] = {
     {"Clock", "clock", 'k', ICON_CLOCK, "Time in other cities, alarms, a timer and a stopwatch"},
     {"Solitaire", "solitaire", 'j', ICON_CARDS, "The card game: build the four suits from ace to king"},
     {"Blocks", "blocks", 'o', ICON_BLOCKS, "Falling blocks: fill rows to clear them"},
+    {"Notes", "notes", 'n', ICON_NOTES, "Write things down, tick them off, put them on the desktop"},
+    {"Calendar", "calendar", 'd', ICON_CALENDAR, "What happens when, with reminders"},
+    {"Contacts", "contacts", 0, ICON_CONTACTS, "People, their numbers, addresses and birthdays"},
     {"Doom", "doom", 0, ICON_DOOM, "The game of 1993: play Freedoom, or your own DOOM.WAD"},
 };
 #define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))
@@ -172,7 +175,7 @@ static void motion_appear(int slot);
 static void motion_away(int slot);
 static void motion_back(int slot);
 static void motion_close(int slot);
-static void note_leave(void); /* (gadgets.c) */
+static void note_leave(void); /* (sticky.c) */
 static void files_begin(int slot, int count, int icon); /* (drop.c) */
 static void set_menu(int open);
 static void close_panel(void);
@@ -1085,6 +1088,7 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
 #include "desktop/tray.c"
 #include "desktop/tasks.c"
 #include "desktop/motion.c"
+#include "desktop/sticky.c"
 #include "desktop/gadgets.c"
 #include "desktop/answers.c"
 #include "desktop/start.c"
@@ -1095,7 +1099,7 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
 enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_OPEN_ICON, ACT_REMOVE_ICON, ACT_LOCK, ACT_HELP, ACT_SNAP_LEFT, ACT_SNAP_RIGHT,
        ACT_LOG_OUT, ACT_RESTART, ACT_SHUT_DOWN, ACT_DISPLAY, ACT_NEW_WINDOW, ACT_PIN, ACT_CLOSE_ALL,
        ACT_GADGET = 40, /* + which */ ACT_LAYOUTS = 48,
-       ACT_DESK = 50, ACT_APP = 100, ACT_RECENT = 200, ACT_START = 300 /* the program of a start menu entry */, ACT_START_PIN,
+       ACT_DESK = 50, ACT_NOTE = 80 /* a new one */, ACT_NOTE_OPEN, ACT_NOTE_AWAY, ACT_NOTE_LIST, ACT_NOTE_COLOR = 90 /* + which */, ACT_APP = 100, ACT_RECENT = 200, ACT_START = 300 /* the program of a start menu entry */, ACT_START_PIN,
        ACT_TOOL = 400 /* + which of TOOLS */, ACT_SEARCH = 500 };
 
 #define POPUP_MAX 24
@@ -1186,6 +1190,24 @@ static void popup_for_desktop(int x, int y) {
     popup_gadget_y = y;
     for (int i = 0; i < GADGET_KINDS; i++)
         if (gadget_at(x, y) < 0 || gadget_at(x, y) == i) popup_add(gadget[i].on ? GADGETS[i].remove : GADGETS[i].add, ACT_GADGET + i);
+    popup_add("Put a note here", ACT_NOTE);
+    show_popup(x, y);
+}
+
+static int popup_note;
+static void popup_for_note(int i, int x, int y) {
+    popup_count = 0;
+    popup_window = popup_icon = -1;
+    popup_note = i;
+    popup_gadget_x = stickies[i].look.x + 28 + 105;
+    popup_gadget_y = stickies[i].look.y + 28 + 10;
+    popup_add("Another note", ACT_NOTE);
+    popup_add("Lines to tick off", ACT_NOTE_LIST);
+    popup_add("Open in Notes", ACT_NOTE_OPEN);
+    popup_add(NULL, ACT_NONE);
+    for (int k = 0; k < NOTES_COLORS; k++) popup_add(notes_color_name(k), ACT_NOTE_COLOR + k);
+    popup_add(NULL, ACT_NONE);
+    popup_add("Take it off the desktop", ACT_NOTE_AWAY);
     show_popup(x, y);
 }
 
@@ -1363,6 +1385,18 @@ static void popup_choose(int item) {
                 send_to(windows[i].client, MSG_CLOSE, windows[i].id, 0, 0, 0, NULL);
     } else if (action >= ACT_GADGET && action < ACT_GADGET + GADGET_KINDS) {
         gadget_toggle(action - ACT_GADGET, popup_gadget_x, popup_gadget_y);
+    } else if (action == ACT_NOTE) {
+        sticky_new(popup_gadget_x - 105, popup_gadget_y - 10, 0);
+    } else if (action >= ACT_NOTE_OPEN && action < ACT_NOTE_COLOR + NOTES_COLORS) {
+        if (popup_note < sticky_count) {
+            if (action == ACT_NOTE_OPEN) sticky_open(popup_note);
+            else if (action == ACT_NOTE_AWAY) sticky_away(popup_note);
+            else if (action >= ACT_NOTE_COLOR) sticky_recolor(popup_note, action - ACT_NOTE_COLOR);
+            else {
+                sticky_write(popup_note);
+                note_key(CTRL('L'));
+            }
+        }
     } else if (action == ACT_LAYOUTS) {
         if (slot >= 0 && windows[slot].used) open_layouts(slot);
     } else if (action == ACT_DISPLAY) {
@@ -1442,6 +1476,7 @@ static int popup_picture(int i) {
     if (popup_action[i] >= ACT_RECENT) return ui_icon_for_file(popup_recent[popup_action[i] - ACT_RECENT], 0);
     if (popup_action[i] >= ACT_GADGET && popup_action[i] < ACT_GADGET + GADGET_KINDS) return GADGETS[popup_action[i] - ACT_GADGET].icon;
     switch (popup_action[i]) {
+    case ACT_NOTE: case ACT_NOTE_OPEN: return ICON_NOTES;
     case ACT_NEW_WINDOW: return ui_icon_for_command(popup_program);
     case ACT_LOCK: return ICON_LOCK;
     case ACT_LOG_OUT: return ICON_LOG_OUT;
@@ -1575,7 +1610,8 @@ static void lock_screen(void) {
     hide_tip();
     switching = snipping = help_open = clips_open = overview = 0;
     dragging = sizing = mouse_target = icon_press = -1;
-    gadget_held = -1;
+    gadget_held = sticky_held = -1;
+    note_leave();
     icon_dragging = 0;
     locked = 1;
     lock_has_password = gui_lock_has_password();
@@ -1686,6 +1722,7 @@ static void redraw(void) {
     blit(&v, 0, 0, &wallpaper, x0, y0, x1 - x0, y1 - y0);
     draw_lit_icons(&v, -x0, -y0);
     draw_gadgets(&v, -x0, -y0);
+    draw_stickies(&v, -x0, -y0);
     for (int i = 0; i < window_count; i++)
         if (shown(&windows[order[i]])) {
             if (!see_through && in_flight(order[i])) continue; /* (its picture is on the way) */
@@ -1947,7 +1984,9 @@ static void mouse_event(const input_event *e) {
         }
     }
 
-    if (gadget_held >= 0) {
+    if (sticky_held >= 0) {
+        sticky_drag(x, y, released & MOUSE_LEFT);
+    } else if (gadget_held >= 0) {
         gadget_drag(x, y, released & MOUSE_LEFT);
     } else if (dragging >= 0) {
         drag_event(x, y, released & MOUSE_LEFT);
@@ -2001,7 +2040,8 @@ static void mouse_event(const input_event *e) {
             if (y < work_height() && slot < 0) {
                 set_menu(0);
                 set_focus(-1);
-                if (icon_at(x, y) >= 0 && gadget_at(x, y) < 0) popup_for_icon(icon_at(x, y), x, y);
+                if (sticky_at(x, y) >= 0) popup_for_note(sticky_at(x, y), x, y);
+                else if (icon_at(x, y) >= 0 && gadget_at(x, y) < 0) popup_for_icon(icon_at(x, y), x, y);
                 else popup_for_desktop(x, y);
                 buttons = now;
                 return;
@@ -2036,8 +2076,14 @@ static void mouse_event(const input_event *e) {
                 size_start(by_edge, grab);
             } else if (slot < 0) {
                 set_focus(-1); /* the background: keys become shortcuts */
-                int held = gadget_at(x, y);
-                if (held != GADGET_NOTE) note_leave();
+                int held = gadget_at(x, y), sticky = sticky_at(x, y);
+                if (sticky >= 0 && (pressed & MOUSE_LEFT)) {
+                    light_icon(&icon_chosen, -1);
+                    sticky_press(sticky, x, y);
+                    buttons = now;
+                    return;
+                }
+                note_leave();
                 if (held >= 0 && (pressed & MOUSE_LEFT)) {
                     gadget_press(held, x, y);
                     buttons = now;
@@ -2094,7 +2140,10 @@ static void wheel_event(const input_event *e) {
         return;
     }
     int slot = window_at(e->x, e->y);
-    if (slot < 0) return;
+    if (slot < 0) {
+        if (sticky_at(e->x, e->y) >= 0) sticky_wheel(sticky_at(e->x, e->y), e->dy);
+        return;
+    }
     Window *w = &windows[slot];
     if (e->y < w->y || e->x < w->x || e->x >= w->x + w->w) return; /* (its title bar or frame) */
     send_to(w->client, MSG_WHEEL, w->id, e->x - w->x, e->y - w->y, e->dy * wheel_speed, NULL);
@@ -2161,7 +2210,7 @@ static void key_event(int key) {
         send_to(windows[focused].client, MSG_KEY, windows[focused].id, key, 0, 0, NULL);
         return;
     }
-    if (note_typing) {
+    if (sticky_writing >= 0) {
         note_key(key);
         return;
     }
@@ -2273,6 +2322,7 @@ int main(int argc, char **argv) {
         if (second != last_second) {
             last_second = second;
             gadgets_second();
+            diary_second();
             if (rec_client >= 0) touch_taskbar();
             memory_tick();
             static char shown_time[12];
@@ -2351,7 +2401,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    note_save();
+    stickies_save();
     if (quit >= 2) session_save();
     /* Log out: every program loses its connection (and so its windows and
        usually itself), and the console gets the screen back. */

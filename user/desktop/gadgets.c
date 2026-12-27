@@ -1,24 +1,19 @@
 /* desktop/gadgets.c - small things that live on the desktop, under the
    windows (part of desktop.c): a clock, a meter for the processors and
-   memory, a calendar and a note to write on. Right-click the desktop to
-   put them there; drag them anywhere. Which there are and where is kept in
-   the "gadgets" setting, and the note in /Documents/Desktop note.txt. */
+   memory and a calendar (notes: sticky.c). Right-click the desktop to put
+   them there; drag them anywhere. Which there are and where is kept in the
+   "gadgets" setting. */
 
-enum { GADGET_CLOCK, GADGET_METER, GADGET_CALENDAR, GADGET_NOTE, GADGET_KINDS };
+enum { GADGET_CLOCK, GADGET_METER, GADGET_CALENDAR, GADGET_KINDS };
 static const struct { const char *name, *add, *remove; int w, h, icon; } GADGETS[GADGET_KINDS] = {
     {"clock", "Put a clock here", "Take the clock away", 136, 136, ICON_CLOCK},
     {"meter", "Put a meter here", "Take the meter away", 176, 96, ICON_MONITOR},
     {"calendar", "Put a calendar here", "Take the calendar away", 208, 202, ICON_PROGRAM},
-    {"note", "Put a note here", "Take the note away", 200, 180, ICON_TEXT},
 };
 #define GADGET_EDGE 8 /* their shadow */
-#define NOTE_FILE home_path("Documents/Desktop note.txt")
 
 static struct { int on, x, y; } gadget[GADGET_KINDS];
 static int gadget_held = -1, gadget_moved, gadget_dx, gadget_dy; /* the one being dragged */
-static char note[600];
-static int note_typing, note_changed;
-static u64 note_typed; /* when, to save it a little later */
 
 static void touch_gadget(int i) {
     if (gadget[i].on) touched(gadget[i].x - GADGET_EDGE, gadget[i].y - GADGET_EDGE, GADGETS[i].w + 2 * GADGET_EDGE, GADGETS[i].h + 2 * GADGET_EDGE);
@@ -32,25 +27,7 @@ static void gadget_keep_in(int i) {
     if (gadget[i].y < 0) gadget[i].y = 0;
 }
 
-static void note_read(void) {
-    i64 n = file_read(NOTE_FILE, note, sizeof(note) - 1);
-    note[n > 0 ? n : 0] = 0;
-    note_changed = 0;
-}
-
-static void note_save(void) {
-    if (!note_changed) return;
-    mkdir(home_path("Documents"));
-    if (file_write(NOTE_FILE, note, strlen(note)) >= 0) note_changed = 0;
-}
-
-static void note_leave(void) {
-    if (!note_typing) return;
-    note_typing = 0;
-    note_save();
-    touch_gadget(GADGET_NOTE);
-}
-
+static void gadgets_save(void);
 static void gadgets_load(void) {
     char text[200];
     if (gui_setting("gadgets", text, sizeof(text)) != 0) text[0] = 0;
@@ -65,7 +42,13 @@ static void gadgets_load(void) {
         gadget[i].y = atoi(at + (*at == ' '));
         gadget_keep_in(i);
     }
-    if (gadget[GADGET_NOTE].on && !note_typing) note_read();
+    const char *note = strstr(text, "note ");
+    if (note) { /* (there was one note, before there were several) */
+        const char *y = strchr(note + 5, ' ');
+        sticky_from_gadget(atoi(note + 5), y ? atoi(y + 1) : 0);
+        gadgets_save();
+    }
+    stickies_load();
 }
 
 static void gadgets_save(void) {
@@ -86,13 +69,11 @@ static int gadget_at(int x, int y) {
 /* Put it there (its middle at the pointer), or take it away. */
 static void gadget_toggle(int i, int x, int y) {
     touch_gadget(i);
-    if (i == GADGET_NOTE) note_leave();
     gadget[i].on = !gadget[i].on;
     if (gadget[i].on) {
         gadget[i].x = x - GADGETS[i].w / 2;
         gadget[i].y = y - GADGETS[i].h / 2;
         gadget_keep_in(i);
-        if (i == GADGET_NOTE) note_read();
     }
     touch_gadget(i);
     gadgets_save();
@@ -119,36 +100,9 @@ static void gadget_drag(int x, int y, int released) {
     gadget_held = -1;
     if (gadget_moved) {
         gadgets_save();
-    } else if (i == GADGET_NOTE) { /* a click: write on it */
-        note_typing = 1;
-        touch_gadget(i);
     } else {
-        launch(i == GADGET_CLOCK ? "clock" : i == GADGET_METER ? "monitor" : "clock");
+        launch(i == GADGET_CLOCK ? "clock" : i == GADGET_METER ? "monitor" : "calendar");
     }
-}
-
-static void note_key(int key) {
-    int n = (int)strlen(note);
-    if (key == KEY_ESCAPE) {
-        note_leave();
-        return;
-    }
-    if (key == '\b' || key == 127) {
-        text_edit(note, sizeof(note), &n, key);
-    } else if (key == CTRL('V')) {
-        int got = gui_clipboard_get(note + n, (int)sizeof(note) - n);
-        note[n + (got > 0 ? got : 0)] = 0;
-        utf8_trim(note);
-    } else if (key == '\r' || key == '\n') {
-        text_insert(note, sizeof(note), &n, "\n", 1);
-    } else if (key_types(key)) {
-        text_edit(note, sizeof(note), &n, key);
-    } else {
-        return;
-    }
-    note_changed = 1;
-    note_typed = uptime_ms();
-    touch_gadget(GADGET_NOTE);
 }
 
 /* ---- how they look ---- */
@@ -248,51 +202,6 @@ static void draw_calendar_gadget(canvas *v, int x, int y) {
     }
 }
 
-static void draw_note_gadget(canvas *v, int x, int y) {
-    int w = GADGETS[GADGET_NOTE].w, h = GADGETS[GADGET_NOTE].h, room = w - 24, lines = (h - 34) / 17;
-    ui_shadow(v, x, y, w, h, GADGET_EDGE, 90);
-    ui_box(v, x, y, w, h, 2, 0xFFF6B8, 0xF6E48A);
-    ui_box(v, x, y, w, 18, 2, 0xF5E07C, 0xEFD766);
-    if (note_typing) ui_frame(v, x, y, w, h, 2, 0xC29A22);
-    if (!note[0] && !note_typing) {
-        ui_paragraph(v, x + 12, y + 26, room, "Click to write something here.", UI_SIZE, 0x94803A);
-        return;
-    }
-    /* Which lines there are; the last ones show. */
-    int starts[sizeof(note) + 1], ends[sizeof(note) + 1], count = 0;
-    for (const char *p = note;;) {
-        int len = 0;
-        while (p[len] && p[len] != '\n') len++;
-        char part[sizeof(note)];
-        memcpy(part, p, (size_t)len);
-        part[len] = 0;
-        int n = len ? ui_text_break(part, room, UI_SIZE, 0) : 0;
-        if (n < 1 || n > len) n = len;
-        starts[count] = (int)(p - note);
-        ends[count++] = (int)(p - note) + n;
-        p += n;
-        if (n < len && *p == ' ') p++; /* (the space it was broken at) */
-        if (!*p) break;
-        if (*p == '\n') { /* (one at the very end starts an empty line) */
-            p++;
-            if (!*p) {
-                starts[count] = ends[count] = (int)(p - note);
-                count++;
-                break;
-            }
-        }
-    }
-    int at = 0;
-    for (int i = count > lines ? count - lines : 0; i < count; i++) {
-        char part[sizeof(note)];
-        memcpy(part, note + starts[i], (size_t)(ends[i] - starts[i]));
-        part[ends[i] - starts[i]] = 0;
-        int end = ui_text(v, x + 12, y + 26 + at * 17, part, UI_SIZE, 0, 0x3F3610);
-        if (i == count - 1 && note_typing) ui_box(v, x + 13 + end, y + 26 + at * 17, 1, 16, 0, 0x3F3610, 0x3F3610);
-        at++;
-    }
-}
-
 static void draw_gadgets(canvas *v, int ox, int oy) {
     for (int i = 0; i < GADGET_KINDS; i++) {
         int x = gadget[i].x + ox, y = gadget[i].y + oy, e = GADGET_EDGE;
@@ -300,8 +209,7 @@ static void draw_gadgets(canvas *v, int ox, int oy) {
         if (i == GADGET_METER || i == GADGET_CALENDAR) gadget_glass(v, i, ox, oy);
         if (i == GADGET_CLOCK) draw_clock_gadget(v, x, y);
         else if (i == GADGET_METER) draw_meter_gadget(v, x, y);
-        else if (i == GADGET_CALENDAR) draw_calendar_gadget(v, x, y);
-        else draw_note_gadget(v, x, y);
+        else draw_calendar_gadget(v, x, y);
     }
 }
 
@@ -318,5 +226,5 @@ static void gadgets_second(void) {
         day = local_time() / 86400;
         touch_gadget(GADGET_CALENDAR);
     }
-    if (note_changed && uptime_ms() - note_typed > 2000) note_save();
+    stickies_second();
 }

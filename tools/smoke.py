@@ -33,7 +33,7 @@ ESP = os.path.join(ROOT, "build", "esp")
 # with its own disks, ports and copy of the boot disk. Without arguments
 # they all run at the same time (about as long as the longest one);
 # `--part NAME` runs one, `--serial` one after the other in this process.
-ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk", "doom", "inputs", "accounts", "line"]
+ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk", "doom", "inputs", "accounts", "line", "apps"]
 if "--part" in sys.argv:
     PARTS = [sys.argv[sys.argv.index("--part") + 1]]
     if PARTS[0] not in ALL_PARTS:
@@ -1523,6 +1523,70 @@ try:
         click_at(38, 783)
         type_keys("log out\r")
         check("the desktop is left again", wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5))
+        if ALONE:
+            stop_qemu()
+
+    if "apps" in PARTS:
+        if ALONE:
+            start_qemu()
+            check("boots to shell prompt", wait_for("rdx> ", 60))
+        # Notes: written in the program, seen and ticked off on the desktop, and the other way round.
+        # (The one on the desktop is from before there could be several.)
+        run("mkdir -p ~/Documents; printf 'Shopping\\n[ ] milk\\n[ ] bread\\n' > '/Documents/Desktop note.txt'; echo 'gadgets=note 700 200' >> ~/desktop.cfg", "rdx> ")
+        run("desktop notes", "desktop: running on a", 15)
+        time.sleep(2.5)
+        type_keys("\x0e")
+        time.sleep(1.0)
+        type_keys("Call Kim\r[] about tea\rand cake\r\rBye")
+        time.sleep(2.0)
+        tap("alt-f4")
+        time.sleep(1.0)
+        click_at(719, 255)                  # the box before "milk"
+        time.sleep(0.5)
+        click_at(800, 300)                  # below the text: write on
+        type_keys("eggs")
+        time.sleep(0.3)
+        tap("esc")
+        time.sleep(1.0)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("notes: lines to tick off, one on the desktop, a name from the first line",
+              run("cat '/Notes/Desktop note.txt'; echo; cat ~/Notes/Call*; rm -r ~/Notes", "Shopping\r\n[x] milk\r\n[ ] bread\r\neggs\r\nCall Kim\r\n[ ] about tea\r\n[ ] and cake\r\nBye")
+              and wait_for("rdx> ", 5))
+        # The calendar: repeats, a reminder from while nothing was on, a click on it, a new event.
+        run("printf 'BEGIN:VCALENDAR\\nBEGIN:VEVENT\\nUID:a\\nDTSTART:20270104T180000\\nDURATION:PT1H30M\\nSUMMARY:Choir\\\\, new\\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;COUNT=4\\nEXDATE:20270107T180000\\nEND:VEVENT\\nEND:VCALENDAR\\n' > /c.ics", "rdx> ")
+        run("agenda import /c.ics", "1 event taken in")
+        good = run("agenda 2027-01-01 90", "Mon 2027-01-04  18:00-19:30  Choir, new\r\nMon 2027-01-18  18:00-19:30  Choir, new\r\nThu 2027-01-21  18:00-19:30  Choir, new\r\nrdx> ")
+        run("agenda add 'today 00:00-00:30' Early; echo 1 > ~/.reminded; rm /c.ics", "rdx> ")
+        run("desktop", "desktop: running on a", 15)
+        time.sleep(3.0)
+        click_at(1062, 690)                 # the reminder, beside its button
+        time.sleep(2.5)
+        type_keys("nTheatre\r")
+        time.sleep(1.0)
+        tap("alt-f4")
+        time.sleep(0.5)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("calendar: every second week, a reminder that was missed, an event written in its window",
+              good and run("agenda today 1", "00:00-00:30  Early\r\n") and wait_for("09:00-10:00  Theatre", 5) and wait_for("rdx> ", 5))
+        # Contacts: somebody new, whose birthday is in the calendar.
+        run("desktop contacts", "desktop: running on a", 15)
+        time.sleep(2.5)
+        type_keys("Kim Lee\t\t555 0101\t\tkim\t\tLeeds\t1990-02-03\r")
+        time.sleep(1.0)
+        tap("alt-f4")
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("contacts: somebody new, as others can read it, with a birthday in the calendar",
+              run("cat ~/Contacts.vcf | tr -d '\\r'", "FN:Kim Lee\r\nN:Lee;Kim;;;\r\nTEL:555 0101\r\nEMAIL:kim\r\nADR:;;Leeds;;;;\r\nBDAY:1990-02-03\r\n")
+              and run("agenda 2027-02-03 1; rm ~/Contacts.vcf ~/Calendar.ics", "All day      Kim Lee's birthday") and wait_for("rdx> ", 5))
         if ALONE:
             stop_qemu()
 

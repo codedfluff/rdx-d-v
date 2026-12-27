@@ -140,6 +140,8 @@ static void draw_network(canvas *v, int x, int y, unsigned color) { /* a screen 
     }
 }
 
+#include "diary.c"
+
 /* ---- the panels ---- */
 
 static int panel;            /* TRAY_CLOCK, TRAY_VOLUME, TRAY_NETWORK, TRAY_QUICK, or 0 */
@@ -164,7 +166,7 @@ static int clock_panel_open(void) { return panel == TRAY_CLOCK; }
 /* The calendar, and as many notifications as there is room for. */
 static int clock_h(void) {
     int count;
-    return notice_count ? notice_layout(262, work_height() - 20, &count) + 8 : 266;
+    return notice_count ? notice_layout(262 + diary_h(), work_height() - 20, &count) + 8 : 266 + diary_h();
 }
 
 static void panel_rect(int *x, int *y, int *w, int *h) {
@@ -198,6 +200,7 @@ static void open_panel(int which) {
     panel_until = 0;
     while (toast_count) remove_toast(0); /* (they are where the panel goes, and in the clock's list) */
     if (which == TRAY_CLOCK) {
+        diary_read();
         char now[20];
         format_time(local_time(), now);
         cal_year = atoi(now);
@@ -325,13 +328,16 @@ static void draw_panel(canvas *v, int ox, int oy) {
             if (day == today && cal_month == month && cal_year == year) draw_pick(v, cx + 7, cy - 1, 31, 24);
             snprintf(text, sizeof(text), "%d", day);
             text_middle(v, cx, 45, cy + 3, text, cell % 7 >= 5 ? ui_theme(0x8A5A6A) : UI_DARK);
+            unsigned mark = diary_mark(day_number(cal_year, cal_month, day));
+            if (mark) ui_box(v, cx + 19, cy + 19, 7, 3, 1, mark, mark);
         }
-        int ny = y + 230;
+        if (diary_count) draw_diary(v, x, y + 228, w);
+        int ny = y + 230 + diary_h();
         ui_box(v, x + 12, ny, w - 24, 1, 0, UI_LINE, UI_LINE);
         text_at(v, x + 16, ny + 10, notice_count ? "Notifications" : "No notifications", notice_count ? UI_DARK : UI_GREY);
         if (notice_count) text_right(v, x + w - 16, ny + 10, "Clear", UI_ACCENT);
-        int count, py = y - oy + 262;
-        notice_layout(py, py - 262 + h - 4, &count);
+        int count, py = y - oy + 262 + diary_h();
+        notice_layout(py, y - oy + h - 4, &count);
         draw_notice_rows(v, x - ox, w, count, ox, oy);
     }
 }
@@ -422,12 +428,21 @@ static int panel_press(int px, int py) {
         cal_month += step;
         if (cal_month < 1) cal_month = 12, cal_year--;
         if (cal_month > 12) cal_month = 1, cal_year++;
-    } else if (py >= y + 232 && py < y + 262 && px >= x + w - 64) {
+    } else if (py < y + 230 + diary_h()) { /* a day, or what is on today */
+        int cell = (py - y - 68) / 26 * 7 + (px - x - 12) / 45, day = cell - weekday(cal_year, cal_month, 1) + 1, year = cal_year, month = cal_month;
+        char command[40];
+        if (py >= y + 228) date_of_day(agenda_now() / 1440, &year, &month, &day);
+        else if (py < y + 68 || px < x + 12 || px >= x + 12 + 7 * 45 || day < 1 || day > days_in(cal_year, cal_month)) return 1;
+        snprintf(command, sizeof(command), "calendar %04d-%02d-%02d", year, month, day);
+        close_panel();
+        launch(command);
+        return 1;
+    } else if (py >= y + 232 + diary_h() && py < y + 262 + diary_h() && px >= x + w - 64) {
         touch_panel();
         while (notice_count) put_notice_away(notices[0].number);
-    } else if (py >= y + 262) {
+    } else if (py >= y + 262 + diary_h()) {
         int count;
-        notice_layout(y + 262, y + h - 4, &count);
+        notice_layout(y + 262 + diary_h(), y + h - 4, &count);
         notice_rows_press(x, w, count, px, py);
     }
     touch_panel();

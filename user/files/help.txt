@@ -146,6 +146,17 @@ Several cursors write at once: Ctrl and a click puts one more, Ctrl+D chooses th
 = Ctrl + L | Go to a line
 = Ctrl + K | Line numbers
 = Ctrl + plus, minus | Larger, smaller
+## Notes
+Notes keeps things you write down, each a text file in the folder Notes. The first line is its name. Write [] and a space at the beginning of a line for a box to tick off, or press Ctrl+L.
+"On the desktop" puts a note there; so does a right click on the background. A click on it writes, the bar at its top moves it, the corner makes it larger, and a right click has the colours. It is the same note in both places.
+
+# Days and people | calendar contacts
+Calendar shows a month or a week. A double click on a day, or N, begins a new event. It can come again every week or year, and remind you: that works without Calendar being open, and what was due while the computer was off comes when it is on again.
+The clock's panel (Super+N) marks the days with something on them and lists what is on today. A click on a day opens it in Calendar.
+Contacts keeps people with their numbers and addresses. A birthday written there is in the calendar, too, with a reminder at nine.
+"Take in" reads the files of other calendars (.ics) and of phones (.vcf). Your own are Calendar.ics and Contacts.vcf in your home folder; others can read them.
+In a terminal, agenda lists the next seven days, and agenda add "tomorrow 09:30" Dentist adds something.
+
 # Pictures and drawing | paint
 A double click on a picture (PNG, JPEG, GIF, BMP) shows it. Page Up and Page Down go through the folder, the wheel zooms.
 
@@ -186,7 +197,7 @@ Themes change the colour of windows and glass, light or dark, and the background
 
 * Drag icons where you like them; drag a file from Files onto the desktop to put it there.
 * A right click on a program in the start menu pins it to the taskbar.
-* A right click on the background adds a clock, a calendar, a note and a meter.
+* A right click on the background adds a clock, a calendar, a meter and notes.
 # The terminal | terminal
 The terminal runs a shell that understands what other Unix shells do: pipes, wildcards, variables, if, for, while, case, functions. Type help for a short list.
 

@@ -3,6 +3,8 @@
    (The checks are in how it is built: every access outside of what belongs
    to a program is caught.) TARGET is the one that is built. */
 #include "rdx.h"
+#include "agenda.h"
+#include "people.h"
 #include "brotli.h"
 #include "deflate.h"
 #include "image.h"
@@ -55,6 +57,48 @@ static void fuzz_brotli(const unsigned char *d, size_t n) {
         look(out, len);
         free(out);
     }
+}
+
+/* A calendar: what is read, written and read again has to be the same. */
+static void seen_due(const agenda_event *e, i64 day, void *arg) {
+    (void)arg;
+    if (!agenda_begins(e, day)) __builtin_trap();
+}
+static void fuzz_ics(const unsigned char *d, size_t n) {
+    agenda a = {0}, b = {0};
+    char text[200];
+    int which[50];
+    agenda_take(&a, vlines_of((const char *)d, n));
+    for (int i = 0; i < a.count; i++) {
+        agenda_when(&a.events[i], text, sizeof(text));
+        agenda_repeats(&a.events[i], text, 40);
+        i64 day = a.events[i].day;
+        if (agenda_begins(&a.events[i], day)) agenda_day(&a, day, which, 50);
+        agenda_due(&a, day * 1440 - 3000, day * 1440 + 3000, seen_due, NULL);
+    }
+    char *first = agenda_text(&a);
+    agenda_take(&b, vlines_of(first, strlen(first)));
+    if (b.count > a.count) __builtin_trap();
+    for (int i = 0; i < b.count && a.count == b.count; i++)
+        if (a.events[i].day != b.events[i].day || a.events[i].remind != b.events[i].remind || strcmp(a.events[i].title, b.events[i].title)) __builtin_trap();
+    free(first);
+    agenda_free(&a);
+    agenda_free(&b);
+}
+
+static void fuzz_vcf(const unsigned char *d, size_t n) {
+    people a = {0}, b = {0};
+    people_take(&a, vlines_of((const char *)d, n));
+    char *first = people_text(&a);
+    if (first) {
+        people_take(&b, vlines_of(first, strlen(first)));
+        if (b.count > a.count) __builtin_trap();
+        for (int i = 0; i < b.count && a.count == 1; i++)
+            if (strcmp(a.list[i].name, b.list[i].name) && a.count == 1) __builtin_trap();
+    }
+    free(first);
+    people_free(&a);
+    people_free(&b);
 }
 
 /* What is in a package, as if its signature were right: a tar archive, which is packed here. */

@@ -142,7 +142,7 @@ static void files_over(int x, int y, int now) {
         }
         return;
     }
-    if (toast_at(x, y) >= 0 || gadget_at(x, y) >= 0) return;
+    if (toast_at(x, y) >= 0 || gadget_at(x, y) >= 0 || sticky_at(x, y) >= 0) return;
     int icon = icon_at(x, y), good = files_count;
     const char *did = NULL;
     if (icon >= APP_COUNT) { /* a file or folder that was put there */

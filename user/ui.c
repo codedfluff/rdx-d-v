@@ -294,6 +294,15 @@ static const Shape SHAPES[ICON_BUILT_IN][24] = {
         {BOX, 0x8A98AA, 0x8A98AA, {22, 12, 36, 48, 5}}, {BOX, WHITE, 0xEEF2F7, {23, 13, 34, 46, 4}}, {POLY, 0xE24B3B, 0xB3261A, {40, 22, 50, 36, 40, 50, 30, 36, -1, -1}}},
     [ICON_BLOCKS] = {{BOX, 0x24456E, 0x0B1A2E, {4, 4, 56, 56, 7}}, {BOX, 0x7CCBF2, 0x2A8FC4, {24, 9, 15, 15, 3}}, {BOX, 0x7CCBF2, 0x2A8FC4, {24, 25, 15, 15, 3}}, {BOX, 0x7CCBF2, 0x2A8FC4, {40, 25, 15, 15, 3}},
         {BOX, 0xF5CF62, 0xD29A14, {8, 41, 15, 15, 3}}, {BOX, 0xF08078, 0xC0322B, {24, 41, 15, 15, 3}}, {BOX, 0xF08078, 0xC0322B, {40, 41, 15, 15, 3}}},
+    [ICON_NOTES] = {{BOX, 0xA0000000, 0xA0000000, {12, 8, 46, 52, 3}}, {BOX, 0xE8C64A, 0xC79A1E, {8, 5, 46, 52, 3}}, {BOX, 0xFFF8CC, 0xF9E68C, {9, 6, 44, 50, 2}}, {BOX, 0xF3DA6C, 0xE9C84A, {9, 6, 44, 10, 2}},
+        {BOX, 0x9C8430, 0x9C8430, {15, 23, 8, 8, 2}}, {BOX, 0xFFFBE4, 0xFFFBE4, {16.5f, 24.5f, 5, 5, 1}}, {LINE, 0x2FA85A, 0x1F7A3E, {17, 26, 20, 30, 2.6f}}, {LINE, 0x2FA85A, 0x1F7A3E, {20, 30, 26, 20, 2.6f}},
+        {LINE, 0x9C8430, 0x9C8430, {29, 27, 46, 27, 2.4f}}, {BOX, 0x9C8430, 0x9C8430, {15, 39, 8, 8, 2}}, {BOX, 0xFFFBE4, 0xFFFBE4, {16.5f, 40.5f, 5, 5, 1}}, {LINE, 0x9C8430, 0x9C8430, {29, 43, 42, 43, 2.4f}}},
+    [ICON_CALENDAR] = {{BOX, 0xA0000000, 0xA0000000, {7, 11, 54, 50, 5}}, {BOX, 0x9FB2C8, 0x6F8098, {5, 9, 54, 50, 5}}, {BOX, WHITE, 0xE4ECF5, {6, 10, 52, 48, 4}}, {BOX, 0xEE6A5A, 0xC23B2A, {6, 10, 52, 13, 4}},
+        {BOX, 0x51657F, 0x24344D, {17, 4, 5, 12, 2}}, {BOX, 0x51657F, 0x24344D, {42, 4, 5, 12, 2}}, {BOX, 0xB9C7D8, 0xB9C7D8, {13, 29, 9, 7, 1}}, {BOX, 0xB9C7D8, 0xB9C7D8, {27, 29, 9, 7, 1}}, {BOX, 0xB9C7D8, 0xB9C7D8, {41, 29, 9, 7, 1}},
+        {BOX, 0xB9C7D8, 0xB9C7D8, {13, 41, 9, 7, 1}}, {BOX, 0x5AA6E8, 0x1D4F91, {26, 40, 11, 9, 1}}, {BOX, 0xB9C7D8, 0xB9C7D8, {41, 41, 9, 7, 1}}},
+    [ICON_CONTACTS] = {{BOX, 0xA0000000, 0xA0000000, {11, 7, 46, 54, 4}}, {BOX, 0x4F86C2, 0x1F4F8A, {9, 4, 46, 54, 4}}, {BOX, 0x24456E, 0x142A48, {9, 4, 8, 54, 3}}, {BOX, 0xF8FBFF, 0xDCE8F4, {21, 11, 28, 40, 3}},
+        {OVAL, 0x7FA6CC, 0x4F7CA8, {35, 24, 6.5f, 7}}, {OVAL, 0x7FA6CC, 0x4F7CA8, {35, 41, 11, 7}}, {BOX, 0xF1F6FB, 0xE6EEF7, {23, 42, 24, 8, 0}},
+        {BOX, 0xD9E3EE, 0x9FB2C8, {5, 12, 8, 4, 2}}, {BOX, 0xD9E3EE, 0x9FB2C8, {5, 29, 8, 4, 2}}, {BOX, 0xD9E3EE, 0x9FB2C8, {5, 46, 8, 4, 2}}},
     [ICON_DOOM] = {{BOX, 0xA0000000, 0xA0000000, {5, 6, 56, 56, 8}}, {BOX, 0x6E1A10, 0x2A0A06, {4, 4, 56, 56, 8}}, {BOX, 0xD2452A, 0x6E1A10, {6, 6, 52, 52, 6}},
         {POLY, 0xF7E3C0, 0xC79A5E, {17, 27, 11, 11, 27, 20, -1, -1}}, {POLY, 0xF7E3C0, 0xC79A5E, {47, 27, 53, 11, 37, 20, -1, -1}}, {OVAL, 0x8A5A3A, 0x4A2A18, {32, 34, 18, 19}}, {OVAL, 0xB8794E, 0x6B3F26, {32, 33, 16, 16}},
         {POLY, 0xFFE46A, 0xFF9A1E, {19, 28, 30, 33, 22, 35, -1, -1}}, {POLY, 0xFFE46A, 0xFF9A1E, {45, 28, 34, 33, 42, 35, -1, -1}}, {BOX, 0x2A0A06, 0x2A0A06, {22, 41, 20, 7, 3}},
@@ -558,6 +567,7 @@ int ui_icon_for_command(const char *command) {
         {"calc", ICON_CALCULATOR}, {"mines", ICON_MINES}, {"monitor", ICON_MONITOR}, {"control", ICON_CONTROL}, {"settings", ICON_CONTROL},
         {"imgview", ICON_PICTURE}, {"logview", ICON_LOG}, {"desktop", ICON_RDX}, {"about", ICON_RDX}, {"play", ICON_SOUND}, {"volume", ICON_SOUND},
         {"media", ICON_VIDEO}, {"clock", ICON_CLOCK}, {"solitaire", ICON_CARDS}, {"blocks", ICON_BLOCKS}, {"doom", ICON_DOOM},
+        {"notes", ICON_NOTES}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS},
         {"help", ICON_HELP}, {"tour", ICON_RDX}, {"run", ICON_TERMINAL}, {"crashlog", ICON_WARNING}, {"setup", ICON_PROGRAM}, {"copying", ICON_FOLDER},
     };
     char name[60];
@@ -581,7 +591,7 @@ int ui_icon_for_file(const char *path, int folder) {
         {"~/Documents", ICON_DOCUMENTS}, {"~/Pictures", ICON_PICTURES}, {"~/Music", ICON_MUSIC}, {"~/Downloads", ICON_DOWNLOADS}, {"~/Trash", ICON_TRASH}, {"/", ICON_COMPUTER},
     };
     static const struct { const char *tail; int icon; } KINDS[] = {
-        {".txt", ICON_TEXT}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
+        {".txt", ICON_TEXT}, {".ics", ICON_CALENDAR}, {".vcf", ICON_CONTACTS}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
         {".png", ICON_PICTURE}, {".jpg", ICON_PICTURE}, {".jpeg", ICON_PICTURE}, {".gif", ICON_PICTURE}, {".bmp", ICON_PICTURE}, {".ppm", ICON_PICTURE}, {".webp", ICON_PICTURE},
         {".html", ICON_WEB}, {".htm", ICON_WEB}, {".wav", ICON_SOUND}, {".mp3", ICON_SOUND}, {".m4a", ICON_SOUND}, {".mov", ICON_VIDEO}, {".m4v", ICON_VIDEO}, {".mp4", ICON_VIDEO}, {".webm", ICON_VIDEO},
         {".ttf", ICON_FONT}, {".wad", ICON_DOOM}, {".wad.gz", ICON_DOOM}, {".cfg", ICON_SETTINGS_FILE}, {".theme", ICON_PAINT}, {".pem", ICON_CERTIFICATE}, {".log", ICON_LOG}, {".rdxapp", ICON_PROGRAM}, {".zip", ICON_FOLDER}, {".tar", ICON_FOLDER}, {".tgz", ICON_FOLDER}, {".gz", ICON_FOLDER},

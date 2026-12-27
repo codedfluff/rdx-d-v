@@ -10,6 +10,7 @@ static int quiet; /* do not disturb: notifications only go into the clock's list
 static void clock_text(char *out, int size, int seconds);
 static int clock_panel_open(void); /* (tray.c) */
 static void touch_panel(void);
+static void diary_later(const char *title, const char *text); /* (diary.c) */
 
 #define NOTICES 24
 #define NOTICE_BUTTONS 3
@@ -377,6 +378,10 @@ static void notice_press(unsigned number, int what, int field_x) {
     } else if (what >= ON_BUTTON) {
         char run[200];
         strcpy(run, n->run);
+        if (!strcmp(run, ":later")) { /* (a reminder) */
+            diary_later(n->title, n->text);
+            run[0] = 0;
+        }
         tell_answer(n, what - ON_BUTTON + 1, NULL);
         remove_notice(number);
         if (run[0]) launch(run);

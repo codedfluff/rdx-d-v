@@ -118,7 +118,7 @@ static void emo_choose(int at) {
         unsigned code;
         k += utf8_get(text + k, -1, &code);
         if (focused >= 0) send_to(windows[focused].client, MSG_KEY, windows[focused].id, (int)code, 0, 0, NULL);
-        else if (note_typing) note_key((int)code);
+        else if (sticky_writing >= 0) note_key((int)code);
         else gui_clipboard_set(text, (int)strlen(text)); /* (nobody to type for: to be pasted) */
     }
     emo_used(which);
