@@ -11,7 +11,10 @@ typedef struct Surface {
     unsigned char tainted;    /* something from another site was drawn: scripts may not read it */
     unsigned char dirty;      /* drawn on since it was last shown */
     unsigned char bitmap;     /* an ImageBitmap, not a canvas */
+    struct Gl *gl;            /* WebGL draws on it: px is only brought up to date when asked for */
 } Surface;
+static void surface_fresh(Surface *s, int shown); /* (js_webgl.c) */
+static JsObj *webgl_new(Surface *s, int version, Value opts);
 
 enum { CK_SURFACE = 1, CK_2D, CK_PAINT, CK_PATH }; /* fn_kind of CL_CANVAS objects */
 enum { TA_START, TA_END, TA_LEFT, TA_RIGHT, TA_CENTER };
@@ -126,6 +129,7 @@ static void canvas_resized(Node *n) {
     }
     s->tainted = 0;
     JsObj *o = n->js;
+    if (s->gl) gl_resize(s->gl, w, h);
     if (o && o->target && o->target->cls == CL_CANVAS) context_reset(o->target);
     surface_changed(s);
 }
@@ -187,9 +191,11 @@ NATIVE(canvas_get_context) {
     JsObj *me = this_v.t == V_OBJ ? this_v.u.o : NULL;
     int element = me && me->cls == CL_NODE && is(me->node->tag, "canvas");
     if (!element && !canvas_of(this_v, CK_SURFACE)) return throw_type("Illegal invocation", NULL, NULL);
-    if (strcmp(kind->s, "2d")) return C_NORMAL;
-    if (me->target) {
-        *ret = v_obj(me->target);
+    int gl = !strcmp(kind->s, "webgl") || !strcmp(kind->s, "experimental-webgl") ? 1 : !strcmp(kind->s, "webgl2") ? 2 : 0;
+    if (!gl && strcmp(kind->s, "2d")) return C_NORMAL;
+    if (me->target) { /* (the first kind asked for stays the only one) */
+        int is_gl = me->target->cls == CL_WEBGL ? ((Gl *)me->target->extra)->version : 0;
+        if (is_gl == gl) *ret = v_obj(me->target);
         return C_NORMAL;
     }
     Surface *s = element ? me->node->surface : me->extra;
@@ -198,9 +204,9 @@ NATIVE(canvas_get_context) {
         canvas_size(me->node, &w, &h);
         if (!(s = me->node->surface = surface_new(w, h))) return C_NORMAL;
     }
-    JsObj *o = context_new(s);
+    JsObj *o = gl ? webgl_new(s, gl, ARG(1)) : context_new(s);
     if (!o) return C_NORMAL;
-    s->opaque = !option(ARG(1), "alpha", 1);
+    if (!gl) s->opaque = !option(ARG(1), "alpha", 1);
     o->node = element ? me->node : NULL;
     define_hidden(o, "canvas", v_obj(me));
     me->target = o;
@@ -701,6 +707,7 @@ static int source_of(Value v, Source *s) { /* px NULL: nothing there (yet) */
         }
     }
     if (b) {
+        surface_fresh(b, 0);
         s->px = b->px, s->w = b->w, s->h = b->h, s->tainted = b->tainted;
         if (!b->w || !b->h) return throw_dom("InvalidStateError", b->bitmap ? "The bitmap was closed." : "The canvas is empty.");
         if (b->opaque && b->px && (s->made = malloc((size_t)b->w * (size_t)b->h * 4))) {
@@ -963,7 +970,7 @@ NATIVE(canvas_bitmap) {
     if (p) {
         TRY(image_data_of(ARG(0), &data, &s.w, &s.h));
         if (!(s.made = malloc((size_t)s.w * (size_t)s.h * 4))) return throw_error(RangeErrorProto, "out of memory");
-        Surface t = {0, s.w, s.h, s.made, 0, 0, 0, 0};
+        Surface t = {.w = s.w, .h = s.h, .px = s.made};
         put_pixels(&t, data, s.w, s.h, 0, 0, 0, 0, s.w, s.h);
         s.px = s.made;
     } else TRY(source_of(ARG(0), &s));
@@ -1014,9 +1021,10 @@ NATIVE(surface_info) {
         if (!ctx) return throw_dom("InvalidStateError", "Cannot transfer an ImageBitmap from an OffscreenCanvas with no context");
         Surface *b = surface_new(0, 0);
         if (!b) return throw_error(RangeErrorProto, "out of memory");
+        surface_fresh(s, 1);
         b->px = s->px, b->w = s->w, b->h = s->h, b->tainted = s->tainted, b->opaque = s->opaque, b->bitmap = 1;
         s->px = s->w > 0 && s->h > 0 ? calloc((size_t)s->w * (size_t)s->h, 4) : NULL;
-        d2_target(((Ctx2D *)ctx->extra)->d, s->px);
+        if (ctx->cls == CL_CANVAS) d2_target(((Ctx2D *)ctx->extra)->d, s->px);
         heap_since_gc += (size_t)s->w * (size_t)s->h * 4;
         *ret = v_obj(canvas_obj(CK_SURFACE, BitmapProto, b));
     }
@@ -1035,7 +1043,8 @@ NATIVE(surface_size_set) {
     free(s->px);
     s->px = s->w > 0 && s->h > 0 && (long long)s->w * s->h <= CANVAS_MOST ? calloc((size_t)s->w * (size_t)s->h, 4) : NULL;
     s->tainted = 0;
-    if (this_v.u.o->target) context_reset(this_v.u.o->target);
+    if (s->gl) gl_resize(s->gl, s->w, s->h);
+    else if (this_v.u.o->target) context_reset(this_v.u.o->target);
     return C_NORMAL;
 }
 NATIVE(offscreen_ctor) {
@@ -1319,6 +1328,7 @@ NATIVE(ctx_other) {
 static void canvas_draw(canvas *v, const Node *n, int x, int y, int w, int h) {
     Surface *s = n->surface;
     if (!s) return;
+    surface_fresh(s, 1);
     s->dirty = 0;
     if (!s->px || w <= 0 || h <= 0) return;
     int px = x, py = y, pw = w, ph = h;

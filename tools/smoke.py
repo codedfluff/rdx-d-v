@@ -2475,6 +2475,7 @@ try:
             return ok and what in log[begin:]
 
         check("canvas: shapes, colours, text, pictures, pixels, files, frames", page_says("canvas.html", "all canvas checks passed"))
+        check("WebGL: shaders, textures, framebuffers, instances, feedback, lost contexts", page_says("webgl.html", "All 39 checks of WebGL are right."))
         check("WebAssembly: modules, calls both ways, memories, tables, errors, streams", page_says("wasm.html", "all WebAssembly checks passed"))
         check("numbers to the last bit, typed arrays, JSON to the letter", page_says("numbers.html", "all number checks passed"))
         check("custom elements, shadow trees, templates, MutationObserver", page_says("elements.html", "all element checks passed"))

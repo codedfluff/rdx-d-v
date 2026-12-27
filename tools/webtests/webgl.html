@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<title>WebGL test</title>
+<style>body { background: #fff; color: #000; font: 15px sans-serif; } canvas { margin: 6px; background: #ddd; }</style>
+<body>
+<h3>WebGL: a lit, textured cube; a landscape made of points; colours through a shader</h3>
+<canvas id="cube" width="300" height="220"></canvas><canvas id="hills" width="300" height="220"></canvas><canvas id="glass" width="150" height="220"></canvas>
+<p id="out">running</p><p id="speed"></p>
+<script type="x-shader/vertex" id="v1">
+attribute vec3 a, n;
+attribute vec2 t;
+uniform mat4 place, turn;
+varying vec3 normal;
+varying vec2 at;
+void main() { normal = mat3(turn) * n; at = t; gl_Position = place * vec4(a, 1.0); }
+</script>
+<script type="x-shader/fragment" id="f1">
+precision mediump float;
+varying vec3 normal;
+varying vec2 at;
+uniform sampler2D picture;
+void main() {
+  vec3 n = normalize(normal), light = normalize(vec3(0.5, 0.8, 1.0));
+  float shine = pow(max(dot(reflect(-light, n), vec3(0.0, 0.0, 1.0)), 0.0), 20.0);
+  gl_FragColor = vec4(texture2D(picture, at).rgb * (0.25 + 0.75 * max(dot(n, light), 0.0)) + shine * 0.5, 1.0);
+}
+</script>
+<script type="x-shader/vertex" id="v2">
+#version 300 es
+uniform float time;
+uniform vec2 size;
+out vec3 color;
+void main() {
+  vec2 p = vec2(gl_VertexID % 60, gl_VertexID / 60) / 30.0 - 1.0;
+  float h = sin(p.x * 5.0 + time) * cos(p.y * 4.0 - time * 0.7) * 0.15;
+  color = mix(vec3(0.1, 0.4, 0.8), vec3(1.0, 0.7, 0.2), h * 3.0 + 0.5);
+  float depth = 2.2 + p.y;
+  gl_Position = vec4(p.x * 1.6 * size.y / size.x, h - 0.4, 0.0, depth * 0.6);
+  gl_PointSize = 9.0 / depth;
+}
+</script>
+<script type="x-shader/fragment" id="f2">
+#version 300 es
+precision mediump float;
+in vec3 color;
+out vec4 o;
+void main() { if (length(gl_PointCoord - 0.5) > 0.5) discard; o = vec4(color, 1.0); }
+</script>
+<script>
+var wrong = [], count = 0;
+function is(name, got, want) { count++; got = String(got), want = String(want); if (got !== want) wrong.push(name + ": " + got + " instead of " + want); }
+function make(g, v, f, before) {
+  var p = g.createProgram(), log = "";
+  [[g.VERTEX_SHADER, v], [g.FRAGMENT_SHADER, f]].forEach(function (x) { var s = g.createShader(x[0]); g.shaderSource(s, x[1]); g.compileShader(s); if (!g.getShaderParameter(s, g.COMPILE_STATUS)) log += g.getShaderInfoLog(s); g.attachShader(p, s); });
+  if (before) before(p);
+  g.linkProgram(p);
+  if (!g.getProgramParameter(p, g.LINK_STATUS)) throw new Error(log + g.getProgramInfoLog(p));
+  g.useProgram(p);
+  return p;
+}
+function text(id) { return document.getElementById(id).textContent.trim(); }
+function list(g, p, name, size, data) { var l = g.getAttribLocation(p, name); g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer()); g.bufferData(g.ARRAY_BUFFER, new Float32Array(data), g.STATIC_DRAW); g.enableVertexAttribArray(l); g.vertexAttribPointer(l, size, g.FLOAT, false, 0, 0); return l; }
+function dot(g, x, y) { var d = new Uint8Array(4); g.readPixels(x, y, 1, 1, g.RGBA, g.UNSIGNED_BYTE, d); return Array.from(d).join(); }
+function small(kind, w, h, more) { var c = document.createElement("canvas"); c.width = w || 16; c.height = h || 16; var g = c.getContext(kind || "webgl", Object.assign({ antialias: false }, more)); return g; }
+var EVERY = [-1, -1, 3, -1, -1, 3], FLAT = "attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }";
+
+function checks() {
+  var g = small(), p = make(g, FLAT, "precision mediump float; uniform vec4 c; void main() { gl_FragColor = c; }");
+  is("kind", g instanceof WebGLRenderingContext, true); is("tag", Object.prototype.toString.call(g), "[object WebGLRenderingContext]");
+  is("canvas", g.canvas.getContext("webgl") === g, true); is("other kind", g.canvas.getContext("2d"), null);
+  is("number", WebGLRenderingContext.TRIANGLES + g.LINK_STATUS, 35718); is("size", g.drawingBufferWidth + "x" + g.drawingBufferHeight, "16x16");
+  list(g, p, "a", 2, EVERY); g.uniform4f(g.getUniformLocation(p, "c"), 1, 0.6, 0, 1); g.drawArrays(g.TRIANGLES, 0, 3);
+  is("plain", dot(g, 3, 3), "255,153,0,255");
+  g.enable(g.BLEND); g.blendFunc(g.SRC_ALPHA, g.ONE_MINUS_SRC_ALPHA); g.uniform4f(g.getUniformLocation(p, "c"), 0, 0, 1, 0.6); g.drawArrays(g.TRIANGLES, 0, 3); g.disable(g.BLEND);
+  is("blend", dot(g, 3, 3), "102,61,153,194");
+  g.enable(g.SCISSOR_TEST); g.scissor(0, 0, 8, 16); g.clearColor(0, 1, 0, 1); g.clear(g.COLOR_BUFFER_BIT); g.disable(g.SCISSOR_TEST);
+  is("scissor", dot(g, 7, 9) + " " + dot(g, 8, 9), "0,255,0,255 102,61,153,194");
+  is("no error", g.getError(), 0); g.enable(12345); is("error", g.getError() + " " + g.getError(), "1280 0");
+  g.useProgram(null); g.drawArrays(g.TRIANGLES, 0, 3); is("no program", g.getError(), 1282);
+  var s = g.createShader(g.FRAGMENT_SHADER); g.shaderSource(s, "void main() { gl_FragColor = vec3(1.0); }"); g.compileShader(s); is("bad shader", g.getShaderParameter(s, g.COMPILE_STATUS) + " " + /ERROR: 0:1/.test(g.getShaderInfoLog(s)), "false true");
+  is("info", (function () { var u = g.getActiveUniform(p, 0); return u.name + " " + u.type + " " + u.size; })(), "c 35666 1"); is("value", Array.from(g.getUniform(p, g.getUniformLocation(p, "c"))).slice(0, 3).join(), "0,0,1");
+  is("not there", g.getUniformLocation(p, "nothing") + " " + g.getAttribLocation(p, "nothing"), "null -1");
+  var b = g.createBuffer(); is("buffer", g.isBuffer(b), false); g.bindBuffer(g.ARRAY_BUFFER, b); is("bound", g.isBuffer(b) + " " + (g.getParameter(g.ARRAY_BUFFER_BINDING) === b), "true true"); g.deleteBuffer(b); is("deleted", g.isBuffer(b) + " " + g.getParameter(g.ARRAY_BUFFER_BINDING), "false null");
+  is("extensions", g.getSupportedExtensions().indexOf("ANGLE_instanced_arrays") >= 0 && g.getExtension("nothing") === null, true);
+
+  /* pictures: from a 2D canvas, upside down or not; drawn into a texture; the way back */
+  g = small(); p = make(g, "attribute vec2 a; varying vec2 v; void main() { v = a * 0.5 + 0.5; gl_Position = vec4(a, 0.0, 1.0); }", "precision mediump float; varying vec2 v; uniform sampler2D s; void main() { gl_FragColor = texture2D(s, v); }"); list(g, p, "a", 2, EVERY);
+  var c = document.createElement("canvas"), x = c.getContext("2d"); c.width = c.height = 16; x.fillStyle = "#f00"; x.fillRect(0, 0, 16, 8); x.fillStyle = "#00f"; x.fillRect(0, 8, 16, 8);
+  g.bindTexture(g.TEXTURE_2D, g.createTexture()); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, c); g.drawArrays(g.TRIANGLES, 0, 3); is("no mipmaps", dot(g, 2, 2), "0,0,0,255");
+  g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR); g.drawArrays(g.TRIANGLES, 0, 3); is("canvas", dot(g, 2, 2) + " " + dot(g, 2, 13), "255,0,0,255 0,0,255,255");
+  g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, true); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, c); g.drawArrays(g.TRIANGLES, 0, 3); is("flipped", dot(g, 2, 2), "0,0,255,255");
+  x.clearRect(0, 0, 16, 16); x.drawImage(g.canvas, 0, 0); is("back", Array.from(x.getImageData(2, 2, 1, 1).data).join() + " " + Array.from(x.getImageData(2, 13, 1, 1).data).join(), "255,0,0,255 0,0,255,255");
+  is("file", g.canvas.toDataURL().slice(0, 22), "data:image/png;base64,");
+  g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, false); g.texImage2D(g.TEXTURE_2D, 0, g.LUMINANCE, 2, 1, 0, g.LUMINANCE, g.UNSIGNED_BYTE, new Uint8Array([0, 200])); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE); g.drawArrays(g.TRIANGLES, 0, 3); is("grey", dot(g, 1, 1) + " " + dot(g, 14, 1), "0,0,0,255 200,200,200,255");
+  var f = g.createFramebuffer(), t = g.createTexture(); g.bindTexture(g.TEXTURE_2D, t); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, 4, 4, 0, g.RGBA, g.UNSIGNED_BYTE, null); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.NEAREST);
+  g.bindFramebuffer(g.FRAMEBUFFER, f); is("nothing attached", g.checkFramebufferStatus(g.FRAMEBUFFER), 36055); g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, t, 0); is("complete", g.checkFramebufferStatus(g.FRAMEBUFFER), g.FRAMEBUFFER_COMPLETE);
+  g.clearColor(0.2, 0.4, 0.6, 1); g.clear(g.COLOR_BUFFER_BIT); g.bindFramebuffer(g.FRAMEBUFFER, null); g.drawArrays(g.TRIANGLES, 0, 3); is("into a texture", dot(g, 8, 8), "51,102,153,255");
+  g.canvas.width = 20; is("resized", g.drawingBufferWidth + " " + dot(g, 8, 8), "20 0,0,0,0");
+
+  /* half-seen drawings on a page and in a picture */
+  g = small("webgl"); g.clearColor(0.6, 0, 0, 0.6); g.clear(g.COLOR_BUFFER_BIT); x.clearRect(0, 0, 16, 16); x.drawImage(g.canvas, 0, 0); is("premultiplied", Array.from(x.getImageData(2, 2, 1, 1).data).join(), "255,0,0,153");
+  g = small("webgl", 16, 16, { alpha: false }); g.clearColor(0.6, 0, 0, 0.5); g.clear(g.COLOR_BUFFER_BIT); is("no alpha", dot(g, 1, 1) + " " + g.getContextAttributes().alpha, "153,0,0,255 false");
+
+  /* the second version */
+  g = small("webgl2"); is("second", g instanceof WebGL2RenderingContext && /^WebGL 2/.test(g.getParameter(g.VERSION)), true);
+  p = make(g, "#version 300 es\nlayout(location = 0) in vec2 a; layout(location = 1) in vec4 o; flat out int k; out vec4 c; void main() { k = gl_InstanceID; c = o; gl_Position = vec4(a * 0.25 + vec2(gl_InstanceID % 2, gl_InstanceID / 2) - 0.5, 0.0, 1.0); }",
+    "#version 300 es\nprecision highp float; flat in int k; in vec4 c; layout(std140) uniform More { vec4 add; } more; layout(location = 0) out vec4 x; layout(location = 1) out uvec4 y; void main() { x = c + more.add; y = uvec4(k, 1u << k, uint(gl_FragCoord.x), 7u); }");
+  list(g, p, "a", 2, [-1, -1, 1, -1, -1, 1, 1, 1]); list(g, p, "o", 4, [1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 0, 1]); g.vertexAttribDivisor(1, 1);
+  g.bindBufferBase(g.UNIFORM_BUFFER, 0, g.createBuffer()); g.bufferData(g.UNIFORM_BUFFER, new Float32Array([0, 0, 0.4, 0]), g.STATIC_DRAW);
+  f = g.createFramebuffer(); g.bindFramebuffer(g.FRAMEBUFFER, f); [g.RGBA8, g.RGBA16UI].forEach(function (k, i) { var t = g.createTexture(); g.bindTexture(g.TEXTURE_2D, t); g.texStorage2D(g.TEXTURE_2D, 1, k, 16, 16); g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0 + i, g.TEXTURE_2D, t, 0); });
+  g.drawBuffers([g.COLOR_ATTACHMENT0, g.COLOR_ATTACHMENT1]); g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, 4); is("instances", dot(g, 4, 4) + " " + dot(g, 12, 4) + " " + dot(g, 12, 12), "255,0,102,255 0,255,102,255 255,255,102,255");
+  g.readBuffer(g.COLOR_ATTACHMENT1); var u = new Uint32Array(4); g.readPixels(12, 12, 1, 1, g.RGBA_INTEGER, g.UNSIGNED_INT, u); is("whole numbers", Array.from(u).join(), "3,8,12,7"); is("no error 2", g.getError(), 0);
+  g.bindFramebuffer(g.FRAMEBUFFER, null);
+  p = make(g, "#version 300 es\nin vec2 a; out vec3 r; void main() { r = vec3(a.yx, a.x * a.y); }", "#version 300 es\nprecision highp float; out vec4 o; void main() { o = vec4(1.0); }", function (p) { g.transformFeedbackVaryings(p, ["r"], g.INTERLEAVED_ATTRIBS); });
+  var v = g.createVertexArray(); g.bindVertexArray(v); list(g, p, "a", 2, [1, 2, 3, 4]); g.bindBuffer(g.ARRAY_BUFFER, null); g.bindBufferBase(g.TRANSFORM_FEEDBACK_BUFFER, 0, g.createBuffer()); g.bufferData(g.TRANSFORM_FEEDBACK_BUFFER, 24, g.STREAM_READ);
+  g.enable(g.RASTERIZER_DISCARD); g.beginTransformFeedback(g.POINTS); g.drawArrays(g.POINTS, 0, 2); g.endTransformFeedback(); var r = new Float32Array(6); g.getBufferSubData(g.TRANSFORM_FEEDBACK_BUFFER, 0, r); is("feedback", Array.from(r).join(), "2,1,2,4,3,12");
+  is("offscreen", (function () { var o = new OffscreenCanvas(8, 8), g = o.getContext("webgl"); g.clearColor(0, 1, 0, 1); g.clear(g.COLOR_BUFFER_BIT); x.drawImage(o.transferToImageBitmap(), 0, 0); return Array.from(x.getImageData(2, 2, 1, 1).data).join(); })(), "0,255,0,255");
+  g = small(); var lose = g.getExtension("WEBGL_lose_context"); lose.loseContext(); is("lost", g.isContextLost() + " " + g.getError() + " " + (g.createBuffer() instanceof WebGLBuffer) + " " + g.getParameter(g.VERSION), "true 37442 true null");
+}
+try { checks(); } catch (e) { wrong.push("stopped: " + e + " " + (e.stack || "")); }
+
+/* the three pictures */
+function mul(a, b) { var r = []; for (var c = 0; c < 4; c++) for (var i = 0; i < 4; i++) { var s = 0; for (var k = 0; k < 4; k++) s += a[k * 4 + i] * b[c * 4 + k]; r.push(s); } return r; }
+var g1, turn, place, g2, u2, g3, frames = 0, since = 0;
+try {
+  g1 = document.getElementById("cube").getContext("webgl", { antialias: false }); var p1 = make(g1, text("v1"), text("f1")), a = [], n = [], t = [];
+  for (var f = 0; f < 6; f++) { var ax = f >> 1, s = f & 1 ? 1 : -1; [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]].forEach(function (q) { var v = [0, 0, 0], m = [0, 0, 0]; v[ax] = m[ax] = s; v[(ax + 1) % 3] = q[0] * s; v[(ax + 2) % 3] = q[1]; a.push.apply(a, v); n.push.apply(n, m); t.push(q[0] / 2 + 0.5, q[1] / 2 + 0.5); }); }
+  list(g1, p1, "a", 3, a); list(g1, p1, "n", 3, n); list(g1, p1, "t", 2, t);
+  var c1 = document.createElement("canvas"); c1.width = c1.height = 128; var x1 = c1.getContext("2d"); x1.fillStyle = "#f5e6c8"; x1.fillRect(0, 0, 128, 128); x1.fillStyle = "#b5451b"; for (var i = 0; i < 32; i++) x1.fillRect(i % 8 * 32 - (i >> 3 & 1) * 16 + 2, (i >> 3) * 32 + 2, 28, 28); x1.fillStyle = "#fff"; x1.font = "bold 44px sans-serif"; x1.textAlign = "center"; x1.fillText("RDX", 64, 80);
+  g1.bindTexture(g1.TEXTURE_2D, g1.createTexture()); g1.pixelStorei(g1.UNPACK_FLIP_Y_WEBGL, true); g1.texImage2D(g1.TEXTURE_2D, 0, g1.RGBA, g1.RGBA, g1.UNSIGNED_BYTE, c1); g1.generateMipmap(g1.TEXTURE_2D);
+  turn = g1.getUniformLocation(p1, "turn"); place = g1.getUniformLocation(p1, "place"); g1.enable(g1.DEPTH_TEST); g1.clearColor(0.12, 0.15, 0.25, 1);
+  g2 = document.getElementById("hills").getContext("webgl2", { antialias: false }); var p2 = make(g2, text("v2"), text("f2")); u2 = g2.getUniformLocation(p2, "time"); g2.uniform2f(g2.getUniformLocation(p2, "size"), 300, 220); g2.clearColor(0.02, 0.02, 0.08, 1);
+  g3 = document.getElementById("glass").getContext("webgl", { antialias: false }); var p3 = make(g3, "attribute vec2 a; varying vec2 v; void main() { v = a; gl_Position = vec4(a, 0.0, 1.0); }", "precision mediump float; varying vec2 v; void main() { float r = length(v), k = smoothstep(1.0, 0.0, r); vec3 c = 0.5 + 0.5 * cos(vec3(0.0, 2.1, 4.2) + r * 6.0); gl_FragColor = vec4(c * k, k); }"); list(g3, p3, "a", 2, EVERY); g3.drawArrays(g3.TRIANGLES, 0, 3);
+} catch (e) { wrong.push("pictures: " + e); }
+function draw(now) {
+  var q = location.search === "?still" ? 0.8 : now / 1000, a = Math.cos(q * 0.7), b = Math.sin(q * 0.7), c = Math.cos(q), d = Math.sin(q), r = [c, b * d, -a * d, 0, 0, a, b, 0, d, -b * c, a * c, 0, 0, 0, -4.2, 1];
+  g1.clear(g1.COLOR_BUFFER_BIT | g1.DEPTH_BUFFER_BIT); g1.uniformMatrix4fv(turn, false, r); g1.uniformMatrix4fv(place, false, mul([2 / (300 / 220), 0, 0, 0, 0, 2, 0, 0, 0, 0, -1.1, -1, 0, 0, -2.1, 0], r)); g1.drawArrays(g1.TRIANGLES, 0, 36);
+  g2.clear(g2.COLOR_BUFFER_BIT); g2.uniform1f(u2, q); g2.drawArrays(g2.POINTS, 0, 3600);
+  frames++;
+  if (now - since > 2000) { if (since) document.getElementById("speed").textContent = (frames * 1000 / (now - since)).toFixed(1) + " pictures a second"; since = now; frames = 0; }
+  if (location.search !== "?still") requestAnimationFrame(draw);
+}
+if (!wrong.length) draw(0);
+document.getElementById("out").textContent = wrong.length ? wrong.length + " of " + count + " wrong: " + wrong.join("; ") : "All " + count + " checks of WebGL are right.";
+</script>
+</body>

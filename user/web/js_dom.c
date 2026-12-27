@@ -4442,6 +4442,10 @@ static void wasm_children(JsObj *o);
 static void wasm_mark(void);
 static void wasm_mark_running(void);
 static void wasm_page_start(void);
+static void webgl_free(JsObj *o); /* (js_webgl.c) */
+static void webgl_children(JsObj *o);
+static void webgl_mark(void);
+static void webgl_page_start(void);
 static void gc_children(Gc *g) {
     if (g->kind == K_OBJ) {
         JsObj *o = (JsObj *)g;
@@ -4459,6 +4463,7 @@ static void gc_children(Gc *g) {
         if (o->home) gc_push(&o->home->gc);
         for (int i = 0; i < o->nbound; i++) gc_value(o->bound[i]);
         if (o->cls == CL_WASM) wasm_children(o);
+        if (o->cls == CL_WEBGL) webgl_children(o);
         if (o->cls == CL_GENERATOR && o->extra) coro_gc_mark(o->extra); /* (its stack too; magic 2: an await's hold on it) */
         if ((o->cls == CL_MAP || o->cls == CL_SET) && o->extra) {
             Value *e = o->extra;
@@ -4486,6 +4491,7 @@ static void gc_free(Gc *g) {
         else if (o->cls == CL_MAP || o->cls == CL_SET || o->cls == CL_TYPED || (o->cls == CL_BUFFER && !o->magic)) free(o->extra);
         else if (o->cls == CL_CANVAS) canvas_free(o);
         else if (o->cls == CL_WASM) wasm_free(o);
+        else if (o->cls == CL_WEBGL) webgl_free(o);
         else if (o->cls == CL_GENERATOR && o->magic != 2) coro_free(o->extra); /* (magic 2: an await's holder, not the owner) */
         if (o->node && o->cls == CL_NODE && o->node->js == o) o->node->js = NULL;
     } else if (g->kind == K_ENV) {
@@ -4531,6 +4537,7 @@ static void gc_mark_roots(void) {
     media_mark();
     canvas_mark();
     wasm_mark();
+    webgl_mark();
     JsObj *dom_roots[] = {ElementProto, HTMLElementProto, SVGElementProto, CharacterDataProto, TextProto, CommentProto, FragmentProto,
                           ShadowRootProto, EventTargetProto};
     for (size_t i = 0; i < sizeof(dom_roots) / sizeof(dom_roots[0]); i++)
@@ -5060,6 +5067,7 @@ static void js_page_start(void) {
     dom_accessors_make();
     canvas_page_start(w);
     wasm_page_start();
+    webgl_page_start();
     elements_start(w);
     define_method(w, "__rdxRenderSoon", render_soon, 1, 0);
     define_method(w, "__rdxAll", rdx_all, 1, 0);

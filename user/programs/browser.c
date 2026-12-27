@@ -37,6 +37,7 @@ char **folder_names(const char *path, int *count); /* (tools.c) */
 #include "draw2d.h"
 #include "png.h"
 #include "webasm.h"
+#include "softgl.h"
 
 /* The page code keeps its statics in the realm sections (web/realm.c):
    every frame and worker has its own copy. The networking is shared. */
@@ -76,6 +77,7 @@ static int my_realm_id(void); /* (realm.c) */
 #include "web/svg.c"
 #include "web/js_canvas.c"
 #include "web/js_wasm.c"
+#include "web/js_webgl.c"
 #pragma clang section bss="" data=""
 #include "web/realm.c"
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"

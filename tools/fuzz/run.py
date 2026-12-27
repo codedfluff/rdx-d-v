@@ -18,6 +18,7 @@ import glob
 import hashlib
 import io
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -31,10 +32,10 @@ FOUND = os.path.join(HERE, "found")
 LLVM = os.environ.get("LLVM", r"C:\Program Files\LLVM\bin")
 CLANG = os.path.join(LLVM, "clang.exe")
 # target: longest input
-TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000, "pdf": 6000,
+TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000, "pdf": 6000, "glsl": 3000, "gl": 1200,
            "html": 3000, "css": 2000, "js": 1500, "svg": 2000, "font": 60000, "jsparse": 5000, "regex": 150}
 BROWSER = ("html", "css", "js", "svg", "font", "jsparse", "regex")  # (browser.c here; the others are in targets.c)
-WORDY = ("html", "css", "js", "svg", "jsparse", "regex")
+WORDY = ("glsl", "html", "css", "js", "svg", "jsparse", "regex")
 CFLAGS = ("--target=x86_64-pc-windows-msvc -ffreestanding -fno-builtin -O1 -g -gcodeview -fno-omit-frame-pointer -funwind-tables -Iuser -DRDX_HOST -DRDX_FUZZ -DMAX_PIXELS=40000 -DREGEX_STEPS=200000 -w "
           "-fsanitize=address,bounds -fsanitize-trap=bounds").split()
 COVER = ["-fsanitize=fuzzer-no-link"]
@@ -391,6 +392,9 @@ def words_for(name):
     elif name in ("js", "jsparse"):
         words = re.findall(r'"([A-Za-z]{2,24})"', text("js_parse.c", "js_builtin.c", "js_array.c", "js_string.c", "js_object.c", "js_typed.c", "js_iterate.c", "js_regex.c", "js_lib.c"))
         words += ["=>", "...", "`${", "?.", "??", "**", "async ", "await ", "yield ", "0xffffffff", "1e308", "-1", "2147483648", "4294967295", ".length=", "[Symbol.iterator]", "new Array(", "/(?<a>.)\\k<a>/u", "10n"]
+    elif name == "glsl":
+        source = "".join(open(os.path.join(ROOT, "user", f), encoding="utf-8").read() for f in ("glsl.c", "glsl_builtin.h"))
+        words = re.findall(r'"([A-Za-z_0-9]{2,30})"', source) + ["#define ", "#if ", "#endif\\n", "[3]", ".xyz", ".rgba", "<<", ">>=", "++", "? 1. : 0.", "0xFFFFFFFFu", "1e30", "2147483648", "for(;;)", "mat4x3", "layout(location=", "void f(){", "\\\\\\n"]
     else:
         words = re.findall(r'"([a-zA-Z-]{1,20})"', text("dom.c", "svg.c", "layout.c") if name == "html" else text("svg.c"))
         words = [w for w in words] + ["<" + w + " " for w in ("table", "td", "svg", "iframe", "select", "option", "template", "p", "li", "math", "style", "script")] + ["</", "/>", "<!--", "-->", "&amp;", "&#x", "<![CDATA["]
@@ -412,6 +416,22 @@ def seeds_ics():
 
 def seeds_index():
     return [b"RDXFIND1\x02\x02\x04/a/b\x05\x06\x04\x02/a\x00\x00\x02\x02be\x01\x00\x03abc\x02\x00\x01", b"q\"blue door\" The Caf\xc3\xa9 by the harbour has a blue door <b>x</b> <script>y</script> \xe6\x97\xa5\xe6\x9c\xac"]
+
+def seeds_glsl():
+    page = os.path.join(ROOT, "tools", "webtests", "webgl.html")
+    page = open(page, encoding="utf-8").read() if os.path.exists(page) else ""
+    found = [s.strip() for s in re.findall(r'<script type="x-shader/[a-z-]*"[^>]*>(.*?)</script>', page, re.S)]
+    old = ["precision mediump float; varying vec2 v; uniform sampler2D s; uniform vec4 c[3]; void main(){ gl_FragColor = texture2D(s, v) + c[1]; }",
+           "#define N 3\n#if N > 2 && defined(GL_ES)\nprecision highp float;\n#endif\nstruct A { float x; vec3 y[2]; }; uniform A a; float f(in float x, inout vec3 y, out int z) { z = 3; y *= x; return x + 1.; } void main(){ vec3 q = a.y[1]; int k; float r = f(a.x, q, k); for (int i = 0; i < 5; i++) { if (i == k) continue; q.zx += r; } gl_FragColor = vec4(q, k > 2 ? 1. : 0.); }",
+           "attribute vec4 a; uniform mat4 m; varying float w; void main(){ w = length(a); gl_Position = m * a; }",
+           "#version 300 es\nprecision highp float; layout(std140) uniform B { vec3 a; mat2 m[2]; } b; out vec4 o; void main(){ ivec2 p = ivec2(gl_FragCoord.xy); uint h = uint(p.x) * 77u ^ 5u; switch (p.y % 3) { case 0: o = vec4(b.a, 1.); break; default: o.xy = b.m[1] * vec2(h >> 2, ~p.x); } while (o.x > 1.) o.x *= .5; do { o.y--; } while (o.y > 0.); }"]
+    return [bytes([0 if "gl_Position" in s else 1]) + s.encode() for s in found + old]
+
+
+def seeds_gl():
+    r = random.Random(5)
+    return [bytes(r.randrange(256) for _ in range(n)) for n in (60, 200, 400, 700, 1000, 1000, 1000, 1000)]
+
 
 def seeds_vcf():
     return [b"BEGIN:VCARD\r\nVERSION:3.0\r\nN:Lee;Kim;;;\r\nFN:Kim Lee\r\nORG:Firm;Part\r\nTEL;TYPE=CELL,VOICE:+44 20 7946 0123\r\nitem1.EMAIL;TYPE=WORK:kim@example.com\r\nADR:;;12 High Street;Leeds;;LS1;UK\r\nBDAY:1990-12-27\r\nNOTE:a\\nb\r\nPHOTO;ENCODING=b:AAAA\r\n BBBB\r\nEND:VCARD\r\n",

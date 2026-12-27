@@ -413,6 +413,171 @@ static void fuzz_screen(const unsigned char *d, size_t n) {
     free(s);
 }
 
+#include "softgl.h"
+
+char *strdup(const char *s);
+static int gl_patience;
+static int gl_tired(void) { return ++gl_patience > 40; }
+
+/* A shader's text: compiled, and drawn with if it is right. */
+static void fuzz_glsl(const unsigned char *d, size_t n) {
+    static const char *const OTHER[] = {"void main(){ gl_FragColor = vec4(1.); }", "attribute vec4 a; void main(){ gl_Position = a; }",
+                                        "#version 300 es\nprecision highp float; out vec4 o; void main(){ o = vec4(1.); }", "#version 300 es\nin vec4 a; void main(){ gl_Position = a; }"};
+    if (n < 2) return;
+    int new_ = n > 14 && !memcmp(d + 1, "#version 300", 12);
+    Gl *g = gl_new(2, 12, 10, 1, 1, 1, 1, 0);
+    gl_patience = 0, gl_stop = gl_tired;
+    GlProgram *p = gl_make(g, GO_PROGRAM);
+    for (int i = 0; i < 2; i++) {
+        GlShader *s = p->shader[i] = gl_make(g, GO_SHADER);
+        s->o.refs++, s->type = i ? 0x8B30 : 0x8B31;
+        const char *text = OTHER[new_ * 2 + !i];
+        size_t len = i == (d[0] & 1) ? n - 1 : strlen(text);
+        s->source = calloc(1, len + 1);
+        memcpy(s->source, i == (d[0] & 1) ? (const char *)d + 1 : text, len);
+        gl_compile(g, s);
+    }
+    gl_link(g, p);
+    if (p->linked) {
+        static const float SPOTS[] = {-1, -1, 0, 1, 3, -1, .5f, 1, -1, 3, -.5f, 1};
+        unsigned char texels[64];
+        for (int i = 0; i < 64; i++) texels[i] = (unsigned char)(i * 37);
+        gl_use(g, p);
+        gl_bind_buffer(g, 0x8892, gl_make(g, GO_BUFFER));
+        gl_buffer_data(g, 0x8892, SPOTS, sizeof(SPOTS), 0x88E4);
+        gl_attrib_pointer(g, 0, 4, 0x1406, 0, 0, 0, 0);
+        g->vao->a[0].on = 1;
+        gl_bind_texture(g, 0xDE1, gl_make(g, GO_TEXTURE));
+        gl_tex_image(g, 0xDE1, 0, 0x1908, 4, 4, 1, 0x1908, 0x1401, texels, 0);
+        gl_mipmaps(g, 0xDE1);
+        for (int i = 0; i < p->uniforms_n; i++) for (int s = 0; s < 2; s++) if (p->uniforms[i].at[s] >= 0 && p->uniforms[i].t.base < G_SAMPLER2D) ((float *)p->memory[s])[p->uniforms[i].at[s]] = (float)i * .7f;
+        GlBuffer *b = gl_make(g, GO_BUFFER);
+        gl_bind_buffer(g, 0x8A11, b);
+        gl_buffer_data(g, 0x8A11, NULL, 4096, 0x88E4);
+        for (int i = 0; i < p->blocks_n; i++) p->blocks[i].binding = i, gl_bind_range(g, 0x8A11, (unsigned)i, b, 0, 4096);
+        gl_draw(g, 4, 0, 3, 0, 0, 1);
+        gl_draw(g, 0, 0, 3, 0, 0, 2);
+    }
+    unsigned out[120];
+    gl_present(g, out, 1);
+    look(out, sizeof(out));
+    gl_free(g);
+}
+
+/* Drawing: each call is two bytes for which and with what, then what it takes from here and there. */
+typedef struct { const unsigned char *d; size_t n, at; } Calls;
+static int gl_byte(Calls *c) { return c->at < c->n ? c->d[c->at++] : 0; }
+#define ONE(...) ({ static const int list_[] = {__VA_ARGS__}; list_[gl_byte(c) % (sizeof(list_) / sizeof(int))]; })
+static void fuzz_gl(const unsigned char *d, size_t n) {
+    static const char *const VERTEX[] = {"attribute vec4 a; varying vec2 v; uniform mat4 m; void main(){ v = a.xy; gl_PointSize = 7.; gl_Position = a + m[1] * .1; }", "attribute vec2 a; attribute vec3 b; varying vec2 v; void main(){ v = b.xy; gl_Position = vec4(a, b.z, 1.); }", "bad"};
+    static const char *const FRAGMENT[] = {"precision mediump float; varying vec2 v; uniform sampler2D s; uniform vec4 c[3]; void main(){ gl_FragColor = texture2D(s, v) + c[1]; }", "precision mediump float; uniform samplerCube t; varying vec2 v; uniform int n; void main(){ if (v.x > .7) discard; gl_FragColor = textureCube(t, vec3(v, 1.)); }", "bad"};
+    static unsigned char bytes[70000];
+    Calls all = {d, n, 0}, *c = &all;
+    GlObj *has[12][8] = {{0}};
+    int version = (gl_byte(c) & 1) + 1;
+    Gl *g = gl_new(version, 20, 15, gl_byte(c) & 1, 1, 1, 1, 0);
+    gl_patience = -100, gl_stop = gl_tired;
+    g->extensions = version == 1 ? 0xFFFF : 0xFFFF;
+    for (int k = GO_BUFFER; k <= GO_FEEDBACK; k++)
+        for (int i = 0; i < 3; i++) {
+            if (k == GO_SYNC) continue;
+            has[k][i] = gl_make(g, k);
+        }
+    for (int i = 0; i < 2; i++) {
+        GlProgram *p = (GlProgram *)has[GO_PROGRAM][i];
+        for (int k = 0; k < 2; k++) {
+            GlShader *s = p->shader[k] = gl_make(g, GO_SHADER);
+            s->type = k ? 0x8B30 : 0x8B31, s->source = strdup(k ? FRAGMENT[i] : VERTEX[i]); /* (the program holds it: nobody else does) */
+            gl_compile(g, s);
+        }
+        gl_link(g, p);
+        if (!p->linked) __builtin_trap();
+    }
+    ((GlShader *)has[GO_SHADER][0])->type = ((GlShader *)has[GO_SHADER][2])->type = 0x8B31, ((GlShader *)has[GO_SHADER][1])->type = 0x8B30;
+#define SOME(kind) ((void *)has[kind][gl_byte(c) & 3])
+#define SIZE ONE(0, 1, 2, 4, 4, 8, 16, 3, 7, -1)
+#define BUFFER ONE(0x8892, 0x8892, 0x8893, 0x8A11, 0x8F36, 0x8F37, 0x88EB, 0x88EC, 9)
+#define FACE ONE(0xDE1, 0xDE1, 0x8515, 0x8516, 0x8517, 0x8518, 0x8519, 0x851A, 0x806F, 0x8C1A)
+#define KIND ONE(0xDE1, 0x8513, 0x806F, 0x8C1A)
+    gl_use(g, SOME(GO_PROGRAM));
+    while (c->at < c->n && !g->lost) {
+        static const struct { int internal, format, type; } FORMATS[] = {{0x1908, 0x1908, 0x1401}, {0x1907, 0x1907, 0x1401}, {0x1909, 0x1909, 0x1401}, {0x1908, 0x1908, 0x8033}, {0x1907, 0x1907, 0x8363}, {0x8058, 0x1908, 0x1401}, {0x8229, 0x1903, 0x1401}, {0x8C43, 0x1908, 0x1401}, {0x8D7C, 0x8D99, 0x1401},
+            {0x822E, 0x1903, 0x1406}, {0x81A6, 0x1902, 0x1405}, {0x88F0, 0x84F9, 0x84FA}, {0x881A, 0x1908, 0x140B}, {0x8814, 0x1908, 0x1406}, {0x1908, 0x1908, 0x1406}};
+        int f = gl_byte(c) % 15, in = FORMATS[f].internal, format = FORMATS[f].format, type = FORMATS[f].type, box[8];
+        switch (gl_byte(c) % 42) {
+        case 0: { int t = BUFFER; gl_bind_buffer(g, t, SOME(GO_BUFFER)); break; }
+        case 1: { int t = BUFFER, s = gl_byte(c) * 4; gl_buffer_data(g, t, gl_byte(c) & 1 ? bytes : NULL, s, 0x88E4); break; }
+        case 2: { int t = BUFFER, s = gl_byte(c); gl_buffer_sub(g, t, gl_byte(c), bytes, s); break; }
+        case 3: { int t = BUFFER, u = BUFFER, x = gl_byte(c), y = gl_byte(c); gl_copy_buffer(g, t, u, x, y, gl_byte(c)); break; }
+        case 4: gl_active_texture(g, 0x84C0 + (gl_byte(c) & 1)); break;
+        case 5: { int t = KIND; gl_bind_texture(g, t, SOME(GO_TEXTURE)); break; }
+        case 6: { int t = FACE, l = ONE(0, 0, 0, 1, 2), w = SIZE, h = SIZE, z = t == 0x806F || t == 0x8C1A ? SIZE : 1; gl_tex_image(g, t, l, in, w, h, z, format, type, gl_byte(c) & 1 ? bytes : NULL, 0); break; }
+        case 7: { int t = FACE, l = ONE(0, 0, 0, 1, 2), x = gl_byte(c) & 7, y = gl_byte(c) & 7, z = gl_byte(c) & 3, w = SIZE, h = SIZE; gl_tex_sub(g, t, l, x, y, z, w, h, 1, format, type, bytes, 0); break; }
+        case 8: { int t = KIND, l = gl_byte(c) % 6, w = SIZE, h = SIZE; gl_tex_storage(g, t, l, in, w, h, t == 0x806F || t == 0x8C1A ? SIZE : 1); break; }
+        case 9: { int t = FACE, l = gl_byte(c) % 3, x = gl_byte(c) % 30 - 5, y = gl_byte(c) % 30 - 5, w = SIZE, h = SIZE; gl_copy_tex(g, t, l, in, gl_byte(c) & 1, gl_byte(c) & 7, gl_byte(c) & 7, gl_byte(c) & 1, x, y, w, h); break; }
+        case 10: gl_mipmaps(g, KIND); break;
+        case 11: { GlTextureObj *t = gl_texture_at(g, KIND); int k = ONE(0x2800, 0x2801, 0x2802, 0x2803, 0x8072, 0x813C, 0x813D, 0x884C, 0x884D); if (t) gl_tex_parameter(g, t, NULL, k, (float)ONE(0x2600, 0x2601, 0x2700, 0x2703, 0x2702, 0x812F, 0x2901, 0x8370, 0, 1, 3, 0x203, 0x884E)); break; }
+        case 12: { GlSampler *s = SOME(GO_SAMPLER); int k = ONE(0x2800, 0x2801, 0x2802, 0x884C); if (s) gl_tex_parameter(g, NULL, s, k, (float)ONE(0x2600, 0x2601, 0x2703, 0x812F, 0x2901, 0x884E)); break; }
+        case 13: gl_bind_sampler(g, (unsigned)gl_byte(c) & 1, SOME(GO_SAMPLER)); break;
+        case 14: { GlRenderbuffer *r = SOME(GO_RENDERBUFFER); if (r) r->o.refs++, r->o.bound = 1; gl_drop(g->renderbuffer), g->renderbuffer = r; break; }
+        case 15: { int k = ONE(0x8056, 0x8D62, 0x81A5, 0x8D48, 0x84F9, 0x8058, 0x881A, 0x8D7C), w = SIZE, h = SIZE; gl_renderbuffer_storage(g, 0, k, w, h); break; }
+        case 16: gl_bind_framebuffer(g, ONE(0x8D40, 0x8D40, 0x8CA8, 0x8CA9), SOME(GO_FRAMEBUFFER)); break;
+        case 17: { int t = ONE(0x8D40, 0x8CA8, 0x8CA9), a = ONE(0x8CE0, 0x8CE1, 0x8D00, 0x8D20, 0x821A), k = ONE(0, 0xDE1, 0x8513); gl_attach(g, t, a, SOME(GO_TEXTURE), NULL, k, k == 0x8513 ? gl_byte(c) % 6 : 0, gl_byte(c) % 3, k ? 0 : gl_byte(c) % 5); break; }
+        case 18: { int a = ONE(0x8CE0, 0x8CE1, 0x8D00, 0x8D20, 0x821A); gl_attach(g, 0x8D40, a, NULL, SOME(GO_RENDERBUFFER), 0, 0, 0, 0); break; }
+        case 19: {
+            int w = SIZE, h = SIZE, x = gl_byte(c) % 30 - 5, y = gl_byte(c) % 30 - 5;
+            long long need = w >= 0 && h >= 0 ? gl_picture_size(g, w, h, 1, format, type, 1) : 10;
+            if (need < 0 || need > 60000) break;
+            unsigned char *out = malloc((size_t)need + 1);
+            gl_read_pixels(g, x, y, w, h, format, type, out, need);
+            free(out);
+            break;
+        }
+        case 20: for (int i = 0; i < 8; i++) box[i] = gl_byte(c) % 30 - 5; gl_blit(g, box, box + 4, ONE(0x4000, 0x4000, 0x100, 0x4500), ONE(0x2600, 0x2601)); break;
+        case 21: gl_clear(g, ONE(0x4000, 0x4100, 0x4500, 0x400)); break;
+        case 22: { static const float F[4] = {1, 0, 2, 1}; int z[4] = {1, 2, 3, 4}, k = gl_byte(c) % 4; gl_clear_buffer(g, k == 3 ? 0x84F9 : 0x1800 + k, k ? 0 : gl_byte(c) & 1, F, z, k ? 0 : gl_byte(c) % 3); break; }
+        case 23: gl_use(g, SOME(GO_PROGRAM)); break;
+        case 24: { GlProgram *p = SOME(GO_PROGRAM); if (p) gl_link(g, p); break; }
+        case 25: { GlShader *s = SOME(GO_SHADER); if (!s) break; free(s->source), s->source = strdup(s->type == 0x8B30 ? FRAGMENT[gl_byte(c) % 3] : VERTEX[gl_byte(c) % 3]); gl_compile(g, s); break; }
+        case 26: { GlProgram *p = SOME(GO_PROGRAM); GlShader *s = SOME(GO_SHADER); if (!p || !s) break; GlShader **at = &p->shader[s->type == 0x8B30]; gl_drop(*at), *at = s, s->o.refs++; break; }
+        case 27: { float v[16] = {.5f, -1, 2, 1, 0, 3}; int l = gl_byte(c) % 8, k = gl_byte(c); gl_set_uniform(g, l, k % 4 + 1, k >> 2 & 1, v, k >> 3 & 3); break; }
+        case 28: { float v[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, .1f, 0, 0, 1}; gl_set_matrix(g, gl_byte(c) % 8, 4, 4, gl_byte(c) & 1, v, 1); break; }
+        case 29: gl_bind_vao(g, SOME(GO_VAO)); break;
+        case 30: { int i = gl_byte(c) & 3, s = gl_byte(c) % 5, t = ONE(0x1406, 0x1406, 0x1400, 0x1401, 0x1402, 0x1403, 0x1404, 0x140B, 0x8368), st = ONE(0, 0, 4, 16, 12, 200); gl_attrib_pointer(g, (unsigned)i, s, t, gl_byte(c) & 1, 0, st, ONE(0, 0, 4, 8, 400)); break; }
+        case 31: { int i = gl_byte(c); g->vao->a[i & 3].on = i >> 2 & 1, g->vao->a[i & 3].divisor = i >> 3 & 1; break; }
+        case 32: case 33: case 34: { int m = gl_byte(c) % 7, x = gl_byte(c) & 7; gl_draw(g, m, x, ONE(0, 1, 3, 4, 6, 16, 40, 200), 0, 0, ONE(1, 1, 1, 2, 0)); break; }
+        case 35: { int m = gl_byte(c) % 7, t = ONE(0x1401, 0x1403, 0x1405); gl_draw(g, m, 0, ONE(0, 3, 6, 30), t, (gl_byte(c) & 7) * 4, 1); break; }
+        case 36: gl_bind_feedback(g, SOME(GO_FEEDBACK)); break;
+        case 37: { int t = ONE(0x8A11, 0x8C8E), i = gl_byte(c) & 3; gl_bind_range(g, t, (unsigned)i, SOME(GO_BUFFER), 0, gl_byte(c) * 4); break; }
+        case 38: if (gl_byte(c) & 1) gl_begin_feedback(g, ONE(0, 1, 4)); else gl_end_feedback(g); break;
+        case 39: { /* one goes, and another comes */
+            int k = gl_byte(c) % 11 + 1, i = gl_byte(c) % 3, type = k == GO_SHADER ? ((GlShader *)has[k][i])->type : 0;
+            if (k == GO_SYNC || (k == GO_FEEDBACK && ((GlFeedback *)has[k][i])->active)) break;
+            gl_delete(g, has[k][i]), has[k][i] = gl_make(g, k);
+            if (type) ((GlShader *)has[k][i])->type = type;
+            break;
+        }
+        case 40: {
+            int k = gl_byte(c), x = gl_byte(c);
+            g->blend = k & 1, g->cull = k >> 1 & 1, g->depth_test = k >> 2 & 1, g->stencil_test = k >> 3 & 1, g->scissor_test = k >> 4 & 1, g->discard = k >> 5 & 1, g->offset_fill = k >> 6 & 1, g->a2c = k >> 7;
+            g->viewport[0] = x % 9 - 4, g->viewport[2] = x, g->viewport[3] = gl_byte(c), g->scissor[0] = gl_byte(c) % 9 - 3, g->scissor[2] = gl_byte(c), g->scissor[3] = gl_byte(c) % 20;
+            g->depth_func = 0x200 + (x & 7), g->st.func[0] = 0x200 + (x >> 3 & 7), g->st.pass[0] = g->st.zfail[1] = 0x1E01;
+            break;
+        }
+        case 41: {
+            int w = gl_byte(c) % 30, h = gl_byte(c) % 30;
+            unsigned *out = malloc(sizeof(unsigned) * (size_t)(g->w * g->h) + 1);
+            gl_present(g, out, w & 1);
+            look(out, sizeof(unsigned) * (size_t)(g->w * g->h));
+            free(out);
+            if (h > 20) gl_resize(g, w, h);
+        }
+        }
+        gl_error(g);
+    }
+    gl_free(g);
+}
+
 void host_ready(void);
 void _start(char *line) { (void)line; } /* (hostsys.c has a start for whole programs, not used here) */
 int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size);
@@ -425,6 +590,6 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
     guard_try(data, size);
     TARGET(data, size);
     guard_done();
-    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound, (void)fuzz_pdf;
+    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound, (void)fuzz_pdf, (void)fuzz_glsl, (void)fuzz_gl;
     return 0;
 }

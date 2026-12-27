@@ -246,7 +246,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 11.6 Find in page, zoom, reader view, save page (M)
 - [ ] 11.7 Private windows, settings per site, clearing of data (M)
 - [ ] 11.8 Developer tools: elements, console, network, script stepping (L)
-- [ ] 11.9 Canvas complete, WebGL in software, WebAssembly (XL)
+- [x] 11.9 Canvas complete, WebGL in software, WebAssembly (XL)
 - [ ] 11.10 Media in pages with sound and video in step (L)
 - [ ] 11.11 Service workers, IndexedDB, notifications, clipboard, drag and drop (L)
 - [ ] 11.12 test262 from 86 % to 95 %; a chosen set of web-platform tests (L)
@@ -382,3 +382,4 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27: numbers in scripts and programs: read, written and computed right to the last bit; typed arrays share real bytes; JSON to the letter (test262: Number 97.6 %, Math 96 %, typed arrays 95.9 %, JSON 86.6 %).
 - 2026-12-27: 11.9, first part, canvas: all of the 2D context with a drawing library of its own (`draw2d.c`): transforms, clips, gradients, patterns, shadows, all 26 ways to mix, text, pictures, pixels, files, OffscreenCanvas on the page. 48 scenes held against another browser: colours within 2 levels, mixed colours at soft edges within 23. 60 pictures a second in QEMU. Not there: `filter`, JPEG files, canvases in workers.
 - 2026-12-27: 11.9, second part, WebAssembly: an engine of its own (`webasm.c`; version 2 without vectors), for pages and as the command `wasm` (WASI). Held against node: every instruction with 136,225 calls, 380 random programs, 2,000 damaged modules: the same everywhere. It interprets: 4 to 26 times slower than node's machine code. Not there: vectors (SIMD), threads, exceptions, tail calls.
+- 2026-12-27: 11.9, third part, WebGL 1 and 2 without a graphics card: a compiler for shaders (`glsl.c`, versions 1.00 and 3.00, 64 pixels at once), OpenGL ES 2 and 3 on all processors (`softgl.c`), and what pages see of it (`web/js_webgl.c`). 60-odd scenes held against another browser: the same within rounding, but for texels hit exactly on their border; 17,000 random calls: 71 answered differently (corner cases). Found on the way: use of freed objects (fixed), two new fuzz targets (`gl`, `glsl`). Speed in QEMU at 800x600 with 4 processors: a textured picture 6 ms, 51,200 triangles 13 ms; with one processor 26 and 24 ms. Not there: antialiasing, compressed textures, the events for a lost context, contexts in workers. Not tried: a real site or a 3D library.

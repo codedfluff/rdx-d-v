@@ -135,7 +135,9 @@ What's in it:
   - layout: block, inline, flex, grid and tables;
   - TrueType, OpenType and web fonts (WOFF, WOFF2), emoji in colour;
   - backgrounds, gradients, rounded corners and shadows;
-  - a JavaScript engine with a DOM, `fetch`, iframes and workers;
+  - a JavaScript engine with a DOM, `fetch`, iframes and workers; WebAssembly;
+  - canvas, and WebGL 1 and 2 drawn by the processors (`user/softgl.c`): no
+    graphics card is needed;
   - tabs, each a program of its own: one that crashes or hangs leaves the
     others alone; they come back after a restart; bookmarks (Ctrl+D), the pages
     visited (Ctrl+Shift+O), and suggestions while typing an address;
