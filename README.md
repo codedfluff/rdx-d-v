@@ -94,6 +94,8 @@ What's in it:
     calendar and a note to write on (right-click the desktop; drag them);
   - windows that fade in, shrink into the taskbar and come back out of it
     (a switch in Control panel, Themes);
+  - windows that share a desktop by themselves (Super+Y), always above the others,
+    small in the corner, or always opening at the same place (the window's menu);
   - ways to share the screen: rest on a window's maximise button (or Super+Z),
     pick a place, and the free places offer your other windows;
   - the windows that were open come back after a restart, where they were;

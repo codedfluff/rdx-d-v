@@ -806,7 +806,11 @@ static void apply(Style *s, Borders *b, const char *name, const char *v, int par
         } else if (!strcmp(name, "caption-side")) {
             s->caption_bottom = word_is(v, "bottom");
         } else if (!strcmp(name, "cursor")) {
-            s->cursor_pointer = word_is(v, "pointer");
+            static const char *const NAMES[] = CURSOR_NAMES;
+            s->cursor = 0;
+            const char *last = strrchr(v, ','); /* (pictures first: the word at the end counts) */
+            for (last = last ? last + 1 : v; *last == ' ';) last++;
+            for (int k = 1; NAMES[k]; k++) if (word_is(last, NAMES[k])) s->cursor = (unsigned char)k;
         } else if (!strcmp(name, "column-gap")) {
             Len l = parse_len(v, font, &ok);
             if (ok && l.unit == 'p') s->gap_col = l.value;
@@ -2636,7 +2640,7 @@ static char *default_css;
         (s)->upper = (p)->upper;       \
         (s)->hidden = (p)->hidden;     \
         (s)->pixelated = (p)->pixelated; \
-        (s)->cursor_pointer = (p)->cursor_pointer; \
+        (s)->cursor = (p)->cursor; \
         (s)->no_pointer = (p)->no_pointer; \
         (s)->indent = (p)->indent;     \
         (s)->face = (p)->face;         \

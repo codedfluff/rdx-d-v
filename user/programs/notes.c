@@ -247,6 +247,7 @@ static void draw(void) {
     if (first > all - seen) first = all - seen;
     if (first < 0) first = 0;
     ui_box(c, 0, 0, w, h, 0, UI_PAPER, UI_PAPER);
+    gui_pointer(win, LIST + 1, BAR, w - LIST - 1, h - BAR, POINT_TEXT);
     ui_toolbar(c, 0, 0, w, BAR);
     for (int i = 0; i < BUTTONS; i++) {
         int state = i != NEW && !open_name[0] ? UI_OFF : 0;

@@ -60,6 +60,7 @@ typedef struct {
     int w, h;     /* content size */
     int resizable;
     int hover; /* it wants to know where the pointer is with no button held */
+    int point[4], point_shape; /* the pointer has this shape over this part (gui_pointer) */
     int minimized;
     int z;        /* (after a crash: how far in front it was) */
     int unsaved;  /* it has work that is not saved (MSG_UNSAVED) */
@@ -68,6 +69,8 @@ typedef struct {
     int desk;    /* the desktop it is on */
     int snapped; /* the half or quarter of the screen it fills (ZONE_...) */
     int maximized, saved_x, saved_y, saved_w, saved_h; /* (where it was before) */
+    int tile, tiled, floats, own[4]; /* (tiles.c) its place among the tiles; it has one now; it is not to; its own place and size */
+    int above, corner, back[6]; /* (rules.c) over the others; small in the corner, and what it was before */
     unsigned generation; /* how many times its pixels were replaced (resizing) */
     char title[GUI_TEXT];
     char takes[40]; /* what dropping files on it does; "": it wants none */
@@ -213,6 +216,8 @@ static void make_wallpaper(void);
 static void lock_screen(void);
 static void redraw(void);
 static int locked_now(void);
+static void shape_pointer(void);
+static void tiles_settings(void); /* (tiles.c) */
 static int backgrounds_differ(void); /* (slides.c) */
 static int blanked;                   /* the screen is black until the next input */
 static int overview_now(void);
@@ -389,6 +394,8 @@ static void send_to(int client, unsigned type, unsigned window, int a, int b, in
 
 static int top_visible(void) {
     for (int i = window_count - 1; i >= 0; i--)
+        if (shown(&windows[order[i]]) && !windows[order[i]].above) return order[i];
+    for (int i = window_count - 1; i >= 0; i--) /* (what is always above comes to the front only if it is alone) */
         if (shown(&windows[order[i]])) return order[i];
     return -1;
 }
@@ -409,14 +416,21 @@ static void set_focus(int slot) {
     touch_taskbar();
 }
 
+/* Tiles are under the windows that float; some are above all others. */
+static int layer_of(const Window *w) { return w->full ? 3 : w->above ? 2 : w->tiled && !w->maximized ? 0 : 1; }
+
 static void raise_window(int slot) {
     int at = -1;
     for (int i = 0; i < window_count; i++) {
         if (order[i] == slot) at = i;
     }
     if (at < 0) return;
-    for (int i = at; i < window_count - 1; i++) order[i] = order[i + 1];
-    order[window_count - 1] = slot;
+    int to = window_count - 1;
+    while (to >= 0 && (order[to] == slot || layer_of(&windows[order[to]]) > layer_of(&windows[slot]))) to--;
+    if (to < at) to++;
+    for (int i = at; i < to; i++) order[i] = order[i + 1];
+    for (int i = at; i > to; i--) order[i] = order[i - 1];
+    order[to] = slot;
     windows[slot].desk = desk;
     int back = windows[slot].minimized;
     if (back) {
@@ -451,6 +465,8 @@ static void layouts_forget(int slot); /* (layouts.c) */
 static void offer_beside(int zone);
 static void open_layouts(int slot);
 static void session_place(int slot); /* (session.c) */
+static void rule_place(int slot);    /* (rules.c) */
+static int has_rule(int slot);
 
 static void remove_window(int slot) {
     Window *w = &windows[slot];
@@ -566,6 +582,7 @@ static void create_window(int client, const gui_message *m) {
     order[window_count++] = slot;
     send_to(client, MSG_CREATED, w->id, w->w, w->h, 0, w->shm);
     raise_window(slot);
+    rule_place(slot);
     session_place(slot);
     motion_appear(slot);
 }
@@ -611,6 +628,7 @@ static void resize_window(int slot, int x, int y, int width, int height) {
 #include "desktop/look.c"
 
 #include "desktop/notices.c"
+#include "desktop/tiles.c"
 
 static void handle_message(int client, const gui_message *m) {
     int slot = m->type == MSG_CREATE ? -1 : find_window(client, m->window);
@@ -673,6 +691,14 @@ static void handle_message(int client, const gui_message *m) {
         break;
     case MSG_HOVER:
         if (slot >= 0) windows[slot].hover = 1;
+        break;
+    case MSG_POINTER:
+        if (slot >= 0) {
+            Window *w = &windows[slot];
+            w->point[0] = m->a, w->point[1] = m->b, w->point[2] = m->c, w->point[3] = m->d;
+            w->point_shape = m->text[0] > 0 && m->text[0] < POINT_KINDS ? m->text[0] : 0;
+            shape_pointer();
+        }
         break;
     case MSG_WANT_FILES:
         if (slot >= 0) {
@@ -971,7 +997,7 @@ static void clock_text(char *out, int size, int seconds) {
     }
 }
 
-static int motion_on, zoom, pointer_size;
+static int motion_on, zoom, pointer_size, pointer_colour;
 static void set_zoom(int percent);
 static void zoom_step(int way);
 static void gadgets_load(void);
@@ -988,6 +1014,7 @@ static void load_settings(void) {
     text[sizeof(own_path) - 1] = 0;
     strcpy(own_path, text);
     slides_settings();
+    tiles_settings();
     load_pins();
     bar_icons = gui_setting("taskbar_icons", text, sizeof(text)) == 0 && atoi(text);
     bar_set(gui_setting("taskbar_hides", text, sizeof(text)) == 0 && atoi(text));
@@ -999,6 +1026,7 @@ static void load_settings(void) {
     icon_size = size == 32 || size == 64 ? size : 48;
     size = gui_setting("pointer_size", text, sizeof(text)) == 0 ? atoi(text) : 1;
     pointer_size = size < 1 || size > 3 ? 1 : size;
+    pointer_colour = gui_setting("pointer_colour", text, sizeof(text)) == 0 ? atoi(text) : 0;
     static int zoom_was; /* (the keys change it too, without the setting) */
     size = gui_setting("zoom", text, sizeof(text)) == 0 ? atoi(text) : 100;
     if (size != zoom_was) set_zoom(size);
@@ -1155,6 +1183,7 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
 
 #include "desktop/tray.c"
 #include "desktop/tasks.c"
+#include "desktop/rules.c"
 #include "desktop/motion.c"
 #include "desktop/sticky.c"
 #include "desktop/gadgets.c"
@@ -1165,7 +1194,7 @@ static void draw_window(canvas *v, const Window *w, int ox, int oy) {
 
 /* What a popup item does: start an app (ACT_APP + its index), or one of these. */
 enum { ACT_NONE, ACT_WALLPAPER, ACT_RESTORE, ACT_MINIMIZE, ACT_MAXIMIZE, ACT_CLOSE, ACT_SHOW_DESKTOP, ACT_OPEN_ICON, ACT_REMOVE_ICON, ACT_LOCK, ACT_HELP, ACT_SNAP_LEFT, ACT_SNAP_RIGHT,
-       ACT_LOG_OUT, ACT_RESTART, ACT_SHUT_DOWN, ACT_DISPLAY, ACT_NEW_WINDOW, ACT_PIN, ACT_CLOSE_ALL,
+       ACT_LOG_OUT, ACT_RESTART, ACT_SHUT_DOWN, ACT_DISPLAY, ACT_NEW_WINDOW, ACT_PIN, ACT_CLOSE_ALL, ACT_ABOVE, ACT_CORNER, ACT_RULE,
        ACT_GADGET = 40, /* + which */ ACT_LAYOUTS = 48,
        ACT_DESK = 50, ACT_NOTE = 80 /* a new one */, ACT_NOTE_OPEN, ACT_NOTE_AWAY, ACT_NOTE_LIST, ACT_NOTE_COLOR = 90 /* + which */, ACT_APP = 100, ACT_RECENT = 200, ACT_START = 300 /* the program of a start menu entry */, ACT_START_PIN,
        ACT_TOOL = 400 /* + which of TOOLS */, ACT_SEARCH = 500 };
@@ -1356,6 +1385,10 @@ static void popup_window_items(int slot) {
         if (!w->minimized && w->desk == desk) popup_add("Side by side...", ACT_LAYOUTS);
     }
     popup_add(NULL, ACT_NONE);
+    if (!w->minimized) popup_add(w->above && !w->corner ? "No longer above the others" : "Always above the others", ACT_ABOVE);
+    if (w->resizable && !w->minimized) popup_add(w->corner ? "Its own size again" : "Small, in the corner", ACT_CORNER);
+    popup_add(has_rule(slot) ? "Forget where it opens" : "Always open here, like this", ACT_RULE);
+    popup_add(NULL, ACT_NONE);
     static const char *TO_DESK[DESKS] = {"Move to desktop 1", "Move to desktop 2", "Move to desktop 3", "Move to desktop 4"};
     for (int i = 0; i < DESKS; i++)
         if (i != w->desk) popup_add(TO_DESK[i], ACT_DESK + i);
@@ -1491,6 +1524,9 @@ static void popup_choose(int item) {
     } else if (slot >= 0 && windows[slot].used) {
         if (action == ACT_RESTORE) raise_window(slot);
         else if (action == ACT_MINIMIZE) minimize(slot);
+        else if (action == ACT_ABOVE) set_above(slot, !windows[slot].above || windows[slot].corner);
+        else if (action == ACT_CORNER) set_corner(slot, !windows[slot].corner);
+        else if (action == ACT_RULE) set_rule(slot, !has_rule(slot));
         else if (action >= ACT_DESK && action < ACT_DESK + DESKS) move_to_desk(slot, action - ACT_DESK);
         else if (action == ACT_MAXIMIZE || action == ACT_SNAP_LEFT || action == ACT_SNAP_RIGHT) {
             raise_window(slot);
@@ -1876,6 +1912,7 @@ static const char *ARROW[] = {
 /* Over an edge that can be dragged the pointer is a double arrow, along
    the way the edge moves (EDGE_ bits; 0: the ordinary arrow). */
 static int pointer_edges;
+static int over_edges(void) { return pointer_edges; }
 
 static void touch_pointer(void) { touched(pointer_x - 9 * pointer_size, pointer_y - 9 * pointer_size, 22 * pointer_size, 28 * pointer_size); }
 
@@ -1888,13 +1925,63 @@ static void dot(int x, int y, int size, unsigned color) { /* (placed for a point
             if (i >= 0 && j >= 0 && i < screen.width && j < screen.height) screen.pixels[(size_t)j * (size_t)screen.stride + i] = color;
 }
 
+/* The other shapes: '1' the edge, '2' the inside, around the point (row, col). */
+static const char *const BEAM[] = {
+    " 111 111 ", " 1221221 ", " 1112111 ", "   121   ", "   121   ", "   121   ", "   121   ", "   121   ", "   121   ",
+    "   121   ", "   121   ", "   121   ", "   121   ", "   121   ", " 1112111 ", " 1221221 ", " 111 111 ", NULL};
+static const char *const HAND[] = {
+    "     11       ", "    1221      ", "    1221      ", "    1221      ", "    1221      ", "    1221111   ", "    1221221111", "    1221221221",
+    " 11 1221221221", "12211222222221", "12221222222221", " 1222222222221", "  122222222221", "  12222222221 ", "   1222222221 ", "   122222221  ",
+    "    12222221  ", "    11111111  ", NULL};
+static const char *const CROSS[] = {
+    "       111       ", "       121       ", "       121       ", "       121       ", "       121       ", "       121       ", "       111       ",
+    "1111111   1111111", "1222221 2 1222221", "1111111   1111111",
+    "       111       ", "       121       ", "       121       ", "       121       ", "       121       ", "       121       ", "       111       ", NULL};
+static const char *const MOVE[] = {
+    "        1        ", "       121       ", "      12221      ", "     1222221     ", "     1112111     ", "   11  121  11   ", "  121  121  121  ", " 12211112111221 ",
+    "12222222222222221", " 12211112111221 ", "  121  121  121  ", "   11  121  11   ", "     1112111     ", "     1222221     ", "      12221      ", "       121       ", "        1        ", NULL};
+static const char *const NO[] = {
+    "     1111111     ", "   11222222211   ", "  1222222222221  ", " 122221111122221 ", " 1222221   12221 ", "12221222 1  12221", "1221 12221   1221", "1221  12221  1221",
+    "1221   12221 1221", "1221    122211221", "12221    12221221", " 12221    122221 ", " 122221111122221 ", "  1222222222221  ", "   11222222211   ", "     1111111     ", NULL};
+static const struct { const char *const *rows; int row, col; } SHAPES[POINT_KINDS] = {
+    [POINT_TEXT] = {BEAM, 8, 4}, [POINT_HAND] = {HAND, 0, 5}, [POINT_CROSS] = {CROSS, 8, 8}, [POINT_MOVE] = {MOVE, 8, 8}, [POINT_NO] = {NO, 8, 8}};
+static int pointer_shape;
+
+/* The colours of the edge and the inside: white, black, yellow. */
+static unsigned pointer_edge(void) { return pointer_colour == 1 ? 0xFFFFFF : 0; }
+static unsigned pointer_ink(void) { return pointer_colour == 1 ? 0 : pointer_colour == 2 ? 0xFFD83D : 0xFFFFFF; }
+
+/* What belongs there now: called when it has moved, and when a program
+   says so. */
+static void shape_pointer(void) {
+    int to = 0, slot = -1;
+    if (!pointer_edges && !locked_now() && !snipping && !menu_open && !popup_open && !panel && dragging < 0 && sizing < 0 && pointer_y < bar_top()) {
+        slot = mouse_target >= 0 ? mouse_target : toast_at(pointer_x, pointer_y) >= 0 ? -1 : window_at(pointer_x, pointer_y);
+        if (slot >= 0) {
+            const Window *w = &windows[slot];
+            /* (while a button is held, what was begun goes on) */
+            if (w->point_shape && ((mouse_target >= 0 && pointer_shape == w->point_shape) || inside(pointer_x - w->x, pointer_y - w->y, w->point[0], w->point[1], w->point[2], w->point[3]))) to = w->point_shape;
+        }
+    }
+    if (to == pointer_shape) return;
+    pointer_shape = to;
+    touch_pointer();
+}
+
+static void draw_shape(const char *const *rows, int row, int col) {
+    for (int r = 0; rows[r]; r++)
+        for (int c = 0; rows[r][c]; c++)
+            if (rows[r][c] != ' ') dot(pointer_x + c - col, pointer_y + r - row, 1, rows[r][c] == '1' ? pointer_edge() : pointer_ink());
+}
+
 static void draw_double_arrow(void) {
+    int pointer_edges = pointer_shape == POINT_ACROSS ? EDGE_LEFT : pointer_shape == POINT_UP_DOWN ? EDGE_TOP : over_edges();
     int across = pointer_edges & (EDGE_LEFT | EDGE_RIGHT), up = pointer_edges & (EDGE_TOP | EDGE_BOTTOM);
     int dx = across ? 1 : 0, dy = !up ? 0 : !across ? 1 : pointer_edges == (EDGE_LEFT | EDGE_TOP) || pointer_edges == (EDGE_RIGHT | EDGE_BOTTOM) ? 1 : -1;
     int reach = dx && dy ? 5 : 7;
     for (int pass = 0; pass < 2; pass++) { /* black around, then white inside */
         int grow = pass ? 0 : 1;
-        unsigned color = pass ? 0xFFFFFF : 0;
+        unsigned color = pass ? pointer_ink() : pointer_edge();
         for (int i = -reach; i <= reach; i++) dot(pointer_x + i * dx - grow, pointer_y + i * dy - grow, 1 + 2 * grow, color);
         for (int end = -1; end <= 1; end += 2)
             for (int k = 1; k <= 3; k++) {
@@ -1913,14 +2000,18 @@ static void draw_double_arrow(void) {
 static void draw_pointer(void) {
     share_pointer(grabbed() < 0);
     if (grabbed() >= 0) return;
-    if (pointer_edges) {
+    if (pointer_edges || pointer_shape == POINT_ACROSS || pointer_shape == POINT_UP_DOWN) {
         draw_double_arrow();
+        return;
+    }
+    if (SHAPES[pointer_shape].rows) {
+        draw_shape(SHAPES[pointer_shape].rows, SHAPES[pointer_shape].row, SHAPES[pointer_shape].col);
         return;
     }
     for (int row = 0; row < ARROW_ROWS; row++) {
         for (int col = 0; ARROW[row][col]; col++) {
             char p = ARROW[row][col];
-            if (p != ' ') dot(pointer_x + col, pointer_y + row, 1, p == '1' ? 0x000000 : 0xFFFFFF);
+            if (p != ' ') dot(pointer_x + col, pointer_y + row, 1, p == '1' ? pointer_edge() : pointer_ink());
         }
     }
 }
@@ -2040,6 +2131,7 @@ static void mouse_event(const input_event *e) {
     int edges;
     edge_at(x, y, &edges);
     pointer_edges = locked || snipping || menu_open || popup_open || panel || dragging >= 0 || mouse_target >= 0 ? 0 : sizing >= 0 ? size_edges : edges;
+    shape_pointer();
     touch_pointer();
     if (before >= 0) touch_title(&windows[before]);
     if (after >= 0 && after != before) touch_title(&windows[after]);
@@ -2499,6 +2591,8 @@ int main(int argc, char **argv) {
         peek_tick();
         bar_look();
         slides_tick();
+        tiles_tick();
+        shape_pointer(); /* (a window may have come or gone under it) */
         files_tick();
         tip_tick();
         if (panel_until && uptime_ms() > panel_until) close_panel();

@@ -69,6 +69,7 @@ static void set_full(int slot, int on) {
         w->full_from = zone_of(w);
         put_in_zone(slot, ZONE_FULL); /* (which notes where it was) */
         w->full = 1;
+        if (focused == slot) raise_window(slot); /* (above those that are always above) */
         resize_window(slot, 0, 0, screen.width, screen.height);
     } else {
         w->full = 0;

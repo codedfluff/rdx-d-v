@@ -7,7 +7,7 @@ const KeyAction KEY_ACTIONS[] = {
     {"files", "Files", "Super+E"}, {"terminal", "Terminal", "Super+T"}, {"browser", "Web browser", "Super+B"}, {"control", "Control panel", "Super+I"},
     {"run", "Run something by its name", "Super+R"}, {"help", "Help", "Super+F1"}, {"list", "The list of shortcuts", "Super+/"},
     {"tools", "Tools for looking after the computer", "Super+X"}, {"overview", "All windows and desktops", "Super+Tab"}, {"desktop", "Show the desktop, and back", "Super+D"},
-    {"only", "Put all other windows away", "Super+Home"}, {"layouts", "Share the screen between windows", "Super+Z"}, {"quick", "Quick settings", "Super+A"},
+    {"only", "Put all other windows away", "Super+Home"}, {"layouts", "Share the screen between windows", "Super+Z"}, {"tiles", "Windows share this desktop by themselves", "Super+Y"}, {"float", "One window floats above those", "Super+G"}, {"quick", "Quick settings", "Super+A"},
     {"notices", "Calendar and notifications", "Super+N"}, {"clipboard", "What was copied lately", "Super+V"}, {"emoji", "Emoji and other characters", "Super+."},
     {"snip", "Picture or video of a part of the screen", "Super+Shift+S"}, {"lock", "Lock the screen", "Super+L"}, {"display", "Display settings", "Super+P"},
     {"seeing", "Larger text, pointer and magnifier", "Super+U"},

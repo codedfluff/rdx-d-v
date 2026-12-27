@@ -2039,8 +2039,6 @@ static void draw(void) {
         fill_rect(c, x, TOP, w, 2, UI_BLUE); /* (this is the one the keys are for) */
     }
     if (right_edge() < W) draw_side_view();
-    draw_details(); /* (over the last row, which may be cut) */
-
     /* The places. */
     ui_box(c, 0, TOP, SIDE, H - TOP - STATUS, 0, UI_PANEL, UI_PANEL);
     ui_box(c, SIDE - 1, TOP, 1, H - TOP - STATUS, 0, UI_RULE, UI_RULE);
@@ -2059,6 +2057,7 @@ static void draw(void) {
         draw_dot(16, y + 8, 12, n);
         text_in(40, y + 6, TAG_NAMES[n], SIDE - 50, UI_INK);
     }
+    draw_details(); /* (over the last row and the last place, which may be cut) */
     if (tab_count > 1) draw_tabs();
 
     /* The top bar: back, forward, up, where this is, how it is shown, search. */

@@ -6,6 +6,9 @@
    when it is dragged away. There are four desktops; each window is on one
    of them. */
 
+static void tile_dropped(int slot, int x, int y); /* (tiles.c) */
+static void tile_sized(int slot, int left, int right, int edges);
+
 /* The part of the screen a zone covers, frame included. */
 static void zone_rect(int zone, int *x, int *y, int *w, int *h) {
     static const unsigned char PARTS[][4] = { /* from and to, in sixths across and halves down */
@@ -107,7 +110,7 @@ static void drag_event(int x, int y, int released) {
         if (zone_of(w) != ZONE_NONE) { /* pulled out of its zone: its own size again, under the pointer */
             drag_dx = (int)((i64)w->saved_w * drag_dx / (w->w ? w->w : 1));
             w->maximized = w->snapped = 0;
-            resize_window(slot, x - drag_dx, y - drag_dy, w->saved_w, w->saved_h);
+            if (!w->tiled) resize_window(slot, x - drag_dx, y - drag_dy, w->saved_w, w->saved_h);
         }
     }
     if (drag_moved) {
@@ -120,7 +123,7 @@ static void drag_event(int x, int y, int released) {
         if (w->x + w->w < 60) w->x = 60 - w->w;
         if (w->x > screen.width - 60) w->x = screen.width - 60;
         touch_window(w);
-        int zone = w->resizable ? zone_at(x, y) : ZONE_NONE;
+        int zone = w->resizable && !w->tiled ? zone_at(x, y) : ZONE_NONE;
         if (zone != drag_zone) {
             touch_zone(drag_zone);
             drag_zone = zone;
@@ -130,6 +133,7 @@ static void drag_event(int x, int y, int released) {
     if (released) {
         dragging = -1;
         touch_zone(drag_zone);
+        if (w->tiled && drag_moved) tile_dropped(slot, x, y);
         if (drag_zone != ZONE_NONE) {
             /* (back to where the drag began, for when it is restored) */
             put_in_zone(slot, drag_zone);
@@ -227,7 +231,8 @@ static void size_event(int x, int y, int released) {
         int slot = sizing;
         sizing = -1;
         w->snapped = ZONE_NONE;
-        resize_window(slot, size_x, size_y, size_w, size_h);
+        if (w->tiled) tile_sized(slot, size_x, size_x + size_w, size_edges);
+        else resize_window(slot, size_x, size_y, size_w, size_h);
     }
 }
 

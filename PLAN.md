@@ -197,15 +197,15 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 9.6 Search inside files: an index kept up to date by 2.13 (L)
 - [x] 9.7 Clipboard: pictures and formatted text, history kept, pinned entries (M)
 - [x] 9.8 Screenshot tool: part, window, delay, draw on it; screen recording to video (M)
-- [ ] 9.9 Pointer themes and pointers for sizing, text and links (S)
+- [x] 9.9 Pointer themes and pointers for sizing, text and links (S)
 - [ ] 9.10 Slide show, a different picture per desktop, living backgrounds (S) (slide show and a picture per desktop are there; nothing living yet)
 - [ ] 9.11 Taskbar at any side, small icons, hides by itself (S) (hiding and icons without titles are there; other sides are not)
-- [ ] 9.12 Tiling mode, as in i3 and Hyprland, per desktop (M)
+- [x] 9.12 Tiling mode, as in i3 and Hyprland, per desktop (M)
 - [x] 9.13 Shortcuts you can change; a list of them on Super+/ (M)
 - [ ] 9.14 Sheets that slide down for "Save?", a common colour and font chooser, a print window (M)
 - [x] 9.15 Undo in Files; copying with pause, speed graph and "replace or keep both?" (M)
 - [x] 9.16 Files: tabs, two panes, tags, picture and document previews, bulk rename (M)
-- [ ] 9.17 Picture in picture, always on top, window rules (S)
+- [x] 9.17 Picture in picture, always on top, window rules (S)
 - [ ] 9.18 Touch and touchpad gestures (M)
 - [ ] 9.19 Focus time, and how long each program was used (S)
 - [x] 9.20 Run box (Super+R), Super+X menu, Super+I settings, Super+L lock: every well-known key does what people expect (S)
@@ -392,3 +392,5 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27, 9.13 shortcuts: twenty things the desktop does can be put on other keys, and any program, file or address on keys of its own (`keys`, from the list on Super+/, the Control panel or the start menu). Fixed stay the arrows, numbers, Super+Space, Alt+Tab, Alt+F4, Escape and Ctrl+Alt+Delete. Not tried: other keyboard layouts than the US one.
 - 2026-12-27, part of 9.11: the taskbar can hide by itself (windows then have the whole screen; it comes at the lower edge and with its menus) and can show only icons. Other sides of the screen: still open, many places count on the bottom.
 - 2026-12-27, part of 9.10: a background of one's own can go through its folder (every minute to every day) and be another one on each desktop; read by a thread, made smaller with the mean of its pixels. Found on the way: the button "Your own picture" of the Control panel had done nothing since 2026-12-25 (its number was taken for a search result), and menus opened by the left button closed when the mouse moved before it was let go. Both fixed.
+- 2026-12-27, 9.9, 9.12, 9.17: the pointer has shapes (text, hand, cross, move, not allowed, sizes) that programs ask for (`gui_pointer`) and web pages set (`cursor`), and three colours. Windows share a desktop by themselves (Super+Y, for each desktop; Super+arrows go between them, with Shift they change places, dragging one onto another too, the edge beside the first one sets its share, Super+G lets one float). Window menu: always above the others; small in the corner; always open here, like this. Looked at in screenshots; dragging tiles and their edges by mouse was not tried.
+- 2026-12-27, a script's time limit in the browser is 30 s instead of 8: it is measured by the clock, so on a busy computer honest scripts were stopped (seen twice in the test with 8 processors: the page was cut off at step 130 of 231). A tab is a process of its own and can be stopped by hand after 6 s.

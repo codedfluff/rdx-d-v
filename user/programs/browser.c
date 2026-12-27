@@ -2570,6 +2570,23 @@ static void drag_bar(int vy) {
     if (room > 0) scroll_by((int)((long long)(vy - bar_grab) * max_scroll() / room) - scroll);
 }
 
+/* The pointer's shape at (x, y) of the window: what the page's style says,
+   a hand over links, a beam over text and where one types. */
+static int shape_at(int x, int y, int on_link) {
+    static const unsigned char SHAPE[] = {[1] = POINT_HAND, [2] = POINT_TEXT, [4] = POINT_CROSS, [5] = POINT_MOVE, [6] = POINT_NO, [7] = POINT_ACROSS, [8] = POINT_UP_DOWN,
+                                          [10] = POINT_HAND, [11] = POINT_HAND, [15] = POINT_ACROSS, [16] = POINT_UP_DOWN, [17] = POINT_MOVE, [20] = POINT_ACROSS,
+                                          [21] = POINT_ACROSS, [22] = POINT_UP_DOWN, [23] = POINT_UP_DOWN, [24] = POINT_NO, [25] = POINT_TEXT, [26] = POINT_CROSS};
+    if (y < BAR) return x >= ADDRESS_X && x < W - 8 - (editing ? 0 : STAR_W + ZOOM_W) && y >= TABS_H + 8 && y < TABS_H + 36 ? POINT_TEXT : POINT_ARROW;
+    if (x < 0 || x >= PAGE_W || y >= H - STATUS || !document) return POINT_ARROW;
+    int i = item_at(unzoomed(x), unzoomed(y - BAR) + scroll, scroll);
+    if (i < 0) return on_link ? POINT_HAND : POINT_ARROW;
+    Node *n = items[i].node ? real_node(items[i].node) : NULL;
+    int says = n ? n->style.cursor : 0;
+    if (says) return says < (int)sizeof(SHAPE) ? SHAPE[says] : POINT_ARROW;
+    if (on_link) return POINT_HAND;
+    return items[i].kind == IT_TEXT || (items[i].kind == IT_CONTROL && n && is_text_control(n)) ? POINT_TEXT : POINT_ARROW;
+}
+
 /* The pointer moved with no button held: light the buttons, and say where a
    link leads. */
 static void hover(int x, int y) {
@@ -2599,6 +2616,7 @@ static void hover(int x, int y) {
     static char leads[2048];
     leads[0] = 0;
     if (!on_find && x >= 0 && x < PAGE_W && y >= BAR && y < H - STATUS) link_at(x, y - BAR, leads, sizeof(leads));
+    gui_pointer(win, 0, 0, W, H, on || on_find ? POINT_ARROW : shape_at(x, y, leads[0] != 0));
     if (on == HOT_PLACES) strcpy(leads, "Bookmarks and history (Ctrl+Shift+O)");
     if (on == HOT_ZOOM) strcpy(leads, "Show this site at 100 % again (Ctrl+0)");
     if (on == HOT_STAR) strcpy(leads, place_find(marks, mark_count, current_url) >= 0 ? "Forget this bookmark (Ctrl+D)" : "Keep this page as a bookmark (Ctrl+D)");

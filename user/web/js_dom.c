@@ -1492,7 +1492,7 @@ static int computed_box(Node *n, const char *prop, char *out) {
     if (!strcmp(prop, "box-sizing")) v = s->box_sizing ? "border-box" : "content-box";
     else if (!strcmp(prop, "float") || !strcmp(prop, "css-float")) v = sides[s->floating & 3];
     else if (!strcmp(prop, "clear")) v = sides[s->clear & 3];
-    else if (!strcmp(prop, "cursor")) v = s->cursor_pointer ? "pointer" : "auto";
+    else if (!strcmp(prop, "cursor")) { static const char *const NAMES[] = CURSOR_NAMES; v = NAMES[s->cursor]; }
     else if (!strcmp(prop, "pointer-events")) v = s->no_pointer ? "none" : "auto";
     else if (!strcmp(prop, "font-style")) v = s->italic ? "italic" : "normal";
     else if (!strcmp(prop, "font-family")) v = s->face == FACE_SERIF ? "serif" : s->face == FACE_MONO ? "monospace" : "sans-serif";

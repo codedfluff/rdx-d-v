@@ -88,6 +88,7 @@ typedef struct {
 #define MSG_ANSWER 36    /* to a notification (gui_ask): a = its number; b = 1 and up: that button, 100: text is what
                             was written, -1: put away without an answer */
 #define MSG_CATCH 37     /* program -> desktop: a = 1: while this window has the keyboard, the desktop's own keys go to it, 0: no more */
+#define MSG_POINTER 38   /* (gui_pointer) a, b, c, d = a part of the window; text[0] = the shape of the pointer over it */
 #define MSG_WHEEL 22   /* a, b = x, y inside the window; c = steps the wheel turned (> 0: scroll down) */
 
 /* The picture of the screen as the desktop draws it, for programs that
@@ -111,6 +112,7 @@ typedef struct gui_window {
     /* (for having it again after the desktop crashed) */
     char title[GUI_TEXT], takes[40];
     int resizable, hover, unsaved, progress, keys, grab, full, frame_out;
+    int pointer[5]; /* gui_pointer: x, y, width, height, shape */
     struct gui_window *next;
 } gui_window;
 
@@ -151,6 +153,11 @@ void gui_set_title(gui_window *w, const char *title);
    held, too (to light up what is under it); once with a, b = -1, -1 when
    it leaves. */
 void gui_want_hover(gui_window *w);
+/* The pointer's shape over one part of the window (one at a time: the next
+   call moves it); elsewhere, and with POINT_ARROW, it is the arrow. Costs
+   nothing if nothing changed, so it can be called with each drawing. */
+enum { POINT_ARROW, POINT_TEXT, POINT_HAND, POINT_CROSS, POINT_MOVE, POINT_NO, POINT_ACROSS, POINT_UP_DOWN, POINT_KINDS };
+void gui_pointer(gui_window *w, int x, int y, int width, int height, int shape);
 /* For games. gui_want_keys: also get MSG_RAWKEY when a key goes down and up
    (MSG_KEY goes on coming; when MSG_FOCUS says the keyboard is gone, count
    every key as up). gui_grab: movement without end (MSG_MOVED) instead of

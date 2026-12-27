@@ -135,6 +135,7 @@ static int was_closed(unsigned id) {
 /* Read whatever is available and complete a message if possible.
    Returns 1 with a message, 0 if none is complete yet, -1 if the
    connection has closed. With `wait`, blocks until some bytes come. */
+static void tell_pointer(const gui_window *w);
 int gui_held;
 static int fetch(gui_message *m, int wait) {
     if (bye || connection < 0) return -1;
@@ -240,6 +241,7 @@ static int window_back(gui_window *w) {
     }
     tell(MSG_TITLE, w->id, 0, w->title);
     if (w->hover) tell(MSG_HOVER, w->id, 0, NULL);
+    if (w->pointer[4]) tell_pointer(w);
     if (w->takes[0]) tell(MSG_WANT_FILES, w->id, 0, w->takes);
     if (w->unsaved) tell(MSG_UNSAVED, w->id, 1, NULL);
     if (w->keys) tell(MSG_WANT_KEYS, w->id, 0, NULL);
@@ -463,6 +465,22 @@ void gui_want_hover(gui_window *w) {
     m.type = MSG_HOVER;
     m.window = w->id;
     send_message(&m);
+}
+
+static void tell_pointer(const gui_window *w) {
+    gui_message m;
+    memset(&m, 0, sizeof(m));
+    m.type = MSG_POINTER;
+    m.window = w->id;
+    m.a = w->pointer[0], m.b = w->pointer[1], m.c = w->pointer[2], m.d = w->pointer[3];
+    m.text[0] = (char)w->pointer[4];
+    send_message(&m);
+}
+void gui_pointer(gui_window *w, int x, int y, int width, int height, int shape) {
+    int now[5] = {x, y, width, height, shape};
+    if (!memcmp(now, w->pointer, sizeof(now)) || (!shape && !w->pointer[4])) return;
+    memcpy(w->pointer, now, sizeof(now));
+    tell_pointer(w);
 }
 
 /* The clipboard: a length (4 bytes) and then the text, in shared memory. */

@@ -262,6 +262,8 @@ static const char *HELP[][3] = {
     {"Super+X", "Tools for looking after the computer", "tools"},
     {"Super+arrows", "Snap the window: halves, quarters, all"},
     {"Super+Z", "Share the screen between windows", "layouts"},
+    {"Super+Y", "Windows share this desktop by themselves, or not", "tiles"},
+    {"Super+G", "One window floats above the others, or not", "float"},
     {"Alt+Tab", "Switch windows"},
     {"Alt+F4", "Close the window"},
     {"Super+Tab", "All windows and desktops", "overview"},
@@ -345,6 +347,8 @@ static void key_action(const char *does) {
     else if (DOES("desktop")) show_desktop();
     else if (DOES("only")) { if (window) only_this(focused); }
     else if (DOES("layouts")) { if (window) open_layouts(focused); }
+    else if (DOES("tiles")) set_tiling(!tiling_here());
+    else if (DOES("float")) { if (window) windows[focused].floats = !windows[focused].floats; }
     else if (DOES("quick")) open_panel(TRAY_QUICK);
     else if (DOES("notices")) open_panel(TRAY_CLOCK);
     else if (DOES("clipboard")) set_clips(!clips_open);
@@ -420,7 +424,7 @@ static int desktop_key(int key) {
         return 1;
     }
     if (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP || key == KEY_DOWN) {
-        if (window) snap_key(focused, key);
+        if (window && !tile_key(focused, key, mods & MOD_SHIFT)) snap_key(focused, key);
         return 1;
     }
     static const char SHIFTED[] = "!@#$";

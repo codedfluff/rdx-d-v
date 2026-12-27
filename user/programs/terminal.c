@@ -194,6 +194,7 @@ static void lay_out(Node *n, int x, int y, int w, int h) {
 
 /* Everything again: another size, tab or split. */
 static void show_all(void) {
+    gui_pointer(win, 0, strip_height(), win->width, win->height - strip_height(), POINT_TEXT);
     if (!tab_count) return;
     Pane *seen[MAX_PANES];
     fill_rect(&win->pixels, 0, 0, win->width, win->height, BG);

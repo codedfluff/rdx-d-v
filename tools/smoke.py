@@ -1912,6 +1912,70 @@ try:
         check("a background of one's own by mouse, another one on each desktop",
               run("cat ~/desktop.cfg", "wallpaper=/Pictures/a.jpg") and wait_for("wallpaper_each=1", 3) and wait_for("rdx> ", 5))
         run("rm -r /Pictures; grep -v wallpaper ~/desktop.cfg > /d.cfg; cp /d.cfg ~/desktop.cfg; rm /d.cfg", "rdx> ", 5)
+        # Windows share the desktop by themselves: alone the terminal has it all, with a second one half; then as before.
+        run("desktop terminal", "desktop: running on a", 15)
+        time.sleep(2.0)
+        type_keys("tty size > /t0.txt\r")
+        tap("meta_l-y")
+        time.sleep(1.5)
+        type_keys("tty size > /t1.txt\r")
+        tap("ctrl-alt-t")
+        time.sleep(3.0)
+        type_keys("tty size > /t2.txt\r")
+        tap("meta_l-left")                  # to the first one
+        time.sleep(0.5)
+        type_keys("tty size > /t3.txt; echo first > /t4.txt\r")
+        tap("meta_l-y")
+        time.sleep(1.5)
+        type_keys("tty size > /t5.txt\r")
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        begin = len(log)
+        run("cat /t0.txt /t1.txt /t2.txt /t3.txt /t5.txt; echo 'THE' END", "THE END\r\n", 5)
+        wait_for("rdx> ", 5)
+        sizes = re.findall(r"(\d+) (\d+)\r", log[begin:])
+        check(f"windows that share the desktop by themselves, and go back ({' '.join('x'.join(s) for s in sizes)})",
+              len(sizes) == 5 and sizes[0] == sizes[4] and int(sizes[1][0]) > 150 and 70 < int(sizes[2][0]) < 80 and sizes[2] == sizes[3])
+        run("rm /t?.txt", "rdx> ", 5)
+        # The window's menu: small in the corner and back; a program that always opens at its place.
+        run("desktop terminal", "desktop: running on a", 15)
+        time.sleep(2.0)
+        def window_menu(ups):
+            tap("alt-spc")
+            time.sleep(0.5)
+            for _ in range(ups):
+                tap("up", 60)
+            tap("ret")
+            time.sleep(1.2)
+        window_menu(6)                      # (from below: Close, three desktops, its place, the corner)
+        type_keys("tty size > /t1.txt\r")
+        window_menu(5)                      # always here, like this
+        window_menu(6)                      # its own size again
+        type_keys("tty size > /t2.txt\r")
+        type_keys("exit\r")
+        time.sleep(1.5)
+        tap("ctrl-alt-t")
+        time.sleep(3.0)
+        type_keys("tty size > /t3.txt\r")
+        window_menu(5)                      # forget it
+        type_keys("exit\r")
+        time.sleep(1.5)
+        tap("ctrl-alt-t")
+        time.sleep(3.0)
+        type_keys("tty size > /t4.txt\r")
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        begin = len(log)
+        run("cat /t?.txt; echo 'THE' END", "THE END\r\n", 5)
+        wait_for("rdx> ", 5)
+        sizes = re.findall(r"(\d+) (\d+)\r", log[begin:])
+        check(f"a window small in the corner and back, and one that always opens as it was told ({' '.join('x'.join(s) for s in sizes)})",
+              len(sizes) == 4 and int(sizes[0][0]) < 45 and sizes[1] == sizes[3] == ("80", "25") and sizes[2] == sizes[0])
+        run("rm /t?.txt", "rdx> ", 5)
         # A taskbar that hides leaves its place to the windows, and comes at the lower edge.
         rows = []
         for hides in "01":
@@ -2206,7 +2270,7 @@ try:
         check("the garbage collector frees memory and keeps what is still used",
               run("browser --dump gctest.html", "GC TEST OK", 40) and wait_for("rdx> ", 10))
         check("a script that never ends is stopped, deep recursion is caught, and the page still shows",
-              run("browser --dump jsbad.html", "after the bad scripts", 40) and wait_for("rdx> ", 10)
+              run("browser --dump jsbad.html", "after the bad scripts", 90) and wait_for("rdx> ", 10)
               and "the script ran too long and was stopped" in log[log.rindex("browser --dump jsbad.html"):]
               and "RangeError Maximum call stack size exceeded" in log[log.rindex("browser --dump jsbad.html"):])
         check("with scripts turned off, <noscript> shows instead",

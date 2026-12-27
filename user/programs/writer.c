@@ -602,6 +602,7 @@ static void draw(void) {
     static const Words *counted_in;
     cv = &win->pixels, W = win->width, H = win->height;
     TOP = 2 * ROW + 2 + (finding ? ROW : 0);
+    gui_pointer(win, 0, TOP, W - SCROLL_W, H - TOP - FOOT, POINT_TEXT);
     view = *cv, view.pixels += (size_t)TOP * (size_t)cv->stride, view.width = W - SCROLL_W, view.height = most(1, H - TOP - FOOT);
     words_lay_out(doc);
     scroll(top);

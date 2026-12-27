@@ -63,6 +63,7 @@ typedef struct {
     unsigned char part[sizeof(gui_message)];
     int have;
     canvas pixels;
+    int pointer[5]; /* what it said about the pointer's shape (gui_pointer) */
     unsigned generation;
     char shm[40];
     char url[URL_MAX], title[128], taking[URL_MAX];
@@ -267,6 +268,10 @@ static void window_name(void) {
     gui_set_title(win, title);
 }
 
+static void tab_pointer(const Tab *t) {
+    if (win) gui_pointer(win, t->pointer[0], t->pointer[1], t->pointer[2], t->pointer[3], t->pointer[4]);
+}
+
 static void tab_show(int i) {
     if (i < 0 || i >= tab_count) return;
     Tab *was = shown_tab(), *t = tabs[i];
@@ -280,6 +285,7 @@ static void tab_show(int i) {
         page_had_pointer = 0;
         if (pixels_fit(t) && t->fd >= 0) tell_tab_this(t, MSG_RESIZED, t->pixels.width, t->pixels.height, t->shm);
         tell_tab_this(t, T_SHOW, 1, 0, NULL);
+        tab_pointer(t);
         tell_tab_this(t, MSG_FOCUS, window_focus, 0, NULL);
         if (!t->pid && !t->failed) tab_start(t);
     }
@@ -425,6 +431,10 @@ static void tab_said(Tab *t, gui_message *m) {
         if (m->type == T_ASK && (m->b == TAB_OPEN || m->b == TAB_OPEN_BEHIND)) tab_open(t->taking, m->b == TAB_OPEN_BEHIND || t != shown_tab());
         break;
     case T_STAY: t->stays = 1; break;
+    case MSG_POINTER:
+        t->pointer[0] = m->a, t->pointer[1] = m->b + STRIP_H, t->pointer[2] = m->c, t->pointer[3] = m->d, t->pointer[4] = m->text[0];
+        if (t == shown_tab()) tab_pointer(t);
+        break;
     case MSG_PROGRESS:
     case MSG_NOTIFY:
     case MSG_SETTINGS:

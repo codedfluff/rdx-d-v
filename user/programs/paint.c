@@ -406,6 +406,7 @@ static void fit_window(void) {
     view = win->pixels;
     paper_fits(view.width, view.height - TOOLBAR);
     toolbar_old = 1;
+    gui_pointer(win, 0, TOOLBAR, view.width, view.height - TOOLBAR, POINT_CROSS);
     touched_all();
 }
 
@@ -715,6 +716,7 @@ static int run_in_window(const char *path) {
     view = win->pixels;
     if (!paper_fits(view.width, view.height - TOOLBAR)) return 1;
     if (path) open_picture(path);
+    gui_pointer(win, 0, TOOLBAR, view.width, view.height - TOOLBAR, POINT_CROSS);
     touched_all();
     for (;;) {
         compose();

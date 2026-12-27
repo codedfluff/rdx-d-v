@@ -913,6 +913,7 @@ static void draw_details(void) {
 }
 
 static void draw(void) {
+    gui_pointer(win, view_x(), view_y(), view_w(), view_h(), pages ? POINT_TEXT : POINT_ARROW);
     canvas *c = &win->pixels;
     mutex_lock(&lock);
     buttons = 0;

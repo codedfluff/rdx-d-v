@@ -1025,6 +1025,7 @@ static void draw(void) {
     canvas *c = &win->pixels;
     int W = win->width, H = win->height, top = text_top();
     fill_rect(c, 0, 0, W, H, ui_theme(0xFFFFFF));
+    gui_pointer(win, text_x() - 6, top, W - text_x() - 8, H - top - BOTTOM, POINT_TEXT);
     /* The toolbar: buttons, then the file's name. */
     ui_toolbar(c, 0, 0, W, TOOLBAR_H);
     int x = 8;

@@ -96,13 +96,18 @@ typedef struct {
     short px;       /* 'c': the px part */
 } Len;
 
+#define CURSOR_NAMES \
+    {"auto", "pointer", "text", "default", "crosshair", "move", "not-allowed", "ew-resize", "ns-resize", "none", "grab", "grabbing", "wait", "help", "progress", \
+     "col-resize", "row-resize", "all-scroll", "zoom-in", "zoom-out", "e-resize", "w-resize", "n-resize", "s-resize", "no-drop", "vertical-text", "cell", "copy", \
+     "alias", "context-menu", "nesw-resize", "nwse-resize", "ne-resize", "nw-resize", "se-resize", "sw-resize", NULL}
+
 typedef struct {
     /* inherited */
     unsigned color;
     int size;                       /* font size in px (rounded) */
     int size64;                     /* font size in 1/64 px, for drawing and measuring text */
     unsigned char bold, italic, underline, strike, pre, nowrap, align, list_none, upper, hidden;
-    unsigned char cursor_pointer;
+    unsigned char cursor;           /* its place in CURSOR_NAMES */
     unsigned char no_pointer;       /* pointer-events: none */
     unsigned char face;             /* FACE_SANS, FACE_SERIF or FACE_MONO */
     unsigned char alpha;            /* opacity, this element's and its ancestors' together (255 opaque) */

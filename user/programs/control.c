@@ -1985,6 +1985,7 @@ static const struct { const char *name, *setting, *names[5]; int values[5], coun
     {"Text", "textsize", {"Usual", "Larger", "Largest"}, {0, 1, 2}, 3, 0},
     {"Desktop icons", "icons", {"Small", "Usual", "Large"}, {32, 48, 64}, 3, 48},
     {"Pointer", "pointer_size", {"Usual", "Large", "Larger"}, {1, 2, 3}, 3, 1},
+    {"Its colour", "pointer_colour", {"White", "Black", "Yellow"}, {0, 1, 2}, 3, 0},
     {"Magnifier", "zoom", {"Off", "150%", "200%", "300%", "400%"}, {100, 150, 200, 300, 400}, 5, 100},
 };
 #define SEEING_COUNT (int)(sizeof(SEEING) / sizeof(SEEING[0]))
@@ -1999,18 +2000,18 @@ static void draw_seeing(canvas *c) {
     heading(c, 22, "Sizes");
     for (int i = 0; i < SEEING_COUNT; i++) {
         const char *names[5];
-        int chosen = -1, y = i == 3 ? 220 : 60 + i * 38;
+        int chosen = -1, y = i == 4 ? 258 : 60 + i * 38;
         for (int k = 0; k < SEEING[i].count; k++) {
             names[k] = SEEING[i].names[k];
             if (SEEING[i].values[k] == seeing[i]) chosen = k;
         }
-        if (i == 3) heading(c, 184, "Magnifier");
-        put(c, LEFT, y + 5, i == 3 ? "Magnify" : SEEING[i].name, C_TEXT);
+        if (i == 4) heading(c, 222, "Magnifier");
+        put(c, LEFT, y + 5, i == 4 ? "Magnify" : SEEING[i].name, C_TEXT);
         choices(c, LEFT + 112, y, names, SEEING[i].count, chosen, ID_SEEING + 10 * i);
     }
-    ui_paragraph(c, LEFT, 262, ROOM, "The whole screen gets larger, around the pointer: move it to look elsewhere. With the keyboard: Super and + for more, Super and - for less, Super and 0 to turn it off.", UI_SIZE, C_DIM);
-    heading(c, 344, "In one program");
-    ui_paragraph(c, LEFT, 376, ROOM, "The terminal and the text editor have a size of their own: Ctrl and + or -. For web pages there is the magnifier.", UI_SIZE, C_DIM);
+    ui_paragraph(c, LEFT, 300, ROOM, "The whole screen gets larger, around the pointer: move it to look elsewhere. With the keyboard: Super and + for more, Super and - for less, Super and 0 to turn it off.", UI_SIZE, C_DIM);
+    heading(c, 382, "In one program");
+    ui_paragraph(c, LEFT, 414, ROOM, "The terminal and the text editor have a size of their own: Ctrl and + or -. For web pages there is the magnifier.", UI_SIZE, C_DIM);
 }
 
 /* ---------------------------------------------------------------- Themes */

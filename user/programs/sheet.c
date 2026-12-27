@@ -677,6 +677,7 @@ static void draw(void) {
     SIDE = most(44, ui_text_width("0", 12, 1) * (P.top > 99900 ? 7 : P.top > 9900 ? 6 : 5) + 6);
     ui_box(cv, 0, 0, W, H, 0, UI_PANEL, UI_PANEL);
     ui_toolbar(cv, 0, 0, W, BAR);
+    gui_pointer(win, SIDE, TOP + HEAD_H, W - SIDE - SCROLL_W, H - TOP - HEAD_H - FOOT - SCROLL_W, POINT_CROSS);
     tool_count = 0;
     int x = 8;
     x = tool(x, 44, T_NEW, "New", "A new, empty one (Ctrl+N)", 0);

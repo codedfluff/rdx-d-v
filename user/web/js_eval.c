@@ -3084,7 +3084,9 @@ static void describe_exception(char *out, int max) {
    not passed on. Returns 0, or -1 if it threw. */
 static size_t page_script_bytes;
 /* What runs longer without a pause is stopped (pages made of megabytes of script may start slowly). */
-#define SCRIPT_MS (page_script_bytes > 2000000 ? 30000 : 8000)
+/* (A tab is a process of its own, and after six seconds the window offers to
+   stop it: this is only for pages nobody is looking at.) */
+#define SCRIPT_MS 30000
 
 static void js_report(const char *what);
 static void window_error(Value e, JsObj *promise); /* (js_dom.c) */
