@@ -167,6 +167,22 @@ static Download *download_keep(const char *url, const Fetched *f) {
     return d;
 }
 
+/* The same for something the page made itself: at once, as it is often
+   thrown away right after (URL.revokeObjectURL). */
+static void download_made(const char *url, const char *name) {
+    Download *d = download_new(url, name);
+    if (!d) return;
+    Request rq;
+    memset(&rq, 0, sizeof(rq));
+    if (fetch_request(d->url, &rq, &d->f, d->error) != 0) {
+        d->state = DOWNLOAD_FAILED;
+        return;
+    }
+    download_store(d, d->f.body, d->f.len);
+    free(d->f.body);
+    d->f.body = NULL;
+}
+
 /* Is this address a file to save rather than a page to look at? */
 static int download_wanted(const char *url) {
     static const char *KINDS[] = {".zip", ".gz", ".tgz", ".xz", ".bz2", ".7z", ".rar", ".tar", ".iso", ".img", ".exe", ".msi", ".dmg", ".deb", ".rpm",

@@ -58,14 +58,23 @@ static int measure_tick(void) {
                 redraw();
             }
             took[way] = (time_us() - from) / 40;
-            if (what) continue;
+        }
+        printf("%-30s %12llu %12llu\n", WHAT[what], took[0], took[1]);
+    }
+    /* (What the programs show may change between the two, a cursor that
+       blinks for one: then once more. A mistake is there every time.) */
+    int tries = 0;
+    do {
+        for (int way = 0; way < 2; way++) {
+            plain_drawing = !way;
+            gfx_alone(plain_drawing);
             memset(frame.pixels, 0, (size_t)frame.stride * (size_t)frame.height * 4);
             measure_touch(0, 0);
             redraw();
             sums[way] = measure_sum();
         }
-        printf("%-30s %12llu %12llu\n", WHAT[what], took[0], took[1]);
-    }
+    } while (sums[0] != sums[1] && ++tries < 8);
+    if (tries) printf("(compared %d times)\n", tries + (sums[0] == sums[1]));
     plain_drawing = 0;
     printf(sums[0] == sums[1] ? "both draw the same picture\n" : "THE PICTURES ARE DIFFERENT\n");
     return 1;

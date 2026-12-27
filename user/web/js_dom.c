@@ -1139,21 +1139,53 @@ NATIVE(dom_focus) {
 static int dispatch_event(JsObj *target, JsObj *event);
 static JsObj *new_event(const char *type, int bubbles, int cancelable);
 
+/* (browser.c) */
+static void checkbox_clicked(Node *box, int already_toggled, int prevented);
+static int activate(Node *n);
+static Node *form_of(Node *n);
+static void link_by_script(Node *a, const char *url);
+
 NATIVE(dom_click) {
     UNUSED;
     Node *n;
     TRY(this_node(this_v, &n));
+    *ret = v_undef();
+    char type[16] = "";
+    attr(n, "type", type, sizeof(type));
+    int control = is(n->tag, "input") || is(n->tag, "button"), box = is(n->tag, "input") && !strcasecmp_word(type, "checkbox");
+    if (control && has_attr(n, "disabled")) return C_NORMAL;
+    if (box) n->checked = !n->checked; /* (before the click is seen; back again if a script says no) */
     JsObj *e = new_event("click", 1, 1);
     int prevented = dispatch_event(wrap(n), e);
     if (prevented < 0) return C_THROW;
-    /* the default action of a checkbox */
-    char type[16] = "";
-    attr(n, "type", type, sizeof(type));
-    if (!prevented && is(n->tag, "input") && !strcasecmp_word(type, "checkbox")) {
-        n->checked = !n->checked;
+    if (box) {
+        checkbox_clicked(n, 1, prevented);
         dom_dirty = 1;
+        return C_NORMAL;
     }
-    *ret = v_undef();
+    if (prevented) return C_NORMAL;
+    /* What a click does by itself. */
+    if (is(n->tag, "input") && !strcasecmp_word(type, "radio")) {
+        activate(n);
+        dom_dirty = 1;
+        return C_NORMAL;
+    }
+    if (is(n->tag, "input") ? !strcasecmp_word(type, "submit") || !strcasecmp_word(type, "image") : control && (!type[0] || !strcasecmp_word(type, "submit"))) {
+        Node *form = form_of(n);
+        if (!form) return C_NORMAL;
+        Value ask, none;
+        TRY(get_value(wrap_v(form), intern_c("requestSubmit"), &ask));
+        if (ask.t != V_OBJ) return C_NORMAL;
+        return call_function(ask.u.o, wrap_v(form), NULL, 0, &none);
+    }
+    for (Node *a = n; a && a != document; a = a->parent) {
+        if (a->type != NODE_ELEMENT || !is(a->tag, "a") || !has_attr(a, "href")) continue;
+        char href[2048], full[2048];
+        attr(a, "href", href, sizeof(href));
+        resolve_url(base_url, href, full, sizeof(full));
+        link_by_script(a, full);
+        break;
+    }
     return C_NORMAL;
 }
 
@@ -2135,10 +2167,10 @@ static int node_get(JsObj *o, Node *n, JsStr *key, Value *out, int *handled) {
         else if (key == K_links) return collect_tag(document, "a", out);
         else if (key == K_activeElement) *out = wrap_v(focused_node ? focused_node : body_element);
         else if (key == K_defaultView) *out = v_obj(global_obj);
-        else if (key == K_visibilityState) *out = v_str(intern_c("visible"));
-        else if (key == K_hidden) *out = v_bool(0);
-        else if (key == K_webkitVisibilityState) *out = v_str(intern_c("visible"));
-        else if (key == K_webkitHidden) *out = v_bool(0);
+        else if (key == K_visibilityState) *out = v_str(intern_c(tab_hidden ? "hidden" : "visible"));
+        else if (key == K_hidden) *out = v_bool(tab_hidden);
+        else if (key == K_webkitVisibilityState) *out = v_str(intern_c(tab_hidden ? "hidden" : "visible"));
+        else if (key == K_webkitHidden) *out = v_bool(tab_hidden);
         else if (key == K_characterSet || key == K_charset || key == K_inputEncoding) *out = v_str(intern_c("UTF-8"));
         else if (key == K_compatMode) *out = v_str(intern_c("CSS1Compat"));
         else if (key == K_contentType) *out = v_str(intern_c("text/html"));
@@ -2349,7 +2381,7 @@ NATIVE(window_open) {
     TRY(to_string(args[0], &s));
     char full[2048];
     resolve_url(base_url, s->s, full, sizeof(full));
-    if (!strncasecmp(full, "http", 4)) tab_ask(TAB_OPEN, 0, full);
+    if (!strncasecmp(full, "http", 4)) tab_ask(TAB_OPEN, full);
     return C_NORMAL;
 }
 

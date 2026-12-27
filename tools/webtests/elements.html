@@ -22,6 +22,26 @@ run("comments", function () {
   check("comment nodes", d.childNodes.length, 4);
   check("instance", c instanceof Comment && c instanceof CharacterData && !(c instanceof Text), true);
 });
+run("clicks by scripts", function () {
+  var d = document.createElement("div"), said = [];
+  d.innerHTML = "<form><input type=checkbox><input type=radio name=r checked><input type=radio name=r><button>Go</button></form><a href='#here'>x</a>";
+  document.body.appendChild(d);
+  var box = d.querySelector("[type=checkbox]"), radios = d.querySelectorAll("[type=radio]");
+  box.addEventListener("click", function () { said.push("click " + box.checked); });
+  box.addEventListener("change", function () { said.push("change " + box.checked); });
+  box.click();
+  check("a checkbox", said.join(), "click true,change true");
+  box.addEventListener("click", function (e) { e.preventDefault(); });
+  box.click();
+  check("a checkbox kept as it is", box.checked, true);
+  radios[1].click();
+  check("a radio button", radios[0].checked + " " + radios[1].checked, "false true");
+  var sent = 0;
+  d.querySelector("form").addEventListener("submit", function (e) { sent++; e.preventDefault(); });
+  d.querySelector("button").click();
+  check("a submit button", sent, 1);
+  d.remove();
+});
 run("template", function () {
   var t = $("#tpl");
   check("template children", t.childNodes.length, 0);

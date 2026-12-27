@@ -30,6 +30,36 @@ static int cookie_count;
 static u64 cookie_serial;
 static int cookies_loaded, cookies_dirty;
 
+/* Each tab is a program of its own (web/tabs.c), but they have one jar: as
+   text in memory all of them share. Whoever wants a cookie takes the lock,
+   and reads the text again if another tab has changed it since. */
+#define JAR_ROOM (1 << 20)
+typedef struct {
+    volatile int owner;        /* the process that has the lock, or 0 */
+    volatile int whole;        /* the text is complete (its writer did not end half way) */
+    volatile unsigned version; /* grows with each change */
+    volatile int dirty;        /* the file on the disk is older */
+    volatile u64 cache_added, cache_before, cache_room; /* (cache.c: what all the tabs have kept) */
+    volatile int counted;      /* nobody lost count of that by crashing */
+    size_t len;
+    char text[JAR_ROOM];
+} Shared;
+static Shared *shared; /* NULL: this program is alone (browser --dump) */
+static unsigned jar_seen;
+
+static void jar_lock(void) {
+    if (!shared) return;
+    int me = getpid(), had;
+    for (int tries = 1; (had = __sync_val_compare_and_swap(&shared->owner, 0, me)) != 0; tries++) {
+        if (tries % 64 == 0 && proc_memory(had) < 0) __sync_bool_compare_and_swap(&shared->owner, had, 0); /* (it crashed, having it) */
+        else if (tries > 100) sleep_ms(1);
+    }
+}
+
+static void jar_unlock(void) {
+    if (shared) __sync_lock_release(&shared->owner);
+}
+
 /* Copy `s` to `out` (room for `room` bytes, not NUL-terminated); returns how many were copied. */
 static int snprintf_lite(char *out, size_t room, const char *s) {
     size_t n = strlen(s);
@@ -245,10 +275,20 @@ static void trim_copy(const char *from, const char *to, char *out, int max) {
 }
 
 static void cookies_load(void);
+static void jar_out(void);
 
-/* A Set-Cookie header (or document.cookie = ...) from the page at `url`. */
+/* A Set-Cookie header (or document.cookie = ...) from the page at `url`.
+   (fetch_lock is held, here and for all that follows.) */
+static void cookie_take(const char *url, const char *line, int from_script);
 static void cookie_set(const char *url, const char *line, int from_script) {
+    jar_lock();
     cookies_load();
+    cookie_take(url, line, from_script);
+    jar_out();
+    jar_unlock();
+}
+
+static void cookie_take(const char *url, const char *line, int from_script) {
     int https;
     char host[256], path[1024];
     if (!url_host_path(url, &https, host, sizeof(host), path, sizeof(path))) return;
@@ -369,7 +409,9 @@ static void cookie_set(const char *url, const char *line, int from_script) {
 /* The Cookie header for a request to `url` ("" if none), or what
    document.cookie shows (for_script: no HttpOnly ones). */
 static void cookie_header(const char *url, int context, int for_script, char *out, int max) {
+    jar_lock();
     cookies_load();
+    jar_unlock();
     out[0] = 0;
     int https;
     char host[256], path[1024];
@@ -433,12 +475,7 @@ static int cookie_context(const char *url, const char *from, int navigation, int
 
 /* ---- kept between runs: the cookies with an expiry date ---- */
 
-static void cookies_load(void) {
-    if (cookies_loaded) return;
-    cookies_loaded = 1;
-    size_t len;
-    char *data = read_all(COOKIE_FILE, &len);
-    if (!data) return;
+static void cookies_parse(char *data, int session_too) {
     u64 now = time_now();
     for (char *line = data; line && *line && cookie_count < MAX_COOKIES;) {
         char *end = strchr(line, '\n');
@@ -466,7 +503,7 @@ static void cookies_load(void) {
             for (char *p = f[6]; digit_c(*p); p++) e = e * 10 + (u64)(*p - '0');
             for (char *p = f[7]; digit_c(*p); p++) s = s * 10 + (u64)(*p - '0');
             c.expires = e;
-            if (e > now && c.domain[0] && c.path[0] == '/' && strlen(f[8]) + strlen(f[9]) < MAX_COOKIE_BYTES) {
+            if ((e > now || (!e && session_too)) && c.domain[0] && c.path[0] == '/' && strlen(f[8]) + strlen(f[9]) < MAX_COOKIE_BYTES) {
                 size_t nl = strlen(f[8]), vl = strlen(f[9]);
                 char *block = malloc(nl + vl + 2);
                 if (block) {
@@ -482,24 +519,46 @@ static void cookies_load(void) {
         }
         line = end ? end + 1 : NULL;
     }
-    free(data);
-    cookies_dirty = 0;
 }
 
-/* Write the jar out if a lasting cookie changed (each save rewrites the
-   disk's snapshot, so this is done once per page, not per cookie). */
-static void cookies_save(void) {
-    if (!cookies_dirty) return;
-    cookies_dirty = 0;
-    cookies_expire();
-    cookies_dirty = 0;
+/* The jar as it is now (the lock is held). */
+static void cookies_load(void) {
+    if (!cookies_loaded) {
+        cookies_loaded = 1;
+        if (!shared || !shared->version) { /* the first one: from the disk */
+            char *data = read_all(COOKIE_FILE, NULL);
+            if (data) cookies_parse(data, 0);
+            free(data);
+            cookies_dirty = 0;
+            jar_out();
+            return;
+        }
+    }
+    if (!shared || shared->version == jar_seen) return;
+    jar_seen = shared->version;
+    if (!shared->whole || shared->len >= JAR_ROOM) { /* (its writer crashed: what is known here is put there) */
+        jar_out();
+        return;
+    }
+    char *data = malloc(shared->len + 1);
+    if (!data) return;
+    memcpy(data, shared->text, shared->len);
+    data[shared->len] = 0;
+    while (cookie_count) free(cookies[--cookie_count].name);
+    cookies_parse(data, 1);
+    free(data);
+}
+
+
+/* The jar as text (malloc'd): the lasting ones, or all of them. */
+static char *cookies_text(int session_too, size_t *length) {
     size_t cap = 4096, len = 0;
     for (int i = 0; i < cookie_count; i++) cap += strlen(cookies[i].name) + strlen(cookies[i].value) + 320;
     char *out = malloc(cap);
-    if (!out) return;
+    if (!out) return NULL;
     for (int i = 0; i < cookie_count; i++) {
         Cookie *c = &cookies[i];
-        if (!c->expires) continue; /* (session cookies end with the browser) */
+        if (!c->expires && !session_too) continue; /* (session cookies end with the browser) */
         char nums[64];
         int k = 0;
         char e[24], s[24];
@@ -533,6 +592,49 @@ static void cookies_save(void) {
         len += (size_t)snprintf_lite(out + len, cap - len, c->value);
         out[len++] = '\n';
     }
-    file_write(COOKIE_FILE, out, len);
-    free(out);
+    *length = len;
+    return out;
+}
+
+/* What was changed here, for the other tabs (the lock is held). */
+static void jar_out(void) {
+    if (!shared) return;
+    size_t len = 0;
+    char *text = cookies_text(1, &len);
+    while (text && len >= JAR_ROOM && cookie_count) { /* (a great many: the oldest go) */
+        int oldest = 0;
+        for (int i = 1; i < cookie_count; i++)
+            if (cookies[i].serial < cookies[oldest].serial) oldest = i;
+        cookie_remove(oldest);
+        free(text);
+        text = cookies_text(1, &len);
+    }
+    if (!text) return;
+    shared->whole = 0;
+    __sync_synchronize();
+    memcpy(shared->text, text, len);
+    shared->len = len;
+    if (cookies_dirty) shared->dirty = 1;
+    cookies_dirty = 0;
+    __sync_synchronize();
+    shared->whole = 1;
+    if (!++shared->version) shared->version = 1;
+    jar_seen = shared->version;
+    free(text);
+}
+
+/* Write the jar out if a lasting cookie changed (each save rewrites the
+   disk's snapshot, so this is done once per page, not per cookie). */
+static void cookies_save(void) {
+    if (shared ? !shared->dirty : !cookies_dirty) return;
+    jar_lock();
+    cookies_load();
+    cookies_expire();
+    cookies_dirty = 0;
+    if (shared) shared->dirty = 0;
+    size_t len = 0;
+    char *text = cookies_text(0, &len);
+    if (text) file_write(COOKIE_FILE, text, len);
+    free(text);
+    jar_unlock();
 }

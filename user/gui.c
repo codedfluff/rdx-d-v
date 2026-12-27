@@ -4,6 +4,7 @@
 #include "tls.h" /* (sha256, for the lock screen's password) */
 
 static int connection = -1;
+static const char *service = GUI_SERVICE;
 
 /* Messages that arrived while waiting for something else (a reply to
    MSG_CREATE), to be handed out by gui_next afterwards. */
@@ -19,7 +20,7 @@ static gui_window *all_windows;
 static int bye; /* the desktop has closed */
 
 int gui_connect(void) {
-    if (connection < 0 && (connection = local_connect(GUI_SERVICE)) >= 0) {
+    if (connection < 0 && (connection = local_connect(service)) >= 0) {
         gui_message m;
         memset(&m, 0, sizeof(m));
         m.type = MSG_PROGRAM;
@@ -31,6 +32,8 @@ int gui_connect(void) {
 }
 
 int gui_fd(void) { return connection; }
+
+void gui_server(const char *name) { service = name; }
 
 /* Keeps the marker string alive in the program file: the compiler cannot
    leave out a string that is passed somewhere it cannot see. */
@@ -297,11 +300,13 @@ int gui_waiting(void) {
 
 void gui_put_back(const gui_message *m) { remember(m); }
 
-static int also[4], also_count;
+void gui_forward(const gui_message *m) { send_message(m); }
+
+static int also[GUI_ALSO], also_count;
 
 void gui_also(const int *fds, int count) {
     also_count = 0;
-    for (int i = 0; i < count && i < 4; i++)
+    for (int i = 0; i < count && also_count < GUI_ALSO; i++)
         if (fds[i] >= 0) also[also_count++] = fds[i];
 }
 
@@ -311,7 +316,7 @@ int gui_next(gui_message *m, int timeout_ms) {
     u64 deadline = uptime_ms() + (u64)(timeout_ms < 0 ? 0 : timeout_ms);
     for (;;) {
         int left = timeout_ms < 0 ? -1 : (int)(deadline > uptime_ms() ? deadline - uptime_ms() : 0);
-        pollfd p[5] = {{connection, POLLIN, 0}};
+        pollfd p[1 + GUI_ALSO] = {{connection, POLLIN, 0}};
         for (int i = 0; i < also_count; i++) p[1 + i] = (pollfd){also[i], POLLIN, 0};
         int ready = poll(p, 1 + also_count, left);
         if (ready == EINTR) return 0;

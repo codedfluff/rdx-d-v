@@ -543,6 +543,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (write_report(&c, path, sizeof(path)) < 0) return 1;
+    if (strstr(c.file, "browser.exe") && strstr(c.command, " --tab=")) return 0; /* (one page: the browser says so in its place) */
     /* Was it the desktop itself? Give it time to come back. */
     int desktop = strstr(c.file, "desktop.exe") != NULL;
     for (int i = 0; desktop && i < 50; i++) {

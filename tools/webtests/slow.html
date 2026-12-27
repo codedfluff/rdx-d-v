@@ -1,0 +1,11 @@
+<!DOCTYPE html><title>slow</title><a href="slow.bin" download="slow.bin">a file that takes five seconds</a>
+<script>
+onload = function () {
+  document.querySelector('a').click();
+  var made = document.createElement('a'); // (one the page made itself; the last keys were pressed a moment ago)
+  made.href = URL.createObjectURL(new Blob(['made ', 'here']));
+  made.download = 'made.txt';
+  made.click();
+  URL.revokeObjectURL(made.href);
+};
+</script>

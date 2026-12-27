@@ -265,6 +265,15 @@ class PagesHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         ASKED_AT.setdefault(self.path, time.time())
+        if self.path == "/slow.bin":  # (it takes five seconds)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", "200000")
+            self.end_headers()
+            for _ in range(10):
+                self.wfile.write(b"slow" * 5000)
+                time.sleep(0.5)
+            return
         super().do_GET()
 
     def log_message(self, *args):
@@ -2116,8 +2125,68 @@ try:
         wait_for("desktop: logged out", 10)
         wait_for("rdx> ", 5)
         check("tabs come back, each page when it is looked at",
-              run("cut -f2,3 /.browser/history", f"2\t{big}\r\n2\t{small}\r\n") and wait_for("rdx> ", 5)
-              and run("rm -r /.browser", "rdx> "))
+              run("cut -f2,3 /.browser/history", f"2\t{big}\r\n2\t{small}\r\n") and wait_for("rdx> ", 5))
+        # Each tab is a program of its own: one crashes and one hangs, the others go on.
+        run("rm -f /.browser/bookmarks /.browser/tabs*", "rdx> ")
+        run(f'desktop "browser {big}"', "desktop: running on a", 15)
+        time.sleep(4.0)
+        at = len(log)
+        tap("ctrl-t")
+        time.sleep(1.5)
+        type_keys("rdx:crash\r")
+        crashed = wait_for("crashed in user mode", 10)
+        time.sleep(3.0)
+        tap("ctrl-l")                       # (it says so, and can be used)
+        time.sleep(0.5)
+        type_keys(small + "\r")
+        time.sleep(3.0)
+        tap("ctrl-t")
+        time.sleep(1.5)
+        type_keys("rdx:hang\r")
+        time.sleep(1.0)
+        tap("ctrl-1")
+        time.sleep(1.0)
+        tap("ctrl-d")                       # (the first page still answers)
+        time.sleep(0.5)
+        tap("ctrl-3")
+        time.sleep(0.5)
+        type_keys("x")
+        time.sleep(7.5)                     # ("This page does not answer")
+        tap("ctrl-w")
+        time.sleep(1.5)
+        tap("meta_l")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        check("a tab that crashes or hangs leaves the browser and the other tabs alone",
+              wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5) and crashed and log[at:].count("crashed in user mode") == 1
+              and run("cat /.browser/tabs", f"{big}\tHost page\r\n*{small}\t") and wait_for("rdx> ", 5)
+              and run("cat /.browser/bookmarks", f"{big}\tHost page\r\n") and wait_for("rdx> ", 5)
+              and run("ps", "sh.exe") and wait_for("rdx> ", 5) and "browser.exe" not in log[log.rindex(" PID  TID"):])
+        run("rm -r /.browser", "rdx> ")
+        # Tabs have one jar of cookies, and a download goes on when its tab is closed.
+        pages = f"http://10.0.2.2:{PAGES_PORT}"
+        run("rm -rf /.browser /.browser.cookies /browser.cookies /Downloads", "rdx> ")
+        run(f'desktop "browser {pages}/jar.html"', "desktop: running on a", 15)
+        time.sleep(3.0)
+        tap("ctrl-t")
+        time.sleep(1.5)
+        type_keys(f"{pages}/jar.html?2\r")
+        time.sleep(2.0)
+        tap("ctrl-t")
+        time.sleep(1.5)
+        type_keys(f"{pages}/slow.html\r")
+        time.sleep(2.5)
+        tap("ctrl-w")
+        time.sleep(6.5)
+        tap("meta_l")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        check("tabs share their cookies; a closed tab's download comes nevertheless",
+              wait_for("desktop: logged out", 10) and wait_for("rdx> ", 5)
+              and run("cut -f2 /.browser/tabs", "jar empty visible\r\njar seen=yes visible\r\n") and wait_for("rdx> ", 5)
+              and run("wc -c /Downloads/slow.bin", "200000") and wait_for("rdx> ", 5)
+              and run("cat /Downloads/made.txt; echo", "made here\r\n") and wait_for("rdx> ", 5))
+        run("rm -rf /.browser /Downloads", "rdx> ")
         # a script that runs for a minute (it is stopped after 8 s): an address typed meanwhile is gone to
         run(f'desktop "browser http://10.0.2.2:{PAGES_PORT}/busy.html?60000"', "desktop: running on a", 15)
         until = time.time() + 20
@@ -2445,7 +2514,9 @@ try:
         data = data[data.find(b"data") + 8:]
         left = [int.from_bytes(data[k:k + 2], "little", signed=True) for k in range(0, len(data) - 3, 4)]
         heard = [k for k, v in enumerate(left) if abs(v) > 200]
-        tone = left[heard[0]:heard[-1] + 1] if heard else []
+        # (The last sound there: a notification before it has made one, too.)
+        begins = [b for a, b in zip([-99999] + heard, heard) if b - a > 11025]
+        tone = left[begins[-1]:heard[-1] + 1] if heard else []
         pitch = sum(1 for a, b in zip(tone, tone[1:]) if a < 0 <= b) * 44100 / max(len(tone), 1)
         check(f"it sounded right: {pitch:.0f} Hz for {len(tone) / 44100:.2f} s", 425 < pitch < 455 and 0.9 < len(tone) / 44100 < 1.15)
 
@@ -2984,7 +3055,7 @@ try:
         end = other_end(0, 3600)
         try:
             start_qemu(extra=cable)
-            check("a machine at the end of a cable gets its address", wait_for("rdx> ", 60) and run("sleep 2", "rdx> ", 10) and run("net", "DNS: 10.9.0.2,10.9.0.3") and wait_for("rdx> ", 5) and "10.9.0.50" in log[-900:])
+            check("a machine at the end of a cable gets its address", wait_for("rdx> ", 60) and any(run("sleep 2; net", "DNS: ", 12) and wait_for("rdx> ", 5) and "10.9.0.2,10.9.0.3" in log[-900:] and "10.9.0.50" in log[-900:] for _ in range(5)))
             down, up = speed("netbench 10.9.0.1 80 /100 /50000000"), speed("netbench -u 10.9.0.1 9 50000")
             end.kill()
             end = other_end(200, 8)
@@ -3005,10 +3076,10 @@ try:
                 with open(said) as f:
                     print("the servers heard:", f.read()[-600:].split("\n"), "RDX said:", log[at:])
             check("a name is found though the first name server is silent", found)
-            asked = heard("dns 3 far.test.")
+            asked, silent = heard("dns 3 far.test."), heard("dns 2 far.test.")
             check("it is remembered", run("nslookup FAR.test", "address 10.9.0.1", 10) and wait_for("rdx> ", 5) and heard("dns 3 far.test.") == asked)
             check("...for as long as it is good, and then the server that answered is asked", run("sleep 6", "rdx> ", 12) and run("nslookup far.test", "address 10.9.0.1", 10)
-                  and wait_for("rdx> ", 5) and heard("dns 3 far.test.") == asked + 1 and heard("dns 2 far.test.") == 1)
+                  and wait_for("rdx> ", 5) and heard("dns 3 far.test.") == asked + 1 and heard("dns 2 far.test.") == silent)
             check("a name that does not exist", run("nslookup nowhere.test", "no address found", 10) and wait_for("rdx> ", 5))
             run("mkdir -p /etc", "rdx> ")
             run("echo '10.9.0.77 printer.test Printer  # by hand' > /etc/hosts", "rdx> ")

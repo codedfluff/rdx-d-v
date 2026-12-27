@@ -25,7 +25,8 @@
 #define GUI_SERVICE "desktop"
 
 /* Every message, each way, is exactly this 64-byte record. */
-#define GUI_TEXT 96
+#define GUI_TEXT 104 /* (a message is 128 bytes then, and a full connection holds whole ones only: there
+                         is room for one or for none, so nobody who asks first gets stuck half way) */
 #define GUI_PIECE (GUI_TEXT - 1)
 typedef struct {
     unsigned type;   /* MSG_... */
@@ -288,6 +289,12 @@ typedef struct {
 /* Have gui_next return 2 when one of these descriptors (up to 4; -1 for
    none) has something to read. Read it all then. */
 void gui_also(const int *fds, int count);
+#define GUI_ALSO 60 /* so many at most */
+/* For a program that stands between the desktop and others (web/tabs.c).
+   gui_server: connect to this name instead of the desktop (before anything
+   else). gui_forward: send a message as it is. */
+void gui_server(const char *name);
+void gui_forward(const gui_message *m);
 int gui_menu(gui_window *w, int x, int y, const gui_menu_item *items, int count);
 /* Have gui_next return this message again. */
 void gui_put_back(const gui_message *m);

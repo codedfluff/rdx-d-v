@@ -428,8 +428,14 @@ static u64 cache_trim(u64 most) {
 }
 
 /* When the browser starts, and ends. */
-static void cache_open(void) {
+static void cache_open(int is_tab) {
     sys_info s;
+    if (is_tab) { /* (whoever has the window has opened it, and keeps the count) */
+        cache_room = shared ? shared->cache_room : 0;
+        cache_writer_tid = cache_room ? thread_create(cache_writer, NULL) : -1;
+        if (cache_writer_tid < 0) cache_room = 0;
+        return;
+    }
     if (getenv("BROWSER_NO_CACHE") || sysinfo(&s) || !s.disk_capacity) return;
     u64 free_there = s.disk_capacity > s.disk_used ? s.disk_capacity - s.disk_used : 0;
     cache_room = free_there / 4 < CACHE_MOST ? free_there / 4 : CACHE_MOST;
@@ -441,6 +447,12 @@ static void cache_open(void) {
     cache_before = !text ? 0 : text[0] == '?' ? cache_trim(cache_room) : strtoull(text, NULL, 10);
     free(text);
     file_write(CACHE_SIZE, "?", 1);
+    if (shared) {
+        shared->cache_room = cache_room;
+        shared->cache_before = cache_before;
+        shared->counted = 1;
+        return; /* (it keeps nothing itself) */
+    }
     cache_writer_tid = thread_create(cache_writer, NULL);
     if (cache_writer_tid < 0) cache_room = 0;
 }
@@ -462,18 +474,24 @@ static void cache_forget(const char *url) {
     }
     cache_before = cache_trim(0);
     cache_added = 0;
+    if (shared) shared->cache_before = shared->cache_added = 0;
 }
 
-static void cache_close(void) {
+static void cache_close(int is_tab) {
     if (!cache_room) return;
     char text[32];
     mutex_lock(&cache_lock); /* what waits is written first */
     cache_ending = 1;
     cond_wake(&cache_news);
     mutex_unlock(&cache_lock);
-    thread_join(cache_writer_tid);
-    u64 all = cache_before + cache_added; /* (what was replaced is counted twice: then it is counted anew) */
+    if (cache_writer_tid >= 0) thread_join(cache_writer_tid);
+    if (getenv("BROWSER_TRACE")) printf("[cache] %d used, %d still right, %llu bytes kept\n", cache_used, cache_renewed, cache_added);
+    if (is_tab) {
+        __sync_fetch_and_add(&shared->cache_added, cache_added);
+        return;
+    }
+    if (shared && !shared->counted) return; /* (a tab crashed: the next browser counts anew) */
+    u64 all = shared ? shared->cache_before + shared->cache_added : cache_before + cache_added; /* (what was replaced is counted twice: then it is counted anew) */
     if (all > cache_room) all = cache_trim(cache_room);
     file_write(CACHE_SIZE, text, (size_t)snprintf(text, sizeof(text), "%llu", all));
-    if (getenv("BROWSER_TRACE")) printf("[cache] %d used, %d still right, %llu bytes kept\n", cache_used, cache_renewed, cache_added);
 }
