@@ -58,7 +58,7 @@ static int mix_read(const char *text) {
     if (strcmp(who, mic_users)) {
         int room = !who[0] != !mic_users[0];
         strcpy(mic_users, who);
-        if (room) touched(0, work_height(), screen.width, TASKBAR_H); /* (everything there moves) */
+        if (room) touched(0, bar_place(), screen.width, TASKBAR_H); /* (everything there moves) */
         changed = 1;
     }
     return changed;

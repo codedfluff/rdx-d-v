@@ -45,7 +45,7 @@ int gui_menu(gui_window *w, int x, int y, const gui_menu_item *items, int count)
     memset(under.pixels, 0, (size_t)under.stride * (size_t)bh * 4);
     blit(&under, 0, 0, &w->pixels, bx, by, bw, bh);
 
-    int on = -1, chosen = -1, buttons = MOUSE_RIGHT, moved = 0;
+    int on = -1, chosen = -1, buttons = gui_held, moved = 0; /* (whichever opened it is still down: its movements are no clicks) */
     u64 opened = uptime_ms();
     for (int open = 1; open;) {
         blit(&w->pixels, bx, by, &under, 0, 0, bw, bh);

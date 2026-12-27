@@ -198,10 +198,10 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 9.7 Clipboard: pictures and formatted text, history kept, pinned entries (M)
 - [x] 9.8 Screenshot tool: part, window, delay, draw on it; screen recording to video (M)
 - [ ] 9.9 Pointer themes and pointers for sizing, text and links (S)
-- [ ] 9.10 Slide show, a different picture per desktop, living backgrounds (S)
-- [ ] 9.11 Taskbar at any side, small icons, hides by itself (S)
+- [ ] 9.10 Slide show, a different picture per desktop, living backgrounds (S) (slide show and a picture per desktop are there; nothing living yet)
+- [ ] 9.11 Taskbar at any side, small icons, hides by itself (S) (hiding and icons without titles are there; other sides are not)
 - [ ] 9.12 Tiling mode, as in i3 and Hyprland, per desktop (M)
-- [ ] 9.13 Shortcuts you can change; a list of them on Super+/ (M)
+- [x] 9.13 Shortcuts you can change; a list of them on Super+/ (M)
 - [ ] 9.14 Sheets that slide down for "Save?", a common colour and font chooser, a print window (M)
 - [x] 9.15 Undo in Files; copying with pause, speed graph and "replace or keep both?" (M)
 - [x] 9.16 Files: tabs, two panes, tags, picture and document previews, bulk rename (M)
@@ -389,3 +389,6 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27, 10.17 games: Chess (own rules and opponent, six strengths, hints, PGN and FEN on the clipboard), FreeCell with the well-known numbered deals, Snake, 2048 (Mines had its sizes already). The chess rules give the known number of ways to play for six hard positions (up to 4.9 million each); 111,454 moves by chance written, read and hashed right; it finds its mates. How strong it is against other programs was not measured; no clock, no opening book.
 - 2026-12-27, 3.11 tasks at set times: the service `cron` and the command `tasks` ("daily 7:30", "every 15m", "weekdays 8:00", or five fields); everybody's run with their own rights, what was missed while the machine was off is done once after the start. 42 times checked. Not tried: the change to summer time; there is no window for them yet.
 - 2026-12-27, 10.8 Photos: all pictures by month (small ones made by two threads and kept), albums, favourites, slide show; crop with shapes, straighten, nine corrections, eight styles, "By itself"; saving puts the old picture in the Trash. A JPEG writer (as good as libjpeg at the same size: 25 comparisons), the camera's details read and kept, pictures held upright now stand upright in every program. 60 sequences of turning, mirroring and cropping exact to the pixel; 146,000 fuzz tries, nothing found. Not there: pictures over 16 million pixels (many phones), raw files, HEIC, red eyes, a map of the places; thousands of pictures were not tried.
+- 2026-12-27, 9.13 shortcuts: twenty things the desktop does can be put on other keys, and any program, file or address on keys of its own (`keys`, from the list on Super+/, the Control panel or the start menu). Fixed stay the arrows, numbers, Super+Space, Alt+Tab, Alt+F4, Escape and Ctrl+Alt+Delete. Not tried: other keyboard layouts than the US one.
+- 2026-12-27, part of 9.11: the taskbar can hide by itself (windows then have the whole screen; it comes at the lower edge and with its menus) and can show only icons. Other sides of the screen: still open, many places count on the bottom.
+- 2026-12-27, part of 9.10: a background of one's own can go through its folder (every minute to every day) and be another one on each desktop; read by a thread, made smaller with the mean of its pixels. Found on the way: the button "Your own picture" of the Control panel had done nothing since 2026-12-25 (its number was taken for a search result), and menus opened by the left button closed when the mouse moved before it was let go. Both fixed.

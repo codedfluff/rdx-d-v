@@ -81,7 +81,7 @@ static const struct { const char *name, *words; int page; } SETTINGS[] = {
     {"USB devices", "flash drive stick plugged", PAGE_USB}, {"Eject the USB drive", "remove unplug safely flash stick", PAGE_USB},
     {"Disk space", "storage full free drive", PAGE_STORAGE}, {"Screen resolution", "display mode pixels size monitor", PAGE_DISPLAY},
     {"Shut down or restart", "power off reboot turn", PAGE_POWER}, {"Screen goes black when idle", "blank sleep timeout power saving", PAGE_POWER},
-    {"Keyboard layout", "language german french spanish russian accents dvorak keys switch", PAGE_INPUT}, {"Key repeat", "keyboard hold delay rate", PAGE_INPUT},
+    {"Keyboard layout", "language german french spanish russian accents dvorak keys switch", PAGE_INPUT}, {"Key repeat", "keyboard hold delay rate", PAGE_INPUT}, {"Keyboard shortcuts", "keys change own hotkey super", PAGE_INPUT},
     {"Pointer speed", "mouse cursor fast slow", PAGE_INPUT}, {"Double-click speed", "mouse", PAGE_INPUT}, {"Wheel speed", "mouse scroll", PAGE_INPUT},
     {"Volume", "sound loud quiet mute speaker", PAGE_SOUND}, {"Test the sound", "speaker sound card beep", PAGE_SOUND}, {"Volume of single programs", "mixer sound loud mute", PAGE_SOUND},
     {"Microphone", "record privacy hear listen", PAGE_SOUND},
@@ -92,7 +92,7 @@ static const struct { const char *name, *words; int page; } SETTINGS[] = {
     {"Text size", "larger bigger letters font read small eyes", PAGE_SEEING}, {"Icon size", "larger bigger desktop icons small", PAGE_SEEING},
     {"Pointer size", "larger bigger mouse cursor arrow", PAGE_SEEING}, {"Magnifier", "zoom larger bigger screen", PAGE_SEEING},
     {"Start the desktop at boot", "startup console autostart", PAGE_DESKTOP}, {"Windows open again after a restart", "session restore reopen startup", PAGE_DESKTOP}, {"Lock screen password", "security lock", PAGE_DESKTOP},
-    {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP}, {"Accounts", "users login password people family guest administrator", PAGE_ACCOUNTS},
+    {"Taskbar that hides", "auto hide panel icons only titles", PAGE_DESKTOP}, {"Lock after a while", "timeout security idle", PAGE_DESKTOP}, {"Your name", "user account start menu", PAGE_DESKTOP}, {"Accounts", "users login password people family guest administrator", PAGE_ACCOUNTS},
     {"Change your password", "account login security", PAGE_ACCOUNTS},
     {"Uninstall a program", "remove delete apps installed package size", PAGE_PROGRAMS}, {"Services", "background start boot daemon server", PAGE_SERVICES},
 };
@@ -127,6 +127,7 @@ enum {
     ID_LAYOUT = 800,     /* + layout, of those in use */
     ID_LAYOUT_ALL = 820, /* + layout, of all */
     ID_LAYOUT_LIST = 900,
+    ID_SHORTCUTS = 901,
     ID_BLANK = 95,       /* + choice */
     ID_PAGE = 100,       /* + page */
     ID_DEVICE = 200,     /* + row */
@@ -137,7 +138,7 @@ enum {
     ID_ACCENT = 620,     /* + colour */
     ID_GLASS = 640,      /* + colour */
     ID_DARK = 660,       /* + 0 light, 1 dark */
-    ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN, ID_MOTION, ID_SESSION,
+    ID_GLASS_SAME = 670, ID_CLEAR, ID_THEME_SAVE, ID_THEME_OPEN, ID_MOTION, ID_SESSION, ID_BAR_HIDES, ID_BAR_ICONS,
     ID_ACCOUNT = 700,    /* + row */
     ID_ACCOUNT_PASSWORD = 720, ID_ACCOUNT_OPEN, ID_ACCOUNT_PICTURE, ID_ACCOUNT_KIND, ID_ACCOUNT_REMOVE, ID_ACCOUNT_ADD, ID_ACCOUNT_ADMIN, ID_ACCOUNT_GUEST, ID_ACCOUNT_TAKE, ID_ACCOUNT_RESTART, ID_ACCOUNT_LAST,
 };
@@ -1165,6 +1166,7 @@ static void draw_input(canvas *c) {
     put(c, LEFT, 355, "Wheel", C_TEXT);
     choices(c, LEFT + 150, 350, WHEEL_NAMES, 3, wheel_speed - 1, ID_WHEEL);
     ui_paragraph(c, LEFT, 400, ROOM, "Changes take effect at once and are kept for the next boot. With several keyboard layouts, Super+Space goes to the next.", UI_SIZE, C_DIM);
+    button(c, LEFT, 446, 180, "Keyboard shortcuts...", ID_SHORTCUTS, 1);
 }
 
 static void input_click(int id) {
@@ -1206,6 +1208,8 @@ static void input_click(int id) {
             else layout_now = id - ID_LAYOUT;
         } else if (id >= ID_LAYOUT_ALL && id < ID_LAYOUT_ALL + all_count) {
             layout_toggle(&all_layouts[id - ID_LAYOUT_ALL]);
+        } else if (id == ID_SHORTCUTS) {
+            gui_launch("keys");
         } else if (id == ID_LAYOUT_LIST) {
             layout_list = !layout_list;
         } else if (id >= ID_WHEEL && id < ID_WHEEL + 3) {
@@ -1554,10 +1558,13 @@ static const char *AFTER_NAMES[] = {"Never", "5 min", "15 min", "30 min"};
 #define AFTER_COUNT 4
 
 static int session_on = 1; /* windows come back after a restart */
+static int bar_hides, bar_icons;
 
 static void load_desktop(void) {
     char text[64];
     session_on = gui_setting("session", text, sizeof(text)) != 0 || atoi(text);
+    bar_hides = gui_setting("taskbar_hides", text, sizeof(text)) == 0 && atoi(text);
+    bar_icons = gui_setting("taskbar_icons", text, sizeof(text)) == 0 && atoi(text);
     if (gui_setting("wallpaper", own_picture, sizeof(own_picture)) != 0) own_picture[0] = 0;
     background = gui_setting("background", text, sizeof(text)) == 0 ? atoi(text) : DESKTOP_BACKGROUND_FIRST;
     if (background < 0 || background >= DESKTOP_BACKGROUNDS) background = DESKTOP_BACKGROUND_FIRST;
@@ -1651,6 +1658,10 @@ static void draw_desktop(canvas *c) {
     heading(c, 150, "Start-up");
     tick(c, LEFT, 182, "Start the desktop when RDX boots", autostart, 0, ID_AUTOSTART);
     tick(c, LEFT, 206, "Open the windows again that were open before a restart", session_on, 0, ID_SESSION);
+
+    heading(c, 466, "Taskbar");
+    tick(c, LEFT, 498, "It hides by itself, and comes when the pointer touches the lower edge", bar_hides, 0, ID_BAR_HIDES);
+    tick(c, LEFT, 522, "Only icons, without the windows' titles", bar_icons, 0, ID_BAR_ICONS);
 
     heading(c, 240, "You and the lock screen");
     if (user_id()) {
@@ -2065,6 +2076,9 @@ static void theme_click(int id) {
         load_seeing();
     } else if (id == ID_SESSION) {
         look_set("session", session_on ? 0 : -1);
+    } else if (id == ID_BAR_HIDES || id == ID_BAR_ICONS) {
+        look_set(id == ID_BAR_HIDES ? "taskbar_hides" : "taskbar_icons", (id == ID_BAR_HIDES ? bar_hides : bar_icons) ? -1 : 1);
+        load_desktop();
     } else if (id == ID_MOTION) {
         look_set("motion", !window_motion);
     } else if (id == ID_GLASS_SAME) {
@@ -2288,6 +2302,29 @@ static void click(int x, int y) {
         char text[8];
         int on = gui_setting("sounds", text, sizeof(text)) != 0 || atoi(text);
         if (gui_setting_set("sounds", on ? "0" : "1") == 0) gui_settings_changed();
+    } else if (id == ID_OWN_PICTURE) {
+        char path[256], now[20];
+        if (own_picture[0]) { /* there is one: what about it? */
+            static const int MINUTES[] = {0, 1, 10, 60, 1440};
+            static const char *const NAMES[] = {"Only this one", "Another of its folder every minute", "... every ten minutes", "... every hour", "... every day"};
+            int minutes = gui_setting("wallpaper_minutes", now, sizeof(now)) == 0 ? atoi(now) : 0, each = gui_setting("wallpaper_each", now, sizeof(now)) == 0 && atoi(now);
+            gui_menu_item items[9] = {{"Another picture...", NULL, ICON_PICTURE, 0}, {NULL, NULL, 0, 0}};
+            for (int i = 0; i < 5; i++) items[2 + i] = (gui_menu_item){NAMES[i], minutes == MINUTES[i] ? "\xE2\x9C\x93" : NULL, 0, 0};
+            items[7] = (gui_menu_item){NULL, NULL, 0, 0};
+            items[8] = (gui_menu_item){"A different one on each desktop", each ? "\xE2\x9C\x93" : NULL, 0, 0};
+            int k = gui_menu(win, LEFT + ROOM - 270, HEAD + 42, items, 9);
+            if (k >= 2 && k <= 6) look_set("wallpaper_minutes", k == 2 ? -1 : MINUTES[k - 2]);
+            if (k == 8) look_set("wallpaper_each", each ? -1 : 1);
+            if (k) return;
+        }
+        strcpy(path, home_path("Pictures/"));
+        if (!gui_choose_file(win, draw, 0, " .png .jpg .jpeg .gif .bmp .ppm .webp", path, sizeof(path))) return;
+        if (strlen(path) >= sizeof(own_picture) || gui_setting_set("wallpaper", path) < 0) {
+            say(C_BAD, "Could not use that picture");
+        } else {
+            strcpy(own_picture, path);
+            gui_settings_changed();
+        }
     } else if (id == ID_CLEAR) {
         clear_dragging = 1;
         clear_to(x);
@@ -2331,16 +2368,6 @@ static void click(int x, int y) {
         else {
             own_picture[0] = 0;
             gui_setting_set("wallpaper", NULL);
-            gui_settings_changed();
-        }
-    } else if (id == ID_OWN_PICTURE) {
-        char path[256];
-        strcpy(path, home_path("Pictures/"));
-        if (!gui_choose_file(win, draw, 0, " .png .jpg .jpeg .gif .bmp .ppm .webp", path, sizeof(path))) return;
-        if (strlen(path) >= sizeof(own_picture) || gui_setting_set("wallpaper", path) < 0) {
-            say(C_BAD, "Could not use that picture");
-        } else {
-            strcpy(own_picture, path);
             gui_settings_changed();
         }
     } else if (id >= ID_FIELD && id < ID_FIELD + 10) {

@@ -175,7 +175,7 @@ static int size_edges, size_x, size_y;
 /* The window whose edge is at a point (and which edges), or -1. */
 static int edge_at(int px, int py, int *edges) {
     *edges = 0;
-    if (py >= work_height()) return -1;
+    if (py >= bar_top()) return -1;
     for (int i = window_count - 1; i >= 0; i--) {
         const Window *w = &windows[order[i]];
         if (!shown(w)) continue;
@@ -246,6 +246,7 @@ static void show_desk(int which) {
     dragging = sizing = mouse_target = -1;
     if (focused >= 0) set_focus(-1);
     desk = which;
+    if (backgrounds_differ()) make_wallpaper();
     if (top_visible() >= 0) set_focus(top_visible());
     touched(0, 0, screen.width, screen.height);
 }

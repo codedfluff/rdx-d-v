@@ -254,41 +254,43 @@ static void draw_wait(canvas *v, int ox, int oy) {
 
 static int help_open;
 
-static const char *HELP[][2] = {
+/* What keys do; with a name from KEY_ACTIONS (keys.h) the keys are those that
+   the person chose. */
+static const char *HELP[][3] = {
     {"Super", "Start menu (then type to search)"},
-    {"Super + R", "Run something by its name"},
-    {"Super + X", "Tools for looking after the computer"},
-    {"Super + arrows", "Snap the window: halves, quarters, all"},
-    {"Super + Z", "Share the screen between windows"},
-    {"Alt + Tab", "Switch windows"},
-    {"Alt + F4", "Close the window"},
-    {"Super + Tab", "All windows and desktops"},
-    {"Super + D", "Show the desktop, and back"},
-    {"Super + 1 to 9", "The program at that place on the taskbar"},
-    {"Ctrl + Super + 1 to 4", "Go to that desktop"},
-    {"Super + Shift + 1 to 4", "Send the window to that desktop"},
-    {"Ctrl + Super + left/right", "The desktop before or after"},
-    {"Super + A", "Quick settings"},
-    {"Super + V", "What was copied lately, to paste again"},
-    {"Super + E", "Files"},
-    {"Super + T, Ctrl + Alt + T", "Terminal"},
-    {"Super + B", "Web browser"},
-    {"Super + I", "Control panel"},
-    {"Ctrl + Shift + Esc", "Task manager"},
-    {"Super + .", "Emoji and other characters"},
-    {"Super + Space", "The next keyboard layout"},
-    {"Super + L", "Lock"},
-    {"Super + F1", "Help"},
+    {"Super+R", "Run something by its name", "run"},
+    {"Super+X", "Tools for looking after the computer", "tools"},
+    {"Super+arrows", "Snap the window: halves, quarters, all"},
+    {"Super+Z", "Share the screen between windows", "layouts"},
+    {"Alt+Tab", "Switch windows"},
+    {"Alt+F4", "Close the window"},
+    {"Super+Tab", "All windows and desktops", "overview"},
+    {"Super+D", "Show the desktop, and back", "desktop"},
+    {"Super+1 to 9", "The program at that place on the taskbar"},
+    {"Ctrl+Super+1 to 4", "Go to that desktop"},
+    {"Super+Shift+1 to 4", "Send the window to that desktop"},
+    {"Ctrl+Super+left/right", "The desktop before or after"},
+    {"Super+A", "Quick settings", "quick"},
+    {"Super+V", "What was copied lately, to paste again", "clipboard"},
+    {"Super+E", "Files", "files"},
+    {"Super+T, Ctrl+Alt+T", "Terminal", "terminal"},
+    {"Super+B", "Web browser", "browser"},
+    {"Super+I", "Control panel", "control"},
+    {"Ctrl+Shift+Esc", "Task manager"},
+    {"Super+.", "Emoji and other characters", "emoji"},
+    {"Super+Space", "The next keyboard layout"},
+    {"Super+L", "Lock", "lock"},
+    {"Super+F1", "Help", "help"},
     {"Print Screen", "Save a picture of the screen"},
-    {"Alt + Print Screen", "Save a picture of the window"},
-    {"Super + Shift + S", "Picture or video of a part, a window or all"},
-    {"Super + plus, minus, 0", "Magnify the screen: more, less, off"},
-    {"Super + /", "This list"},
+    {"Alt+Print Screen", "Save a picture of the window"},
+    {"Super+Shift+S", "Picture or video of a part, a window or all", "snip"},
+    {"Super+plus, minus, 0", "Magnify the screen: more, less, off"},
+    {"Super+/", "This list", "list"},
 };
 #define HELP_COUNT (int)(sizeof(HELP) / sizeof(HELP[0]))
 #define HELP_W 600
 #define HELP_ROW 21
-#define HELP_H (HELP_COUNT * HELP_ROW + 64)
+#define HELP_H (HELP_COUNT * HELP_ROW + 88)
 
 static void set_help(int open) {
     help_open = open;
@@ -302,9 +304,12 @@ static void draw_help(canvas *v, int ox, int oy) {
     ui_text(v, x + 52, y + 14, "Keyboard shortcuts", 15, 1, UI_DARK);
     ui_box(v, x + 20, y + 42, HELP_W - 40, 1, 0, UI_LINE, UI_LINE);
     for (int i = 0; i < HELP_COUNT; i++) {
-        text_at(v, x + 20, y + 52 + i * HELP_ROW, HELP[i][0], UI_ACCENT);
+        char keys[60];
+        if (HELP[i][2]) keys_for(key_choice, key_choices, HELP[i][2], keys);
+        text_at(v, x + 20, y + 52 + i * HELP_ROW, !HELP[i][2] ? HELP[i][0] : keys[0] ? keys : "(none)", UI_ACCENT);
         text_at(v, x + 250, y + 52 + i * HELP_ROW, HELP[i][1], UI_DARK);
     }
+    text_at(v, x + 20, y + HELP_H - 28, "Click here to change them, or to give a program its own", UI_ACCENT);
 }
 
 /* ---- keys that are the desktop's own, whatever window is in front ---- */
@@ -326,9 +331,44 @@ static void only_this(int slot) {
         if (windows[i].used && i != slot && shown(&windows[i])) minimize(i);
 }
 
+/* What the person can put on other keys. */
+static void key_action(const char *does) {
+    int window = focused >= 0 && windows[focused].used;
+#define DOES(id) (!strcmp(does, "@" id))
+    if (does[0] == '/' && !strchr(does, ' ')) { if (gui_open(does) < 0) launch(does); }
+    else if (does[0] != '@') launch(does);
+    else if (DOES("files") || DOES("terminal") || DOES("browser") || DOES("control") || DOES("help")) launch(does + 1);
+    else if (DOES("run")) run_box();
+    else if (DOES("list")) set_help(!help_open);
+    else if (DOES("tools")) set_menu(0), popup_for_tools();
+    else if (DOES("overview")) set_overview(1);
+    else if (DOES("desktop")) show_desktop();
+    else if (DOES("only")) { if (window) only_this(focused); }
+    else if (DOES("layouts")) { if (window) open_layouts(focused); }
+    else if (DOES("quick")) open_panel(TRAY_QUICK);
+    else if (DOES("notices")) open_panel(TRAY_CLOCK);
+    else if (DOES("clipboard")) set_clips(!clips_open);
+    else if (DOES("emoji")) set_emoji(!emo_open);
+    else if (DOES("snip")) snip_start();
+    else if (DOES("lock")) lock_screen();
+    else if (DOES("display")) launch("control display");
+    else if (DOES("seeing")) launch("control seeing");
+}
+
 /* 1 if the key was one of them. */
 static int desktop_key(int key) {
     int super = mods & MOD_SUPER, window = focused >= 0 && windows[focused].used;
+    if (catching >= 0) {
+        if (catching == focused && window && windows[catching].id == catching_id) return key == KEY_SUPER;
+        catching = -1;
+    }
+    if (super || (mods & MOD_ALT)) {
+        const char *does = keys_do(key_choice, key_choices, key, mods);
+        if (does) {
+            key_action(does);
+            return 1;
+        }
+    }
     if (key == KEY_SUPER) {
         set_menu(!menu_open);
         return 1;
@@ -393,43 +433,15 @@ static int desktop_key(int key) {
         if (key == '1' + i && (mods & MOD_CTRL)) show_desk(i);
         else if ((key == '1' + i || key == SHIFTED[i]) && window) move_to_desk(focused, i);
     }
-    if (key == '\t' && !(mods & MOD_CTRL)) {
-        set_overview(1);
-        return 1;
-    }
-    if (key == KEY_F1) {
-        launch("help");
-        return 1;
-    }
-    if (key == KEY_HOME) {
-        if (window) only_this(focused);
-        return 1;
-    }
     if (key < 32 && key > 0) key += 'a' - 1; /* (Ctrl held too) */
     switch (tolower(key)) {
-    case 'd': case 'm': show_desktop(); break;
-    case 'a': open_panel(TRAY_QUICK); break;
-    case 'z': if (window) open_layouts(focused); break;
-    case 'v': set_clips(!clips_open); break;
-    case '.': case ';': set_emoji(!emo_open); break;
-    case 'e': launch("files"); break;
-    case 't': launch("terminal"); break;
-    case 'b': launch("browser"); break;
-    case 'i': launch("control"); break;
-    case 'l': lock_screen(); break;
-    case 'r': run_box(); break;
-    case 'x': set_menu(0); popup_for_tools(); break;
-    case 'n': open_panel(TRAY_CLOCK); break;
-    case 'p': launch("control display"); break;
-    case 'u': launch("control seeing"); break;
-    case 's':
-        if (mods & MOD_SHIFT) snip_start();
-        else set_menu(1);
-        break;
+    case 'm': show_desktop(); break; /* (second keys for the same; the first ones are in KEY_ACTIONS) */
+    case ';': set_emoji(!emo_open); break;
+    case 's': set_menu(1); break;
     case '+': case '=': zoom_step(1); break;
     case '-': case '_': zoom_step(-1); break;
     case '0': zoom_step(0); break;
-    case '/': case '?': set_help(!help_open); break;
+    case '?': set_help(!help_open); break;
     }
     return 1; /* (nothing typed with Super held is for a window) */
 }

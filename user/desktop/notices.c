@@ -111,7 +111,7 @@ static int toast_h(const Toast *t) {
 static void touch_toasts(void) {
     int h = 0;
     for (int i = 0; i < toast_count; i++) h += toast_h(&toasts[i]) + 10;
-    touched(screen.width - TOAST_W - 24, work_height() - h - 12, TOAST_W + 24, h + 12 + CARD_SHADOW);
+    touched(screen.width - TOAST_W - 24, bar_place() - h - 12, TOAST_W + 24, h + 12 + CARD_SHADOW);
 }
 
 static void remove_toast(int i) {
@@ -122,7 +122,7 @@ static void remove_toast(int i) {
 
 /* Where toast i is (the newest is at the bottom). */
 static void toast_rect(int i, int *x, int *y, int *w, int *h) {
-    int bottom = work_height() - 8;
+    int bottom = bar_place() - 8;
     for (int k = toast_count - 1; k > i; k--) bottom -= toast_h(&toasts[k]) + 10;
     *w = TOAST_W;
     *h = toast_h(&toasts[i]);

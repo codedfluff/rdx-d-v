@@ -1874,6 +1874,64 @@ try:
               and run("photos --info /Trash/held.jpg", "300 x 400\r\n") and wait_for("rdx> ", 5)
               and run("cat /albums.cfg", "[Favourites]\r\n/Pictures/trip/held.jpg\r\n") and wait_for("rdx> ", 5))
         run("rm -r /Pictures /Trash /albums.cfg /.photos /o.jpg", "rdx> ", 5)
+        # Keys of one's own: a command on Ctrl+Alt+K; Lock on Super+E takes them from Files.
+        check("shortcuts can be changed: what had the keys has none, and those that cannot be are refused",
+              run("keys --set Super+E @lock", '"Files" had these keys; now it has none.') and wait_for("rdx> ", 5)
+              and run("keys --list", "none                 @files") and wait_for("Super+E              @lock", 5) and wait_for("rdx> ", 5)
+              and run("keys --set Super+Shift+E @files; keys --set k calc", "Hold Super, or Ctrl and Alt together") and wait_for("rdx> ", 5)
+              and run("keys --reset; keys --set Ctrl+Alt+K write /pressed.txt yes; cat /shortcuts.cfg", "Ctrl+Alt+K\twrite /pressed.txt yes\r\n") and wait_for("rdx> ", 5))
+        run("desktop terminal", "desktop: running on a", 15)
+        time.sleep(2.5)
+        tap("ctrl-alt-k")
+        time.sleep(2.5)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("a key of one's own starts its command", run("cat /pressed.txt", "\nyes") and wait_for("rdx> ", 5))
+        run("keys --reset; rm /pressed.txt", "rdx> ", 5)
+        # The Control panel: a picture of one's own as the background, another one on each desktop.
+        run("mkdir /Pictures; cp /held.jpg /Pictures/a.jpg; cp /held.jpg /Pictures/b.jpg", "rdx> ", 5)
+        run('desktop "control desktop"', "desktop: running on a", 15)
+        time.sleep(3.0)
+        click_at(854, 149)                  # Your own picture: the window to choose one
+        time.sleep(1.5)
+        type_keys("/Pictures/a.jpg\r")
+        time.sleep(2.0)
+        click_at(854, 149)                  # ...and now a menu; its last line
+        time.sleep(1.0)
+        tap("up")
+        tap("ret")
+        time.sleep(1.5)
+        tap("ctrl-meta_l-right")
+        time.sleep(1.5)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("a background of one's own by mouse, another one on each desktop",
+              run("cat ~/desktop.cfg", "wallpaper=/Pictures/a.jpg") and wait_for("wallpaper_each=1", 3) and wait_for("rdx> ", 5))
+        run("rm -r /Pictures; grep -v wallpaper ~/desktop.cfg > /d.cfg; cp /d.cfg ~/desktop.cfg; rm /d.cfg", "rdx> ", 5)
+        # A taskbar that hides leaves its place to the windows, and comes at the lower edge.
+        rows = []
+        for hides in "01":
+            run(f"echo taskbar_hides={hides} >> ~/desktop.cfg", "rdx> ", 5)
+            run("desktop terminal", "desktop: running on a", 15)
+            time.sleep(2.0)
+            tap("meta_l-up")
+            time.sleep(1.0)
+            type_keys("tty size > /tty.txt\r")
+            time.sleep(1.0)
+            click_at(38, 799 if hides == "1" else 783)  # (the edge brings it, and the start button is there, too)
+            type_keys("log out\r")
+            wait_for("desktop: logged out", 10)
+            wait_for("rdx> ", 5)
+            begin = len(log)
+            run("cat /tty.txt; echo 'THE' END", "THE END\r\n", 5)
+            wait_for("rdx> ", 5)
+            rows += [int(n) for n in re.findall(r"\d+ (\d+)\r", log[begin:])[:1]]
+            run("grep -v taskbar_hides ~/desktop.cfg > /d.cfg; cp /d.cfg ~/desktop.cfg; rm /d.cfg /tty.txt", "rdx> ", 5)
+        check(f"a taskbar that hides leaves its place to the windows, and comes when the pointer is at the edge (rows: {rows})", len(rows) == 2 and rows[1] > rows[0])
         # Sound files of every kind: decoded, gone about in, found, played one after the other.
         check("MP3, FLAC, Ogg Vorbis and M4A are decoded, and gone about in to the sample",
               run("play -check snd1.mp3 snd2.flac snd3.ogg snd4.m4a snd5.mp3", "snd5.mp3: MP3, 26460 samples, loudness", 30) and wait_for("all right", 5) and wait_for("rdx> ", 5)

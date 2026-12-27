@@ -31,12 +31,14 @@
    if there is no screen, or if a desktop is running already. */
 #include "accounts.h"
 #include "finder.h"
+#include "keys.h"
 #include "gui.h"
 #include "oneline.h"
 #include "png.h"
 #include "ui.h"
 #include "sums.h"
 #include "image.h"
+#include "photo.h"
 #include "worldtime.h"
 #include "fileops.h"
 #include "package.h"
@@ -199,12 +201,20 @@ static App APPS[] = {
 #define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))
 
 static void load_settings(void);
+static void bar_set(int hides);
+static void bar_look(void);
+static KeyChoice key_choice[KEY_CHOICES]; /* (read with the settings; see shot.c) */
+static int key_choices;
+static int catching = -1;                 /* the window that gets all keys while it is in front (keys.c) */
+static unsigned catching_id;
 static void tell_theme(void);
 static void load_icons(void);
 static void make_wallpaper(void);
 static void lock_screen(void);
 static void redraw(void);
 static int locked_now(void);
+static int backgrounds_differ(void); /* (slides.c) */
+static int blanked;                   /* the screen is black until the next input */
 static int overview_now(void);
 /* (motion.c) */
 static void motion_appear(int slot);
@@ -284,7 +294,17 @@ static int full_now(void) {
     return 0;
 }
 
-static int work_height(void) { return full_now() ? screen.height : screen.height - TASKBAR_H; }
+/* The taskbar can hide by itself: then windows have the whole screen, and it
+   comes over them while the pointer is at the lower edge or something of its
+   own is open. */
+static int bar_hides, bar_out, bar_icons; /* bar_icons: no titles on its buttons */
+static u64 bar_until;                     /* it stays that long after the pointer has left */
+/* As far down windows may go. */
+static int work_height(void) { return full_now() || bar_hides ? screen.height : screen.height - TASKBAR_H; }
+/* Where the taskbar begins now (screen.height: it is not there), and where
+   it is when it is there (menus and notifications stand on it). */
+static int bar_top(void) { return full_now() || (bar_hides && !bar_out) ? screen.height : screen.height - TASKBAR_H; }
+static int bar_place(void) { return full_now() ? screen.height : screen.height - TASKBAR_H; }
 
 static void outer_rect(const Window *w, int *x, int *y, int *width, int *height) {
     if (w->full) {
@@ -647,6 +667,10 @@ static void handle_message(int client, const gui_message *m) {
             touch_taskbar();
         }
         break;
+    case MSG_CATCH:
+        if (slot >= 0 && m->a) catching = slot, catching_id = m->window;
+        else if (slot == catching) catching = -1;
+        break;
     case MSG_HOVER:
         if (slot >= 0) windows[slot].hover = 1;
         break;
@@ -930,7 +954,6 @@ static int clock24 = 1;          /* the clock: 24-hour, or 12-hour with am/pm */
 static int double_click_ms = 450; /* how quick two clicks must be to count as a double click */
 static int wheel_speed = 1;      /* the wheel's steps are multiplied by this */
 static int blank_after;          /* minutes with no input before the screen goes black; 0: never */
-static int blanked;              /* the screen is black until the next input */
 
 /* The time where the person is, as the clock shows it: "14:02:11" or
    "2:02:11 pm" (with seconds), or "14:02" / "2:02 pm" (without). */
@@ -957,13 +980,17 @@ static int night; /* night light: 1 on, 2 in the evenings */
 static void load_settings(void) {
     char text[512];
     ui_theme_read();
+    key_choices = keys_load(key_choice);
     glass_color = gui_setting("glass", text, sizeof(text)) == 0 ? atoi(text) : ui_theme_accent();
     glass_clear = gui_setting("clear", text, sizeof(text)) == 0 ? atoi(text) : 50;
     if (glass_clear < 0 || glass_clear > 100) glass_clear = 50;
     if (gui_setting("wallpaper", text, sizeof(text)) != 0) text[0] = 0;
     text[sizeof(own_path) - 1] = 0;
     strcpy(own_path, text);
+    slides_settings();
     load_pins();
+    bar_icons = gui_setting("taskbar_icons", text, sizeof(text)) == 0 && atoi(text);
+    bar_set(gui_setting("taskbar_hides", text, sizeof(text)) == 0 && atoi(text));
     night = gui_setting("night", text, sizeof(text)) == 0 ? atoi(text) : 0;
     sounds_on = gui_setting("sounds", text, sizeof(text)) == 0 ? atoi(text) : 1;
     motion_on = gui_setting("motion", text, sizeof(text)) == 0 ? atoi(text) : 1;
@@ -1205,7 +1232,7 @@ static void show_popup(int x, int y) {
     int px, py, pw, ph;
     popup_rect(&px, &py, &pw, &ph);
     if (popup_x + pw > screen.width) popup_x = screen.width - pw;
-    if (popup_y + ph > work_height()) popup_y = y - ph; /* (above the pointer, e.g. over the taskbar) */
+    if (popup_y + ph > bar_top()) popup_y = y - ph; /* (above the pointer, e.g. over the taskbar) */
     if (popup_y < 0) popup_y = 0;
     popup_open = 1;
     popup_hover = -1;
@@ -1272,7 +1299,7 @@ static void popup_for_tools(void) {
     popup_add("Lock", ACT_LOCK);
     popup_add("Restart", ACT_RESTART);
     popup_add("Shut down", ACT_SHUT_DOWN);
-    show_popup(6, work_height() - 2);
+    show_popup(6, bar_place() - 2);
 }
 
 /* Ctrl+Alt+Delete */
@@ -1385,7 +1412,7 @@ static void popup_for_task(const Task *t, int x) {
     if (t->count) popup_add(NULL, ACT_NONE);
     if (t->count == 1) popup_window_items(t->windows[0]);
     else if (t->count) popup_add("Close all its windows", ACT_CLOSE_ALL);
-    show_popup(x, work_height() - 2);
+    show_popup(x, bar_place() - 2);
 }
 
 /* (a window going away takes its menu with it) */
@@ -1781,7 +1808,7 @@ static void draw_area(int x0, int y0, int x1, int y1, int first) {
     if (overview) draw_overview(&v, -x0, -y0);
     draw_zone(&v, -x0, -y0);
     draw_outline(&v, -x0, -y0);
-    if (!full_now()) draw_taskbar(&v, -x0, -y0);
+    if (bar_top() < screen.height) draw_taskbar(&v, -x0, -y0);
     if (menu_open) draw_menu(&v, -x0, -y0);
     if (popup_open) draw_popup(&v, -x0, -y0);
     if (icon_dragging) draw_drop_outline(&v, -x0, -y0);
@@ -1963,7 +1990,7 @@ static void window_press(int slot, int x, int y, int pressed, int now) {
 
 /* Tell the window under the pointer where it is, and the one it left. */
 static void tell_hover(int x, int y) {
-    int slot = y < work_height() && !menu_open && !popup_open && !switching && toast_at(x, y) < 0 ? window_at(x, y) : -1, px, py, pw, ph;
+    int slot = y < bar_top() && !menu_open && !popup_open && !switching && toast_at(x, y) < 0 ? window_at(x, y) : -1, px, py, pw, ph;
     if (peek_window_at(x, y, &px) >= 0) slot = -1;
     if (slot >= 0 && panel) {
         panel_rect(&px, &py, &pw, &ph);
@@ -1978,6 +2005,28 @@ static void tell_hover(int x, int y) {
     if (slot >= 0) send_to(windows[slot].client, MSG_MOUSE, windows[slot].id, x - windows[slot].x, y - windows[slot].y, 0, NULL);
 }
 
+/* The bar comes and goes. */
+static void bar_look(void) {
+    if (!bar_hides || locked) return;
+    int want = pointer_y >= (bar_out ? screen.height - TASKBAR_H - 4 : screen.height - 2) && mouse_target < 0 && dragging < 0 && sizing < 0;
+    want |= menu_open || panel || peek[0] || overview || (popup_open && bar_out);
+    if (want) bar_until = uptime_ms() + 500;
+    if (want != bar_out && (want || uptime_ms() > bar_until)) bar_out = want, touch_taskbar();
+}
+/* Windows that fill (a part of) the screen fill what there is now. */
+static void bar_set(int hides) {
+    if (hides == bar_hides) return;
+    bar_hides = hides, bar_out = 0;
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        Window *w = &windows[i];
+        int x, y, width, height;
+        if (!w->used || w->full || zone_of(w) == ZONE_NONE) continue;
+        zone_rect(zone_of(w), &x, &y, &width, &height);
+        resize_window(i, x + BORDER, y + TITLE_H + BORDER, width - 2 * BORDER, height - TITLE_H - 2 * BORDER);
+    }
+    touched(0, 0, screen.width, screen.height);
+}
+
 static void mouse_event(const input_event *e) {
     if (grab_mouse(e)) return;
     int x = e->x, y = e->y, now = (int)e->code & 7;
@@ -1985,7 +2034,7 @@ static void mouse_event(const input_event *e) {
     touch_pointer();
     /* Buttons light up under the pointer: redraw the title bars and the taskbar it crosses. */
     int before = window_at(pointer_x, pointer_y), after = window_at(x, y);
-    int bar_before = pointer_y >= work_height(), toast_before = toast_count && toast_at(pointer_x, pointer_y) >= 0;
+    int bar_before = pointer_y >= bar_top(), toast_before = toast_count && toast_at(pointer_x, pointer_y) >= 0;
     pointer_x = x;
     pointer_y = y;
     int edges;
@@ -1995,11 +2044,12 @@ static void mouse_event(const input_event *e) {
     if (before >= 0) touch_title(&windows[before]);
     if (after >= 0 && after != before) touch_title(&windows[after]);
     if (after >= 0) touch_title(&windows[after]);
-    light_icon(&icon_lit, after < 0 && y < work_height() && !locked && !menu_open && !popup_open && !snipping ? icon_at(x, y) : -1);
+    light_icon(&icon_lit, after < 0 && y < bar_top() && !locked && !menu_open && !popup_open && !snipping ? icon_at(x, y) : -1);
     if (toast_before || (toast_count && toast_at(x, y) >= 0)) touch_toasts(); /* (the little cross, the buttons) */
     if (clock_panel_open()) touch_panel();
     if (pressed) answer_left(); /* (a press on its line begins again) */
-    if (y >= work_height() || bar_before) touch_taskbar(); /* (its buttons light up too) */
+    bar_look();
+    if (y >= bar_top() || bar_before) touch_taskbar(); /* (its buttons light up too) */
     if (pressed) hide_tip();
     if (locked) {
         if (pressed && !lock_has_password) unlock();
@@ -2019,10 +2069,12 @@ static void mouse_event(const input_event *e) {
     }
     if (help_open && pressed) {
         set_help(0);
+        int hy = (work_height() - HELP_H) / 2;
+        if (inside(x, y, (screen.width - HELP_W) / 2, hy + HELP_H - 36, HELP_W, 36)) launch("keys");
         buttons = now;
         return;
     }
-    if (overview && y >= work_height() && pressed) set_overview(0); /* (and the taskbar gets it) */
+    if (overview && y >= bar_top() && pressed) set_overview(0); /* (and the taskbar gets it) */
     if (overview) {
         ov_mouse(x, y, pressed, released);
         buttons = now;
@@ -2091,8 +2143,8 @@ static void mouse_event(const input_event *e) {
         int mrx, mry, mrw, mrh;
         menu_rect(&mrx, &mry, &mrw, &mrh);
         if ((pressed & MOUSE_RIGHT) && !(menu_open && inside(x, y, mrx, mry, mrw, mrh))) { /* menus: the background, a taskbar button, a title bar */
-            int start, slot = y >= work_height() ? -1 : window_at(x, y), task = y >= work_height() ? taskbar_hit(x, &start) : -1;
-            if (y >= work_height() && start) {
+            int start, slot = y >= bar_top() ? -1 : window_at(x, y), task = y >= bar_top() ? taskbar_hit(x, &start) : -1;
+            if (y >= bar_top() && start) {
                 set_menu(0);
                 popup_for_tools();
                 buttons = now;
@@ -2106,7 +2158,7 @@ static void mouse_event(const input_event *e) {
                 buttons = now;
                 return;
             }
-            if (y < work_height() && slot < 0) {
+            if (y < bar_top() && slot < 0) {
                 set_menu(0);
                 set_focus(-1);
                 if (sticky_at(x, y) >= 0) popup_for_note(sticky_at(x, y), x, y);
@@ -2133,7 +2185,7 @@ static void mouse_event(const input_event *e) {
                 return;
             }
         }
-        if (y >= work_height()) {
+        if (y >= bar_top()) {
             if (pressed & (MOUSE_LEFT | MOUSE_MIDDLE)) taskbar_click(x, pressed & MOUSE_MIDDLE);
         } else {
             set_menu(0);
@@ -2202,7 +2254,7 @@ static void wheel_event(const input_event *e) {
         menu_hover(e->x, e->y);
         return;
     }
-    if (e->y >= work_height()) { /* over the volume: louder and quieter; over the desktops: through them */
+    if (e->y >= bar_top()) { /* over the volume: louder and quieter; over the desktops: through them */
         int what = tray_hit(e->x);
         if (what == TRAY_VOLUME) volume_key(e->dy < 0 ? KEY_VOLUME_UP : KEY_VOLUME_DOWN);
         else if (what >= TRAY_DESK) show_desk(desk + (e->dy < 0 ? -1 : 1));
@@ -2445,6 +2497,8 @@ int main(int argc, char **argv) {
         places_tick();
         stuck_tick();
         peek_tick();
+        bar_look();
+        slides_tick();
         files_tick();
         tip_tick();
         if (panel_until && uptime_ms() > panel_until) close_panel();

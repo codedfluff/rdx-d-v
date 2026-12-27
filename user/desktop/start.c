@@ -38,6 +38,7 @@ static const struct { const char *label, *words, *command; } PAGES[] = {
     {"Sound settings", "volume speaker mute loud", "control sound"},
     {"Date and time", "clock zone sync", "control time"},
     {"Help", "how to use manual guide keys shortcuts", "help"},
+    {"Keyboard shortcuts", "keys change own hotkey super program", "keys"},
     {"Welcome tour", "first start introduction new", "tour"},
     {"Run", "command execute start box", "run"},
     {"Themes", "colour color dark light glass", "control themes"},
@@ -344,7 +345,7 @@ static void menu_rect(int *x, int *y, int *w, int *h) {
     *w = MENU_W;
     *h = MENU_H;
     *x = 4;
-    *y = work_height() - *h - 3;
+    *y = bar_place() - *h - 3;
 }
 
 static void menu_place_rect(int i, int *x, int *y, int *w, int *h) {

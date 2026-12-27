@@ -123,7 +123,7 @@ static void task_rect(int task, int *x, int *w) {
     int idle = 0;
     for (int i = 0; i < task_count; i++) idle += !tasks[i].count;
     int busy = task_count - idle, room = tray_x() - (6 + START_W + 12) - idle * (PIN_W + TASK_GAP), wide = busy ? room / busy - TASK_GAP : TASK_W;
-    if (wide > TASK_W) wide = TASK_W;
+    if (wide > (bar_icons ? PIN_W + 4 : TASK_W)) wide = bar_icons ? PIN_W + 4 : TASK_W;
     if (wide < 30) wide = 30;
     *x = 6 + START_W + 12;
     for (int i = 0; i < task; i++) *x += (tasks[i].count ? wide : PIN_W) + TASK_GAP;
@@ -152,12 +152,12 @@ static int task_top(const Task *t) {
 }
 
 static void draw_taskbar(canvas *v, int ox, int oy) {
-    int y0 = work_height();
+    int y0 = bar_place();
     draw_glass(v, 0, y0, screen.width, TASKBAR_H, ox, oy, 0, 0, 0x60355F92, 0x480A1A2E);
     ui_box(v, ox, y0 + oy, screen.width, 1, 0, 0x40081426, 0x40081426);
     ui_box(v, ox, y0 + 1 + oy, screen.width, 1, 0, 0x90FFFFFF, 0x90FFFFFF);
     ui_box(v, ox, y0 + 2 + oy, screen.width, TASKBAR_H / 2 - 3, 0, gloss(0xC8FFFFFF), gloss(0xECFFFFFF));
-    int on_bar = pointer_y >= y0, start = 0, over = taskbar_hit(on_bar ? pointer_x : screen.width, &start);
+    int on_bar = pointer_y >= bar_top(), start = 0, over = taskbar_hit(on_bar ? pointer_x : screen.width, &start);
     int orb = TASKBAR_H - 4, bx = 6 + (START_W - orb) / 2 + ox, by = y0 + 2 + oy;
     if (menu_open || start) ui_shadow(v, bx + 8, by + 8, orb - 16, orb - 16, 1, 0);
     ui_icon(v, bx, by, orb, ICON_RDX);
@@ -193,7 +193,7 @@ static void draw_taskbar(canvas *v, int ox, int oy) {
                 ui_box(v, x + 1, y + 1, 3 + (bw - 5) * (windows[t->windows[k]].progress - 1) / 100, h - 2, 2, 0x5078E08C, 0x502FA84C);
                 break;
             }
-        ui_icon(v, x + 7, y0 + 8 + oy, 24, icon);
+        ui_icon(v, bw > 60 ? x + 7 : x + (bw - 24) / 2, y0 + 8 + oy, 24, icon);
         if (bw > 60) text_on_glass(v, x + 38, y0 + (TASKBAR_H - 16) / 2 + oy, bw - 46, w->title, w->minimized ? UI_PALE : UI_LIGHT);
     }
     draw_tray(v, ox, oy);
@@ -270,7 +270,7 @@ static int peek_rect(int *x, int *y, int *card) {
         *x = bx + bw / 2 - n * *card / 2;
         if (*x > screen.width - n * *card - 6) *x = screen.width - n * *card - 6;
         if (*x < 6) *x = 6;
-        *y = work_height() - PEEK_H - 6;
+        *y = bar_place() - PEEK_H - 6;
         return i;
     }
     return -1;
@@ -306,7 +306,7 @@ static int peek_window_at(int px, int py, int *cross) {
 }
 
 static void peek_hover(int px, int py) {
-    see_through_hover(py >= work_height() && tray_hit(px) == TRAY_SHOW && !menu_open && !popup_open && dragging < 0 && !buttons);
+    see_through_hover(py >= bar_top() && tray_hit(px) == TRAY_SHOW && !menu_open && !popup_open && dragging < 0 && !buttons);
     if (menu_open || popup_open || panel) {
         hide_peek();
         return;
@@ -317,7 +317,7 @@ static void peek_hover(int px, int py) {
         touch_peek();
         return;
     }
-    int t = py >= work_height() ? taskbar_hit(px, &start) : -1;
+    int t = py >= bar_top() ? taskbar_hit(px, &start) : -1;
     if (t < 0 || !tasks[t].count) {
         peek_next[0] = 0;
         if (peek[0]) {

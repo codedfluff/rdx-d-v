@@ -664,6 +664,17 @@ programs in the background, and those stopped with Ctrl+Z
 %1 is the first, %+ the latest, %- the one before, %name by name: for fg, bg, kill and wait.
 (It is part of the shell.)
 
+#### keys
+which keys do what on the desktop, and your own.
+Usage: keys                       the window
+       keys --list                all of them
+       keys --set KEYS WHAT...    KEYS such as Super+Shift+F; WHAT is a
+                                  command, or @files, @lock... (--list
+                                  shows them). KEYS none: nothing does it
+       keys --reset               all as RDX comes
+In the window choose a line and press "Change", then the new keys. "Add"
+puts any program, file or address on a key.
+
 #### kill
 end programs: kill 123, kill %1, kill -9 123
 Usage: kill [-SIGNAL] PROCESS or %JOB...
@@ -1535,6 +1546,8 @@ nothing, successfully. (For scripts; the shell has its own.)
 #### tty
 say whether this program is connected to a terminal (the console,
 or a terminal window) or to a pipe or file. Exit code 0 if a terminal.
+Usage: tty
+       tty size     its columns and rows: 80 24
 
 #### type
 what a name stands for

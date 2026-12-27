@@ -98,7 +98,7 @@ static void button_place(int slot, int place[4]) {
     for (int i = 0; i < task_count; i++)
         for (int k = 0; k < tasks[i].count; k++)
             if (tasks[i].windows[k] == slot) task_rect(i, &place[0], &place[2]);
-    place[1] = work_height() + 6;
+    place[1] = bar_place() + 6;
     place[3] = TASKBAR_H - 12;
 }
 

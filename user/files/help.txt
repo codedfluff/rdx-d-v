@@ -20,6 +20,7 @@ Drag a window by its title, change its size at any edge. The buttons at its top 
 * Rest the pointer on the middle button of a window (or press Super and Z) to choose how several share the screen.
 
 ## Four desktops
+In the Control panel, Desktop, the taskbar can be told to hide by itself or to show only icons.
 The four small numbers beside the clock are four desktops, each with windows of its own. Super and Tab shows them all.
 
 ## A window that does not answer
@@ -51,7 +52,7 @@ Services are programs that work without a window, such as the clock being set fr
 = Super + 1 to 9 | The program at that place on the taskbar
 = Ctrl + Shift + Esc | Task manager
 = Super + F1 | This help
-= Super + / | A short list of these keys
+= Super + / | A short list of these keys; a click at its end changes them
 
 ## Windows
 = Alt + Tab | From window to window

@@ -135,6 +135,7 @@ static int was_closed(unsigned id) {
 /* Read whatever is available and complete a message if possible.
    Returns 1 with a message, 0 if none is complete yet, -1 if the
    connection has closed. With `wait`, blocks until some bytes come. */
+int gui_held;
 static int fetch(gui_message *m, int wait) {
     if (bye || connection < 0) return -1;
     for (;;) {
@@ -149,6 +150,7 @@ static int fetch(gui_message *m, int wait) {
         if (partial_have == (int)sizeof(partial)) {
             memcpy(m, partial, sizeof(*m));
             partial_have = 0;
+            if (m->type == MSG_MOUSE) gui_held = m->c & (MOUSE_LEFT | MOUSE_RIGHT | MOUSE_MIDDLE);
             if (m->type == MSG_BYE) {
                 bye = 1;
                 return -1;
@@ -695,6 +697,8 @@ void gui_grab(gui_window *w, int on) {
     w->grab = !!on;
     tell(MSG_GRAB, w->id, w->grab, NULL);
 }
+
+void gui_catch_keys(gui_window *w, int on) { tell(MSG_CATCH, w->id, on != 0, NULL); }
 
 void gui_full(gui_window *w, int on) {
     if (w->full == !!on) return;

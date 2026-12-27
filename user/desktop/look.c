@@ -172,31 +172,7 @@ static unsigned mix(unsigned a, unsigned b, int t) { /* t: 0..255 */
 /* A picture of the user's own instead (the "wallpaper" setting): it covers
    the screen, and what does not fit is left out evenly. Read again only
    when the setting names another one. */
-static char own_path[200], own_shown[200];
-static canvas own_picture;
-
-static void load_own_picture(void) {
-    if (!strcmp(own_path, own_shown)) return;
-    strcpy(own_shown, own_path);
-    free(own_picture.pixels);
-    own_picture.pixels = NULL;
-    if (!own_path[0]) return;
-    size_t len;
-    char why[120];
-    image img;
-    char *data = read_all(own_path, &len);
-    if (data && image_decode((unsigned char *)data, len, &img, why) == 0) {
-        own_picture = canvas_new(screen.width, screen.height);
-        int w = screen.width, h = (int)((i64)img.height * w / img.width);
-        if (h < screen.height) h = screen.height, w = (int)((i64)img.width * h / img.height);
-        if (own_picture.pixels) {
-            fill_rect(&own_picture, 0, 0, screen.width, screen.height, 0x1D4F91);
-            image_draw(&own_picture, &img, (screen.width - w) / 2, (screen.height - h) / 2, w, h);
-        }
-        image_free(&img);
-    }
-    free(data);
-}
+#include "slides.c"
 
 static void make_background(canvas *to) {
     int fw = screen.width / COARSE + 2, fh = screen.height / COARSE + 2;

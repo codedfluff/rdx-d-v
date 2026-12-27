@@ -87,6 +87,7 @@ typedef struct {
                             size, text = the shared memory (ScreenShare); a = 0: it is over, or cannot be */
 #define MSG_ANSWER 36    /* to a notification (gui_ask): a = its number; b = 1 and up: that button, 100: text is what
                             was written, -1: put away without an answer */
+#define MSG_CATCH 37     /* program -> desktop: a = 1: while this window has the keyboard, the desktop's own keys go to it, 0: no more */
 #define MSG_WHEEL 22   /* a, b = x, y inside the window; c = steps the wheel turned (> 0: scroll down) */
 
 /* The picture of the screen as the desktop draws it, for programs that
@@ -172,6 +173,9 @@ int gui_frame_ready(const gui_window *w);
    pointer; "Move here" says "Copy here" while Ctrl is held. */
 int gui_drag_files(gui_window *w, const char *paths, int icon);
 void gui_want_files(gui_window *w, const char *does);
+/* The next keys go to this window even if they are the desktop's own (for
+   choosing shortcuts); say 0 as soon as they have come. */
+void gui_catch_keys(gui_window *w, int on);
 char *gui_dropped_files(void);
 /* The first of them that is no folder, into out. 0, or -1. */
 int gui_dropped_file(char *out, int max);
@@ -296,6 +300,7 @@ void gui_also(const int *fds, int count);
    else). gui_forward: send a message as it is. */
 void gui_server(const char *name);
 void gui_forward(const gui_message *m);
+extern int gui_held; /* the mouse buttons that are down, by the last message */
 int gui_menu(gui_window *w, int x, int y, const gui_menu_item *items, int count);
 /* Have gui_next return this message again. */
 void gui_put_back(const gui_message *m);
