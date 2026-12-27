@@ -249,6 +249,27 @@ static int run(const u8 *in, size_t len, u8 **out, size_t *out_len, size_t max_o
     return 0;
 }
 
+/* What can still be read of a damaged or unfinished stream. */
+int zlib_salvage(const u8 *in, size_t len, u8 **out, size_t *out_len, size_t max_out) {
+    State s;
+    memset(&s, 0, sizeof(s));
+    int head = len >= 2 && (in[0] & 0x0f) == 8 && ((unsigned)in[0] << 8 | in[1]) % 31 == 0;
+    s.in = in + (head ? 2 : 0);
+    s.len = len - (head ? 2 : 0);
+    s.max_out = max_out ? max_out : 64 * 1024 * 1024;
+    for (int last = 0, err = 0; !last && !err && !s.error;) {
+        last = bits(&s, 1);
+        int type = bits(&s, 2);
+        if (s.error) break;
+        err = type == 0 ? stored(&s) : type == 1 ? fixed(&s) : type == 2 ? dynamic(&s) : -1;
+    }
+    if (!s.out) return -1;
+    s.out[s.out_len] = 0;
+    *out = s.out;
+    *out_len = s.out_len;
+    return 0;
+}
+
 int inflate_raw(const u8 *in, size_t len, u8 **out, size_t *out_len, size_t max_out) {
     return run(in, len, out, out_len, max_out, NULL);
 }

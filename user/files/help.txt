@@ -169,6 +169,24 @@ A double click on a picture (PNG, JPEG, GIF, BMP) shows it. Page Up and Page Dow
 Paint draws with a pencil, lines, boxes, ellipses and a fill; the right button rubs out. Ctrl and Z undoes.
 
 > Open Paint | paint
+# PDF files | pdf
+A double click on a PDF file shows its pages. The wheel goes down the pages, Ctrl and the wheel make them larger or smaller.
+
+= Ctrl and F | finds words; Enter or F3 goes to the next place
+= Dragging, a double click | chooses text; Ctrl and C copies it
+= F11 | one page at a time over the whole screen
+= Alt and Left | back to where you were before a link
+= Ctrl and I | who wrote it, and how many pages there are
+
+The buttons beside "Open..." show the contents, or all pages small. The viewer remembers the page for the next time. A locked file asks for its password.
+In a terminal, pdf --text file.pdf prints the text, and pdf --page 2 file.pdf page.png makes a picture of a page.
+
+> Open the PDF viewer | pdf
+# Printing | pdf
+Ctrl and P prints in the browser, the text editor, Pictures, Paint, Notes, Help and the kernel log; in the terminal it is in the right click's menu. RDX has no printer drivers yet: what you print becomes a PDF file, which you can take to another computer.
+
+The window asks for the paper, which way up, the margins and the file. Web pages are printed without their backgrounds unless you tick them.
+In a terminal, browser --print address file.pdf prints a web page, and pdf --make notes.txt notes.pdf a text or a picture.
 # Music and video | media
 Music plays what is in the folder Music: MP3, FLAC, Ogg Vorbis, M4A and WAV files. It lists songs, albums and artists with their covers, follows the folder by itself, and goes from one song to the next without a gap.
 "New playlist" makes a list; songs are dragged onto its name, and dragged about in it. A right click on a song has more. The equalizer makes low or high sounds louder.

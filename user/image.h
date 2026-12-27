@@ -18,3 +18,8 @@ void image_free(image *img);
 void image_draw(canvas *c, const image *img, int x, int y, int w, int h);
 /* Is this a picture file (by its first bytes)? */
 int image_sniff(const unsigned char *data, size_t len);
+/* A JPEG's numbers as they are, 1, 3 or 4 bytes for each pixel (malloc'd): for
+   PDF files, which say themselves what the colours mean. transform: 1 it is
+   kept as brightness and two differences, 0 not, -1 as the file says. NULL if
+   it cannot be read. */
+unsigned char *jpeg_samples(const unsigned char *data, size_t len, int *w, int *h, int *n, int transform);

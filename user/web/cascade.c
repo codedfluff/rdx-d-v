@@ -2316,6 +2316,8 @@ static int media_feature(const char *f) {
     return 1;
 }
 
+static int printing; /* the page is laid out for paper just now (web/print.c) */
+
 /* One media query: [not|only] [type] [and (feature)]... */
 static int media_query(const char *q) {
     while (is_space(*q)) q++;
@@ -2331,7 +2333,7 @@ static int media_query(const char *q) {
         int k = 0;
         while (*q && !is_space(*q) && *q != '(' && k < 23) type[k++] = *q++;
         type[k] = 0;
-        result = !strcmp(type, "all") || !strcmp(type, "screen");
+        result = !strcmp(type, "all") || !strcmp(type, printing ? "print" : "screen");
     }
     /* features joined by "and" ("or" between them: any) */
     int any_or = strstr(q, " or ") != NULL, or_result = 0;

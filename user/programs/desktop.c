@@ -184,6 +184,7 @@ static App APPS[] = {
     {"Notes", "notes", 'n', ICON_NOTES, "Write things down, tick them off, put them on the desktop"},
     {"Calendar", "calendar", 'd', ICON_CALENDAR, "What happens when, with reminders"},
     {"Contacts", "contacts", 0, ICON_CONTACTS, "People, their numbers, addresses and birthdays"},
+    {"PDF viewer", "pdf", 0, ICON_PDF, "Read PDF files, find words in them and copy text"},
     {"Doom", "doom", 0, ICON_DOOM, "The game of 1993: play Freedoom, or your own DOOM.WAD"},
 };
 #define APP_COUNT (int)(sizeof(APPS) / sizeof(APPS[0]))

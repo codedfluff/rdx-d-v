@@ -36,6 +36,7 @@
    Usage: terminal [command]    (default: sh) */
 #include "gui.h"
 #include "ui.h"
+#include "print.h"
 #include "../terminal/screen.c"
 #include "../terminal/view.c"
 
@@ -625,17 +626,17 @@ static void send_mouse(Pane *p, int button, int x, int y, int mods, int up) {
 static void open_menu(Pane *p, int x, int y) {
     char some[2];
     int alone = tab_count < 2 && !several;
-    enum { COPY, PASTE, FIND, BIGGER = 5, SMALLER, TAB = 8, RIGHT, BELOW, FORGET = 12, CLOSE };
+    enum { COPY, PASTE, FIND, BIGGER = 5, SMALLER, TAB = 8, RIGHT, BELOW, FORGET = 12, CLOSE, PRINT };
     const gui_menu_item items[] = {
         {"Copy", "Ctrl+Shift+C", 0, !p->chosen}, {"Paste", "Ctrl+Shift+V", 0, !gui_clipboard_get(some, 2) || p->over}, {"Find...", "Ctrl+Shift+F", 0, 0}, {NULL, NULL, 0, 0},
         {NULL, NULL, 0, 0}, {"Bigger text", "Ctrl++", 0, cell_w >= 20}, {"Smaller text", "Ctrl+-", 0, cell_w <= 6}, {NULL, NULL, 0, 0},
         {"New tab", "Ctrl+Shift+T", 0, tab_count >= MAX_TABS}, {"Split: one on the right", "Ctrl+Shift+D", 0, p->w < 2 * SMALL_W + BORDER},
         {"Split: one below", "Ctrl+Shift+E", 0, p->h < 2 * SMALL_H + BORDER}, {NULL, NULL, 0, 0},
-        {"Forget the lines above", NULL, 0, !p->s.history_count}, {alone ? "Close" : several ? "Close this part" : "Close this tab", "Ctrl+Shift+W", 0, 0}};
+        {"Forget the lines above", NULL, 0, !p->s.history_count}, {alone ? "Close" : several ? "Close this part" : "Close this tab", "Ctrl+Shift+W", 0, 0}, {"Print...", NULL, 0, 0}};
     /* (the second line is left out: it keeps the numbers simple) */
-    gui_menu_item shown[14];
-    int what[14], n = 0;
-    for (int i = 0; i < 14; i++)
+    gui_menu_item shown[15];
+    int what[15], n = 0;
+    for (int i = 0; i < 15; i++)
         if (i != 4) shown[n] = items[i], what[n++] = i;
     int pick = gui_menu(win, x, y, shown, n);
     if (pick < 0) return;
@@ -655,6 +656,7 @@ static void open_menu(Pane *p, int x, int y) {
         draw_pane(p);
         break;
     case CLOSE: close_pane(p); break;
+    case PRINT: print_lines(p, show_all); break;
     }
 }
 

@@ -882,7 +882,7 @@ static int has_ending(const char *s, const char *tail) {
 }
 
 static const struct { const char *program, *label; } OPENERS[] = {
-    {"notepad", "Text editor"}, {"imgview", "Pictures"}, {"paint", "Paint"}, {"browser", "Web browser"}, {"media", "Media player"}, {"music", "Music"}, {"doom", "Doom"}, {"calendar", "Calendar"}, {"contacts", "Contacts"},
+    {"notepad", "Text editor"}, {"imgview", "Pictures"}, {"paint", "Paint"}, {"browser", "Web browser"}, {"media", "Media player"}, {"music", "Music"}, {"doom", "Doom"}, {"calendar", "Calendar"}, {"contacts", "Contacts"}, {"pdf", "PDF viewer"},
 };
 
 const char *gui_opener(int i, const char **label) {
@@ -944,6 +944,8 @@ int gui_open(const char *path) {
         program = "doom";
     else if (has_ending(path, ".ics"))
         program = "calendar";
+    else if (has_ending(path, ".pdf"))
+        program = "pdf";
     else if (has_ending(path, ".vcf"))
         program = "contacts";
     else if (has_ending(path, ".theme"))

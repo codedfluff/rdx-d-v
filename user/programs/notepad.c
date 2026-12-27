@@ -28,6 +28,7 @@
    Ctrl+Q closes the window; what is not saved yet is asked about first. */
 #include "fileops.h"
 #include "gui.h"
+#include "print.h"
 #include "ui.h"
 
 #define TOOLBAR_H 44
@@ -1527,6 +1528,7 @@ static int key_here(int k) { /* at the main cursor */
     case CTRL('R'):
     case CTRL('L'):
     case CTRL('K'):
+    case CTRL('P'):
         break;
     default:
         if (extend) break;
@@ -1547,6 +1549,9 @@ static int key_here(int k) { /* at the main cursor */
     case CTRL('S'):
         if (path[0]) save(path);
         else save_as();
+        break;
+    case CTRL('P'):
+        print_text(win, draw, path[0] ? strrchr(path, '/') + 1 : "Text", text ? text : "", len, 1);
         break;
     case CTRL('W'):
         leave_for(THEN_TAB);
@@ -1739,7 +1744,7 @@ static int click(int x, int y) {
 }
 
 static void right_click(int x, int y) {
-    static const int KEYS[] = {CTRL('Z'), CTRL('Y'), 0, CTRL('X'), CTRL('C'), CTRL('V'), 0, CTRL('A'), CTRL('D'), CTRL('F'), CTRL('F')};
+    static const int KEYS[] = {CTRL('Z'), CTRL('Y'), 0, CTRL('X'), CTRL('C'), CTRL('V'), 0, CTRL('A'), CTRL('D'), CTRL('F'), CTRL('F'), 0, CTRL('P')};
     int at = offset_at(x, y), from, to;
     selection(&from, &to);
     if (!has_selection() || at < from || at > to) { /* (on the selection it stays) */
@@ -1753,7 +1758,7 @@ static void right_click(int x, int y) {
     const gui_menu_item items[] = {
         {"Undo", "Ctrl+Z", 0, !undo_count}, {"Redo", "Ctrl+Y", 0, !redo_count}, {NULL, NULL, 0, 0},
         {"Cut", "Ctrl+X", 0, !chosen}, {"Copy", "Ctrl+C", 0, !chosen}, {"Paste", "Ctrl+V", 0, !gui_clipboard_get(some, 2)}, {NULL, NULL, 0, 0},
-        {"Select all", "Ctrl+A", 0, 0}, {"Select the next like it", "Ctrl+D", 0, 0}, {"Find", "Ctrl+F", 0, 0}, {"Find in files", "Ctrl+Shift+F", 0, 0},
+        {"Select all", "Ctrl+A", 0, 0}, {"Select the next like it", "Ctrl+D", 0, 0}, {"Find", "Ctrl+F", 0, 0}, {"Find in files", "Ctrl+Shift+F", 0, 0}, {NULL, NULL, 0, 0}, {"Print...", "Ctrl+P", 0, 0},
     };
     int choice = gui_menu(win, x, y, items, (int)(sizeof(items) / sizeof(items[0])));
     mods = MOD_CTRL | (choice == 11 ? MOD_SHIFT : 0);

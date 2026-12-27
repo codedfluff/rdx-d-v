@@ -1197,6 +1197,8 @@ NATIVE(dom_has_child_nodes) {
     return C_NORMAL;
 }
 
+static Node *write_script, *write_end; /* what that script wrote last: the next goes after it */
+
 NATIVE(document_write) {
     UNUSED;
     Buf b = {0};
@@ -1208,7 +1210,16 @@ NATIVE(document_write) {
     if ((self->magic & 0xFFFF) == 1) buf_ch(&b, '\n');
     if (b.len) {
         Node *frag = parse_fragment(b.p, b.len);
-        if (current_script && current_script->parent) insert_fragment(current_script->parent, frag, current_script->next);
+        Node *end = frag ? frag->first : NULL;
+        while (end && end->next) end = end->next;
+        if (current_script && current_script->parent) {
+            Node *before = current_script->next;
+            if (write_script == current_script && write_end)
+                for (Node *n = before; n; n = n->next) if (n == write_end) before = n->next; /* (it may be gone: so looked for) */
+            insert_fragment(current_script->parent, frag, before);
+            write_script = current_script;
+            if (end) write_end = end;
+        }
         else insert_fragment(body_element, frag, NULL);
     }
     free(b.p);
@@ -2382,6 +2393,14 @@ NATIVE(window_open) {
     char full[2048];
     resolve_url(base_url, s->s, full, sizeof(full));
     if (!strncasecmp(full, "http", 4)) tab_ask(TAB_OPEN, full);
+    return C_NORMAL;
+}
+
+/* print(): the window that asks for the paper; only within some seconds of a click or a key. */
+NATIVE(window_print) {
+    (void)this_v, (void)self, (void)args, (void)argc;
+    *ret = v_undef();
+    if (user_clicked && uptime_ms() - user_clicked < 5000) print_asked = 1;
     return C_NORMAL;
 }
 
@@ -4973,7 +4992,7 @@ static void js_page_start(void) {
     define_method(w, "open", window_open, 1, 0);
     define_method(w, "__copy", window_copy, 1, 0);
     define_method(w, "close", noop, 0, 0);
-    define_method(w, "print", noop, 0, 0);
+    define_method(w, "print", window_print, 0, 0);
     frames_js_init(w);
     make_ctor("URLSearchParams", search_params_ctor, 1, 0, SearchParamsProto);
     JsObj *url_c = make_ctor("URL", url_ctor, 2, 0, UrlProto);

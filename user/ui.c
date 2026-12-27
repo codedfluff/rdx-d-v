@@ -302,6 +302,9 @@ static const Shape SHAPES[ICON_BUILT_IN][24] = {
     [ICON_FILE] = {PAPER},
     [ICON_TEXT] = {PAPER, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 17, 34, 17, 2.2f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 25, 46, 25, 2.2f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 33, 44, 33, 2.2f}},
         {LINE, 0x9FB2C8, 0x9FB2C8, {18, 41, 46, 41, 2.2f}}, {LINE, 0x9FB2C8, 0x9FB2C8, {18, 49, 36, 49, 2.2f}}},
+    [ICON_PDF] = {PAPER, {BOX, 0xE2473C, 0xB3261E, {8, 30, 42, 20, 3}}, {LINE, WHITE, WHITE, {14, 35, 14, 45, 2.4f}}, {LINE, WHITE, WHITE, {14, 35, 19, 36.5f, 2.4f}}, {LINE, WHITE, WHITE, {19, 39, 14, 40.5f, 2.4f}},
+        {LINE, WHITE, WHITE, {25, 35, 25, 45, 2.4f}}, {LINE, WHITE, WHITE, {25, 35, 31, 38, 2.4f}}, {LINE, WHITE, WHITE, {31, 38, 31, 42, 2.4f}}, {LINE, WHITE, WHITE, {31, 42, 25, 45, 2.4f}},
+        {LINE, WHITE, WHITE, {38, 35, 38, 45, 2.4f}}, {LINE, WHITE, WHITE, {38, 35, 44, 35, 2.4f}}, {LINE, WHITE, WHITE, {38, 40, 43, 40, 2.4f}}},
     [ICON_CODE] = {PAPER, {LINE, 0x2E74C4, 0x2E74C4, {25, 27, 18, 35, 3.6f}}, {LINE, 0x2E74C4, 0x2E74C4, {18, 35, 25, 43, 3.6f}}, {LINE, 0x2E74C4, 0x2E74C4, {39, 27, 46, 35, 3.6f}},
         {LINE, 0x2E74C4, 0x2E74C4, {46, 35, 39, 43, 3.6f}}, {LINE, 0xEE8A20, 0xEE8A20, {35, 24, 29, 46, 3.2f}}},
     [ICON_SCRIPT] = {PAPER, {BOX, 0x3A4252, 0x161B24, {16, 24, 32, 24, 3}}, {LINE, 0x7CF29A, 0x7CF29A, {21, 30, 26, 35, 3}}, {LINE, 0x7CF29A, 0x7CF29A, {26, 35, 21, 40, 3}}, {LINE, WHITE, WHITE, {30, 42, 40, 42, 3}}},
@@ -598,7 +601,7 @@ int ui_icon_for_command(const char *command) {
         {"calc", ICON_CALCULATOR}, {"mines", ICON_MINES}, {"monitor", ICON_MONITOR}, {"control", ICON_CONTROL}, {"settings", ICON_CONTROL},
         {"imgview", ICON_PICTURE}, {"logview", ICON_LOG}, {"desktop", ICON_RDX}, {"about", ICON_RDX}, {"play", ICON_SOUND}, {"volume", ICON_SOUND},
         {"media", ICON_VIDEO}, {"clock", ICON_CLOCK}, {"solitaire", ICON_CARDS}, {"blocks", ICON_BLOCKS}, {"doom", ICON_DOOM},
-        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS},
+        {"notes", ICON_NOTES}, {"music", ICON_MUSIC}, {"calendar", ICON_CALENDAR}, {"contacts", ICON_CONTACTS}, {"pdf", ICON_PDF},
         {"help", ICON_HELP}, {"tour", ICON_RDX}, {"run", ICON_TERMINAL}, {"crashlog", ICON_WARNING}, {"setup", ICON_PROGRAM}, {"copying", ICON_FOLDER},
     };
     char name[60];
@@ -622,7 +625,7 @@ int ui_icon_for_file(const char *path, int folder) {
         {"~/Documents", ICON_DOCUMENTS}, {"~/Pictures", ICON_PICTURES}, {"~/Music", ICON_MUSIC}, {"~/Downloads", ICON_DOWNLOADS}, {"~/Trash", ICON_TRASH}, {"/", ICON_COMPUTER},
     };
     static const struct { const char *tail; int icon; } KINDS[] = {
-        {".txt", ICON_TEXT}, {".ics", ICON_CALENDAR}, {".vcf", ICON_CONTACTS}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
+        {".txt", ICON_TEXT}, {".ics", ICON_CALENDAR}, {".vcf", ICON_CONTACTS}, {".pdf", ICON_PDF}, {".md", ICON_TEXT}, {".c", ICON_CODE}, {".h", ICON_CODE}, {".js", ICON_CODE}, {".css", ICON_CODE}, {".rx", ICON_SCRIPT}, {".rc", ICON_SCRIPT},
         {".png", ICON_PICTURE}, {".jpg", ICON_PICTURE}, {".jpeg", ICON_PICTURE}, {".gif", ICON_PICTURE}, {".bmp", ICON_PICTURE}, {".ppm", ICON_PICTURE}, {".webp", ICON_PICTURE},
         {".html", ICON_WEB}, {".htm", ICON_WEB}, {".wav", ICON_SOUND}, {".mp3", ICON_SOUND}, {".flac", ICON_SOUND}, {".ogg", ICON_SOUND}, {".oga", ICON_SOUND}, {".m3u", ICON_SOUND}, {".m4a", ICON_SOUND}, {".mov", ICON_VIDEO}, {".m4v", ICON_VIDEO}, {".mp4", ICON_VIDEO}, {".webm", ICON_VIDEO},
         {".ttf", ICON_FONT}, {".wad", ICON_DOOM}, {".wad.gz", ICON_DOOM}, {".cfg", ICON_SETTINGS_FILE}, {".theme", ICON_PAINT}, {".pem", ICON_CERTIFICATE}, {".log", ICON_LOG}, {".rdxapp", ICON_PROGRAM}, {".zip", ICON_FOLDER}, {".tar", ICON_FOLDER}, {".tgz", ICON_FOLDER}, {".gz", ICON_FOLDER},

@@ -31,7 +31,7 @@ FOUND = os.path.join(HERE, "found")
 LLVM = os.environ.get("LLVM", r"C:\Program Files\LLVM\bin")
 CLANG = os.path.join(LLVM, "clang.exe")
 # target: longest input
-TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000,
+TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000, "pdf": 6000,
            "html": 3000, "css": 2000, "js": 1500, "svg": 2000, "font": 60000, "jsparse": 5000, "regex": 150}
 BROWSER = ("html", "css", "js", "svg", "font", "jsparse", "regex")  # (browser.c here; the others are in targets.c)
 WORDY = ("html", "css", "js", "svg", "jsparse", "regex")
@@ -91,7 +91,7 @@ def build(names):
         name = os.path.basename(src)[:-2]
         obj = os.path.join(objs, name + ".obj")
         linked.append(obj)
-        if newer(obj, headers + [src]):
+        if newer(obj, headers + [src] + (glob.glob(os.path.join(ROOT, "user", "pdf", "*")) + [os.path.join(ROOT, "user", "web", "font.c")] if name == "pdffile" else [])):
             continue
         flags = COVER if name not in ("rdx", "libc", "hostsys") else []
         if name == "rdx":
@@ -259,6 +259,21 @@ def seeds_sound():
             path = os.path.join(at, name)
             sh(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", two % (length, rate)] + args + [path])
             yield open(path, "rb").read()[:7900]
+
+
+def seeds_pdf():
+    import tempfile
+    with tempfile.TemporaryDirectory() as at, tempfile.TemporaryDirectory() as fonts:
+        for f in os.listdir(os.path.join(ROOT, "user", "files")):
+            if f.lower().startswith("liberation"): shutil.copy(os.path.join(ROOT, "user", "files", f), os.path.join(fonts, f.lower()))
+        sh([sys.executable, os.path.join(ROOT, "tools", "testpdfs", "make.py"), at, fonts])
+        for f in sorted(os.listdir(at)):
+            data = open(os.path.join(at, f), "rb").read()
+            if len(data) < 6000: yield data
+    yield b"q 1 0 0 rg 5 5 40 30 re f /A sh /B sh /C sh Q /A gs /Pattern cs /A scn 9 9 50 50 re B* /C cs 0 1 0 0 /B scn 0 0 m 50 60 l 30 5 l h f"
+    yield b"/A gs /A Do /B gs q 30 0 0 30 5 5 cm /B Do /C Do Q /C gs /A Do /D gs 9 9 m 20 40 60 60 70 9 c S q 9 9 30 30 re W* n /C sh Q"
+    yield b"BT /A 20 Tf 9 30 Td (Hey) Tj 1 Tr [(AV) -200 (W)] TJ 7 Tr T* (clip) Tj ET /A cs .5 scn 0 0 99 99 re f BT /B 30 Tf 1 0 .2 1 5 5 Tm (aba) ' ET"
+    yield b"/B cs 50 9 -40 scn 0 0 40 40 re f 5 w 1 J 2 j [5 3] 1 d 9 9 m 50 50 l 70 9 l s q 40 0 0 40 9 9 cm BI /W 4 /H 4 /BPC 8 /CS /G /F /AHx ID 004080c04080c0ff80c0ff00c0ff0040> EI Q"
 
 
 def seeds_aac():

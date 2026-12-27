@@ -659,7 +659,8 @@ static void idct(const short *in, const u16 *q, u8 *out, int stride) {
         }
 }
 
-static int jpeg_decode(const u8 *d, size_t len, image *out, char *error) {
+/* raw: NULL, or where the bytes of each pixel go instead. */
+static int jpeg_read(const u8 *d, size_t len, image *out, char *error, u8 **raw, int *raw_n, int transform) {
     Jpeg *j = malloc(sizeof(Jpeg));
     if (!j) {
         say(error, "not enough memory");
@@ -696,7 +697,7 @@ static int jpeg_decode(const u8 *d, size_t len, image *out, char *error) {
             j->height = s[1] << 8 | s[2];
             j->width = s[3] << 8 | s[4];
             j->ncomp = s[5];
-            if (j->ncomp != 1 && j->ncomp != 3) {
+            if (j->ncomp != 1 && j->ncomp != 3 && !(raw && j->ncomp == 4)) {
                 say(error, "this JPEG is CMYK, which is not supported");
                 goto done;
             }
@@ -798,14 +799,39 @@ static int jpeg_decode(const u8 *d, size_t len, image *out, char *error) {
                 idct(c->coef + ((size_t)by * (size_t)c->bw + (size_t)bx) * 64, j->qt[c->tq],
                      c->plane + (size_t)by * 8 * (size_t)pw + (size_t)bx * 8, pw);
     }
+    if (raw) {
+        *raw = malloc((size_t)j->width * (size_t)j->height * (size_t)j->ncomp);
+        *raw_n = j->ncomp;
+        if (!*raw) {
+            ok = 0;
+            goto done;
+        }
+        if (j->adobe_transform >= 0) transform = j->adobe_transform;
+        else if (transform < 0) transform = j->ncomp == 3;
+    }
     for (int y = 0; y < j->height; y++) {
         unsigned *row = out->pixels + (size_t)y * (size_t)j->width;
         for (int x = 0; x < j->width; x++) {
-            int v[3];
+            int v[4];
             for (int i = 0; i < j->ncomp; i++) {
                 Comp *c = &j->comp[i];
                 int sx = x * c->h / j->hmax, sy = y * c->v / j->vmax; /* nearest sample */
                 v[i] = c->plane[(size_t)sy * (size_t)(c->bw * 8) + (size_t)sx];
+            }
+            if (raw) {
+                u8 *q = *raw + ((size_t)y * (size_t)j->width + (size_t)x) * (size_t)j->ncomp;
+                if (transform && j->ncomp >= 3) {
+                    int yy = v[0], cb = v[1] - 128, cr = v[2] - 128;
+                    v[0] = yy + ((91881 * cr) >> 16);
+                    v[1] = yy - ((22554 * cb + 46802 * cr) >> 16);
+                    v[2] = yy + ((116130 * cb) >> 16);
+                    for (int i = 0; i < 3; i++) {
+                        v[i] = v[i] < 0 ? 0 : v[i] > 255 ? 255 : v[i];
+                        if (j->ncomp == 4) v[i] = 255 - v[i];
+                    }
+                }
+                for (int i = 0; i < j->ncomp; i++) q[i] = (u8)v[i];
+                continue;
             }
             int r, g, b;
             if (j->ncomp == 1) {
@@ -883,6 +909,21 @@ static int ppm_decode(const u8 *d, size_t len, image *out, char *error) {
 }
 
 static u32 le32(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
+
+static int jpeg_decode(const u8 *d, size_t len, image *out, char *error) { return jpeg_read(d, len, out, error, NULL, NULL, -1); }
+
+unsigned char *jpeg_samples(const unsigned char *data, size_t len, int *w, int *h, int *n, int transform) {
+    image img = {0};
+    char error[96] = "";
+    unsigned char *raw = NULL;
+    if (len < 4 || jpeg_read(data, len, &img, error, &raw, n, transform) != 0) {
+        free(raw);
+        raw = NULL;
+    }
+    *w = img.width, *h = img.height;
+    image_free(&img);
+    return raw;
+}
 
 /* BMP: uncompressed 24- and 32-bit pictures (rows bottom-up unless the
    height is negative, each row padded to 4 bytes). */

@@ -86,6 +86,8 @@ shtests.write_scripts(os.path.join(TEST_ESP, "bin"))
 if "apps" in PARTS:
     for n in ("snd1.mp3", "snd2.flac", "snd3.ogg", "snd4.m4a", "snd5.mp3"):
         shutil.copy(os.path.join(ROOT, "tools", "testsounds", n), os.path.join(TEST_ESP, "bin"))
+    for n in ("book.pdf", "aes256.pdf", "broken.pdf", "pics.pdf", "trans.pdf"):
+        shutil.copy(os.path.join(ROOT, "tools", "testpdfs", n), os.path.join(TEST_ESP, "bin"))
 SOUNDS_LOUD = [2733, 3029, 3056, 3031, 2729]  # (what play says of them: how loud they are on the whole)
 with open(os.path.join(TEST_ESP, "bin", "desktop.cfg"), "w", newline="\n") as f:
     f.write("toured=1\n")  # (no welcome window over what is tested)
@@ -1751,6 +1753,81 @@ try:
         check("a folder of songs is played to its end, and kept for the next time",
               run("cat ~/music-queue.cfg", "3 1\r\n/Music/Kurz/snd1.mp3\r\n/Music/Kurz/snd2.flac\r\n/Music/Kurz/snd3.ogg\r\n/Music/Kurz/snd4.m4a") and wait_for("rdx> ", 5))
         run("rm -r ~/Music ~/music.cfg ~/music-queue.cfg", "rdx> ")
+        # PDF files: what is in them, locked and damaged ones, and how pages are drawn.
+        check("a PDF file's title, contents and links",
+              run("pdf --info book.pdf", "3 pages, 200 x 150 points\r\n  Title     A small book\r\n  Author    Nobody\r\n  One (page 1)\r\n    Elf \u263a (page 2)\r\n  The end (page 3)\r\n  page 1: https://example.com/book") and wait_for("rdx> ", 5))
+        check("the text of PDF files, locked and damaged ones too",
+              run("pdf --text book.pdf", "The first page\r\nof a small book\r\nSecond: a rabbit\r\nThird: the end, rabbit") and wait_for("rdx> ", 5)
+              and run("pdf --text aes256.pdf", "it is locked") and wait_for("rdx> ", 5) and run("pdf --text -p secret aes256.pdf", "Text in here") and wait_for("rdx> ", 5)
+              and run("pdf --info broken.pdf", "it is damaged") and wait_for("rdx> ", 5) and run("pdf --text broken.pdf", "Text in here") and wait_for("rdx> ", 5))
+        run("pdf --page 1 pics.pdf /a.png; pdf --page 1 trans.pdf /b.png", "drawn in")
+        check("PDF pages are drawn as they should be: pictures of all kinds, transparency",
+              run("imgview --info /a.png", "checksum a98b65af") and wait_for("rdx> ", 5) and run("imgview --info /b.png", "checksum 916d2f24") and wait_for("rdx> ", 5))
+        run("rm /a.png /b.png", "rdx> ")
+        # The other way round: a text, a picture and a web page become PDF files.
+        check("a text and a picture are printed into PDF files",
+              run("printf 'One line\\n\\tG\u00f6teborg \u2713\\n' > /t.txt; pdf --make /t.txt /t.pdf", "/t.pdf: 1 page") and wait_for("rdx> ", 5)
+              and run("pdf --text /t.pdf", "One line\r\nG\u00f6teborg \u2713\r\n") and wait_for("rdx> ", 5)
+              and run("pdf --make /photo.jpg /j.pdf; pdf --page 1 /j.pdf /j.png", "drawn in") and wait_for("rdx> ", 5))
+        check("a web page is printed: @media print, no line cut in two, its headings and links",
+              run("browser --print /print.html /w.pdf; pdf --info /w.pdf", "3 pages, 595 x 842 points\r\n  Title     Printed page", 60)
+              and wait_for("  On paper: Gr\u00f6\u00dfe (page 1)\r\n    Many lines (page 1)\r\n    The end (page 3)\r\n  page 1: https://example.com/x?a=1", 5) and wait_for("rdx> ", 5)
+              and run("pdf --text --page 1 /w.pdf", "On paper: Gr\u00f6\u00dfe\r\nOnly on paper.\r\nWith a link.\r\nLight on dark\r\nOne Two\r\nMany lines\r\nParagraph 1 of all these.\r\nParagraph 2 of") and wait_for("rdx> ", 5))
+        run("rm /t.txt /t.pdf /j.pdf /j.png /w.pdf", "rdx> ")
+        run('desktop "notepad /print.html"', "desktop: running on a", 15)
+        time.sleep(4.0)
+        tap("ctrl-p")
+        time.sleep(1.5)
+        tap("ret")
+        time.sleep(4.0)
+        tap("alt-f4")                       # the PDF viewer, which shows it
+        time.sleep(0.7)
+        tap("alt-f4")
+        time.sleep(1.0)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        run('desktop "browser /print.html"', "desktop: running on a", 15)
+        time.sleep(5.0)
+        tap("ctrl-p")
+        time.sleep(1.5)
+        tap("ret")
+        time.sleep(4.0)
+        tap("alt-f4")
+        time.sleep(0.7)
+        tap("ctrl-s")
+        time.sleep(2.0)
+        tap("alt-f4")
+        time.sleep(1.0)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("Ctrl+P in the browser does, too, and Ctrl+S saves the page",
+              run("pdf --info '/Documents/Printed page.pdf'; ls /Downloads", "3 pages, 595 x 842") and wait_for("Printed page", 5) and wait_for(".html", 5) and wait_for("rdx> ", 5))
+        run("rm '/Documents/Printed page.pdf' '/Downloads/Printed page.html'", "rdx> ")
+        check("Ctrl+P in the text editor makes a PDF file and shows it",
+              run("cat ~/pdf.cfg; pdf --text ~/Documents/print.pdf", "1 /Documents/print.pdf") and wait_for("<!DOCTYPE html>", 5) and wait_for("rdx> ", 5))
+        run("rm ~/pdf.cfg ~/Documents/print.pdf", "rdx> ")
+        run('desktop "pdf /book.pdf"', "desktop: running on a", 15)
+        time.sleep(5.0)
+        tap("ctrl-f")
+        type_keys("rabbit\r")
+        time.sleep(1.5)
+        tap("esc")
+        tap("ctrl-a")
+        tap("ctrl-c")
+        time.sleep(1.5)
+        tap("alt-f4")
+        time.sleep(1.0)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("the PDF viewer finds words, copies text, and knows the page for the next time",
+              run("clip; echo; cat ~/pdf.cfg", "The first page\r\nof a small book\r\nSecond: a rabbit\r\nThird: the end, rabbit\r\n2 /book.pdf") and wait_for("rdx> ", 5))
+        run("rm ~/pdf.cfg", "rdx> ")
         # The calendar: repeats, a reminder from while nothing was on, a click on it, a new event.
         run("printf 'BEGIN:VCALENDAR\\nBEGIN:VEVENT\\nUID:a\\nDTSTART:20270104T180000\\nDURATION:PT1H30M\\nSUMMARY:Choir\\\\, new\\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH;COUNT=4\\nEXDATE:20270107T180000\\nEND:VEVENT\\nEND:VCALENDAR\\n' > /c.ics", "rdx> ")
         run("agenda import /c.ics", "1 event taken in")

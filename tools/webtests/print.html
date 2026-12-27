@@ -1,0 +1,7 @@
+<!DOCTYPE html><html><head><title>Printed page</title><style>
+body{font-family:serif;margin:20px} .only{display:none} .box{background:linear-gradient(90deg,#f80,#08f);height:60px;border-radius:12px;box-shadow:0 4px 12px #0006;margin:12px 0}
+.dark{background:#123;color:#fff;padding:10px} table{border-collapse:collapse} td{border:1px solid #888;padding:4px 10px}
+@media print{.no{display:none}.only{display:block}}</style></head><body>
+<h1>On paper: Größe</h1><p class=no>This is not for paper.</p><p class=only>Only on paper.</p><p>With <a href="https://example.com/x?a=1">a link</a>.</p>
+<div class=box></div><div class=dark>Light on dark</div><table><tr><td>One<td>Two</tr></table><h2>Many lines</h2>
+<script>for(let i=1;i<50;i++)document.write('<p>Paragraph '+i+' of all these.</p>')</script><h2>The end</h2></body></html>

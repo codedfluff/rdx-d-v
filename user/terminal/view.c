@@ -137,15 +137,13 @@ static void drop_selection(Pane *p) {
 
 /* The selected text to the clipboard: lines without their trailing blanks,
    and one that only went on in the next row as one. */
-static void copy_selection(Pane *p) {
-    if (!p->chosen) return;
-    i64 a, b;
-    int ac, bc;
-    ordered(p, &a, &ac, &b, &bc);
+/* The text from (a, ac) up to (b, bc), malloc'd. */
+static char *lines_text(Pane *p, i64 a, int ac, i64 b, int bc, int *len) {
     if (a < first_line(&p->s)) a = first_line(&p->s), ac = 0;
     char *out = malloc(GUI_CLIPBOARD_MAX);
-    if (!out) return;
     int n = 0;
+    *len = 0;
+    if (!out) return NULL;
     for (i64 line = a; line <= b && n < GUI_CLIPBOARD_MAX - 16; line++) {
         const Row *row = line_at(&p->s, line);
         if (!row) break;
@@ -157,7 +155,28 @@ static void copy_selection(Pane *p) {
             if (row->cells[c].ch != HALF) n += cell_text(&row->cells[c], out + n);
         if (line < b && !row->wrapped) out[n++] = '\n';
     }
+    *len = n;
+    return out;
+}
+
+static void copy_selection(Pane *p) {
+    if (!p->chosen) return;
+    i64 a, b;
+    int ac, bc, n;
+    ordered(p, &a, &ac, &b, &bc);
+    char *out = lines_text(p, a, ac, b, bc, &n);
     if (n) gui_clipboard_set(out, n);
+    free(out);
+}
+
+/* What is chosen on paper, or all there is. */
+static void print_lines(Pane *p, void (*resized)(void)) {
+    i64 a = first_line(&p->s), b = end_line(&p->s) - 1;
+    int ac = 0, bc = 1 << 20, n;
+    if (p->chosen) ordered(p, &a, &ac, &b, &bc);
+    char *out = lines_text(p, a, ac, b, bc, &n);
+    while (n && (out[n - 1] == '\n' || out[n - 1] == ' ')) n--;
+    if (n) print_text(win, resized, "Terminal", out, n, 1);
     free(out);
 }
 

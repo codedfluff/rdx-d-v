@@ -1022,13 +1022,18 @@ static void draw_control_zoomed(canvas *v, Item *it, int x, int y) {
 
 /* Draw the page, `scroll` of its pixels down, into `v`: the part of the
    view that begins `top` screen pixels down and -left to the right. */
+static int paint_only;              /* (for printing) only this one of paint_order, less 1; the next time only */
+static unsigned paint_under;        /* and that is what is under it */
 static void paint_page(canvas *v, int scroll, int top, int left) {
+    int only = paint_only - 1;
+    paint_only = 0; /* (a frame in it is painted whole) */
     SelEnd sel_from, sel_to;
     int sel = sel_ends(&sel_from, &sel_to);
-    fill_rect(v, 0, 0, v->width, v->height, page_bg & 0xFFFFFF);
+    fill_rect(v, 0, 0, v->width, v->height, only < 0 ? page_bg & 0xFFFFFF : paint_under);
+    if (only >= 0) sel = 0;
     canvas whole = *v;
-    int find = find_wanted(), above = zoomed(scroll) + top;
-    for (int k = 0; k < paint_count; k++) {
+    int find = only < 0 && find_wanted(), above = zoomed(scroll) + top;
+    for (int k = only < 0 ? 0 : only; k < (only < 0 ? paint_count : only + 1); k++) {
         int i = paint_order[k];
         Item *it = &items[i], bigger;
         int up = above - zoomed(seen_moved(it->node, scroll)); /* from its place on the page to its place in v */

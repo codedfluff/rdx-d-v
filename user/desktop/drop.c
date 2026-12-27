@@ -20,7 +20,7 @@ static u64 rest_since;
 
 /* Programs that can be started with a file, and what they are called. */
 static const struct { const char *program, *name; } TAKERS[] = {
-    {"notepad", "the text editor"}, {"paint", "Paint"}, {"imgview", "Pictures"}, {"browser", "the web browser"}, {"media", "the media player"},
+    {"notepad", "the text editor"}, {"paint", "Paint"}, {"imgview", "Pictures"}, {"browser", "the web browser"}, {"media", "the media player"}, {"pdf", "the PDF viewer"},
 };
 
 static const char *taker(const char *program) {

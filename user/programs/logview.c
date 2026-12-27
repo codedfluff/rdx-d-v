@@ -9,6 +9,7 @@
    The same text: cat /proc/log, or dmesg. */
 #include "gui.h"
 #include "ui.h"
+#include "print.h"
 
 #define TOP 44
 #define ROW 18
@@ -160,6 +161,15 @@ static int key(int k) {
     case KEY_PAGE_DOWN: scroll += page; break;
     case KEY_HOME: scroll = 0; follow = 0; break;
     case KEY_END: follow = 1; break;
+    case CTRL('P'): { /* the lines that are shown */
+        size_t n = 1;
+        for (int i = 0; i < shown_count; i++) n += strlen(lines[shown[i]]) + 1;
+        char *all = malloc(n), *at = all;
+        for (int i = 0; all && i < shown_count; i++) at += snprintf(at, n - (size_t)(at - all), "%s\n", lines[shown[i]]);
+        if (all) print_text(win, draw, "Kernel log", all, at - all, 1);
+        free(all);
+        break;
+    }
     case KEY_ESCAPE:
         if (!find_len) return 0;
         find_len = 0;

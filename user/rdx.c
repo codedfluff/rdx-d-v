@@ -575,9 +575,9 @@ i64 file_write(const char *name, const void *buf, size_t len) {
     int fd = open(name, OPEN_WRITE);
     if (fd < 0) return -1;
     i64 n = fd_write(fd, buf, len);
-    if (n < 0) file_abandon(fd);
+    if (n != (i64)len) file_abandon(fd);
     close(fd);
-    return n < 0 ? -1 : 0;
+    return n == (i64)len ? 0 : -1;
 }
 void yield(void) { syscall(9, 0, 0, 0); }
 

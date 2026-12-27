@@ -12,6 +12,7 @@
 #include "inflate.h"
 #include "package.h"
 #include "pattern.h"
+#include "pdf.h"
 #include "webp.h"
 #include "x509.h"
 #include "media/aac.h"
@@ -326,6 +327,61 @@ static void fuzz_sound(const unsigned char *d, size_t n) {
     free(own);
 }
 
+/* A PDF file; or, if it does not begin like one, the program of a page that
+   has something of everything at hand. */
+static void fuzz_pdf(const unsigned char *d, size_t n) {
+    static const char AROUND[] = "%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj "
+        "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 80]/Contents 99 0 R/Resources 4 0 R>>endobj 4 0 obj<</Font<</A 5 0 R/B 6 0 R>>"
+        "/Shading<</A<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 90 50]/Function 7 0 R/Extend[true false]>>/B<</ShadingType 3/ColorSpace/DeviceRGB/Coords[20 20 3 50 30 20]/Function 7 0 R>>"
+        "/C<</ShadingType 1/ColorSpace/DeviceRGB/Matrix[60 0 0 40 15 13]/Function<</FunctionType 2/Domain[0 1]/N 1>>>>>>"
+        "/Pattern<</A 8 0 R/B 9 0 R/C<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 90 50]/Function 7 0 R>>>>>>"
+        "/ExtGState<</A<</ca .5/CA .3/BM/Multiply>>/B<</BM/Hue>>/C<</SMask<</S/Luminosity/G 10 0 R>>>>/D<</SMask/None/D[[3 2]1]/LW 5>>>>"
+        "/ColorSpace<</A[/Separation/X/DeviceRGB 7 0 R]/B[/Lab<</WhitePoint[.9 1 1]/Range[-99 99 -99 99]>>]/C[/Pattern/DeviceCMYK]/D[/Indexed/DeviceRGB 1<ff000000ff00>]>>"
+        "/XObject<</A 10 0 R/B 11 0 R/C 12 0 R>>>>endobj 5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj "
+        "6 0 obj<</Type/Font/Subtype/Type3/FontBBox[0 0 750 750]/FontMatrix[.001 0 0 .001 0 0]/CharProcs<</a 13 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 98/Widths[1000 1000]>>endobj "
+        "7 0 obj<</FunctionType 2/Domain[0 1]/N 1/C0[1 0 0]/C1[0 1 1]>>endobj "
+        "8 0 obj<</PatternType 1/PaintType 1/BBox[0 0 9 9]/XStep 9/YStep 8/Resources<<>>/Length 32>>stream\n1 0 0 rg 0 0 5 5 re f            \nendstream endobj "
+        "9 0 obj<</PatternType 1/PaintType 2/BBox[0 0 9 9]/XStep 7/YStep 8/Matrix[.7 .7 -.7 .7 0 0]/Resources<<>>/Length 32>>stream\n1 1 5 8 re f                    \nendstream endobj "
+        "10 0 obj<</Subtype/Form/BBox[0 0 50 60]/Group<</S/Transparency>>/Length 32>>stream\n1 0 0 rg 9 9 60 60 re f         \nendstream endobj "
+        "11 0 obj<</Subtype/Image/Width 4/Height 4/BitsPerComponent 2/ColorSpace/DeviceRGB/Length 12>>stream\nabcdefghijkl\nendstream endobj "
+        "12 0 obj<</Subtype/Image/Width 8/Height 4/ImageMask true/Length 4>>stream\nabcd\nendstream endobj "
+        "13 0 obj<</Length 24>>stream\n9 0 d0 0 0 700 700 re f  \nendstream endobj trailer<</Root 1 0 R>> 99 0 obj<<>>stream\n";
+    static unsigned px[80 * 70];
+    size_t around = n > 1 && d[0] == '%' ? 0 : sizeof(AROUND) - 1;
+    unsigned char *own = malloc(around + n + 1);
+    int why;
+    memcpy(own, AROUND, around);
+    memcpy(own + around, d, n);
+    Pdf *p = pdf_open(own, around + n, NULL, &why);
+    if (p && why == PDF_LOCKED) why = pdf_unlock(p, "secret");
+    if (p && why == PDF_FINE) {
+        PdfHeading *h;
+        int k = pdf_contents(p, &h);
+        for (int i = 0; i < k; i++) look(h[i].title, strlen(h[i].title));
+        pdf_contents_free(h, k);
+        char *s = pdf_about(p, "Title");
+        if (s) look(s, strlen(s));
+        free(s);
+        for (int i = 0; i < pdf_pages(p) && i < 2; i++) {
+            canvas c = {px, 80, 70, 80};
+            char name[8];
+            PdfText t;
+            PdfLink *l;
+            pdf_draw(p, i, 0.7, 1, 2, &c);
+            look(px, sizeof(px));
+            pdf_text(p, i, &t);
+            s = pdf_text_copy(&t, 0, t.count);
+            if (s) look(s, strlen(s));
+            free(s), free(t.letters);
+            k = pdf_links(p, i, &l);
+            pdf_links_free(l, k);
+            pdf_page_name(p, i, name, sizeof(name));
+            look(name, strlen(name));
+        }
+    }
+    pdf_close(p);
+}
+
 #include "../../user/terminal/screen.c"
 
 /* A terminal: how many columns and rows, then what programs send to it. */
@@ -369,6 +425,6 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
     guard_try(data, size);
     TARGET(data, size);
     guard_done();
-    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound;
+    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound, (void)fuzz_pdf;
     return 0;
 }

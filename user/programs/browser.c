@@ -22,10 +22,12 @@
    next field.
 
    Usage: browser [address]          open a window (default: home.html)
-          browser --dump <address>   print the page as text (for scripts) */
+          browser --dump <address>   print the page as text (for scripts)
+          browser --print <address> <file.pdf>   print it into a PDF file */
 #include "gui.h"
 #include "image.h"
 #include "inflate.h"
+#include "print.h"
 #include "brotli.h"
 #include "fileops.h"
 #include "tls.h"
@@ -54,6 +56,7 @@ static void tab_ask(int what, const char *url);
 static int tab_hidden;    /* this tab is not the shown one */
 static int user_clicking; /* scripts running now do so because of a click */
 static u64 user_clicked;  /* when that was */
+static int print_asked;   /* a script called print() */
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 #include "web/js_core.c"
 #include "web/js_regex.c"
@@ -349,7 +352,7 @@ static void css_picture_arrived(int i, Fetched *f, image *ready) {
 /* Do pictures come behind the page's back? (Not in a page without scripts,
    which has no event loop, nor when it is only printed.) */
 static int dumping, dump_behind;
-static int pictures_behind(void) { return js_enabled && global_obj && (!dumping || dump_behind); }
+static int pictures_behind(void) { return js_enabled && global_obj && (!dumping || dump_behind) && !printing; }
 
 /* The picture for one of n's styles (value: "url(...) ..."): asked for, or
    taken when it is there. `from` is the value it was asked for with. */
@@ -1474,7 +1477,8 @@ typedef struct {
 
 static void print_page_text(void);
 
-static int dump(const char *address) {
+static int print_run(const PrintJob *job);
+static int dump(const char *address, const char *paper) { /* (paper: print it into this file instead) */
     cache_open(0);
     dumping = 1;
     dump_behind = getenv("BROWSER_IMAGES") && !strcmp(getenv("BROWSER_IMAGES"), "2"); /* (pictures come as in the window) */
@@ -1529,6 +1533,13 @@ static int dump(const char *address) {
         serialize(html_element, &b, 0);
         printf("[dom] %s\n", b.p ? b.p : "");
         free(b.p);
+    }
+    if (paper) {
+        PrintJob job;
+        print_usual(&job, page_title[0] ? page_title : current_url, paper);
+        job.backgrounds = getenv("PRINT_BACKGROUNDS") != NULL;
+        load_images(NULL);
+        return print_run(&job) != 0 || !strcmp(status_text, "Failed");
     }
     if (page_title[0]) printf("Title: %s\n", page_title);
     printf("Connection: %s\n\n", page_security[0] ? page_security : "none");
@@ -1825,6 +1836,8 @@ static void draw_marks(canvas *c) {
 
 #include "web/find.c"
 #include "web/reader.c"
+#include "pdf/fonttext.c"
+#include "web/print.c"
 static int find_wanted(void) {
     if (!find_open || realm_now != shown_realm) return 0;
     find_fresh();
@@ -2960,6 +2973,7 @@ static int tab_key(int k, int mods) {
     else if (k == CTRL('F')) find_begin();
     else if (k == CTRL('G')) find_open ? find_step(mods & MOD_SHIFT ? -1 : 1) : find_begin();
     else if (k == CTRL('S')) page_save();
+    else if (k == CTRL('P')) print_page();
     else if (k == '+' || k == '=') zoom_step(1);
     else if (k == '-' || k == '_') zoom_step(-1);
     else if (k == '0') zoom_set(100);
@@ -2993,9 +3007,9 @@ static void page_menu(int x, int y) {
         if (own) return;
     }
     int web_link = !strncasecmp(link, "http", 4), web_picture = !strncasecmp(picture, "http", 4);
-    enum { M_TAB, M_SAVE, M_COPY, M_PICTURE, M_COPY_PICTURE, M_BACK, M_FORWARD, M_AGAIN, M_COPY_PAGE, M_COPY_TEXT, M_ALL, M_CUT, M_PASTE, M_COPY_IMAGE, M_FIND, M_READER, M_SAVE_PAGE, M_BIGGER, M_SMALLER };
-    gui_menu_item items[26];
-    int what[26], n = 0;
+    enum { M_TAB, M_SAVE, M_COPY, M_PICTURE, M_COPY_PICTURE, M_BACK, M_FORWARD, M_AGAIN, M_COPY_PAGE, M_COPY_TEXT, M_ALL, M_CUT, M_PASTE, M_COPY_IMAGE, M_FIND, M_READER, M_SAVE_PAGE, M_PRINT, M_BIGGER, M_SMALLER };
+    gui_menu_item items[28];
+    int what[28], n = 0;
     SelEnd sel_from, sel_to;
     char some[2];
     Node *field = node_at(px, vy + scroll, scroll);
@@ -3037,6 +3051,7 @@ static void page_menu(int x, int y) {
     ADD("Find on this page", "Ctrl+F", 0, 0, M_FIND);
     ADD(!strcmp(current_url, READER_PAGE) ? "Back to the page" : "Simple to read", "F9", 0, 0, M_READER);
     ADD("Save this page", "Ctrl+S", ICON_DOWNLOADS, 0, M_SAVE_PAGE);
+    ADD("Print...", "Ctrl+P", 0, 0, M_PRINT);
     ADD("Bigger", "Ctrl++", 0, page_zoom >= 400, M_BIGGER);
     ADD("Smaller", "Ctrl+-", 0, page_zoom <= 30, M_SMALLER);
 #undef ADD
@@ -3069,6 +3084,7 @@ static void page_menu(int x, int y) {
     case M_FIND: find_begin(); break;
     case M_READER: reader_toggle(); break;
     case M_SAVE_PAGE: page_save(); break;
+    case M_PRINT: print_page(); break;
     case M_BIGGER: zoom_step(1); break;
     case M_SMALLER: zoom_step(-1); break;
     }
@@ -3293,7 +3309,12 @@ int main(int argc, char **argv) {
     if (getenv("BROWSER_TRACE")) js_trace_throws = 1;
     if (getenv("BROWSER_NOJS")) js_enabled = 0; /* scripts off */
     if (argc > 2 && strcmp(argv[1], "--dump") == 0) {
-        int r = dump(argv[2]);
+        int r = dump(argv[2], NULL);
+        cache_close(0);
+        return r;
+    }
+    if (argc > 3 && strcmp(argv[1], "--print") == 0) {
+        int r = dump(argv[2], argv[3]);
         cache_close(0);
         return r;
     }
@@ -3319,6 +3340,7 @@ int main(int argc, char **argv) {
     int ran = 0;
     while (!closing) {
         window_looked();
+        if (print_asked) print_asked = 0, print_page();
         if (timing && turn && longest_blind >= 100) printf("[turn] %d ms, for %d without looking at the mouse and keys: scripts %d (%d timers), page %d, frames %d\n", (int)(uptime_ms() - turn),
                                                            longest_blind, (int)(ran_at - turn), ran, (int)(paged_at - ran_at), (int)(framed_at - paged_at));
         turn = 0;

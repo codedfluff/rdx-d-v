@@ -126,7 +126,7 @@ static i64 write_host_file(const char *path, const void *buf, u64 len) {
     unsigned done;
     WriteFile(h, buf, (unsigned)len, &done, 0);
     CloseHandle(h);
-    return (i64)len;
+    return done == len ? 0 : -1;
 }
 
 /* ---------------------------------------------------------------- the pretend desktop */

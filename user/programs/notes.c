@@ -8,6 +8,7 @@
 #include "notes.h"
 #include "oneline.h"
 #include "textbox.h"
+#include "print.h"
 
 #define BAR 42
 #define LIST 232
@@ -339,6 +340,9 @@ static void key(int k, int mods) {
     if (k == CTRL('N')) new_note();
     else if (k == CTRL('F')) writing = 0;
     else if (k == CTRL('S')) save();
+    else if (k == CTRL('P')) {
+        if (open_name[0]) print_text(win, draw, open_name, box.text, -1, 0);
+    }
     else if (k == CTRL('L') && open_name[0]) textbox_make_list(&box), typed = uptime_ms();
     else if (!writing) {
         if (k == KEY_ESCAPE) oneline_set(&search, ""), writing = 1;

@@ -101,6 +101,7 @@ next field.
 
 Usage: browser [address]          open a window (default: home.html)
        browser --dump <address>   print the page as text (for scripts)
+       browser --print <address> <file.pdf>   print it into a PDF file
 
 #### c-comp
 a C compiler that runs inside RDX.
@@ -915,6 +916,17 @@ Usage: patch [-p N] [-R] [-s] [--dry-run] [-i PATCH] [FILE [PATCH]]
   -R    backwards: undo it      --dry-run  only say whether it would work
 Reads unified (-u) and plain diffs. A place that has moved is looked for
 nearby. What does not fit goes to FILE.rej, and the old file to FILE.orig.
+
+#### pdf
+read PDF files: pages one below the other, with search, links,
+the table of contents, small pictures of all pages, and copying of text.
+Usage: pdf [file]                         (without one, it asks which)
+       pdf --info <file>                  title, pages, contents and links
+       pdf --text [--page n] <file>       its text
+       pdf --page <n> <file> <out.png>    a page as a picture; -s 200: twice
+                                          as large as on paper (150 if not said)
+       pdf --make <text or picture> <out.pdf>   the other way round
+       -p <password> with any of them, for a locked file
 
 #### pgrep
 the numbers of the running programs whose names fit a pattern.

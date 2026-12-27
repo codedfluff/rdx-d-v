@@ -9,6 +9,7 @@
    The window can be resized. */
 #include "gui.h"
 #include "image.h"
+#include "print.h"
 #include "ui.h"
 
 #define MAX_W 1000
@@ -64,7 +65,9 @@ static void list_folder(void) {
         if (!strcmp(names[i], name)) name_at = i;
 }
 
+static int turned;
 static int load(const char *path) {
+    turned = 0;
     size_t len;
     char *data = read_all(path, &len);
     if (img.pixels) image_free(&img);
@@ -93,8 +96,10 @@ static void go(int by) {
     set_title();
 }
 
+static int turned; /* it is not as it is in its file */
 static void turn(void) {
     if (!img.pixels) return;
+    turned = 1;
     unsigned *to = malloc((size_t)img.width * (size_t)img.height * 4);
     if (!to) return;
     for (int y = 0; y < img.height; y++)
@@ -192,6 +197,15 @@ static void copy_it(void) {
     free(c.pixels);
 }
 
+static void print_it(void) {
+    canvas c = canvas_new(img.width, img.height);
+    if (!c.pixels) return;
+    fill_rect(&c, 0, 0, c.width, c.height, 0xFFFFFF);
+    image_draw(&c, &img, 0, 0, c.width, c.height);
+    print_picture(win, redraw, name, &c, turned ? NULL : name);
+    free(c.pixels);
+}
+
 static void draw_on_it(void) {
     char path[260], line[300];
     if (getcwd(path, 128) < 0) return;
@@ -204,13 +218,14 @@ static void menu(int x, int y) {
     const gui_menu_item items[] = {
         {"Use as the background", "b", ICON_PICTURE, none}, {"Turn", "r", 0, none}, {"Copy", "Ctrl+C", 0, none}, {"Draw on it", "d", 0, none}, {NULL, NULL, 0, 0},
         {"All of it", "0", 0, none}, {"Actual size", "1", 0, none}, {NULL, NULL, 0, 0},
-        {"Next picture", NULL, 0, name_count < 2}, {"The one before", NULL, 0, name_count < 2}, {"Open", "o", ICON_FOLDER, 0},
+        {"Next picture", NULL, 0, name_count < 2}, {"The one before", NULL, 0, name_count < 2}, {"Open", "o", ICON_FOLDER, 0}, {"Print", "Ctrl+P", 0, none},
     };
     static const int ACTS[] = {-1, TURN, -2, -3, -1, FIT, ACTUAL, -1, NEXT, BACK, OPEN};
-    int choice = gui_menu(win, x, y, items, 11);
+    int choice = gui_menu(win, x, y, items, 12);
     if (choice == 0) as_background();
     else if (choice == 2) copy_it();
     else if (choice == 3) draw_on_it();
+    else if (choice == 11) print_it();
     else if (choice > 0) act(ACTS[choice]);
 }
 
@@ -371,6 +386,7 @@ int main(int argc, char **argv) {
             if (m.a == '-') zoom(0);
             if (m.a == CTRL('C') && img.pixels) copy_it();
             if (m.a == 'd' && img.pixels) draw_on_it();
+            if (m.a == CTRL('P') && img.pixels) print_it();
             if (m.a == '0') act(FIT);
             if (m.a == '1') act(ACTUAL);
             if (m.a == 'r') turn();

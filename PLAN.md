@@ -216,7 +216,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 
 - [x] 10.1 Archives opened like folders in Files (M)
 - [x] 10.2 Text editor: tabs, find in files, several cursors, automatic recovery (M)
-- [ ] 10.3 PDF viewer; printing to PDF from every program (L)
+- [x] 10.3 PDF viewer; printing to PDF from every program (L)
 - [ ] 10.4 Word processor: formatted text, pictures, `.docx` in and out (XL)
 - [ ] 10.5 Spreadsheet: formulas, charts, `.csv` and `.xlsx` (XL)
 - [ ] 10.6 Mail: IMAP and SMTP, several accounts (L)
@@ -243,7 +243,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 11.3 New style sheets add to the rules instead of reading all again (M)
 - [x] 11.4 A cache on disk for pages, pictures and scripts (M)
 - [x] 11.5 Bookmarks, history, address suggestions, tabs back after a restart (M)
-- [x] 11.6 Find in page, zoom, reader view, save page (M; printing comes with 10.3)
+- [x] 11.6 Find in page, zoom, reader view, save page (M)
 - [ ] 11.7 Private windows, settings per site, clearing of data (M)
 - [ ] 11.8 Developer tools: elements, console, network, script stepping (L)
 - [ ] 11.9 Canvas complete, WebGL in software, WebAssembly (XL)
@@ -375,3 +375,4 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27: 5.11: the terminal anew: tabs, panes side by side with a border to move, 10000 lines that are found in (Ctrl+Shift+F) and wrap anew when the window changes, addresses and file names to click, all usual escape sequences, 85 MB of text a second into the screen (without drawing); `termtest` checks it, tools/fuzz has it (167,000 tries, nothing). On the way: one `pkill` could end the services five times in a row, after which the kernel gave up on them for good; QEMU's `sendkey` lets go of Alt later than the tests thought. Not tried: programs of other systems (there is no ssh yet).
 - 2026-12-27: found by a check that failed only now and then: with a damaged bitmap (which blocks are free) nothing could be saved any more, and `fsck repair` refused as well; the journal mostly mended it by chance before anybody saw. Bitmaps are now made anew from the tree at the next save (host test: 20 disks with every bitmap damaged, nothing lost).
 - 2026-12-27: 10.10: Music, with decoders of its own for MP3, FLAC and Ogg Vorbis. Held against ffmpeg with 32 files: FLAC the same to the bit, the others at most 0.08 of 32,768 off on average; going to a place in a song is exact to the sample. What comes out of the (pretended) sound card while an album plays is the original, 0.06 % off, songs joined without a gap (they had one of 17 samples at first). 118,000 random files without a fault. Not there: Opus (10.19), covers from the net, changing what is written in a file about the song. Not tested: thousands of songs, real loudspeakers, a real PC.
+- 2026-12-27: 10.3: a PDF viewer with a renderer of its own (all usual fonts, pictures, shadings, blend modes, passwords up to AES-256, damaged files), search, copying, contents, links. Held against Windows' renderer with 25 real manuals (about 125 pages): 24 nearly the same, 5 to 30 ms a page. 143,090 broken files tried, nothing found at the end. Printing makes PDF files, with letters as letters: Ctrl+P in the browser (@media print, no line cut in two), text editor, Pictures, Paint, Notes, Help, kernel log and terminal; `pdf --make`, `browser --print`. Found on the way: the browser's Ctrl+S always said that the page could not be saved although it was; two `document.write` in one script came out in the wrong order. Not there: JPEG 2000 and JBIG2 pictures, filling in forms. Not tried: shadings of type 1 and 4 and AES-256 against another program.

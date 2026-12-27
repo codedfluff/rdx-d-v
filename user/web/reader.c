@@ -279,7 +279,7 @@ static void page_save(void) {
     buf_c(&b, "<!DOCTYPE html>\n");
     save_tree(document, &b, 0);
     i64 put = b.p ? file_write(path, b.p, (size_t)b.len) : -1;
-    if (put != b.len) snprintf(status_text, sizeof(status_text), "The page could not be saved: %s", b.p ? last_error() : "not enough memory");
+    if (put != 0) snprintf(status_text, sizeof(status_text), "The page could not be saved: %s", b.p ? last_error() : "not enough memory");
     else if (saved_missing) snprintf(status_text, sizeof(status_text), "Saved in Downloads: %s (%d pictures are still on the net)", strrchr(path, '/') + 1, saved_missing);
     else snprintf(status_text, sizeof(status_text), "Saved in Downloads: %s", strrchr(path, '/') + 1);
     free(b.p);

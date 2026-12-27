@@ -22,6 +22,7 @@
 #include "gui.h"
 #include "image.h"
 #include "png.h"
+#include "print.h"
 #include "ui.h"
 
 #define TOOLBAR 78
@@ -597,6 +598,10 @@ static int key(int k) {
     else if (k == 'c') act(CLEAR);
     else if (k == 's' || k == CTRL('S')) act(SAVE);
     else if (k == CTRL('O')) act(OPEN);
+    else if (k == CTRL('P')) {
+        write_end();
+        print_picture(win, show_all, "Drawing", &paper, NULL);
+    }
     else if (k == CTRL('C')) part_copy();
     else if (k == CTRL('X') && part_on) part_copy(), part_erase();
     else if (k == CTRL('V')) part_paste();

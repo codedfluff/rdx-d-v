@@ -8,6 +8,7 @@
    and an empty line ends a paragraph. */
 #include "oneline.h"
 #include "ui.h"
+#include "print.h"
 
 #define PAGES_MAX 500
 #define SIDE 216
@@ -199,6 +200,24 @@ static void draw(void) {
     gui_update(win, 0, 0, win->width, win->height);
 }
 
+static void print_it(void) { /* this page, its marks made into plain text */
+    size_t room = strlen(page[now].title) + 8, n;
+    for (int i = page[now].first; i < page[now].end; i++) room += strlen(line[i]) + 8;
+    char *all = malloc(room);
+    if (!all) return;
+    n = (size_t)snprintf(all, room, "%s\n\n", page[now].title);
+    for (int i = page[now].first; i < page[now].end; i++) {
+        const char *s = line[i], *bar = strstr(s, " | ");
+        if (now >= guide_pages) n += (size_t)snprintf(all + n, room - n, "%s\n", s);
+        else if (!strncmp(s, "> ", 2)) continue;
+        else if (!strncmp(s, "= ", 2) && bar) n += (size_t)snprintf(all + n, room - n, "%.*s: %s\n", (int)(bar - s) - 2, s + 2, bar + 3);
+        else if (!strncmp(s, "* ", 2)) n += (size_t)snprintf(all + n, room - n, "- %s\n", s + 2);
+        else n += (size_t)snprintf(all + n, room - n, "%s\n", !strncmp(s, "## ", 3) ? s + 3 : s);
+    }
+    print_text(win, draw, page[now].title, all, (i64)n, now >= guide_pages);
+    free(all);
+}
+
 static void show(int p) {
     now = p;
     scroll = 0;
@@ -291,6 +310,8 @@ int main(int argc, char **argv) {
             if (m.a == KEY_ESCAPE) {
                 if (!box.text[0]) break;
                 oneline_set(&box, "");
+            } else if (m.a == CTRL('P')) {
+                if (page_count) print_it();
             } else if (m.a == KEY_DOWN) step(1);
             else if (m.a == KEY_UP) step(-1);
             else if (m.a == KEY_PAGE_DOWN || m.a == '\n') scroll_by(body() - 60);
