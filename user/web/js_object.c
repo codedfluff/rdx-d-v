@@ -46,7 +46,7 @@ static const char *key_name(JsStr *key) {
 }
 
 static int keeps_elements(const JsObj *o) { return o->cls == CL_ARRAY || o->cls == CL_ARGUMENTS; }
-static int is_typed(const JsObj *o) { return o->cls == CL_ARRAY && o->fn_kind; }
+static int is_typed(const JsObj *o) { return o->cls == CL_TYPED; }
 
 /* ---------------------------------------------------------------- one property of an object's own */
 
@@ -61,11 +61,17 @@ static int get_own(JsObj *o, JsStr *key, Desc *d, int *found) {
             d->flags = (o->frozen & OF_FROZEN ? P_READONLY : 0) | (o->frozen & (OF_FROZEN | OF_SEALED) ? P_LOCKED : 0);
             return C_NORMAL;
         }
-        if (key == S_length && !is_typed(o) && !(o->cls == CL_ARGUMENTS && (o->frozen & OF_LENGTH))) {
+        if (key == S_length && !(o->cls == CL_ARGUMENTS && (o->frozen & OF_LENGTH))) {
             d->v = v_num(o->alen);
             d->flags = o->cls == CL_ARGUMENTS ? P_HIDDEN : P_HIDDEN | P_LOCKED | (o->frozen & OF_LENGTH ? P_READONLY : 0);
             return C_NORMAL;
         }
+    } else if (is_typed(o) && key->index >= 0) {
+        if ((*found = key->index < typed_len(o))) {
+            d->v = typed_at(o, key->index);
+            d->flags = 0;
+        }
+        return C_NORMAL;
     } else if (o->cls == CL_STRING && o->this_val.t == V_STR) {
         if (key == S_length) {
             d->v = v_num(str_units(o->this_val.u.s));
@@ -169,10 +175,11 @@ static int get_from_at(JsObj *o, JsStr *key, Value receiver, Value *out, int *hi
                     *out = p->arr[key->index];
                     return C_NORMAL;
                 }
-                if (p->fn_kind && p->cls == CL_ARRAY) { /* (past the end of a typed array is nothing at all) */
-                    *out = v_undef();
-                    return C_NORMAL;
-                }
+            }
+        } else if (is_typed(p)) {
+            if (key->index >= 0) { /* (past its end is nothing at all) */
+                *out = key->index < typed_len(p) ? typed_at(p, key->index) : v_undef();
+                return C_NORMAL;
             }
         } else if (p->cls == CL_STRING && p->this_val.t == V_STR) {
             if (key == S_length) {
@@ -249,14 +256,15 @@ static int get_value(Value obj, JsStr *key, Value *out) {
 }
 
 static int get_index(Value obj, Value key, Value *out) {
+    if (obj.t == V_OBJ && key.t == V_NUM && is_typed(obj.u.o)) {
+        double d = key.u.n;
+        *out = d >= 0 && d < typed_len(obj.u.o) && d == (int)d ? typed_at(obj.u.o, (int)d) : v_undef();
+        return C_NORMAL;
+    }
     if (obj.t == V_OBJ && key.t == V_NUM && keeps_elements(obj.u.o)) {
         double d = key.u.n;
         if (d >= 0 && d < obj.u.o->alen && d == js_trunc(d) && !is_hole(obj.u.o->arr[(int)d])) {
             *out = obj.u.o->arr[(int)d];
-            return C_NORMAL;
-        }
-        if (is_typed(obj.u.o)) {
-            *out = v_undef();
             return C_NORMAL;
         }
     }
@@ -288,8 +296,11 @@ static int has_prop(JsObj *o, JsStr *key, int *has) {
     *has = 1;
     for (JsObj *p = o; p; p = p->proto) {
         if (p->proxy) return proxy_has(p, key, has);
-        if (keeps_elements(p) && ((key == S_length && !is_typed(p)) || (key->index >= 0 && key->index < p->alen && !is_hole(p->arr[key->index])))) return C_NORMAL;
-        if (is_typed(p) && key->index >= 0) break;
+        if (keeps_elements(p) && (key == S_length || (key->index >= 0 && key->index < p->alen && !is_hole(p->arr[key->index])))) return C_NORMAL;
+        if (is_typed(p) && key->index >= 0) {
+            *has = key->index < typed_len(p);
+            return C_NORMAL;
+        }
         if (p->cls == CL_FUNCTION && !(p->frozen & OF_NAMED) && (key == S_prototype || key == S_name || key == S_length)) function_own_props(p);
         if (p->cls == CL_STRING && p->this_val.t == V_STR && (key == S_length || (key->index >= 0 && key->index < str_units(p->this_val.u.s)))) return C_NORMAL;
         if (own_prop(p, key)) return C_NORMAL;
@@ -373,7 +384,7 @@ static void move_element(JsObj *o, JsStr *key) {
 static int define_own(JsObj *o, JsStr *key, Desc *d, int *ok) {
     if (o->proxy) return proxy_define(o, key, d, ok);
     *ok = 1;
-    if (o->cls == CL_ARRAY && key == S_length && !o->fn_kind) {
+    if (o->cls == CL_ARRAY && key == S_length) {
         double n = o->alen;
         if (d->has & D_VALUE) TRY(to_array_length(d->v, &n));
         if (((d->has & D_CONFIGURABLE) && !(d->flags & P_LOCKED)) || ((d->has & D_ENUMERABLE) && !(d->flags & P_HIDDEN)) || (d->has & (D_GET | D_SET)) ||
@@ -386,7 +397,7 @@ static int define_own(JsObj *o, JsStr *key, Desc *d, int *ok) {
         return C_NORMAL;
     }
     if (is_typed(o) && key->index >= 0) {
-        *ok = key->index < o->alen && !((d->has & D_CONFIGURABLE) && (d->flags & P_LOCKED)) && !((d->has & D_ENUMERABLE) && (d->flags & P_HIDDEN)) &&
+        *ok = key->index < typed_len(o) && !((d->has & D_CONFIGURABLE) && (d->flags & P_LOCKED)) && !((d->has & D_ENUMERABLE) && (d->flags & P_HIDDEN)) &&
               !(d->has & (D_GET | D_SET)) && !((d->has & D_WRITABLE) && (d->flags & P_READONLY));
         if (*ok && (d->has & D_VALUE)) return typed_put(o, key->index, d->v);
         return C_NORMAL;
@@ -495,11 +506,12 @@ static int set_on(JsObj *o, JsStr *key, Value v, Value receiver, int *ok) {
             if (handled || r != C_NORMAL) return r;
         }
         Desc d;
+        if (is_typed(p) && key->index >= 0) {
+            if (p == o && own) return typed_put(p, key->index, v);
+            if (key->index >= typed_len(p)) return C_NORMAL;
+            break;
+        }
         if (keeps_elements(p)) {
-            if (is_typed(p) && key->index >= 0) {
-                if (p == o && own) return typed_put(p, key->index, v);
-                if (key->index >= p->alen) return C_NORMAL;
-            }
             if (key->index >= 0 && key->index < p->alen && !is_hole(p->arr[key->index])) {
                 if (p->frozen & OF_FROZEN) {
                     *ok = 0;
@@ -511,7 +523,7 @@ static int set_on(JsObj *o, JsStr *key, Value v, Value receiver, int *ok) {
                 }
                 break;
             }
-            if (key == S_length && p->cls == CL_ARRAY && !p->fn_kind) {
+            if (key == S_length && p->cls == CL_ARRAY) {
                 if (p != o || !own) break;
                 if (p->frozen & OF_LENGTH) {
                     *ok = 0;
@@ -634,14 +646,13 @@ static int put_value(Value obj, JsStr *key, Value v) { return set_prop(obj, key,
 static int put_strict(Value obj, JsStr *key, Value v) { return set_prop(obj, key, v, 1); }
 
 static int set_index(Value obj, Value key, Value v, int strict) {
+    if (obj.t == V_OBJ && key.t == V_NUM && is_typed(obj.u.o)) {
+        double d = key.u.n;
+        return typed_put(obj.u.o, d >= 0 && d < 2147483648.0 && d == (int)d ? (int)d : -1, v);
+    }
     if (obj.t == V_OBJ && key.t == V_NUM && obj.u.o->cls == CL_ARRAY) {
         double d = key.u.n;
         JsObj *a = obj.u.o;
-        if (a->fn_kind) {
-            if (d == js_trunc(d) && d >= 0 && d < a->alen) return typed_put(a, (int)d, v);
-            double ignored;
-            return to_number(v, &ignored);
-        }
         if (d >= 0 && d < a->alen && d == js_trunc(d) && !is_hole(a->arr[(int)d]) && !(a->frozen & OF_FROZEN)) {
             a->arr[(int)d] = real(v);
             return C_NORMAL;
@@ -670,10 +681,13 @@ static int delete_own(JsObj *o, JsStr *key, int *ok) {
         *ok = 0;
         return C_NORMAL;
     }
+    if (is_typed(o) && key->index >= 0) {
+        *ok = 0;
+        return C_NORMAL;
+    }
     if (keeps_elements(o)) {
         if (key->index >= 0 && key->index < o->alen && !is_hole(o->arr[key->index])) {
-            if (is_typed(o)) *ok = 0;
-            else o->arr[key->index] = v_hole();
+            o->arr[key->index] = v_hole();
             return C_NORMAL;
         }
         if (key == S_length && o->cls == CL_ARGUMENTS) o->frozen |= OF_LENGTH;
@@ -697,6 +711,8 @@ static int own_keys(JsObj *o, JsObj *out) {
     if (keeps_elements(o)) {
         for (int i = 0; i < o->alen; i++)
             if (!is_hole(o->arr[i])) arr_push(out, v_str(number_str(i)));
+    } else if (is_typed(o)) {
+        for (int i = 0, n = typed_len(o); i < n; i++) arr_push(out, v_str(number_str(i)));
     } else if (o->cls == CL_STRING && o->this_val.t == V_STR) {
         for (int i = 0; i < str_units(o->this_val.u.s); i++) arr_push(out, v_str(number_str(i)));
     } else if (o->cls == CL_DATASET || o->cls == CL_STORAGE) {
@@ -719,7 +735,7 @@ static int own_keys(JsObj *o, JsObj *out) {
             }
         }
     }
-    if ((keeps_elements(o) && !is_typed(o) && !(o->cls == CL_ARGUMENTS && (o->frozen & OF_LENGTH))) || (o->cls == CL_STRING && o->this_val.t == V_STR)) arr_push(out, v_str(S_length));
+    if ((keeps_elements(o) && !(o->cls == CL_ARGUMENTS && (o->frozen & OF_LENGTH))) || (o->cls == CL_STRING && o->this_val.t == V_STR)) arr_push(out, v_str(S_length));
     for (int i = 0; i < o->nprops; i++)
         if (o->props[i].key->index < 0 && !is_symbol_key(o->props[i].key)) arr_push(out, v_str(o->props[i].key));
     if (symbols)

@@ -3742,10 +3742,8 @@ static int bytes_of(Value v, JsStr **out) {
         *out = str_new(v.u.o->extra, v.u.o->extra_len);
         return C_NORMAL;
     }
-    if (v.t == V_OBJ && v.u.o->cls == CL_ARRAY && v.u.o->fn_kind) {
-        JsObj *a = v.u.o, *buf = typed_buffer_of(a);
-        int size = TYPED_BYTES[a->fn_kind];
-        *out = str_new((char *)buf->extra + a->magic, a->alen * size);
+    if (v.t == V_OBJ && is_typed(v.u.o)) {
+        *out = str_new((char *)typed_bytes(v.u.o), typed_len(v.u.o) * TYPED_BYTES[v.u.o->fn_kind]);
         return C_NORMAL;
     }
     if (v.t == V_OBJ && v.u.o->cls == CL_DATAVIEW) {
@@ -4440,8 +4438,7 @@ static void gc_children(Gc *g) {
         gc_value(o->this_val);
         if (o->target) gc_push(&o->target->gc);
         if (o->home) gc_push(&o->home->gc);
-        if (o->cls != CL_BUFFER) /* (a buffer's list of views is weak) */
-            for (int i = 0; i < o->nbound; i++) gc_value(o->bound[i]);
+        for (int i = 0; i < o->nbound; i++) gc_value(o->bound[i]);
         if (o->cls == CL_GENERATOR && o->extra) coro_gc_mark(o->extra); /* (its stack too; magic 2: an await's hold on it) */
         if ((o->cls == CL_MAP || o->cls == CL_SET) && o->extra) {
             Value *e = o->extra;
@@ -4463,7 +4460,7 @@ static void gc_free(Gc *g) {
         free(o->arr);
         free(o->bound);
         if (o->cls == CL_REGEXP) regex_free(o->extra);
-        else if (o->cls == CL_MAP || o->cls == CL_SET || o->cls == CL_BUFFER) free(o->extra);
+        else if (o->cls == CL_MAP || o->cls == CL_SET || o->cls == CL_TYPED || (o->cls == CL_BUFFER && !o->magic)) free(o->extra);
         else if (o->cls == CL_GENERATOR && o->magic != 2) coro_free(o->extra); /* (magic 2: an await's holder, not the owner) */
         if (o->node && o->cls == CL_NODE && o->node->js == o) o->node->js = NULL;
     } else if (g->kind == K_ENV) {
@@ -4540,17 +4537,6 @@ static void gc_finish(void) {
         }
     } while (watches_mark());
     if (!gc_overflow) watches_sweep();
-    if (buffers_made && !gc_overflow) { /* buffers forget their views that are dying */
-        for (int at = 0; at < heap_n; at++) {
-            Gc *g = heap_blocks[at];
-            JsObj *b = (JsObj *)g;
-            if (g->kind != K_OBJ || b->cls != CL_BUFFER || !g->mark) continue;
-            int n = 0;
-            for (int i = 0; i < b->nbound; i++)
-                if (b->bound[i].u.o->gc.mark || b->bound[i].u.o->gc.perm) b->bound[n++] = b->bound[i];
-            b->nbound = n;
-        }
-    }
     size_t live = 0, bytes = 0;
     int kept = 0;
     for (int at = 0; at < heap_n; at++) {

@@ -453,13 +453,18 @@ static JsObj *proto_of_primitive(Value v) {
 
 static JsObj *make_function_proto(JsObj *f);
 
-/* Typed arrays are arrays whose fn_kind says what their elements are:
+/* A typed array's fn_kind says what its elements are:
    1 Int8 2 Uint8 3 Uint8Clamped 4 Int16 5 Uint16 6 Int32 7 Uint32 8 Float32 9 Float64. */
 static double typed_coerce(int kind, double d) {
     switch (kind) {
     case 1: return (signed char)to_int32(d);
     case 2: return (unsigned char)to_int32(d);
-    case 3: return is_nan(d) ? 0 : d < 0 ? 0 : d > 255 ? 255 : js_floor(d + 0.5);
+    case 3: { /* (halves go to the even one) */
+        if (!(d > 0)) return 0;
+        if (d >= 255) return 255;
+        double f = js_floor(d);
+        return d - f > 0.5 || (d - f == 0.5 && (int)f & 1) ? f + 1 : f;
+    }
     case 4: return (short)to_int32(d);
     case 5: return (unsigned short)to_int32(d);
     case 6: return to_int32(d);
@@ -469,14 +474,13 @@ static double typed_coerce(int kind, double d) {
     return d;
 }
 
-/* ArrayBuffers (CL_BUFFER) hold bytes: extra, extra_len of them. A typed
-   array made over one is a view of it: target is the buffer and magic the
-   byte offset, and the buffer lists its views in bound/nbound (extra_cap
-   slots; the collector drops views that died). A view keeps its elements
-   in arr like any array, so reading is as quick as ever; writing an
-   element writes its bytes too and refreshes the other views over them. */
+/* ArrayBuffers (CL_BUFFER) hold bytes: extra, extra_len of them (magic 1:
+   they belong to somebody else, a WebAssembly memory). A typed array
+   (CL_TYPED) is a view of such bytes: target is the buffer, magic the byte
+   offset, extra_len the number of elements and fn_kind what they are. Most
+   are never asked for their buffer: until then the bytes are the array's
+   own (extra, and no target). */
 static const int TYPED_BYTES[12] = {0, 1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8};
-static int buffers_made; /* (the collector has views to prune) */
 
 static int to_bigint(Value v, int from_ctor, Value *out);
 static int big_kind(int kind) { return kind >= 10; } /* BigInt64, BigUint64 */
@@ -543,58 +547,29 @@ static Value typed_read(int kind, const unsigned char *p) {
     return big_from_u64(u, kind == 10);
 }
 
-static int is_view(JsObj *a) { return a->cls == CL_ARRAY && a->fn_kind && a->target && a->target->cls == CL_BUFFER; }
-
-/* Bytes [from, to) of a buffer changed: re-read them into its views. */
-static void buffer_changed(JsObj *buf, int from, int to, JsObj *except) {
-    const unsigned char *bytes = buf->extra;
-    for (int i = 0; i < buf->nbound; i++) {
-        JsObj *v = buf->bound[i].u.o;
-        if (v == except || !v->fn_kind) continue;
-        int size = TYPED_BYTES[v->fn_kind], off = v->magic;
-        int end = off + v->alen * size;
-        if (to <= off || from >= end) continue;
-        int first = from > off ? (from - off) / size : 0;
-        int last = (to - off + size - 1) / size;
-        if (last > v->alen) last = v->alen;
-        for (int k = first; k < last; k++) {
-            if (off + (k + 1) * size > buf->extra_len) break;
-            v->arr[k] = typed_read(v->fn_kind, bytes + off + k * size);
-        }
-    }
+/* How many elements there are: none once the bytes went elsewhere. */
+static inline int typed_len(const JsObj *a) {
+    return !a->target || a->magic + (long long)a->extra_len * TYPED_BYTES[a->fn_kind] <= a->target->extra_len ? a->extra_len : 0;
 }
+static inline unsigned char *typed_bytes(const JsObj *a) { return a->target ? (unsigned char *)a->target->extra + a->magic : (unsigned char *)a->extra; }
+static inline Value typed_at(const JsObj *a, int i) { return typed_read(a->fn_kind, typed_bytes(a) + (size_t)i * (size_t)TYPED_BYTES[a->fn_kind]); }
 
-/* Elements [from, to) of view a changed: write their bytes, tell the others. */
-static void view_wrote(JsObj *a, int from, int to) {
-    JsObj *buf = a->target;
-    int size = TYPED_BYTES[a->fn_kind];
-    if (to > a->alen) to = a->alen;
-    for (int k = from; k < to; k++) {
-        int at = a->magic + k * size;
-        if (at + size > buf->extra_len) break;
-        if (big_kind(a->fn_kind)) {
-            unsigned long long u = a->arr[k].t == V_BIG ? big_to_u64(a->arr[k]) : 0;
-            memcpy((unsigned char *)buf->extra + at, &u, 8);
-            continue;
-        }
-        double d = a->arr[k].t == V_NUM ? a->arr[k].u.n : js_nan();
-        d = typed_coerce(a->fn_kind, d);
-        a->arr[k] = v_num(d);
-        typed_encode(a->fn_kind, d, (unsigned char *)buf->extra + at);
-    }
-    buffer_changed(buf, a->magic + from * size, a->magic + to * size, a);
-}
+/* A buffer whose bytes were handed to another (fn_kind 1) */
+static int buffer_gone(const JsObj *b) { return b && b->fn_kind; }
+static int gone_error(void) { return throw_type("the ArrayBuffer is detached: its bytes were handed on", NULL, NULL); }
 
-/* after a built-in rewrote a typed array's elements in place */
-static void typed_touched(Value v) {
-    if (v.t == V_OBJ && is_view(v.u.o)) view_wrote(v.u.o, 0, v.u.o->alen);
+/* v is one of its kind already (typed_value) */
+static void typed_store(JsObj *a, int i, Value v) {
+    unsigned char *p = typed_bytes(a) + (size_t)i * (size_t)TYPED_BYTES[a->fn_kind];
+    if (big_kind(a->fn_kind)) {
+        unsigned long long u = v.t == V_BIG ? big_to_u64(v) : 0;
+        memcpy(p, &u, 8);
+    } else typed_encode(a->fn_kind, v.t == V_NUM ? v.u.n : js_nan(), p);
 }
 
 static int typed_put(JsObj *a, int index, Value v) {
     TRY(typed_value(a->fn_kind, v, &v)); /* (asked for even if there is no such element) */
-    if (index < 0 || index >= a->alen) return C_NORMAL; /* fixed length */
-    a->arr[index] = v;
-    if (is_view(a)) view_wrote(a, index, index + 1);
+    if (index >= 0 && index < typed_len(a)) typed_store(a, index, v); /* fixed length */
     return C_NORMAL;
 }
 

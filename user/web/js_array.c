@@ -6,7 +6,7 @@
 
 /* An ordinary array with all its elements in arr (see OF_SPARSE). */
 static JsObj *dense(Value v) {
-    return v.t == V_OBJ && v.u.o->cls == CL_ARRAY && !v.u.o->fn_kind && !v.u.o->frozen && !v.u.o->proxy ? v.u.o : NULL;
+    return v.t == V_OBJ && v.u.o->cls == CL_ARRAY && !v.u.o->frozen && !v.u.o->proxy ? v.u.o : NULL;
 }
 
 #define MAX_LENGTH 9007199254740991.0
@@ -14,6 +14,10 @@ static JsObj *dense(Value v) {
 static int length_of(Value o, double *out) {
     if (o.t == V_OBJ && o.u.o->cls == CL_ARRAY && !o.u.o->proxy) {
         *out = o.u.o->alen;
+        return C_NORMAL;
+    }
+    if (o.t == V_OBJ && is_typed(o.u.o)) {
+        *out = typed_len(o.u.o);
         return C_NORMAL;
     }
     Value v;
@@ -44,6 +48,10 @@ static int element_at(Value o, double i, Value *out, int *there) {
     *there = 1;
     if (a->cls == CL_ARRAY && i < a->alen && !is_hole(a->arr[(int)i])) {
         *out = a->arr[(int)i];
+        return C_NORMAL;
+    }
+    if (is_typed(a)) {
+        if ((*there = i < typed_len(a))) *out = typed_at(a, (int)i);
         return C_NORMAL;
     }
     JsStr *k;
@@ -84,7 +92,7 @@ static int is_array(Value v, int *yes) {
         if (!o->home) return throw_type("Cannot perform 'IsArray' on a proxy that has been revoked", NULL, NULL);
         o = o->target;
     }
-    *yes = o->cls == CL_ARRAY && !o->fn_kind;
+    *yes = o->cls == CL_ARRAY;
     return C_NORMAL;
 }
 
@@ -495,14 +503,19 @@ NATIVE(array_reverse) {
     if (self->magic & 0x100) TRY(typed_this(this_v));
     TRY(array_this(this_v, &o, &len));
     *ret = o;
-    if (dense(o) || is_typed(o.u.o)) {
+    if (is_typed(o.u.o)) {
+        int size = TYPED_BYTES[o.u.o->fn_kind];
+        unsigned char *p = typed_bytes(o.u.o), *q = p + ((size_t)len - 1) * (size_t)size, t[8];
+        for (; len > 1 && p < q; p += size, q -= size) memcpy(t, p, (size_t)size), memcpy(p, q, (size_t)size), memcpy(q, t, (size_t)size);
+        return C_NORMAL;
+    }
+    if (dense(o)) {
         JsObj *a = o.u.o;
         for (int i = 0, j = a->alen - 1; i < j; i++, j--) {
             Value t = a->arr[i];
             a->arr[i] = a->arr[j];
             a->arr[j] = t;
         }
-        typed_touched(o);
         return C_NORMAL;
     }
     for (double i = 0; i < js_floor(len / 2); i++) {
@@ -531,9 +544,18 @@ NATIVE(array_fill) {
     TRY(arg_relative(ARG(1), len, 0, &from));
     TRY(arg_relative(ARG(2), len, len, &to));
     *ret = o;
-    if ((typed || dense(o)) && to <= o.u.o->alen) {
+    if (typed) { /* the first one, then doubled */
+        if (buffer_gone(o.u.o->target)) return gone_error();
+        int n = to < typed_len(o.u.o) ? (int)to : typed_len(o.u.o), size = TYPED_BYTES[o.u.o->fn_kind];
+        if (from >= n) return C_NORMAL;
+        typed_store(o.u.o, (int)from, v);
+        unsigned char *p = typed_bytes(o.u.o) + (size_t)from * (size_t)size;
+        size_t all = (size_t)(n - (int)from) * (size_t)size;
+        for (size_t k = (size_t)size; k < all; k *= 2) memcpy(p + k, p, k < all - k ? k : all - k);
+        return C_NORMAL;
+    }
+    if (dense(o) && to <= o.u.o->alen) {
         for (int i = (int)from; i < (int)to; i++) o.u.o->arr[i] = v;
-        if (is_view(o.u.o) && to > from) view_wrote(o.u.o, (int)from, (int)to);
         return C_NORMAL;
     }
     for (double i = from; i < to; i++) {
@@ -555,11 +577,18 @@ NATIVE(array_copy_within) {
     double n = last - from < len - to ? last - from : len - to;
     *ret = o;
     if (n <= 0) return C_NORMAL;
-    if (dense(o) || is_typed(o.u.o)) {
+    if (is_typed(o.u.o)) {
+        size_t size = (size_t)TYPED_BYTES[o.u.o->fn_kind];
+        unsigned char *p = typed_bytes(o.u.o);
+        if (buffer_gone(o.u.o->target)) return gone_error();
+        int now = typed_len(o.u.o); /* (asking for the numbers may have changed it) */
+        if (from + n <= now && to + n <= now) memmove(p + (size_t)to * size, p + (size_t)from * size, (size_t)n * size);
+        return C_NORMAL;
+    }
+    if (dense(o)) {
         JsObj *a = o.u.o;
         if (from + n > a->alen || to + n > a->alen) return C_NORMAL;
         memmove(a->arr + (int)to, a->arr + (int)from, sizeof(Value) * (size_t)n);
-        typed_touched(o);
         return C_NORMAL;
     }
     return move_elements(o, from, to, n);
@@ -577,7 +606,7 @@ NATIVE(array_index_of) {
     TRY(array_this(this_v, &o, &len));
     *ret = mode == 2 ? v_bool(0) : v_num(-1);
     if (len == 0) return C_NORMAL;
-    JsObj *a = dense(o) || is_typed(o.u.o) ? o.u.o : NULL;
+    JsObj *a = dense(o);
     if (mode == 1) {
         from = len - 1;
         if (argc > 1) {
@@ -829,16 +858,19 @@ NATIVE(array_sort) {
         *ret = v_obj(list);
         if (typed) {
             JsObj *t = typed_new(o.u.o->fn_kind, list->alen);
-            memcpy(t->arr, list->arr, sizeof(Value) * (size_t)list->alen);
+            for (int i = 0; i < list->alen && i < typed_len(t); i++) typed_store(t, i, list->arr[i]);
             *ret = v_obj(t);
         }
         return C_NORMAL;
     }
     *ret = o;
-    JsObj *a = typed || dense(o) ? o.u.o : NULL;
+    if (typed) {
+        for (int i = 0, n = typed_len(o.u.o); i < list->alen && i < n; i++) typed_store(o.u.o, i, list->arr[i]);
+        return C_NORMAL;
+    }
+    JsObj *a = dense(o);
     if (a && a->alen == len && list->alen == len) {
         memcpy(a->arr, list->arr, sizeof(Value) * (size_t)len);
-        typed_touched(o);
         return C_NORMAL;
     }
     for (int i = 0; i < list->alen; i++) TRY(put_element(o, i, list->arr[i]));
@@ -891,7 +923,11 @@ NATIVE(array_changed_copy) {
     *ret = v_obj(out);
     if (typed) {
         JsObj *t = typed_new(o.u.o->fn_kind, out->alen);
-        memcpy(t->arr, out->arr, sizeof(Value) * (size_t)out->alen);
+        for (int i = 0; i < out->alen && i < typed_len(t); i++) {
+            Value e;
+            TRY(typed_value(t->fn_kind, out->arr[i], &e));
+            typed_store(t, i, e);
+        }
         *ret = v_obj(t);
     }
     return C_NORMAL;

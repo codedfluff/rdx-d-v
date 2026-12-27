@@ -12,6 +12,8 @@
    Memory is collected by mark and sweep: between events from the roots
    alone, and while a script runs (when it allocates a lot) also from
    anything on the C stack that looks like a pointer into the heap. */
+#include "../libc/math.h"
+#include "../numbers.h"
 
 
 typedef struct Ast Ast;
@@ -573,7 +575,7 @@ static void put_utf8(Buf *b, unsigned code) {
 
 enum {
     CL_OBJECT, CL_ARRAY, CL_FUNCTION, CL_ERROR, CL_BOOLEAN, CL_NUMBER, CL_STRING, CL_DATE, CL_REGEXP,
-    CL_ARGUMENTS, CL_MAP, CL_SET, CL_PROMISE, CL_BUFFER, CL_DATAVIEW, CL_ITERATOR, CL_NODE, CL_STYLE, CL_CLASSLIST, CL_DATASET, CL_EVENT, CL_STORAGE,
+    CL_ARGUMENTS, CL_MAP, CL_SET, CL_PROMISE, CL_BUFFER, CL_DATAVIEW, CL_TYPED /* a typed array */, CL_ITERATOR, CL_NODE, CL_STYLE, CL_CLASSLIST, CL_DATASET, CL_EVENT, CL_STORAGE,
     CL_GENERATOR /* a generator (extra: its coroutine) */
 };
 
@@ -965,155 +967,30 @@ static double js_fmod(double x, double y) {
     return x < 0 ? -r : r;
 }
 
-static const double POW10[23] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
-                                 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
-
-static double pow10_int(int e) {
-    double r = 1;
-    int neg = e < 0;
-    if (neg) e = -e;
-    while (e > 22) {
-        r *= 1e22;
-        e -= 22;
-        if (r > 1e300) break;
-    }
-    if (e > 22) return neg ? 0 : js_inf();
-    r *= POW10[e];
-    return neg ? 1 / r : r;
-}
-
-static double js_exp(double x) {
-    if (is_nan(x)) return x;
-    if (x > 709.8) return js_inf();
-    if (x < -745) return 0;
-    /* e^x = 2^k * e^r, |r| <= ln2/2 */
-    const double LN2 = 0.6931471805599453;
-    double kf = js_floor(x / LN2 + 0.5);
-    double r = x - kf * LN2;
-    double term = 1, sum = 1;
-    for (int i = 1; i < 25; i++) {
-        term *= r / i;
-        sum += term;
-    }
-    int k = (int)kf;
-    while (k > 0) {
-        int s = k > 60 ? 60 : k;
-        sum *= (double)(1ull << s);
-        k -= s;
-    }
-    while (k < 0) {
-        int s = -k > 60 ? 60 : -k;
-        sum /= (double)(1ull << s);
-        k += s;
-    }
-    return sum;
-}
-
-static double js_log(double x) {
-    if (is_nan(x) || x < 0) return js_nan();
-    if (x == 0) return -js_inf();
-    if (!is_finite(x)) return x;
-    /* x = m * 2^k with m in [sqrt(1/2), sqrt(2)) */
-    union {
-        double d;
-        u64 i;
-    } u;
-    u.d = x;
-    int k = (int)((u.i >> 52) & 0x7FF) - 1023;
-    if (k == -1023) { /* subnormal */
-        u.d = x * 4503599627370496.0;
-        k = (int)((u.i >> 52) & 0x7FF) - 1023 - 52;
-    }
-    u.i = (u.i & 0x000FFFFFFFFFFFFFull) | 0x3FF0000000000000ull;
-    double m = u.d;
-    if (m > 1.4142135623730951) {
-        m /= 2;
-        k++;
-    }
-    double s = (m - 1) / (m + 1), s2 = s * s, term = s, sum = 0;
-    for (int i = 1; i < 60; i += 2) {
-        sum += term / i;
-        term *= s2;
-    }
-    return 2 * sum + k * 0.6931471805599453;
-}
-
+/* (accurate ones: numbers.c and the C library) */
+static double js_exp(double x) { return exp(x); }
+static double js_log(double x) { return x < 0 || is_nan(x) ? js_nan() : x == 0 ? -js_inf() : is_finite(x) ? log(x) : x; }
 static double js_pow(double x, double y) {
+    if (is_nan(y) || (is_nan(x) && y != 0)) return js_nan();
     if (y == 0) return 1;
-    if (is_nan(x) || is_nan(y)) return js_nan();
-    if (y == js_trunc(y) && js_fabs(y) < 4294967296.0) {
-        long long n = (long long)y;
-        int neg = n < 0;
-        if (neg) n = -n;
-        double r = 1, b = x;
-        while (n) {
-            if (n & 1) r *= b;
-            b *= b;
-            n >>= 1;
-        }
-        return neg ? 1 / r : r;
+    if (!is_finite(y) && js_fabs(x) == 1) return js_nan();
+    if (y == 2) return x * x;
+    if (x == 0 || !is_finite(x) || !is_finite(y)) { /* (nothing or everything, and its sign) */
+        int odd = is_finite(y) && y == js_trunc(y) && js_fabs(y) < 9007199254740992.0 && js_fmod(js_fabs(y), 2) == 1;
+        double a = js_fabs(x), r = is_finite(y) ? ((a == 0) == (y > 0) ? 0 : js_inf()) : (a > 1) == (y > 0) ? js_inf() : 0;
+        return odd && (x < 0 || 1 / x < 0) ? -r : r;
     }
-    if (x < 0) return js_nan();
-    if (x == 0) return y > 0 ? 0 : js_inf();
-    return js_exp(y * js_log(x));
+    return pow(x, y);
 }
 
 static const double PI = 3.141592653589793;
-
-static double js_sin(double x) {
-    if (!is_finite(x)) return js_nan();
-    x = js_fmod(x, 2 * PI);
-    if (x > PI) x -= 2 * PI;
-    if (x < -PI) x += 2 * PI;
-    if (x > PI / 2) x = PI - x;
-    if (x < -PI / 2) x = -PI - x;
-    double term = x, sum = x, x2 = x * x;
-    for (int i = 1; i < 12; i++) {
-        term *= -x2 / ((2 * i) * (2 * i + 1));
-        sum += term;
-    }
-    return sum;
-}
-static double js_cos(double x) { return js_sin(x + PI / 2); }
-static double js_tan(double x) { return js_sin(x) / js_cos(x); }
-
-static double js_atan(double x) {
-    if (is_nan(x)) return x;
-    int neg = x < 0;
-    if (neg) x = -x;
-    int inv = x > 1;
-    if (inv) x = 1 / x;
-    /* atan(x) = 2 atan(x / (1 + sqrt(1 + x^2))): twice, to get |x| small */
-    int halvings = 0;
-    while (x > 0.2 && halvings < 4) {
-        x = x / (1 + js_sqrt(1 + x * x));
-        halvings++;
-    }
-    double term = x, sum = x, x2 = x * x;
-    for (int i = 1; i < 30; i++) {
-        term *= -x2;
-        sum += term / (2 * i + 1);
-    }
-    sum *= (double)(1 << halvings);
-    if (inv) sum = PI / 2 - sum;
-    return neg ? -sum : sum;
-}
-
-static double js_atan2(double y, double x) {
-    if (is_nan(x) || is_nan(y)) return js_nan();
-    if (x > 0) return js_atan(y / x);
-    if (x < 0) return y >= 0 ? js_atan(y / x) + PI : js_atan(y / x) - PI;
-    return y > 0 ? PI / 2 : y < 0 ? -PI / 2 : 0;
-}
-
-static double js_asin(double x) {
-    if (x < -1 || x > 1) return js_nan();
-    return js_atan2(x, js_sqrt(1 - x * x));
-}
-static double js_acos(double x) {
-    if (x < -1 || x > 1) return js_nan();
-    return js_atan2(js_sqrt(1 - x * x), x);
-}
+static double js_sin(double x) { return sin(x); }
+static double js_cos(double x) { return cos(x); }
+static double js_tan(double x) { return tan(x); }
+static double js_atan(double x) { return x == 0 || is_nan(x) ? x : atan(x); }
+static double js_atan2(double y, double x) { return is_nan(x) || is_nan(y) ? js_nan() : atan2(y, x); }
+static double js_asin(double x) { return x < -1 || x > 1 || is_nan(x) ? js_nan() : x == 0 ? x : asin(x); }
+static double js_acos(double x) { return x < -1 || x > 1 || is_nan(x) ? js_nan() : acos(x); }
 
 /* Text to number, as Number("...") does: whitespace allowed around, "" is
    0, anything else not a number is NaN. */
@@ -1141,51 +1018,13 @@ static double parse_number(const char *s, int len, int *used_out, int allow_trai
         i += 8;
         result = neg ? -js_inf() : js_inf();
     } else {
-        u64 mant = 0;
-        int exp10 = 0, digits = 0, any = 0;
-        while (i < len && s[i] >= '0' && s[i] <= '9') {
-            if (digits < 19) {
-                mant = mant * 10 + (u64)(s[i] - '0');
-                if (mant) digits++;
-            } else {
-                exp10++;
-            }
-            i++;
-            any = 1;
-        }
-        if (i < len && s[i] == '.') {
-            i++;
-            while (i < len && s[i] >= '0' && s[i] <= '9') {
-                if (digits < 19) {
-                    mant = mant * 10 + (u64)(s[i] - '0');
-                    if (mant) digits++;
-                    exp10--;
-                }
-                i++;
-                any = 1;
-            }
-        }
-        if (!any) {
+        int used;
+        double v = number_from_text(s + i, i < len && (s[i] == '-' || s[i] == '+') ? 0 : len - i, &used); /* (one sign only) */
+        if (!used) {
             result = js_nan();
             i = start;
         } else {
-            if (i < len && (s[i] == 'e' || s[i] == 'E')) {
-                int j = i + 1, eneg = 0, e = 0, edigits = 0;
-                if (j < len && (s[j] == '+' || s[j] == '-')) eneg = s[j++] == '-';
-                while (j < len && s[j] >= '0' && s[j] <= '9') {
-                    if (e < 10000) e = e * 10 + (s[j] - '0');
-                    j++;
-                    edigits++;
-                }
-                if (edigits) {
-                    exp10 += eneg ? -e : e;
-                    i = j;
-                }
-            }
-            double v = (double)mant;
-            if (exp10 >= 0 && exp10 <= 22) v *= POW10[exp10];
-            else if (exp10 < 0 && exp10 >= -22) v /= POW10[-exp10];
-            else if (mant) v = exp10 > 0 ? v * pow10_int(exp10) : exp10 < -300 ? v / 1e300 / pow10_int(-exp10 - 300) : v / pow10_int(-exp10);
+            i += used;
             result = neg ? -v : v;
         }
     }
@@ -1196,47 +1035,6 @@ static double parse_number(const char *s, int len, int *used_out, int allow_trai
         if (start == len) return 0; /* "" and "   " are 0 */
     }
     return result;
-}
-
-/* The digits of a positive finite number, shortest that read back the
-   same (up to 17): digits in out, returns the decimal exponent n such
-   that the value is 0.DIGITS x 10^n. */
-static int shortest_digits(double x, char *out, int *count) {
-    int e = (int)js_floor(js_log(x) / 2.302585092994046);
-    for (int precision = 1; precision <= 17; precision++) {
-        /* x / 10^(e - precision + 1), rounded */
-        int shift = e - precision + 1;
-        double scaled = shift >= 0 ? x / pow10_int(shift) : x * pow10_int(-shift);
-        u64 m = (u64)(scaled + 0.5);
-        char digits[24];
-        int nd = 0;
-        u64 t = m;
-        do digits[nd++] = (char)('0' + t % 10);
-        while (t /= 10);
-        int exp_n = shift + nd; /* value = 0.digits * 10^exp_n */
-        char text[48];
-        int k = 0;
-        for (int i = nd - 1; i >= 0; i--) text[k++] = digits[i];
-        text[k++] = 'e';
-        int ev = exp_n - nd;
-        if (ev < 0) {
-            text[k++] = '-';
-            ev = -ev;
-        }
-        char ed[8];
-        int ne = 0;
-        do ed[ne++] = (char)('0' + ev % 10);
-        while (ev /= 10);
-        while (ne) text[k++] = ed[--ne];
-        if (parse_number(text, k, NULL, 0) == x || precision == 17) {
-            int j = 0;
-            for (int i = nd - 1; i >= 0; i--) out[j++] = digits[i];
-            while (j > 1 && out[j - 1] == '0') j--;
-            *count = j;
-            return exp_n;
-        }
-    }
-    return 0;
 }
 
 static void number_to_text(double x, char *out) {
@@ -1269,7 +1067,7 @@ static void number_to_text(double x, char *out) {
     }
     char digits[24];
     int nd;
-    int n = shortest_digits(x, digits, &nd);
+    int n = number_shortest(x, digits, &nd);
     if (nd <= n && n <= 21) {
         for (int i = 0; i < nd; i++) out[k++] = digits[i];
         for (int i = nd; i < n; i++) out[k++] = '0';

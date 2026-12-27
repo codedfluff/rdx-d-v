@@ -240,6 +240,7 @@ int main(int argc, char **argv) {
     made = shm_open(shared, 4096);
     if (!made) return 1;
     setenv("CRASH_REPORT", "no");
+    job_lead(1); /* (one that asks to have its job stopped stops itself, not all of us) */
     clear_folder();
     mkdir(FOLDER);
     enum { SIDES = 6 };

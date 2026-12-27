@@ -30,6 +30,17 @@ double ceil(double x);
 double round(double x);
 double fmod(double x, double y);
 double fabs(double x);
+double trunc(double x);
+double cbrt(double x);
+double hypot(double x, double y);
+double expm1(double x);
+double log1p(double x);
+double sinh(double x);
+double cosh(double x);
+double tanh(double x);
+double asinh(double x);
+double acosh(double x);
+double atanh(double x);
 static inline float sinf(float x) { return (float)sin(x); }
 static inline float cosf(float x) { return (float)cos(x); }
 static inline float powf(float x, float y) { return (float)pow(x, y); }

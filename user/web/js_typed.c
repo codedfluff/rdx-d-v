@@ -1,10 +1,7 @@
 /* web/js_typed.c - typed arrays, ArrayBuffer and DataView. Part of the
    browser (included by js_lib.c).
 
-   A typed array is an array (CL_ARRAY) with fn_kind saying what is in it.
-   Its values are in arr; once it shares an ArrayBuffer (target, from byte
-   `magic` on) each write goes to the buffer's bytes too, and from there to
-   the other views of them (view_wrote, buffer_changed in js_eval.c). */
+   (See typed_len and the others in js_eval.c for what they are made of.) */
 
 /* TypedArrayProto is %TypedArray%.prototype (the shared methods and the
    buffer getters); each kind has its own prototype under it. */
@@ -14,61 +11,49 @@ static const char *TYPED_NAMES[12] = {NULL, "Int8Array", "Uint8Array", "Uint8Cla
 #define MAX_TYPED 50000000
 
 static JsObj *typed_new(int kind, int length) {
-    JsObj *a = new_array(length);
+    JsObj *a = obj_new_raw(CL_TYPED, TypedProtos[kind] ? TypedProtos[kind] : TypedArrayProto);
     a->fn_kind = (unsigned char)kind;
-    a->proto = TypedProtos[kind] ? TypedProtos[kind] : TypedArrayProto;
-    Value zero = big_kind(kind) ? big_from_u64(0, 0) : v_num(0);
-    for (int i = 0; i < length; i++) arr_push(a, zero);
+    size_t size = (size_t)(length > 0 ? length : 1) * (size_t)TYPED_BYTES[kind];
+    if (!(a->extra = calloc(1, size))) {
+        js_oom_where(__LINE__);
+        return a;
+    }
+    a->extra_len = length > 0 ? length : 0;
+    heap_since_gc += size;
     return a;
 }
 
 static JsObj *buffer_new(int bytes) {
     JsObj *b = obj_new_raw(CL_BUFFER, ArrayBufferProto);
-    b->extra = malloc((size_t)(bytes > 0 ? bytes : 1));
-    if (!b->extra) {
+    size_t size = (size_t)(bytes > 0 ? bytes : 1);
+    if (!(b->extra = calloc(1, size))) {
         js_oom_where(__LINE__);
-        bytes = 0;
-    } else {
-        memset(b->extra, 0, (size_t)(bytes > 0 ? bytes : 1));
+        return b;
     }
-    b->extra_len = bytes;
-    heap_since_gc += (size_t)bytes;
-    buffers_made = 1;
+    b->extra_len = bytes > 0 ? bytes : 0;
+    heap_since_gc += size;
     return b;
-}
-
-static void buffer_add_view(JsObj *buf, JsObj *view) {
-    if (buf->nbound >= buf->extra_cap) {
-        int cap = buf->extra_cap ? buf->extra_cap * 2 : 4;
-        Value *p = realloc(buf->bound, sizeof(Value) * (size_t)cap);
-        if (!p) {
-            js_oom_where(__LINE__);
-            return;
-        }
-        buf->bound = p;
-        buf->extra_cap = cap;
-    }
-    buf->bound[buf->nbound++] = v_obj(view);
 }
 
 /* a typed array over bytes [offset, offset + length * size) of buf */
 static JsObj *view_new(int kind, JsObj *buf, int offset, int length) {
-    JsObj *a = typed_new(kind, length);
+    JsObj *a = obj_new_raw(CL_TYPED, TypedProtos[kind]);
+    a->fn_kind = (unsigned char)kind;
     a->target = buf;
     a->magic = offset;
-    for (int k = 0; k < length && k < a->alen; k++) a->arr[k] = typed_read(kind, (unsigned char *)buf->extra + offset + k * TYPED_BYTES[kind]);
-    buffer_add_view(buf, a);
+    a->extra_len = length;
     return a;
 }
 
-/* the buffer under a typed array (made now, if it had none) */
+/* the buffer under a typed array (made now, if it had none: it takes the bytes over) */
 static JsObj *typed_buffer_of(JsObj *a) {
-    if (is_view(a)) return a->target;
-    JsObj *buf = buffer_new(a->alen * TYPED_BYTES[a->fn_kind ? a->fn_kind : 9]);
-    a->target = buf;
+    if (a->target) return a->target;
+    JsObj *buf = obj_new_raw(CL_BUFFER, ArrayBufferProto);
+    buf->extra = a->extra;
+    buf->extra_len = a->extra_len * TYPED_BYTES[a->fn_kind];
+    a->extra = NULL;
     a->magic = 0;
-    buffer_add_view(buf, a);
-    view_wrote(a, 0, a->alen);
+    a->target = buf;
     return buf;
 }
 
@@ -78,13 +63,38 @@ static int to_index(Value v, const char *what, double *out) {
     return C_NORMAL;
 }
 
-static int typed_this(Value v) { return v.t == V_OBJ && is_typed(v.u.o) ? C_NORMAL : throw_type("this is not a typed array.", NULL, NULL); }
+static int typed_is(Value v) { return v.t == V_OBJ && is_typed(v.u.o) ? C_NORMAL : throw_type("this is not a typed array.", NULL, NULL); }
+static int typed_this(Value v) { /* (one that can still be used) */
+    TRY(typed_is(v));
+    return buffer_gone(v.u.o->target) ? gone_error() : C_NORMAL;
+}
+
+/* The bytes go to a new buffer (of `bytes` bytes; -1: as many as there are). */
+static int buffer_hand_on(JsObj *b, int bytes, Value *ret) {
+    if (buffer_gone(b)) return gone_error();
+    if (b->magic) return throw_type("a WebAssembly memory's buffer cannot be handed on", NULL, NULL);
+    JsObj *to = buffer_new(bytes < 0 || bytes == b->extra_len ? 0 : bytes);
+    if (bytes < 0 || bytes == b->extra_len) {
+        free(to->extra);
+        to->extra = b->extra;
+        to->extra_len = b->extra_len;
+    } else {
+        int n = bytes < b->extra_len ? bytes : b->extra_len;
+        if (n && to->extra_len == bytes) memcpy(to->extra, b->extra, (size_t)n);
+        free(b->extra);
+    }
+    b->extra = NULL;
+    b->extra_len = 0;
+    b->fn_kind = 1;
+    *ret = v_obj(to);
+    return C_NORMAL;
+}
 
 /* new ctor(...args), which must give a typed array of n elements or more */
 static int typed_create(Value ctor, Value *args, int argc, double n, Value *out) {
     TRY(construct(ctor.u.o, args, argc, ctor.u.o, out));
     TRY(typed_this(*out));
-    return out->u.o->alen < n ? throw_type("the typed array made is too short", NULL, NULL) : C_NORMAL;
+    return typed_len(out->u.o) < n ? throw_type("the typed array made is too short", NULL, NULL) : C_NORMAL;
 }
 
 static int typed_species(JsObj *o, double n, Value *out) {
@@ -116,7 +126,7 @@ NATIVE(typed_ctor) {
     if (src.t != V_OBJ) {
         double n;
         TRY(to_index(src, "Invalid typed array length", &n));
-        if (n > MAX_TYPED) return throw_error(RangeErrorProto, "Invalid typed array length");
+        if (n > MAX_TYPED || n * size > 1073741824.0) return throw_error(RangeErrorProto, "Invalid typed array length");
         *ret = v_obj(typed_new(kind, (int)n));
         return C_NORMAL;
     }
@@ -125,12 +135,13 @@ NATIVE(typed_ctor) {
         double off, len;
         TRY(to_index(ARG(1), "Start offset is outside the bounds of the buffer", &off));
         if ((int)off % size) return throw_error(RangeErrorProto, "start offset should be a multiple of the element size");
+        if (ARG(2).t != V_UNDEF) TRY(to_index(ARG(2), "Invalid typed array length", &len));
+        if (buffer_gone(buf)) return gone_error();
         if (ARG(2).t == V_UNDEF) {
             if (buf->extra_len % size) return throw_error(RangeErrorProto, "byte length should be a multiple of the element size");
             if (off > buf->extra_len) return throw_error(RangeErrorProto, "Start offset is outside the bounds of the buffer");
             len = (buf->extra_len - off) / size;
         } else {
-            TRY(to_index(ARG(2), "Invalid typed array length", &len));
             if (off + len * size > buf->extra_len) return throw_error(RangeErrorProto, "Invalid typed array length");
         }
         *ret = v_obj(view_new(kind, buf, (int)off, (int)len));
@@ -138,6 +149,14 @@ NATIVE(typed_ctor) {
     }
     JsObj *items;
     if (is_typed(src.u.o) && big_kind(src.u.o->fn_kind) != big_kind(kind)) return throw_type("Cannot mix BigInt and other types", NULL, NULL);
+    if (is_typed(src.u.o) && src.u.o->fn_kind == kind && !buffer_gone(src.u.o->target)) {
+        int n = typed_len(src.u.o);
+        JsObj *a = typed_new(kind, n);
+        if (typed_len(a) == n && n) memcpy(typed_bytes(a), typed_bytes(src.u.o), (size_t)n * (size_t)size);
+        *ret = v_obj(a);
+        return C_NORMAL;
+    }
+    if (is_typed(src.u.o) && buffer_gone(src.u.o->target)) return gone_error();
     TRY(typed_source(src, &items));
     JsObj *a = typed_new(kind, items->alen);
     *ret = v_obj(a);
@@ -179,22 +198,26 @@ NATIVE(typed_from) {
 /* set(array, offset) */
 NATIVE(typed_set) {
     UNUSED;
-    TRY(typed_this(this_v));
+    TRY(typed_is(this_v));
     JsObj *a = this_v.u.o, *items;
     double off;
     Value src;
     TRY(to_integer(ARG(1), &off));
     if (off < 0) return throw_error(RangeErrorProto, "offset is out of bounds");
+    if (buffer_gone(a->target)) return gone_error();
     TRY(to_object(ARG(0), &src));
+    if (is_typed(src.u.o) && buffer_gone(src.u.o->target)) return gone_error();
     if (is_typed(src.u.o) && big_kind(src.u.o->fn_kind) != big_kind(a->fn_kind)) return throw_type("Cannot mix BigInt and other types", NULL, NULL);
-    TRY(list_from(src, &items));
-    if (off + items->alen > a->alen) return throw_error(RangeErrorProto, "offset is out of bounds");
-    for (int i = 0; i < items->alen; i++) {
-        Value v;
-        TRY(typed_value(a->fn_kind, items->arr[i], &v));
-        a->arr[(int)off + i] = v;
+    if (is_typed(src.u.o) && (src.u.o->fn_kind == a->fn_kind || (src.u.o->fn_kind + a->fn_kind == 3))) { /* the bytes as they are */
+        int n = typed_len(src.u.o), size = TYPED_BYTES[a->fn_kind];
+        if (off + n > typed_len(a)) return throw_error(RangeErrorProto, "offset is out of bounds");
+        if (n) memmove(typed_bytes(a) + (size_t)off * (size_t)size, typed_bytes(src.u.o), (size_t)n * (size_t)size);
+        *ret = v_undef();
+        return C_NORMAL;
     }
-    if (is_view(a) && items->alen) view_wrote(a, (int)off, (int)off + items->alen);
+    TRY(list_from(src, &items));
+    if (off + items->alen > typed_len(a)) return throw_error(RangeErrorProto, "offset is out of bounds");
+    for (int i = 0; i < items->alen; i++) TRY(typed_put(a, (int)off + i, items->arr[i]));
     *ret = v_undef();
     return C_NORMAL;
 }
@@ -202,16 +225,25 @@ NATIVE(typed_set) {
 /* subarray (magic 0: a view over the same bytes) / slice (1: a copy) */
 NATIVE(typed_subarray) {
     UNUSED;
-    TRY(typed_this(this_v));
+    TRY(self->magic & 1 ? typed_this(this_v) : typed_is(this_v));
     JsObj *a = this_v.u.o;
     double from, to;
-    TRY(arg_relative(ARG(0), a->alen, 0, &from));
-    TRY(arg_relative(ARG(1), a->alen, a->alen, &to));
+    TRY(arg_relative(ARG(0), typed_len(a), 0, &from));
+    TRY(arg_relative(ARG(1), typed_len(a), typed_len(a), &to));
     int n = to > from ? (int)(to - from) : 0;
     if (self->magic & 1) {
         TRY(typed_species(a, n, ret));
+        if (n && buffer_gone(a->target)) return gone_error();
         JsObj *out = ret->u.o;
-        for (int i = 0; i < n; i++) TRY(typed_put(out, i, a->arr[(int)from + i]));
+        int have = typed_len(a) - (int)from;
+        if (n > have) n = have;
+        if (n > 0 && out->fn_kind == a->fn_kind) {
+            size_t size = (size_t)TYPED_BYTES[a->fn_kind];
+            unsigned char *to = typed_bytes(out), *at = typed_bytes(a) + (size_t)from * size;
+            if (out->target != a->target || !a->target) memcpy(to, at, (size_t)n * size);
+            else for (size_t k = 0; k < (size_t)n * size; k++) to[k] = at[k]; /* (one after the other, says the standard) */
+        } else
+            for (int i = 0; i < n; i++) TRY(typed_put(out, i, typed_at(a, (int)from + i)));
         return C_NORMAL;
     }
     Value ctor;
@@ -234,9 +266,9 @@ NATIVE(typed_info) {
         *ret = this_v.t == V_OBJ && is_typed(this_v.u.o) ? v_str(intern_c(TYPED_NAMES[this_v.u.o->fn_kind])) : v_undef();
         return C_NORMAL;
     }
-    TRY(typed_this(this_v));
+    TRY(typed_is(this_v));
     JsObj *a = this_v.u.o;
-    *ret = mode == 0 ? v_obj(typed_buffer_of(a)) : v_num(mode == 1 ? (is_view(a) ? a->magic : 0) : mode == 2 ? a->alen * TYPED_BYTES[a->fn_kind] : a->alen);
+    *ret = mode == 0 ? v_obj(typed_buffer_of(a)) : v_num(mode == 1 ? (a->target && !buffer_gone(a->target) ? a->magic : 0) : mode == 2 ? typed_len(a) * TYPED_BYTES[a->fn_kind] : typed_len(a));
     return C_NORMAL;
 }
 
@@ -252,16 +284,24 @@ NATIVE(array_buffer_ctor) {
     return C_NORMAL;
 }
 
-/* byteLength (magic 0), slice (1) */
+/* byteLength (magic 0), slice (1), detached (2), transfer (3), resizable (4), maxByteLength (5) */
 NATIVE(array_buffer_method) {
     UNUSED;
     if (this_v.t != V_OBJ || this_v.u.o->cls != CL_BUFFER) return throw_type("not an ArrayBuffer", NULL, NULL);
     JsObj *b = this_v.u.o;
-    if (!(self->magic & 1)) {
-        *ret = v_num(b->extra_len);
+    int mode = self->magic & 0xFF;
+    if (mode == 3) {
+        double n = -1;
+        if (ARG(0).t != V_UNDEF) TRY(to_index(ARG(0), "Array buffer allocation failed", &n));
+        if (n > 1073741824.0) return throw_error(RangeErrorProto, "Array buffer allocation failed");
+        return buffer_hand_on(b, (int)n, ret);
+    }
+    if (mode != 1) {
+        *ret = mode == 0 || mode == 5 ? v_num(b->extra_len) : v_bool(mode == 2 && buffer_gone(b));
         return C_NORMAL;
     }
     double from, to;
+    if (buffer_gone(b)) return gone_error();
     TRY(arg_relative(ARG(0), b->extra_len, 0, &from));
     TRY(arg_relative(ARG(1), b->extra_len, b->extra_len, &to));
     int n = to > from ? (int)(to - from) : 0;
@@ -270,10 +310,8 @@ NATIVE(array_buffer_method) {
     if (ctor.u.o == self) *ret = v_obj(buffer_new(n));
     else TRY(construct(ctor.u.o, &size, 1, ctor.u.o, ret));
     if (ret->t != V_OBJ || ret->u.o->cls != CL_BUFFER || ret->u.o == b || ret->u.o->extra_len < n) return throw_type("species gave no suitable ArrayBuffer", NULL, NULL);
-    if (n) {
-        memcpy(ret->u.o->extra, (char *)b->extra + (int)from, (size_t)n);
-        buffer_changed(ret->u.o, 0, n, NULL);
-    }
+    if (buffer_gone(ret->u.o) || buffer_gone(b)) return gone_error();
+    if (n && from + n <= b->extra_len) memcpy(ret->u.o->extra, (char *)b->extra + (int)from, (size_t)n);
     return C_NORMAL;
 }
 
@@ -295,6 +333,7 @@ NATIVE(data_view_ctor) {
     JsObj *buf = ARG(0).u.o;
     double off, len;
     TRY(to_index(ARG(1), "Start offset is outside the bounds of the buffer", &off));
+    if (buffer_gone(buf)) return gone_error();
     if (off > buf->extra_len) return throw_error(RangeErrorProto, "Start offset is outside the bounds of the buffer");
     if (ARG(2).t == V_UNDEF) len = buf->extra_len - off;
     else TRY(to_index(ARG(2), "Invalid DataView length", &len));
@@ -315,6 +354,7 @@ NATIVE(data_view_info) {
     TRY(data_view_this(this_v));
     JsObj *v = this_v.u.o;
     int mode = self->magic & 0xFF;
+    if (mode && buffer_gone(v->target)) return gone_error();
     *ret = mode == 0 ? v_obj(v->target) : v_num(mode == 1 ? v->magic : v->extra_len);
     return C_NORMAL;
 }
@@ -331,7 +371,8 @@ NATIVE(data_view_access) {
     TRY(to_index(ARG(0), "Offset is outside the bounds of the DataView", &off));
     if (set) TRY(typed_value(kind, ARG(1), &x));
     int little = to_boolean(ARG(set ? 2 : 1));
-    if (off + size > v->extra_len) return throw_error(RangeErrorProto, "Offset is outside the bounds of the DataView");
+    if (buffer_gone(buf)) return gone_error();
+    if (off + size > v->extra_len || v->magic + off + size > buf->extra_len) return throw_error(RangeErrorProto, "Offset is outside the bounds of the DataView");
     unsigned char t[8], *at = (unsigned char *)buf->extra + v->magic + (int)off;
     if (!set) {
         for (int i = 0; i < size; i++) t[i] = at[little ? i : size - 1 - i];
@@ -343,7 +384,6 @@ NATIVE(data_view_access) {
         memcpy(t, &u, 8);
     } else typed_encode(kind, x.u.n, t);
     for (int i = 0; i < size; i++) at[little ? i : size - 1 - i] = t[i];
-    buffer_changed(buf, v->magic + (int)off, v->magic + (int)off + size, NULL);
     *ret = v_undef();
     return C_NORMAL;
 }
@@ -378,6 +418,11 @@ static void init_typed_arrays(void) {
     define_method(ab, "isView", array_buffer_is_view, 1, 0);
     define_species(ab);
     define_getter(ArrayBufferProto, "byteLength", array_buffer_method, NULL, 0);
+    define_getter(ArrayBufferProto, "detached", array_buffer_method, NULL, 2);
+    define_getter(ArrayBufferProto, "resizable", array_buffer_method, NULL, 4);
+    define_getter(ArrayBufferProto, "maxByteLength", array_buffer_method, NULL, 5);
+    define_method(ArrayBufferProto, "transfer", array_buffer_method, 0, 3);
+    define_method(ArrayBufferProto, "transferToFixedLength", array_buffer_method, 0, 3);
     define_method(ArrayBufferProto, "slice", array_buffer_method, 2, 1);
     define_tag(ArrayBufferProto, "ArrayBuffer");
     DataViewProto = obj_new_raw(CL_OBJECT, ObjectProto);

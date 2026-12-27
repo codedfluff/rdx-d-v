@@ -465,9 +465,9 @@ static const unsigned char *media_bytes(Value v, size_t *len) {
         *len = (size_t)o->extra_len;
         return (const unsigned char *)o->extra;
     }
-    if (o->cls == CL_ARRAY && o->fn_kind) {
-        *len = (size_t)o->alen * (size_t)TYPED_BYTES[o->fn_kind];
-        return (const unsigned char *)typed_buffer_of(o)->extra + o->magic;
+    if (is_typed(o)) {
+        *len = (size_t)typed_len(o) * (size_t)TYPED_BYTES[o->fn_kind];
+        return typed_bytes(o);
     }
     if (o->cls == CL_DATAVIEW) {
         *len = (size_t)o->extra_len;

@@ -10,46 +10,6 @@
   var win = window;
 
   // ---- numbers
-  function shortestDigits(a) { // the digits and exponent of a positive number
-    var s = String(a), e = 0, i = s.indexOf("e");
-    if (i >= 0) { e = +s.slice(i + 1); s = s.slice(0, i); }
-    var p = s.indexOf("."), ip = p < 0 ? s : s.slice(0, p), fp = p < 0 ? "" : s.slice(p + 1);
-    var d = ip + fp, lead = 0;
-    while (lead < d.length - 1 && d.charAt(lead) === "0") lead++;
-    e += ip.length - 1 - lead;
-    d = d.slice(lead).replace(/0+$/, "") || "0";
-    return [d, e];
-  }
-  define(Number.prototype, "toExponential", function (fd) {
-    var x = +this;
-    if (!isFinite(x)) return String(x);
-    if (fd !== undefined) {
-      fd = Math.floor(+fd) || 0;
-      if (fd < 0 || fd > 100) throw new RangeError("toExponential() argument must be between 0 and 100");
-    }
-    var sign = x < 0 ? "-" : "", d, e;
-    x = Math.abs(x);
-    if (x === 0) {
-      e = 0;
-      d = "0" + (fd ? new Array(fd + 1).join("0") : "");
-    } else if (fd === undefined) {
-      var r = shortestDigits(x);
-      d = r[0];
-      e = r[1];
-    } else {
-      e = Math.floor(Math.log(x) / Math.LN10);
-      var m = x / Math.pow(10, e);
-      if (m >= 10) { m /= 10; e++; } else if (m < 1) { m *= 10; e--; }
-      var t = m.toFixed(fd);
-      if (+t >= 10) { e++; t = (m / 10).toFixed(fd); }
-      d = t.replace(".", "");
-    }
-    return sign + d.charAt(0) + (d.length > 1 ? "." + d.slice(1) : "") + "e" + (e < 0 ? "-" : "+") + Math.abs(e);
-  });
-  define(Math, "acosh", function (x) { return Math.log(x + Math.sqrt(x * x - 1)); });
-  define(Math, "asinh", function (x) { return x === -Infinity ? x : Math.log(x + Math.sqrt(x * x + 1)); });
-  define(Math, "atanh", function (x) { return Math.log((1 + x) / (1 - x)) / 2; });
-
   // ---- strings
   var html = [["anchor", "a", "name"], ["big", "big"], ["blink", "blink"], ["bold", "b"], ["fixed", "tt"], ["fontcolor", "font", "color"],
               ["fontsize", "font", "size"], ["italics", "i"], ["link", "a", "href"], ["small", "small"], ["strike", "strike"],

@@ -210,7 +210,7 @@ NATIVE(object_proto) {
 /* Object.freeze and Object.seal */
 static int set_integrity(JsObj *o, int freeze) {
     int ok;
-    if (is_typed(o) && o->alen) return throw_type(freeze ? "Cannot freeze array buffer views with elements" : "Cannot seal array buffer views with elements", NULL, NULL);
+    if (is_typed(o) && typed_len(o)) return throw_type(freeze ? "Cannot freeze array buffer views with elements" : "Cannot seal array buffer views with elements", NULL, NULL);
     TRY(prevent_extensions(o, &ok));
     if (!ok) return throw_type("Cannot prevent extensions", NULL, NULL);
     if (o->proxy) {

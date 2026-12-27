@@ -303,7 +303,9 @@ typedef struct {
     i64 entry, a, b;
 } Start;
 
+static void x87_whole(void);
 static unsigned thread_main(void *p) {
+    x87_whole();
     Start s = *(Start *)p;
     ((void (*)(i64, i64))s.entry)(s.a, s.b);
     return 0;
@@ -671,7 +673,14 @@ void host_ready(void) {
     fds[1].kind = fds[2].kind = FD_OUT;
 }
 
+/* x87 with 64 bits, as RDX has it (Windows: 53) */
+static void x87_whole(void) {
+    unsigned short mode = 0x37F;
+    __asm__ volatile("fldcw %0" : : "m"(mode));
+}
+
 void host_start(void) {
+    x87_whole();
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&started);
     AddVectoredExceptionHandler(1, crashed); /* (also when the stack is one of a coroutine) */

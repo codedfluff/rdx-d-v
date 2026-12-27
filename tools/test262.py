@@ -21,7 +21,7 @@ import tempfile
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXE = os.path.join(ROOT, "build", "host", "browser.exe")
+EXE = os.environ.get("BROWSER_EXE") or os.path.join(ROOT, "build", "host", "browser.exe")
 SKIP = {"Temporal", "Atomics", "SharedArrayBuffer", "ShadowRealm", "Intl", "import-defer", "source-phase-imports", "decorators",
         "resizable-arraybuffer", "arraybuffer-transfer", "cross-realm", "IsHTMLDDA", "explicit-resource-management", "Float16Array",
         "tail-call-optimization", "FinalizationRegistry", "iterator-helpers", "iterator-sequencing", "joint-iteration", "import-attributes", "json-modules", "dynamic-import"}
@@ -72,7 +72,7 @@ def run(job):
     negative = re.search(r"negative:\s*\n\s+phase: (\w+)\n\s+type: (\w+)", meta)
     page = "<html><body>"
     if "raw" not in flags:
-        page += script("var print = function (s) { console.log(s); }; var $262 = { global: globalThis, gc: function () {}, evalScript: function (s) { return (0, eval)(s); } };")
+        page += script("var print = function (s) { console.log(s); }; var $262 = { global: globalThis, gc: function () {}, detachArrayBuffer: function (b) { b.transfer(); }, evalScript: function (s) { return (0, eval)(s); } };")
         for inc in ["assert.js", "sta.js"] + (["doneprintHandle.js"] if "async" in flags else []) + field(meta, "includes"):
             page += script(harness(inc))
     page += script("console.log('T262 START');") + script(('"use strict";\n' if "onlyStrict" in flags else "") + source) + script("console.log('T262 END');") + "</body></html>"

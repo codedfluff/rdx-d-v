@@ -3,6 +3,7 @@
    need them; programs written elsewhere do, through the headers in
    user/libc. (Only what a program uses ends up in it.) */
 #include "rdx.h"
+#include "numbers.h"
 
 int errno;
 
@@ -150,11 +151,10 @@ u64 strtoull(const char *s, char **end, int base) { return whole_unsigned(s, end
 long atol(const char *s) { return strtol(s, NULL, 10); }
 i64 atoll(const char *s) { return strtoll(s, NULL, 10); }
 
-/* (Right to about 15 digits, not always to the very last bit.) */
 double strtod(const char *text, char **end) {
     const char *s = text;
     double v = 0;
-    int negative = 0, any = 0, places = 0;
+    int negative = 0, any = 0;
     while (isspace(*s)) s++;
     if (*s == '-' || *s == '+') negative = *s++ == '-';
     if (!strncasecmp(s, "inf", 3)) {
@@ -165,22 +165,10 @@ double strtod(const char *text, char **end) {
         if (end) *end = (char *)s + 3;
         return __builtin_nan("");
     }
-    for (; isdigit(*s); s++, any = 1) v = v * 10 + (*s - '0');
-    if (*s == '.') {
-        for (s++; isdigit(*s); s++, any = 1, places--) v = v * 10 + (*s - '0');
-    }
-    if (any && (*s | 32) == 'e') {
-        char *after;
-        long e = strtol(s + 1, &after, 10);
-        if (after != s + 1 && !isspace(s[1])) {
-            places += e > 9999 ? 9999 : e < -9999 ? -9999 : (int)e;
-            s = after;
-        }
-    }
-    double scale = 1, ten = 10;
-    for (int n = places < 0 ? -places : places; n; n >>= 1, ten *= ten)
-        if (n & 1) scale *= ten;
-    if (v != 0) v = places < 0 ? v / scale : v * scale;
+    int len = 0;
+    while (isdigit(s[len]) || (s[len] && strchr(".eE+-", s[len]))) len++;
+    v = number_from_text(s, *s == '-' || *s == '+' ? 0 : len, &any); /* (one sign only) */
+    s += any;
     if (end) *end = (char *)(any ? s : text);
     return negative ? -v : v;
 }
@@ -219,10 +207,7 @@ double round(double x) { return x < 0 ? -floor(0.5 - x) : floor(x + 0.5); }
         __asm__ volatile("fldl %0\n" code "fstpl %0\n" : "+m"(x) : : "st", "st(1)", "st(2)", "st(3)", "ax", "cc"); \
         return x; \
     }
-/* (fsin and the like want |x| < 2^63: far beyond where they mean anything) */
-X87_1(sin, "fsin\n")
-X87_1(cos, "fcos\n")
-X87_1(tan, "fptan\nfstp %%st(0)\n")
+/* (sin, cos, tan and more: numbers.c) */
 X87_1(atan, "fld1\nfpatan\n")
 X87_1(log, "fldln2\nfxch\nfyl2x\n")
 X87_1(log2, "fld1\nfxch\nfyl2x\n")
@@ -245,8 +230,10 @@ double exp(double x) {
     if (x > 710) return __builtin_inf();
     if (x < -746) return 0;
     if (x != x) return x;
-    __asm__ volatile("fldl2e\nfldl %0\nfmulp\n" TWO_TO "fstpl %0\n" : "+m"(x) : : "st", "st(1)", "st(2)");
-    return x;
+    /* e^x = 2^k e^r, the rest r small: nothing of x is lost in x log2(e) */
+    double k = floor(x * 1.4426950408889634 + 0.5), r = (x - k * 6.93147180369123816490e-01) - k * 1.90821492927058770002e-10;
+    __asm__ volatile("fldl %1\nfldl2e\nfmull %0\nf2xm1\nfld1\nfaddp\nfscale\nfstp %%st(1)\nfstpl %0\n" : "+m"(r) : "m"(k) : "st", "st(1)", "st(2)");
+    return r;
 }
 
 double pow(double x, double y) {

@@ -1,5 +1,6 @@
 /* rdx.c - the RDX C runtime: startup code, system calls, and a tiny libc. */
 #include "rdx.h"
+#include "numbers.h"
 #include "font8x16.h"
 
 /* Compilers targeting Windows-style programs emit a reference to this in
@@ -1474,35 +1475,10 @@ static void print_number(Sink *o, Spec *s, u64 value, unsigned base, int negativ
     print_piece(o, s, before, digits + at, len, zeros);
 }
 
-/* %f, and for sizes it is not good for, %e. (Right to about 15 digits.) */
-/* The digits of a whole number too large for 64 bits; how many. */
-static int large_digits(double v, char *text) {
-    union { double d; u64 bits; } u = {v};
-    unsigned part[36] = {0}; /* nine digits in each, the last ones first */
-    u64 m = (u.bits & 0xFFFFFFFFFFFFFull) | 1ull << 52;
-    int parts = 0, n = 0;
-    for (; m; m /= 1000000000) part[parts++] = (unsigned)(m % 1000000000);
-    for (int twice = (int)(u.bits >> 52 & 0x7FF) - 1075; twice > 0; twice--) {
-        unsigned over = 0;
-        for (int i = 0; i < parts; i++) {
-            unsigned x = part[i] * 2 + over;
-            over = x >= 1000000000;
-            part[i] = over ? x - 1000000000 : x;
-        }
-        if (over) part[parts++] = over;
-    }
-    for (int i = parts; i-- > 0;)
-        for (unsigned unit = 100000000; unit; unit /= 10) {
-            char c = (char)('0' + part[i] / unit % 10);
-            if (n || c != '0') text[n++] = c;
-        }
-    return n;
-}
-
 static void print_real(Sink *o, Spec *s, double v, int kind) {
-    char text[360], before[2] = {0, 0};
+    char figures[1500], text[1500], before[2] = {0, 0}; /* (places: 1000 at most) */
     union { double d; u64 bits; } u = {v};
-    int n = 0, places = s->precision < 0 ? 6 : s->precision > 17 ? 17 : s->precision, trim = 0, e = 0;
+    int n = 0, places = s->precision < 0 ? 6 : s->precision > 1000 ? 1000 : s->precision, trim = 0, e = 0, count;
     if (u.bits >> 63) {
         before[0] = '-';
         v = -v;
@@ -1513,52 +1489,25 @@ static void print_real(Sink *o, Spec *s, double v, int kind) {
         print_piece(o, s, before, (u.bits << 12) ? "nan" : "inf", 3, 0);
         return;
     }
-    if ((kind | 32) == 'f' && v >= 1e18) {
-        n = large_digits(v, text);
-        v = 0;
+    if ((kind | 32) == 'g') {
+        if (!places) places = 1;
+        trim = !s->hash;
+        if (v > 0) e = number_rounded(v, places, 0, figures) - 1;
+        if (e >= -4 && e < places) kind = 'f', places -= 1 + e;
+        else kind = 'e', places--;
     }
-    if ((kind | 32) != 'f') { /* its power of ten */
-        double w = v;
-        if (w > 0) {
-            while (w >= 1e16) w /= 1e16, e += 16;
-            while (w >= 10) w /= 10, e++;
-            while (w < 1e-15) w *= 1e16, e -= 16;
-            while (w < 1) w *= 10, e--;
-        }
-        int g = (kind | 32) == 'g';
-        if (g) {
-            if (!places) places = 1;
-            trim = !s->hash;
-            double half = 0.5;
-            for (int i = 1; i < places; i++) half /= 10;
-            if (w + half >= 10) w /= 10, e++;
-        }
-        if (g && e >= -4 && e < places) {
-            places -= 1 + e;
-            kind = 'f';
-        } else {
-            if (g) places--;
-            kind = 'e';
-            v = w;
-        }
-    }
-    u64 unit = 1;
-    for (int i = 0; i < places; i++) unit *= 10;
-    u64 whole = (u64)v, part = 0;
-    double rest = (v - (double)whole) * (double)unit;
-    part = (u64)rest;
-    double over = rest - (double)part;
-    if (over > 0.5 || (over == 0.5 && ((places ? part : whole) & 1))) part++;
-    if (part >= unit) part -= unit, whole++;
-    if (kind == 'e' && whole >= 10) whole = 1, e++;
-    char digits[24];
-    int d = 0;
-    if (!n)
-        do digits[d++] = (char)('0' + whole % 10); while (whole /= 10);
-    while (d) text[n++] = digits[--d];
+    if ((kind | 32) == 'e') {
+        kind = 'e';
+        count = places + 1;
+        if (v > 0) e = number_rounded(v, count, 0, figures) - 1;
+        else memset(figures, '0', (size_t)count), e = 0;
+    } else count = number_scaled(v, places, 0, figures, (int)sizeof(figures));
+    /* figures: the last `places` of them are behind the point */
+    int whole = count - places;
+    if (whole <= 0) text[n++] = '0';
+    for (int i = 0; i < whole; i++) text[n++] = figures[i];
     if (places || s->hash) text[n++] = '.';
-    for (int i = places; i-- > 0; part /= 10) text[n + i] = (char)('0' + part % 10);
-    n += places;
+    for (int i = whole; i < count; i++) text[n++] = i < 0 ? '0' : figures[i];
     if (trim && places) {
         while (text[n - 1] == '0') n--;
         if (text[n - 1] == '.') n--;

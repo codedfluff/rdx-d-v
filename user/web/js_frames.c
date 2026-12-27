@@ -119,17 +119,14 @@ static int clone_write(Clone *c, Value v, int depth) {
     c->seen[c->nseen++] = o;
     switch (o->cls) {
     case CL_ARRAY:
-        if (o->fn_kind) { /* a typed array: its kind and bytes */
-            JsStr *bytes;
-            TRY(bytes_of(v, &bytes));
-            buf_ch(b, 'T');
-            buf_ch(b, (char)o->fn_kind);
-            put_bytes(b, bytes->s, bytes->len);
-            return C_NORMAL;
-        }
         buf_ch(b, 'a');
         put_u32(b, (unsigned)o->alen);
         for (int i = 0; i < o->alen; i++) TRY(clone_write(c, o->arr[i], depth + 1));
+        return C_NORMAL;
+    case CL_TYPED: /* its kind and bytes */
+        buf_ch(b, 'T');
+        buf_ch(b, (char)o->fn_kind);
+        put_bytes(b, (char *)typed_bytes(o), typed_len(o) * TYPED_BYTES[o->fn_kind]);
         return C_NORMAL;
     case CL_BUFFER:
         buf_ch(b, 'b');
@@ -310,7 +307,7 @@ static Value clone_read(Unclone *u, int depth) {
     case 'T': {
         int kind = u->p < u->end ? *u->p++ : 2;
         JsStr *bytes = get_str(u);
-        if (kind < 1 || kind > 9) kind = 2;
+        if (kind < 1 || kind > 11) kind = 2;
         JsObj *buf = buffer_new(bytes->len);
         if (buf->extra_len == bytes->len && bytes->len) memcpy(buf->extra, bytes->s, (size_t)bytes->len);
         JsObj *a = view_new(kind, buf, 0, bytes->len / TYPED_BYTES[kind]);
@@ -413,11 +410,40 @@ static Value clone_deserialize(const char *data, int len, int *ok) {
     return u.bad ? v_undef() : v;
 }
 
+/* What a message hands on instead of copying, [buffers] or {transfer:
+   [buffers]}: the receiver has the bytes by now, the sender loses them. */
+static int transfer_list(Value v, JsObj **out) {
+    *out = NULL;
+    if (v.t == V_OBJ && v.u.o->cls != CL_ARRAY) TRY(get_value(v, intern_c("transfer"), &v));
+    if (v.t != V_OBJ) return C_NORMAL;
+    TRY(iterate_to_array(v, out));
+    for (int i = 0; i < (*out)->alen; i++) {
+        Value b = (*out)->arr[i];
+        if (b.t != V_OBJ || b.u.o->cls != CL_BUFFER) continue; /* (ports and pictures: nothing to do) */
+        if (buffer_gone(b.u.o) || b.u.o->magic) return throw_type("DataCloneError: this ArrayBuffer cannot be handed on", NULL, NULL);
+        for (int k = 0; k < i; k++)
+            if ((*out)->arr[k].t == V_OBJ && (*out)->arr[k].u.o == b.u.o) return throw_type("DataCloneError: this ArrayBuffer is in the list twice", NULL, NULL);
+    }
+    return C_NORMAL;
+}
+static int transfer_now(JsObj *list) {
+    Value ignored;
+    for (int i = 0; list && i < list->alen; i++)
+        if (list->arr[i].t == V_OBJ && list->arr[i].u.o->cls == CL_BUFFER) TRY(buffer_hand_on(list->arr[i].u.o, 0, &ignored));
+    return C_NORMAL;
+}
+
 NATIVE(structured_clone) {
     UNUSED;
     char *data;
     int len, ok;
+    JsObj *handed;
+    TRY(transfer_list(ARG(1), &handed));
     TRY(clone_serialize(ARG(0), &data, &len));
+    if (transfer_now(handed) != C_NORMAL) {
+        free(data);
+        return C_THROW;
+    }
     *ret = clone_deserialize(data, len, &ok);
     free(data);
     return C_NORMAL;
@@ -427,10 +453,16 @@ NATIVE(structured_clone) {
 
 enum { MSG_WINDOW, MSG_WORKER_SCOPE, MSG_WORKER_OBJECT, MSG_WORKER_ERROR };
 
-static int post_to(int to, int kind, Value data) {
+static int post_to(int to, int kind, Value data, Value hand_on) {
     char *bytes;
     int len;
+    JsObj *handed;
+    TRY(transfer_list(hand_on, &handed));
     TRY(clone_serialize(data, &bytes, &len));
+    if (transfer_now(handed) != C_NORMAL) {
+        free(bytes);
+        return C_THROW;
+    }
     char origin[256];
     origin_of(current_url, origin, sizeof(origin));
     message_post(to, kind, my_realm_id(), origin, bytes, len);
@@ -458,7 +490,7 @@ NATIVE(window_post_message) {
         origin_of(asked, asked_origin, sizeof(asked_origin));
         if (strcmp(asked_origin, theirs)) return C_NORMAL; /* (not for them: dropped, as browsers do) */
     }
-    return post_to(to, MSG_WINDOW, ARG(0));
+    return post_to(to, MSG_WINDOW, ARG(0), ARG(1).t == V_OBJ ? ARG(1) : ARG(2));
 }
 
 /* proxy: window, self, frames (0); parent (1); top (2); closed (3); length (4) */
@@ -579,7 +611,7 @@ NATIVE(worker_method) {
         realm_list[r].doomed = 1;
         return C_NORMAL;
     }
-    return post_to(id, MSG_WORKER_SCOPE, ARG(0));
+    return post_to(id, MSG_WORKER_SCOPE, ARG(0), ARG(1));
 }
 
 /* in a worker: postMessage (magic 0), close (1), importScripts (2) */
@@ -588,7 +620,7 @@ NATIVE(worker_scope_method) {
     *ret = v_undef();
     Realm *me = &realm_list[realm_now];
     switch (self->magic & 0xFFFF) {
-    case 0: return post_to(me->parent, MSG_WORKER_OBJECT, ARG(0));
+    case 0: return post_to(me->parent, MSG_WORKER_OBJECT, ARG(0), ARG(1));
     case 1: me->doomed = 1; return C_NORMAL;
     }
     for (int k = 0; k < argc; k++) {
@@ -634,12 +666,12 @@ static void worker_start(void) {
     char error[400];
     if (fetch_url(me->url, NULL, &f, error) != 0) {
         Value e = v_str(str_c(error));
-        post_to(me->parent, MSG_WORKER_ERROR, e);
+        post_to(me->parent, MSG_WORKER_ERROR, e, v_undef());
         return;
     }
     if (js_run_script(f.body, (int)f.len, me->url) < 0) {
         Value e = v_str(str_c(js_last_error));
-        post_to(me->parent, MSG_WORKER_ERROR, e);
+        post_to(me->parent, MSG_WORKER_ERROR, e, v_undef());
     }
     free(f.body);
     run_microtasks();

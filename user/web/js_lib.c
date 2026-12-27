@@ -143,16 +143,17 @@ static int format_value(Value v, Buf *b, int depth) {
         return C_NORMAL;
     }
     if (depth > 2) {
-        buf_c(b, o->cls == CL_ARRAY ? "[Array]" : "[Object]");
+        buf_c(b, o->cls == CL_ARRAY || is_typed(o) ? "[Array]" : "[Object]");
         return C_NORMAL;
     }
-    if (o->cls == CL_ARRAY) {
+    if (o->cls == CL_ARRAY || is_typed(o)) {
+        int n = is_typed(o) ? typed_len(o) : o->alen;
         buf_ch(b, '[');
-        for (int i = 0; i < o->alen && i < 100; i++) {
+        for (int i = 0; i < n && i < 100; i++) {
             if (i) buf_c(b, ", ");
-            format_value(o->arr[i], b, depth + 1);
+            format_value(is_typed(o) ? typed_at(o, i) : o->arr[i], b, depth + 1);
         }
-        if (o->alen > 100) buf_c(b, ", ...");
+        if (n > 100) buf_c(b, ", ...");
         buf_ch(b, ']');
         return C_NORMAL;
     }
@@ -226,11 +227,11 @@ NATIVE(number_to_string) {
     TRY(this_number(this_v, &d));
     double radix;
     TRY(arg_int(args, argc, 0, 10, &radix));
+    if (radix < 2 || radix > 36) return throw_error(RangeErrorProto, "toString() radix must be between 2 and 36");
     if (radix == 10 || !is_finite(d)) {
         *ret = v_str(number_str(d));
         return C_NORMAL;
     }
-    if (radix < 2 || radix > 36) return throw_error(RangeErrorProto, "toString() radix must be between 2 and 36");
     int r = (int)radix, neg = d < 0;
     if (neg) d = -d;
     double ip = js_floor(d), fp = d - ip;
@@ -264,24 +265,45 @@ static void fixed_text(double d, int places, Buf *b) {
         buf_ch(b, '-');
         d = -d;
     }
-    double scale = pow10_int(places);
-    double scaled = js_floor(d * scale + 0.5);
-    if (scaled >= 1e21) {
-        char t[40];
-        number_to_text(d, t);
-        buf_c(b, t);
-        return;
+    char digits[160];
+    int n = number_scaled(d, places, 1, digits, (int)sizeof(digits)); /* (d < 1e21, places <= 100) */
+    for (int i = n <= places ? n - places - 1 : 0; i < n; i++) {
+        buf_ch(b, i < 0 ? '0' : digits[i]);
+        if (n - 1 - i == places && places > 0) buf_ch(b, '.');
     }
-    char digits[64];
-    int n = 0;
-    u64 v = (u64)scaled;
-    do digits[n++] = (char)('0' + v % 10);
-    while (v /= 10);
-    while (n <= places) digits[n++] = '0';
-    for (int i = n - 1; i >= 0; i--) {
-        buf_ch(b, digits[i]);
-        if (i == places && places > 0) buf_ch(b, '.');
+}
+
+/* 1.25e+7 from its figures */
+static void exponent_text(double d, const char *digits, int n, int e, Buf *b) {
+    char t[8];
+    if (d < 0) buf_ch(b, '-');
+    buf_ch(b, digits[0]);
+    if (n > 1) buf_ch(b, '.'), buf_add(b, digits + 1, n - 1);
+    buf_c(b, e < 0 ? "e-" : "e+");
+    number_to_text(e < 0 ? -e : e, t);
+    buf_c(b, t);
+}
+
+NATIVE(number_to_exponential) {
+    UNUSED;
+    double d, places;
+    char digits[120] = "0";
+    int n = 1, e = 0;
+    TRY(this_number(this_v, &d));
+    TRY(arg_int(args, argc, 0, 0, &places));
+    if (!is_finite(d)) {
+        *ret = v_str(number_str(d));
+        return C_NORMAL;
     }
+    if (places < 0 || places > 100) return throw_error(RangeErrorProto, "toExponential() argument must be between 0 and 100");
+    if (ARG(0).t != V_UNDEF) n = (int)places + 1;
+    if (d == 0) memset(digits, '0', (size_t)n);
+    else if (ARG(0).t == V_UNDEF) e = number_shortest(js_fabs(d), digits, &n) - 1;
+    else e = number_rounded(js_fabs(d), n, 1, digits) - 1;
+    Buf b = {0};
+    exponent_text(d, digits, n, e, &b);
+    *ret = v_str(buf_done(&b));
+    return C_NORMAL;
 }
 
 NATIVE(number_to_fixed) {
@@ -316,11 +338,11 @@ NATIVE(number_to_precision) {
         *ret = v_str(buf_done(&b));
         return C_NORMAL;
     }
-    int e = (int)js_floor(js_log(js_fabs(d)) / 2.302585092994046);
-    int places = (int)p - 1 - e;
-    if (places < 0) places = 0;
+    char digits[120];
+    int e = number_rounded(js_fabs(d), (int)p, 1, digits) - 1;
     Buf b = {0};
-    fixed_text(d, places > 100 ? 100 : places, &b);
+    if (e >= -6 && e < p) fixed_text(d, (int)p - 1 - e, &b);
+    else exponent_text(d, digits, (int)p, e, &b);
     *ret = v_str(buf_done(&b));
     return C_NORMAL;
 }
@@ -456,25 +478,25 @@ NATIVE(math_1) {
     TRY(arg_number(args, argc, 0, &x));
     double r;
     switch (self->magic & 0xFFFF) {
-    case 0: r = js_fabs(x); break;
-    case 1: r = js_floor(x); break;
-    case 2: r = js_ceil(x); break;
-    case 3: r = is_finite(x) ? js_floor(x + 0.5) : x; break; /* round */
-    case 4: r = js_trunc(x); break;
+    case 0: r = __builtin_fabs(x); break;
+    case 1: r = x == 0 ? x : js_floor(x); break;
+    case 2: r = x == 0 ? x : x < 0 && x > -1 ? -0.0 : js_ceil(x); break;
+    case 3: r = is_finite(x) && js_fabs(x) < 4503599627370496.0 && x != 0 ? js_floor(x) + (x - js_floor(x) >= 0.5) : x; if (r == 0 && (x < 0 || 1 / x < 0)) r = -0.0; break; /* round */
+    case 4: r = x == 0 ? x : x < 0 && x > -1 ? -0.0 : js_trunc(x); break;
     case 5: r = x > 0 ? 1 : x < 0 ? -1 : x; break;
     case 6: r = x < 0 ? js_nan() : js_sqrt(x); break;
-    case 7: r = x < 0 ? -js_pow(-x, 1.0 / 3) : js_pow(x, 1.0 / 3); break;
+    case 7: r = cbrt(x); break;
     case 8: r = js_exp(x); break;
     case 9: r = js_log(x); break;
-    case 10: r = js_log(x) / 0.6931471805599453; break;
-    case 11: r = js_log(x) / 2.302585092994046; break;
+    case 10: r = x > 0 && is_finite(x) ? log2(x) : js_log(x); break;
+    case 11: r = x > 0 && is_finite(x) ? log10(x) : js_log(x); break;
     case 12: r = js_sin(x); break;
     case 13: r = js_cos(x); break;
     case 14: r = js_tan(x); break;
     case 15: r = js_asin(x); break;
     case 16: r = js_acos(x); break;
     case 17: r = js_atan(x); break;
-    case 18: r = x; break; /* fround */
+    case 18: r = (double)(float)x; break; /* fround */
     case 19: { /* clz32 */
         unsigned u = to_uint32(x);
         int n = 0;
@@ -482,11 +504,14 @@ NATIVE(math_1) {
         r = n;
         break;
     }
-    case 20: r = js_log(1 + x); break;
-    case 21: r = js_exp(x) - 1; break;
-    case 22: r = (js_exp(x) - js_exp(-x)) / 2; break;
-    case 23: r = (js_exp(x) + js_exp(-x)) / 2; break;
-    case 24: { double a = js_exp(x), b = js_exp(-x); r = (a - b) / (a + b); break; }
+    case 20: r = log1p(x); break;
+    case 21: r = expm1(x); break;
+    case 22: r = sinh(x); break;
+    case 23: r = is_finite(x) ? cosh(x) : is_nan(x) ? x : js_inf(); break;
+    case 24: r = tanh(x); break;
+    case 25: r = asinh(x); break;
+    case 26: r = acosh(x); break;
+    case 27: r = atanh(x); break;
     default: r = js_nan();
     }
     *ret = v_num(r);
@@ -502,11 +527,9 @@ NATIVE(math_n) {
         for (int i = 0; i < argc; i++) {
             double d;
             TRY(to_number(args[i], &d));
-            if (is_nan(d)) {
-                *ret = v_num(js_nan());
-                return C_NORMAL;
-            }
-            if (mode ? d > r : d < r) r = d;
+            if (is_nan(d) || is_nan(r)) r = js_nan(); /* (the others are asked all the same) */
+            else if (mode ? d > r : d < r) r = d;
+            else if (d == 0 && r == 0 && (mode ? 1 / r < 0 : 1 / d < 0)) r = d;
         }
         *ret = v_num(r);
         return C_NORMAL;
@@ -516,9 +539,9 @@ NATIVE(math_n) {
         for (int i = 0; i < argc; i++) {
             double d;
             TRY(to_number(args[i], &d));
-            sum += d * d;
+            sum = !is_finite(d) && !is_nan(d) ? js_inf() : sum > 1e308 ? sum : hypot(sum, d);
         }
-        *ret = v_num(js_sqrt(sum));
+        *ret = v_num(sum);
         return C_NORMAL;
     }
     double a, b;
@@ -542,7 +565,7 @@ typedef struct {
 } JsonIn;
 
 static void json_space(JsonIn *J) {
-    while (J->pos < J->len && is_js_space((unsigned char)J->s[J->pos])) J->pos++;
+    while (J->pos < J->len && (J->s[J->pos] == ' ' || J->s[J->pos] == '\n' || J->s[J->pos] == '\r' || J->s[J->pos] == '\t')) J->pos++;
 }
 
 static int json_error(JsonIn *J) {
@@ -564,6 +587,11 @@ static int json_string(JsonIn *J, JsStr **out) {
     Buf b = {0};
     while (J->pos < J->len && J->s[J->pos] != '"') {
         char c = J->s[J->pos++];
+        if ((unsigned char)c < 0x20) {
+            free(b.p);
+            J->pos--;
+            return json_error(J);
+        }
         if (c == '\\' && J->pos < J->len) {
             char e = J->s[J->pos++];
             switch (e) {
@@ -574,6 +602,11 @@ static int json_string(JsonIn *J, JsStr **out) {
             case 'f': buf_ch(&b, '\f'); break;
             case 'u': {
                 unsigned v = 0;
+                for (int i = 0; i < 4; i++)
+                    if (J->pos + i >= J->len || hex_digit(J->s[J->pos + i]) < 0 || hex_digit(J->s[J->pos + i]) > 15) {
+                        free(b.p);
+                        return json_error(J);
+                    }
                 for (int i = 0; i < 4 && J->pos < J->len; i++) v = v * 16 + (unsigned)(hex_digit(J->s[J->pos++]) & 15);
                 if (v >= 0xD800 && v < 0xDC00 && J->pos + 5 < J->len && J->s[J->pos] == '\\' && J->s[J->pos + 1] == 'u') {
                     unsigned lo = 0;
@@ -586,7 +619,11 @@ static int json_string(JsonIn *J, JsStr **out) {
                 put_utf8(&b, v);
                 break;
             }
-            default: buf_ch(&b, e);
+            case '"': case '\\': case '/': buf_ch(&b, e); break;
+            default:
+                free(b.p);
+                J->pos--;
+                return json_error(J);
             }
         } else {
             buf_ch(&b, c);
@@ -604,7 +641,7 @@ static int json_string(JsonIn *J, JsStr **out) {
 static int json_value(JsonIn *J, Value *out) {
     json_space(J);
     if (J->pos >= J->len) return json_error(J);
-    if (++J->depth > 500) return throw_error(RangeErrorProto, "JSON is nested too deeply");
+    if (++J->depth > 5000 || js_stack_base - (char *)&J > js_stack_room) return throw_error(RangeErrorProto, "JSON is nested too deeply");
     char c = J->s[J->pos];
     int r = C_NORMAL;
     if (c == '{') {
@@ -669,10 +706,25 @@ static int json_value(JsonIn *J, Value *out) {
         TRY(json_string(J, &s));
         *out = v_str(s);
     } else if (c == '-' || (c >= '0' && c <= '9')) {
-        int used;
-        double d = parse_number(J->s + J->pos, J->len - J->pos, &used, 1);
-        if (used == 0) return json_error(J);
-        J->pos += used;
+        /* (no 0 in front, a figure on both sides of the point, no hex) */
+        int at = J->pos + (c == '-'), used;
+        const char *s = J->s;
+#define FIGURE(k) ((k) < J->len && s[k] >= '0' && s[k] <= '9')
+        if (!FIGURE(at) || (s[at] == '0' && FIGURE(at + 1))) return json_error(J);
+        while (FIGURE(at)) at++;
+        if (at < J->len && s[at] == '.') {
+            if (!FIGURE(at + 1)) return json_error(J);
+            for (at++; FIGURE(at);) at++;
+        }
+        if (at < J->len && (s[at] | 32) == 'e') {
+            at++;
+            if (at < J->len && (s[at] == '+' || s[at] == '-')) at++;
+            if (!FIGURE(at)) return json_error(J);
+            while (FIGURE(at)) at++;
+        }
+#undef FIGURE
+        double d = number_from_text(s + J->pos, at - J->pos, &used);
+        J->pos = at;
         *out = v_num(d);
     } else if (J->pos + 4 <= J->len && memcmp(J->s + J->pos, "true", 4) == 0) {
         J->pos += 4;
@@ -690,6 +742,39 @@ static int json_value(JsonIn *J, Value *out) {
     return r;
 }
 
+static int length_of(Value o, double *out);
+static int is_array(Value v, int *yes);
+
+/* JSON.parse(text, reviver): everything goes through it, the inner ones first */
+static int json_revive(JsObj *reviver, Value holder, JsStr *key, Value *out) {
+    Value v;
+    int list;
+    TRY(check_limits());
+    if (js_stack_base - (char *)&v > js_stack_room) return throw_error(RangeErrorProto, "JSON is nested too deeply");
+    TRY(get_value(holder, key, &v));
+    TRY(is_array(v, &list));
+    if (v.t == V_OBJ) {
+        JsObj *keys = new_array(0);
+        double len = 0;
+        if (list) TRY(length_of(v, &len));
+        else {
+            TRY(enumerable_names(v.u.o, keys, 1));
+            len = keys->alen;
+        }
+        for (double i = 0; i < len; i++) {
+            JsStr *k;
+            Value item;
+            int ok;
+            TRY(to_key(list ? v_num(i) : keys->arr[(int)i], &k));
+            TRY(json_revive(reviver, v, k, &item));
+            Desc d = {.has = D_ALL_DATA, .v = item};
+            TRY(item.t == V_UNDEF ? delete_own(v.u.o, k, &ok) : define_own(v.u.o, k, &d, &ok));
+        }
+    }
+    Value args[2] = {v_str(key), v};
+    return call_function(reviver, holder, args, 2, out);
+}
+
 NATIVE(json_parse) {
     UNUSED;
     JsStr *s;
@@ -698,6 +783,11 @@ NATIVE(json_parse) {
     TRY(json_value(&J, ret));
     json_space(&J);
     if (J.pos < J.len) return json_error(&J);
+    if (is_callable(ARG(1))) {
+        JsObj *holder = new_object();
+        prop_set_raw(holder, S_empty, *ret, 0);
+        return json_revive(ARG(1).u.o, v_obj(holder), S_empty, ret);
+    }
     return C_NORMAL;
 }
 
@@ -720,6 +810,11 @@ static void json_quote(Buf *b, const JsStr *s) {
                 t[5] = "0123456789abcdef"[c & 15];
                 t[6] = 0;
                 buf_c(b, t);
+            } else if (c == 0xED && i + 2 < s->len && (unsigned char)s->s[i + 1] >= 0xA0) { /* half a pair */
+                unsigned u = 0xD000u | ((unsigned)s->s[i + 1] & 0x3F) << 6 | ((unsigned)s->s[i + 2] & 0x3F);
+                buf_c(b, "\\u");
+                for (int k = 12; k >= 0; k -= 4) buf_ch(b, "0123456789abcdef"[u >> k & 15]);
+                i += 2;
             } else {
                 buf_ch(b, (char)c);
             }
@@ -732,7 +827,8 @@ typedef struct {
     Buf out;
     JsStr *indent;
     Value replacer;
-    JsObj *stack[200];
+    JsObj *keys;   /* a list of the only names wanted */
+    struct JsonOpen { JsObj *o; struct JsonOpen *out; } *open; /* what is being written */
     int depth;
 } JsonOut;
 
@@ -745,7 +841,8 @@ static void json_newline(JsonOut *J) {
 /* Write a value; *skip set for undefined / functions (left out of objects). */
 static int json_write(JsonOut *J, Value holder, JsStr *key, Value v, int *skip) {
     *skip = 0;
-    if (v.t == V_OBJ) {
+    TRY(check_limits());
+    if (v.t == V_OBJ || v.t == V_BIG) {
         Value to_json;
         TRY(get_value(v, S_toJSON, &to_json));
         if (is_callable(to_json)) {
@@ -757,7 +854,18 @@ static int json_write(JsonOut *J, Value holder, JsStr *key, Value v, int *skip) 
         Value cb[2] = {v_str(key), v};
         TRY(call_function(J->replacer.u.o, holder, cb, 2, &v));
     }
-    if (v.t == V_OBJ && (v.u.o->cls == CL_NUMBER || v.u.o->cls == CL_STRING || v.u.o->cls == CL_BOOLEAN)) v = v.u.o->this_val;
+    if (v.t == V_OBJ && (v.u.o->cls == CL_NUMBER || v.u.o->cls == CL_STRING || v.u.o->cls == CL_BOOLEAN)) {
+        if (v.u.o->cls == CL_NUMBER) {
+            double d;
+            TRY(to_number(v, &d));
+            v = v_num(d);
+        } else if (v.u.o->cls == CL_STRING) {
+            JsStr *t;
+            TRY(to_string(v, &t));
+            v = v_str(t);
+        } else v = v.u.o->this_val;
+    }
+    if (v.t == V_OBJ && v.u.o->cls == CL_OBJECT && v.u.o->this_val.t == V_BIG) v = v.u.o->this_val;
     switch (v.t) {
     case V_UNDEF: case V_SYM: *skip = 1; return C_NORMAL;
     case V_NULL: buf_c(&J->out, "null"); return C_NORMAL;
@@ -775,33 +883,40 @@ static int json_write(JsonOut *J, Value holder, JsStr *key, Value v, int *skip) 
     case V_BIG: return throw_type("Do not know how to serialize a BigInt", NULL, NULL);
     }
     JsObj *o = v.u.o;
-    if (o->cls == CL_FUNCTION) {
+    if (is_callable(v)) {
         *skip = 1;
         return C_NORMAL;
     }
-    for (int i = 0; i < J->depth; i++) {
-        if (J->stack[i] == o) return throw_type("Converting circular structure to JSON", NULL, NULL);
-    }
-    if (J->depth >= 199) return throw_type("JSON.stringify: too deeply nested", NULL, NULL);
-    J->stack[J->depth++] = o;
-    if (o->cls == CL_ARRAY) {
+    for (struct JsonOpen *p = J->open; p; p = p->out)
+        if (p->o == o) return throw_type("Converting circular structure to JSON", NULL, NULL);
+    if (js_stack_base - (char *)&o > js_stack_room) return throw_error(RangeErrorProto, "JSON.stringify: too deeply nested");
+    struct JsonOpen here = {o, J->open};
+    int list;
+    TRY(is_array(v, &list));
+    J->open = &here;
+    J->depth++;
+    if (list) {
+        double len;
+        TRY(length_of(v, &len));
         buf_ch(&J->out, '[');
-        for (int i = 0; i < o->alen; i++) {
+        for (double i = 0; i < len; i++) {
+            Value item;
+            TRY(get_index(v, v_num(i), &item));
             if (i) buf_ch(&J->out, ',');
             json_newline(J);
             int s;
-            TRY(json_write(J, v, number_str(i), o->arr[i], &s));
+            TRY(json_write(J, v, number_str(i), item, &s));
             if (s) buf_c(&J->out, "null");
         }
         J->depth--;
-        if (o->alen) json_newline(J);
+        J->open = here.out;
+        if (len) json_newline(J);
         buf_ch(&J->out, ']');
         return C_NORMAL;
     }
     buf_ch(&J->out, '{');
-    JsObj *keys = new_array(0);
-    enumerable_keys(o, keys, 1);
-    if (J->replacer.t == V_OBJ && J->replacer.u.o->cls == CL_ARRAY) keys = J->replacer.u.o;
+    JsObj *keys = J->keys;
+    if (!keys) TRY(enumerable_names(o, keys = new_array(0), 1));
     int written = 0;
     for (int i = 0; i < keys->alen; i++) {
         JsStr *k;
@@ -823,6 +938,7 @@ static int json_write(JsonOut *J, Value holder, JsStr *key, Value v, int *skip) 
         }
     }
     J->depth--;
+    J->open = here.out;
     if (written) json_newline(J);
     buf_ch(&J->out, '}');
     return C_NORMAL;
@@ -834,13 +950,40 @@ NATIVE(json_stringify) {
     memset(&J, 0, sizeof(J));
     J.replacer = ARG(1);
     Value space = ARG(2);
+    int list = 0;
+    if (J.replacer.t == V_OBJ && !is_callable(J.replacer)) TRY(is_array(J.replacer, &list));
+    if (list) { /* only these names, each once */
+        double len;
+        TRY(length_of(J.replacer, &len));
+        J.keys = new_array(0);
+        for (double i = 0; i < len; i++) {
+            Value item;
+            TRY(get_index(J.replacer, v_num(i), &item));
+            if (item.t != V_STR && item.t != V_NUM && !(item.t == V_OBJ && (item.u.o->cls == CL_STRING || item.u.o->cls == CL_NUMBER))) continue;
+            JsStr *name;
+            TRY(to_string(item, &name));
+            name = interned(name);
+            int k = 0;
+            while (k < J.keys->alen && J.keys->arr[k].u.s != name) k++;
+            if (k == J.keys->alen) arr_push(J.keys, v_str(name));
+        }
+    }
+    if (space.t == V_OBJ && space.u.o->cls == CL_NUMBER) {
+        double d;
+        TRY(to_number(space, &d));
+        space = v_num(d);
+    } else if (space.t == V_OBJ && space.u.o->cls == CL_STRING) {
+        JsStr *t;
+        TRY(to_string(space, &t));
+        space = v_str(t);
+    }
     if (space.t == V_NUM) {
-        int n = space.u.n > 10 ? 10 : (int)space.u.n;
+        int n = space.u.n > 10 ? 10 : space.u.n >= 1 ? (int)space.u.n : 0;
         char sp[11] = "          ";
         sp[n < 0 ? 0 : n] = 0;
         J.indent = intern_c(sp);
     } else if (space.t == V_STR) {
-        J.indent = space.u.s;
+        J.indent = str_sub(space.u.s, 0, str_units(space.u.s) < 10 ? str_units(space.u.s) : 10);
     }
     JsObj *holder = new_object();
     int skip;
@@ -1833,7 +1976,7 @@ NATIVE(text_encode) {
     if (ARG(0).t != V_UNDEF) TRY(to_string(ARG(0), &s));
     s = utf8_clean(s->s, s->len);
     JsObj *a = typed_new(2, s->len);
-    for (int i = 0; i < s->len; i++) a->arr[i] = v_num((unsigned char)s->s[i]);
+    if (typed_len(a) == s->len && s->len) memcpy(typed_bytes(a), s->s, (size_t)s->len);
     *ret = v_obj(a);
     return C_NORMAL;
 }
@@ -1843,9 +1986,9 @@ NATIVE(text_decode) {
     Buf b = {0};
     if (ARG(0).t == V_OBJ && ARG(0).u.o->cls == CL_BUFFER) {
         buf_add(&b, ARG(0).u.o->extra, ARG(0).u.o->extra_len);
-    } else if (ARG(0).t == V_OBJ && ARG(0).u.o->cls == CL_ARRAY && ARG(0).u.o->fn_kind) {
-        JsObj *a = ARG(0).u.o, *buf = typed_buffer_of(a);
-        buf_add(&b, (char *)buf->extra + a->magic, a->alen * TYPED_BYTES[a->fn_kind]);
+    } else if (ARG(0).t == V_OBJ && is_typed(ARG(0).u.o)) {
+        JsObj *a = ARG(0).u.o;
+        buf_add(&b, (char *)typed_bytes(a), typed_len(a) * TYPED_BYTES[a->fn_kind]);
     } else if (ARG(0).t == V_OBJ && ARG(0).u.o->cls == CL_DATAVIEW) {
         buf_add(&b, (char *)ARG(0).u.o->target->extra + ARG(0).u.o->magic, ARG(0).u.o->extra_len);
     } else if (ARG(0).t == V_OBJ) {
@@ -1887,12 +2030,11 @@ NATIVE(text_encode_into) {
     JsStr *s = S_empty;
     if (ARG(0).t != V_UNDEF) TRY(to_string(ARG(0), &s));
     Value dest = ARG(1);
-    if (dest.t != V_OBJ || dest.u.o->cls != CL_ARRAY || !dest.u.o->fn_kind) return throw_type("encodeInto: not a Uint8Array", NULL, NULL);
+    if (dest.t != V_OBJ || !is_typed(dest.u.o) || dest.u.o->fn_kind != 2) return throw_type("encodeInto: not a Uint8Array", NULL, NULL);
     JsObj *a = dest.u.o;
-    int n = s->len < a->alen ? s->len : a->alen;
+    int n = s->len < typed_len(a) ? s->len : typed_len(a);
     while (n > 0 && n < s->len && ((unsigned char)s->s[n] & 0xC0) == 0x80) n--; /* (whole characters only) */
-    for (int i = 0; i < n; i++) a->arr[i] = v_num((unsigned char)s->s[i]);
-    typed_touched(dest);
+    if (n) memcpy(typed_bytes(a), s->s, (size_t)n);
     int chars = 0;
     for (int i = 0; i < n; i++)
         if (((unsigned char)s->s[i] & 0xC0) != 0x80) chars += ((unsigned char)s->s[i] >= 0xF0) ? 2 : 1;
@@ -1906,15 +2048,11 @@ NATIVE(text_encode_into) {
 NATIVE(get_random_values) {
     UNUSED;
     Value a = ARG(0);
-    if (a.t != V_OBJ || a.u.o->cls != CL_ARRAY) return throw_type("getRandomValues: argument is not a typed array", NULL, NULL);
-    JsObj *arr = a.u.o;
-    for (int i = 0; i < arr->alen; i++) {
-        unsigned r;
-        getrandom(&r, sizeof(r));
-        double d = arr->fn_kind == 8 || arr->fn_kind == 9 ? js_random() : (double)r;
-        arr->arr[i] = v_num(arr->fn_kind ? typed_coerce(arr->fn_kind, d) : d);
-    }
-    typed_touched(a);
+    if (a.t != V_OBJ || !is_typed(a.u.o) || a.u.o->fn_kind == 8 || a.u.o->fn_kind == 9) return throw_type("getRandomValues: argument is not an array of whole numbers", NULL, NULL);
+    unsigned char *p = typed_bytes(a.u.o);
+    int n = typed_len(a.u.o) * TYPED_BYTES[a.u.o->fn_kind];
+    if (n > 65536) return throw_error(RangeErrorProto, "getRandomValues: more than 65536 bytes at once");
+    for (int i = 0; i < n; i += 256) getrandom(p + i, (size_t)(n - i < 256 ? n - i : 256));
     *ret = a;
     return C_NORMAL;
 }
@@ -1993,6 +2131,7 @@ static void js_init_builtins(void) {
     define_method(NumberProto, "toString", number_to_string, 1, 0);
     define_method(NumberProto, "toFixed", number_to_fixed, 1, 0);
     define_method(NumberProto, "toPrecision", number_to_precision, 1, 0);
+    define_method(NumberProto, "toExponential", number_to_exponential, 1, 0);
     define_method(NumberProto, "toLocaleString", number_to_locale, 0, 0);
     define_method(NumberProto, "valueOf", number_value_of, 0, 0);
     define_method(N, "isNaN", number_test, 1, 2);
@@ -2001,14 +2140,14 @@ static void js_init_builtins(void) {
     define_method(N, "isSafeInteger", number_test, 1, 5);
     define_method(N, "parseFloat", parse_float, 1, 0);
     define_method(N, "parseInt", parse_int, 2, 0);
-    define_hidden(N, "MAX_SAFE_INTEGER", v_num(9007199254740991.0));
-    define_hidden(N, "MIN_SAFE_INTEGER", v_num(-9007199254740991.0));
-    define_hidden(N, "EPSILON", v_num(2.220446049250313e-16));
-    define_hidden(N, "MAX_VALUE", v_num(1.7976931348623157e308));
-    define_hidden(N, "MIN_VALUE", v_num(5e-324));
-    define_hidden(N, "POSITIVE_INFINITY", v_num(js_inf()));
-    define_hidden(N, "NEGATIVE_INFINITY", v_num(-js_inf()));
-    define_hidden(N, "NaN", v_num(js_nan()));
+    prop_set_raw(N, intern_c("MAX_SAFE_INTEGER"), v_num(9007199254740991.0), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(N, intern_c("MIN_SAFE_INTEGER"), v_num(-9007199254740991.0), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(N, intern_c("EPSILON"), v_num(2.220446049250313e-16), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(N, intern_c("MAX_VALUE"), v_num(1.7976931348623157e308), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(N, intern_c("MIN_VALUE"), v_num(5e-324), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(N, intern_c("POSITIVE_INFINITY"), v_num(js_inf()), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(N, intern_c("NEGATIVE_INFINITY"), v_num(-js_inf()), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(N, intern_c("NaN"), v_num(js_nan()), P_HIDDEN | P_READONLY | P_LOCKED);
     make_ctor("Boolean", boolean_ctor, 1, 0, BooleanProto);
     define_method(BooleanProto, "toString", boolean_to_string, 0, 0);
     define_method(BooleanProto, "valueOf", boolean_to_string, 0, 1);
@@ -2018,8 +2157,8 @@ static void js_init_builtins(void) {
     define_hidden(global_obj, "Math", v_obj(Mth));
     define_tag(Mth, "Math");
     static const char *m1[] = {"abs", "floor", "ceil", "round", "trunc", "sign", "sqrt", "cbrt", "exp", "log", "log2", "log10", "sin",
-                               "cos", "tan", "asin", "acos", "atan", "fround", "clz32", "log1p", "expm1", "sinh", "cosh", "tanh"};
-    for (int i = 0; i < 25; i++) define_method(Mth, m1[i], math_1, 1, i);
+                               "cos", "tan", "asin", "acos", "atan", "fround", "clz32", "log1p", "expm1", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh"};
+    for (int i = 0; i < 28; i++) define_method(Mth, m1[i], math_1, 1, i);
     define_method(Mth, "min", math_n, 2, 0);
     define_method(Mth, "max", math_n, 2, 1);
     define_method(Mth, "pow", math_n, 2, 2);
@@ -2027,14 +2166,14 @@ static void js_init_builtins(void) {
     define_method(Mth, "hypot", math_n, 2, 4);
     define_method(Mth, "imul", math_n, 2, 5);
     define_method(Mth, "random", math_random, 0, 0);
-    define_hidden(Mth, "PI", v_num(PI));
-    define_hidden(Mth, "E", v_num(2.718281828459045));
-    define_hidden(Mth, "LN2", v_num(0.6931471805599453));
-    define_hidden(Mth, "LN10", v_num(2.302585092994046));
-    define_hidden(Mth, "LOG2E", v_num(1.4426950408889634));
-    define_hidden(Mth, "LOG10E", v_num(0.4342944819032518));
-    define_hidden(Mth, "SQRT2", v_num(1.4142135623730951));
-    define_hidden(Mth, "SQRT1_2", v_num(0.7071067811865476));
+    prop_set_raw(Mth, intern_c("PI"), v_num(PI), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(Mth, intern_c("E"), v_num(2.718281828459045), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(Mth, intern_c("LN2"), v_num(0.6931471805599453), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(Mth, intern_c("LN10"), v_num(2.302585092994046), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(Mth, intern_c("LOG2E"), v_num(1.4426950408889634), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(Mth, intern_c("LOG10E"), v_num(0.4342944819032518), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(Mth, intern_c("SQRT2"), v_num(1.4142135623730951), P_HIDDEN | P_READONLY | P_LOCKED);
+    prop_set_raw(Mth, intern_c("SQRT1_2"), v_num(0.7071067811865476), P_HIDDEN | P_READONLY | P_LOCKED);
 
     /* JSON */
     JsObj *J = new_object();

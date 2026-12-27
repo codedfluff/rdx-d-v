@@ -2470,6 +2470,7 @@ try:
                 run("unset " + before.split("=")[0], "rdx> ")
             return ok and what in log[begin:]
 
+        check("numbers to the last bit, typed arrays, JSON to the letter", page_says("numbers.html", "all number checks passed"))
         check("custom elements, shadow trees, templates, MutationObserver", page_says("elements.html", "all element checks passed"))
         check("layers: z-index, fixed and sticky, scrolling boxes, flex columns, what is under a point",
               page_says("layers.html", "all layer checks passed"))
