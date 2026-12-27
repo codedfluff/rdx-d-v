@@ -575,6 +575,13 @@ def check(name, passed):
         failures.append(name)
         with open(os.path.join(ROOT, "build", f"serial{TAG}.log"), "w", encoding="utf-8", newline="") as so_far:
             so_far.write(log)  # (should this never end)
+        if mon and len(failures) <= 5:  # what the screen showed then
+            shot = os.path.join(ROOT, "build", f"fail{TAG}-{len(failures)}.ppm").replace(os.sep, "/")
+            try:
+                mon.sendall(f'screendump "{shot}"\n'.encode())
+                time.sleep(0.3)
+            except OSError:
+                pass
     return passed
 
 
@@ -2030,6 +2037,29 @@ try:
         wait_for("rdx> ", 5)
         said = re.search(r"(\d+) x (\d+), 2 layers\r\n  Paper: 100 %, Normal, 0 % empty\r\n  Layer 2: 100 %, Normal, (\d+) %", log[begin:])
         check(f"a drawing keeps its layers in its file ({said and said.group(0).split(chr(13))[0]})", said and 80 <= int(said.group(3)) < 100)
+        # A background that moves; and one that does not.
+        def two_looks():
+            seen = []
+            for n in "12":
+                look = os.path.join(ROOT, "build", f"look{TAG}-{n}.ppm")
+                mon.sendall(f'screendump "{look.replace(os.sep, "/")}"\n'.encode())
+                time.sleep(1.5)
+                with open(look, "rb") as f:
+                    seen.append(f.read()[:1280 * 3 * 700])
+                os.remove(look)
+            return sum(a != b for a, b in zip(seen[0][::7], seen[1][::7]))
+        moved = []
+        for how in "03":
+            run(f"grep -v ^living= ~/desktop.cfg > ~/d.new; echo living={how} >> ~/d.new; mv ~/d.new ~/desktop.cfg", "rdx> ", 5)
+            run("desktop", "desktop: running on a", 15)
+            time.sleep(3.0)
+            moved.append(two_looks())
+            click_at(38, 783)
+            type_keys("log out\r")
+            wait_for("desktop: logged out", 10)
+            wait_for("rdx> ", 5)
+        run("grep -v ^living= ~/desktop.cfg > ~/d.new; mv ~/d.new ~/desktop.cfg", "rdx> ", 5)
+        check(f"snow falls over the background if asked for (dots that changed: {moved})", moved[0] == 0 and moved[1] > 500)
         # A taskbar that hides leaves its place to the windows, and comes at the lower edge.
         rows = []
         for hides in "01":
@@ -2845,6 +2875,18 @@ try:
               page_says("layers.html", "all layer checks passed"))
         check("style sheets that come, change and go: only what they apply to is worked out again, and right",
               page_says("sheets.html", "all sheet checks passed", "CSS_CHECK=1") and not re.search(r"\[css-check\].* [1-9]\d* wrong", log[-60000:]))
+        run("rm -rf ~/.browser/storage ~/.browser/sites", "rdx> ", 5)
+        visits = [page_says("storage.html", f"storage right, visit {n}, cookie yes") for n in (1, 2, 3)]
+        # Cookies and storage only until the browser closes, none at all; no scripts.
+        run("mkdir -p ~/.browser; echo '0 0 1 10.0.2.2' > ~/.browser/sites", "rdx> ", 5)
+        visits += [page_says("storage.html", "storage right, visit 1, cookie yes")]
+        run("echo '0 0 2 10.0.2.2' > ~/.browser/sites", "rdx> ", 5)
+        visits += [page_says("storage.html", "storage right, visit 1, cookie no")]
+        run("echo '1 1 0 10.0.2.2' > ~/.browser/sites", "rdx> ", 5)
+        visits += [page_says("storage.html", "no scripts here")]
+        run("rm ~/.browser/sites", "rdx> ", 5)
+        visits += [page_says("storage.html", "storage right, visit 4, cookie yes")]
+        check(f"what sites store lasts, and each site may do what its settings say ({visits})", all(visits))
         check("a class, place or :has() far above changes: what depends on it is worked out again, and right",
               page_says("restyle.html", "75 of 75 right", "CSS_CHECK=1") and not re.search(r"\[css-check\].* [1-9]\d* wrong", log[-60000:]))
         check("WebP pictures (lossy, lossless, transparent) and pictures scripts make outside the page", page_says("webp.html", "all webp checks passed", "BROWSER_IMAGES=1"))

@@ -541,7 +541,7 @@ static void create_window(int client, const gui_message *m) {
     for (int i = 0; i < MAX_WINDOWS && slot < 0; i++) {
         if (!windows[i].used) slot = i;
     }
-    if (slot < 0) return; /* no room: the program's gui_window_new will wait in vain... */
+    if (slot < 0) { send_to(client, MSG_CREATED, 0, 0, 0, 0, ""); return; } /* no room */
     Window *w = &windows[slot];
     memset(w, 0, sizeof(*w));
     w->id = next_id++;
@@ -553,8 +553,9 @@ static void create_window(int client, const gui_message *m) {
     memcpy(w->title, m->text, sizeof(w->title));
     w->title[GUI_PIECE] = 0;
     pixels_name(w);
+    shm_unlink(w->shm); /* (one that a program of an earlier session left) */
     unsigned *pixels = shm_open(w->shm, (size_t)w->w * (size_t)w->h * 4);
-    if (!pixels) return;
+    if (!pixels) { send_to(client, MSG_CREATED, 0, 0, 0, 0, ""); return; } /* no memory */
     w->content.pixels = pixels;
     w->content.width = w->content.stride = w->w;
     w->content.height = w->h;
@@ -605,6 +606,7 @@ static void resize_window(int slot, int x, int y, int width, int height) {
         canvas old = w->content;
         w->generation++;
         pixels_name(w);
+        shm_unlink(w->shm);
         unsigned *pixels = shm_open(w->shm, (size_t)width * (size_t)height * 4);
         if (!pixels) { /* no memory: it stays as it was */
             w->generation--;
@@ -1003,6 +1005,7 @@ static int motion_on, zoom, pointer_size, pointer_colour;
 static void set_zoom(int percent);
 static void zoom_step(int way);
 static void gadgets_load(void);
+static int living; /* the background moves (living.c) */
 static int night; /* night light: 1 on, 2 in the evenings */
 
 static void load_settings(void) {
@@ -1015,6 +1018,9 @@ static void load_settings(void) {
     if (gui_setting("wallpaper", text, sizeof(text)) != 0) text[0] = 0;
     text[sizeof(own_path) - 1] = 0;
     strcpy(own_path, text);
+    living = gui_setting("living", text, sizeof(text)) == 0 ? atoi(text) : 0;
+    if (living < 0 || living > 3) living = 0;
+    if (!living) light_at = 0;
     slides_settings();
     tiles_settings();
     usage_settings();
@@ -1072,10 +1078,12 @@ static void theme_changed(void) {
     touched(0, 0, screen.width, screen.height);
 }
 
-static void make_wallpaper(void) {
+static void living_over(canvas *c, float t);
+static void paint_wallpaper(int with_glass) {
     if (!wallpaper.pixels) wallpaper = canvas_new(screen.width, screen.height);
     if (!wallpaper.pixels) return;
-    make_background(&wallpaper);
+    make_background(&wallpaper, with_glass);
+    living_over(&wallpaper, light_at);
     int size = screen.height / 5;
     if (!own_picture.pixels) ui_icon(&wallpaper, (screen.width - size) / 2, (work_height() - size) / 2 - 10, size, ICON_RDX);
     for (int i = 0; i < icon_count(); i++) {
@@ -1084,6 +1092,8 @@ static void make_wallpaper(void) {
         draw_icon(&wallpaper, i, x, y);
     }
 }
+static void make_wallpaper(void) { paint_wallpaper(1); }
+static void draw_wallpaper(float t) { light_at = t, paint_wallpaper(0); } /* (living.c: only what moves) */
 
 static void draw_button_glyph(canvas *v, int x, int y, int size, int which, unsigned color) {
     int m = size / 4;
@@ -1800,6 +1810,7 @@ static void draw_lock(canvas *v, int ox, int oy) {
 #include "desktop/again.c"
 #include "desktop/drop.c"
 #include "desktop/usage.c"
+#include "desktop/living.c"
 
 static int locked_now(void) { return locked; }
 static int overview_now(void) { return overview; }
@@ -2546,7 +2557,7 @@ int main(int argc, char **argv) {
             }
         }
         int playing = sound_tick();
-        int ready = poll(watch, n, snip_tick(play_tick(moving ? 8 : playing || peek_waits() || tip_at || (panel == TRAY_VOLUME && mix_count) ? 60 : 250)));
+        int ready = poll(watch, n, snip_tick(play_tick(moving ? 8 : playing || peek_waits() || tip_at || (panel == TRAY_VOLUME && mix_count) ? 60 : living_wait(250))));
         if (ready == EINTR) continue;
 
         static u64 levels_at;
@@ -2595,6 +2606,7 @@ int main(int argc, char **argv) {
         peek_tick();
         bar_look();
         slides_tick();
+        living_tick(moving);
         tiles_tick();
         usage_tick();
         shape_pointer(); /* (a window may have come or gone under it) */

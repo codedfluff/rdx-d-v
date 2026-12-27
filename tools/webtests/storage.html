@@ -1,0 +1,12 @@
+<!DOCTYPE html><html><head><title>storage</title></head><body><p id=o>running</p><noscript>no scripts here</noscript><script>
+/* localStorage lasts (the count grows with each visit), sessionStorage ends with the tab. */
+var out=[],T=function(n,got,want){if(String(got)!==String(want))out.push(n+" ("+got+", not "+want+")")};
+var n=+(localStorage.getItem("visits")||0)+1,q="\u00e4\n\u20ac \ud83d\ude00\u0000end";localStorage.visits=n;
+T("session at the start",sessionStorage.length,0);sessionStorage.setItem("a",n);T("session",sessionStorage.a,n);
+if(n>1){T("kept as it was",localStorage.getItem("odd"),q);T("changed",localStorage["x y"],n-1);T("gone",localStorage.getItem("gone"),null);T("how many",localStorage.length,4)}
+localStorage.setItem("odd",q);localStorage["x y"]=n;localStorage.gone="1";delete localStorage.gone;localStorage.setItem("empty","");
+T("keys",Object.keys(localStorage).sort().join(),"empty,odd,visits,x y");
+try{localStorage.setItem("big","x".repeat(6<<20));T("too much",0,1)}catch(e){T("too much",e.name,"QuotaExceededError")}
+document.cookie="kept=1; max-age=9999";
+document.getElementById("o").textContent=(out.length?"FAIL "+out.join(" ; "):"storage right")+", visit "+n+", cookie "+(document.cookie.indexOf("kept=1")>=0?"yes":"no");
+</script></body></html>

@@ -174,18 +174,24 @@ static unsigned mix(unsigned a, unsigned b, int t) { /* t: 0..255 */
    when the setting names another one. */
 #include "slides.c"
 
-static void make_background(canvas *to) {
+static float light_at; /* seconds: where the bands are (living.c); 0: as they are when nothing moves */
+static float swing(float t);
+static void make_background(canvas *to, int with_glass) {
     int fw = screen.width / COARSE + 2, fh = screen.height / COARSE + 2;
+    if (with_glass) load_own_picture();
+    if (own_picture.pixels && !with_glass) { blit(to, 0, 0, &own_picture, 0, 0, screen.width, screen.height); return; }
     unsigned *small = malloc(sizeof(unsigned) * (size_t)fw * (size_t)fh * 2);
     if (!small) return;
     const unsigned *bg = BACKGROUNDS[background];
+    static const float BANDS[][4] = {{0.10f, 0.75f, -0.55f, 0.20f}, {-0.25f, -0.60f, 0.35f, 0.16f}, {0.35f, 0.30f, 0.40f, 0.13f}, {-0.05f, -0.20f, -0.85f, 0.10f}};
+    float at[4][3];
+    for (int k = 0; k < 4; k++) at[k][0] = BANDS[k][0] + 0.22f * swing(light_at / (47 + 9 * k)), at[k][1] = BANDS[k][1] + 0.30f * swing(light_at / (61 - 7 * k)), at[k][2] = BANDS[k][2] + 0.25f * swing(light_at / (83 + 5 * k));
     for (int y = 0; y < fh; y++) {
         for (int x = 0; x < fw; x++) {
             float px = (float)x / (float)fw * 2 - 1, py = (float)y / (float)fh * 2 - 1; /* -1 to 1 */
             float light = 0.62f / (1 + 3.2f * (px * px + (py + 0.05f) * (py + 0.05f) * 1.6f));
-            static const float BANDS[][4] = {{0.10f, 0.75f, -0.55f, 0.20f}, {-0.25f, -0.60f, 0.35f, 0.16f}, {0.35f, 0.30f, 0.40f, 0.13f}, {-0.05f, -0.20f, -0.85f, 0.10f}};
-            for (int k = 0; k < 4; k++) { /* y = a + b x + c x^2: bright along one side of it, fading on the other */
-                float d = py - (BANDS[k][0] + BANDS[k][1] * px + BANDS[k][2] * px * px);
+            for (int k = 0; k < 4 && !own_picture.pixels; k++) { /* y = a + b x + c x^2: bright along one side of it, fading on the other */
+                float d = py - (at[k][0] + at[k][1] * px + at[k][2] * px * px);
                 if (d > 0) light += BANDS[k][3] * (d < 0.7f ? 1 - d / 0.7f : 0) * (1 - 0.6f * px * px);
                 else if (d > -0.03f) light += BANDS[k][3] * (1 + d / 0.03f) * (1 - 0.6f * px * px);
             }
@@ -195,7 +201,6 @@ static void make_background(canvas *to) {
             small[y * fw + x] = mix(0, c, (int)(edge * 255));
         }
     }
-    load_own_picture();
     if (own_picture.pixels) { /* (and the small one is made from it) */
         blit(to, 0, 0, &own_picture, 0, 0, screen.width, screen.height);
         for (int y = 0; y < fh; y++)
@@ -208,6 +213,7 @@ static void make_background(canvas *to) {
     } else {
         stretch(to, small, fw, fh, COARSE);
     }
+    if (!with_glass) { free(small); return; }
     /* The same blurred, for the glass (twice over 5 x 5 of the small picture). */
     unsigned *other = small + (size_t)fw * (size_t)fh;
     for (int pass = 0; pass < 2; pass++) {

@@ -1629,6 +1629,8 @@ pub struct TaskInfo {
     pub cpu: Option<usize>,
     /// Ticks since boot at which it was started.
     pub started: u64,
+    /// What it waits for, if it is blocked.
+    pub waiting: Option<Wait>,
 }
 
 pub fn list() -> Vec<TaskInfo> {
@@ -1646,6 +1648,7 @@ pub fn list() -> Vec<TaskInfo> {
                 user: t.process.is_some(),
                 cpu: t.on_cpu,
                 started: t.started,
+                waiting: if t.state == State::Blocked { t.waiting } else { None },
             })
             .collect()
     })

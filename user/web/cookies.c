@@ -45,6 +45,8 @@ typedef struct {
     char text[JAR_ROOM];
 } Shared;
 static int is_private; /* a private window: nothing about where one was is written down */
+enum { SITE_SCRIPTS, SITE_PICTURES, SITE_COOKIES, SITE_THINGS }; /* (sites.c) */
+static int site_says(const char *host, int what);
 static Shared *shared; /* NULL: this program is alone (browser --dump) */
 static unsigned jar_seen;
 
@@ -293,6 +295,8 @@ static void cookie_take(const char *url, const char *line, int from_script) {
     int https;
     char host[256], path[1024];
     if (!url_host_path(url, &https, host, sizeof(host), path, sizeof(path))) return;
+    int kept = site_says(host, SITE_COOKIES); /* 1: until the browser closes, 2: none */
+    if (kept == 2) return;
     const char *semi = strchr(line, ';');
     const char *pair_end = semi ? semi : line + strlen(line);
     const char *eq = memchr(line, '=', (size_t)(pair_end - line));
@@ -404,6 +408,7 @@ static void cookie_take(const char *url, const char *line, int from_script) {
             break;
         }
     }
+    if (kept) c.expires = 0;
     if (!remove) cookie_store(&c, name, value);
 }
 
@@ -417,6 +422,7 @@ static void cookie_header(const char *url, int context, int for_script, char *ou
     int https;
     char host[256], path[1024];
     if (!url_host_path(url, &https, host, sizeof(host), path, sizeof(path))) return;
+    if (site_says(host, SITE_COOKIES) == 2) return;
     cookies_expire();
     static int pick[MAX_COOKIES];
     int n = 0;

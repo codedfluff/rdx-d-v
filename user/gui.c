@@ -219,7 +219,7 @@ static int window_back(gui_window *w) {
     }
     w->id = m.window;
     m.text[GUI_PIECE] = 0;
-    unsigned *pixels = m.a == w->width && m.b == w->height ? shm_open(m.text, (size_t)w->width * (size_t)w->height * 4) : NULL;
+    unsigned *pixels = m.a == w->width && m.b == w->height ? shm_find(m.text, (size_t)w->width * (size_t)w->height * 4) : NULL;
     if (pixels) {
         /* Usually the same memory. If not, what was in it goes along. */
         volatile unsigned *there = pixels, *here = w->pixels.pixels;
@@ -351,6 +351,7 @@ static gui_window *new_window(int width, int height, const char *title, int resi
         }
         if (got < 0 && come_back() < 0) return NULL; /* (else: once more) */
     }
+    if (!m.window) return NULL; /* (the desktop has no room for it) */
     gui_window *w = malloc(sizeof(gui_window));
     if (!w) return NULL;
     memset(w, 0, sizeof(*w));
@@ -361,7 +362,20 @@ static gui_window *new_window(int width, int height, const char *title, int resi
     w->height = m.b;
     memcpy(w->shm_name, m.text, sizeof(w->shm_name));
     w->shm_name[39] = 0;
-    unsigned *pixels = shm_open(w->shm_name, (size_t)w->width * (size_t)w->height * 4);
+    unsigned *pixels = shm_find(w->shm_name, (size_t)w->width * (size_t)w->height * 4);
+    while (!pixels) { /* it has another size already (windows that share the desktop): that is on its way */
+        pollfd p = {connection, POLLIN, 0};
+        if (poll(&p, 1, 3000) <= 0) break;
+        int got = fetch(&m, 1);
+        if (got < 0) break;
+        if (!got) continue;
+        if (m.type != MSG_RESIZED || m.window != w->id) { remember(&m); continue; }
+        w->width = m.a;
+        w->height = m.b;
+        memcpy(w->shm_name, m.text, sizeof(w->shm_name));
+        w->shm_name[39] = 0;
+        pixels = shm_find(w->shm_name, (size_t)w->width * (size_t)w->height * 4);
+    }
     if (!pixels) {
         free(w);
         return NULL;
@@ -383,7 +397,7 @@ int gui_resized(gui_window *w, const gui_message *m) {
     char name[40];
     memcpy(name, m->text, sizeof(name));
     name[39] = 0;
-    unsigned *pixels = shm_open(name, (size_t)m->a * (size_t)m->b * 4);
+    unsigned *pixels = shm_find(name, (size_t)m->a * (size_t)m->b * 4);
     if (!pixels) return -1;
     shm_close(w->pixels.pixels);
     memcpy(w->shm_name, name, sizeof(w->shm_name));
@@ -553,7 +567,7 @@ char *gui_clipboard_html(void) {
     Besides *b = besides(), now;
     if (!b || b->kind != 1) return NULL;
     now = *b;
-    char *block = shm_open(now.name, now.size), *out = block ? malloc(now.size + 1) : NULL;
+    char *block = shm_find(now.name, now.size), *out = block ? malloc(now.size + 1) : NULL;
     if (out) memcpy(out, block, now.size), out[now.size] = 0;
     if (block) shm_close(block);
     return out;
@@ -582,7 +596,7 @@ int gui_clipboard_picture(canvas *out) {
     if (!b || b->kind != 2) return 0;
     now = *b;
     if (now.w <= 0 || now.h <= 0 || (u64)now.w * (u64)now.h * 4 != now.size) return 0;
-    unsigned *block = shm_open(now.name, now.size);
+    unsigned *block = shm_find(now.name, now.size);
     if (!block) return 0;
     *out = canvas_new(now.w, now.h);
     for (int y = 0; out->pixels && y < now.h; y++) memcpy(out->pixels + (size_t)y * (size_t)out->stride, block + (size_t)y * (size_t)now.w, (size_t)now.w * 4);

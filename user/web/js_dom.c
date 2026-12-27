@@ -26,6 +26,14 @@ static int dom_interactive;        /* the page's own scripts have run (DOMConten
 
 static JsObj *DocumentProto, *StyleProto, *ClassListProto, *DatasetProto, *StorageProto;
 static JsObj *local_storage, *session_storage;
+static JsObj *local_changed;      /* a map: the keys changed since it was written (storage.c) */
+static int local_dirty, local_cleared;
+static size_t storage_bytes[2];   /* in local, session storage */
+#define STORAGE_MOST ((size_t)5 << 20)
+static void storage_fill(void);
+static int throw_dom(const char *name, const char *msg);
+static void storage_save(int now);
+static void storage_changed(JsObj *st, Value key);
 
 /* Nodes taken out of the page (or made by scripts and not yet put in):
    kept until the page goes, since scripts may still hold them. */
@@ -1838,7 +1846,24 @@ static int dataset_set(JsObj *o, JsStr *key, Value v, int *handled) {
 
 /* ---------------------------------------------------------------- storage */
 
-/* localStorage / sessionStorage: kept for the browser's run (not on disk). */
+/* localStorage / sessionStorage; kept between pages by storage.c. */
+static void storage_drop(JsObj *st, int at) {
+    const Value *e = st->target->extra;
+    Value key = e[2 * at];
+    if (key.t == V_STR && e[2 * at + 1].t == V_STR) storage_bytes[st == session_storage] -= (size_t)key.u.s->len + (size_t)e[2 * at + 1].u.s->len;
+    map_remove(st->target, at);
+    storage_changed(st, key);
+}
+static int storage_put(JsObj *st, JsStr *key, JsStr *v) {
+    int at = map_find(st->target, v_str(key));
+    size_t *bytes = &storage_bytes[st == session_storage], had = at >= 0 ? (size_t)key->len + (size_t)((Value *)st->target->extra)[2 * at + 1].u.s->len : 0;
+    if (*bytes - had + (size_t)key->len + (size_t)v->len > STORAGE_MOST) return throw_dom("QuotaExceededError", "Failed to execute 'setItem' on 'Storage': the site has stored as much as it may (5 MB).");
+    if (at >= 0 && ((Value *)st->target->extra)[2 * at + 1].u.s->len == v->len && !memcmp(((Value *)st->target->extra)[2 * at + 1].u.s->s, v->s, (size_t)v->len)) return C_NORMAL;
+    *bytes += (size_t)key->len + (size_t)v->len - had;
+    map_put(st->target, v_str(key), v_str(v));
+    storage_changed(st, v_str(key));
+    return C_NORMAL;
+}
 NATIVE(storage_method) {
     UNUSED;
     JsObj *st = this_v.t == V_OBJ && this_v.u.o->cls == CL_STORAGE ? this_v.u.o : NULL;
@@ -1847,6 +1872,8 @@ NATIVE(storage_method) {
     int mode = self->magic & 0xFFFF; /* 0 getItem, 1 setItem, 2 removeItem, 3 clear, 4 key */
     if (mode == 3) {
         map_clear(map);
+        storage_bytes[st == session_storage] = 0;
+        storage_changed(st, v_undef());
         *ret = v_undef();
         return C_NORMAL;
     }
@@ -1874,10 +1901,10 @@ NATIVE(storage_method) {
     } else if (mode == 1) {
         JsStr *v;
         TRY(arg_string(args, argc, 1, &v));
-        map_put(map, kv, v_str(v));
+        TRY(storage_put(st, key, v));
         *ret = v_undef();
     } else {
-        if (at >= 0) map_remove(map, at);
+        if (at >= 0) storage_drop(st, at);
         *ret = v_undef();
     }
     return C_NORMAL;
@@ -1907,7 +1934,7 @@ static int dom_delete(JsObj *o, JsStr *key, int *handled) {
     } else if (o->cls == CL_STORAGE) {
         int at = map_find(o->target, v_str(key));
         *handled = at >= 0;
-        if (at >= 0) map_remove(o->target, at);
+        if (at >= 0) storage_drop(o, at);
     }
     return C_NORMAL;
 }
@@ -2835,8 +2862,7 @@ static int dom_set(JsObj *o, JsStr *key, Value v, int *handled) {
         if (own_prop(StorageProto, key)) break;
         JsStr *s;
         TRY(to_string(v, &s));
-        map_put(o->target, v_str(key), v_str(s));
-        return C_NORMAL;
+        return storage_put(o, key, s);
     }
     }
     *handled = 0;
@@ -3482,6 +3508,7 @@ static int js_next_timer(void) {
    rest wait: the user may have clicked or typed.) */
 #define TIMERS_MS 40
 static int js_run_timers(void) {
+    storage_save(0);
     net_deliver();
     sockets_deliver();
     media_run();
@@ -4532,7 +4559,7 @@ static void gc_mark_roots(void) {
     JsObj *roots[] = {RegExpStringIteratorProto, RegExpCtor, URIErrorProto, ObjectProto, FunctionProto, ArrayProto, StringProto, NumberProto, BooleanProto, ErrorProto, TypeErrorProto,
                       RangeErrorProto, SyntaxErrorProto, ReferenceErrorProto, DateProto, RegExpProto, MapProto, SetProto,
                       PromiseProto, NodeProto, EventProto, DocumentProto, StyleProto, ClassListProto, DatasetProto, StorageProto,
-                      microtasks, rejected, location_obj, local_storage, session_storage, SearchParamsProto, UrlProto,
+                      microtasks, rejected, location_obj, local_storage, session_storage, local_changed, SearchParamsProto, UrlProto,
                       TypedArrayProto, IteratorProto, SymbolProto, ArrayBufferProto, BigIntProto, DataViewProto, TextEncoderProto, TextDecoderProto,
                       GeneratorProto, AsyncGeneratorProto, GeneratorFunctionProto, AsyncFunctionProto, AsyncGeneratorFunctionProto,
                       ArrayIteratorProto, StringIteratorProto, MapIteratorProto, SetIteratorProto, ArrayCtor, template_objects};
@@ -5009,6 +5036,8 @@ static void js_page_start(void) {
     define_method(perf, "now", performance_now, 0, 0);
     if (!local_storage) local_storage = storage_new();
     session_storage = storage_new();
+    local_changed = obj_new_raw(CL_MAP, MapProto);
+    storage_fill();
     define_hidden(w, "localStorage", v_obj(local_storage));
     define_hidden(w, "sessionStorage", v_obj(session_storage));
     define_method(w, "setTimeout", set_timer, 2, 0);
@@ -5121,6 +5150,7 @@ static void js_page_start(void) {
 
 /* Free everything scripts made: called before the next page. */
 static void js_page_end(void) {
+    storage_save(1);
     attribute_lists_forget();
     while (heap_n) {
         Gc *g = heap_blocks[--heap_n];
@@ -5131,7 +5161,7 @@ static void js_page_end(void) {
         gc_free(g);
     }
     heap_since_gc = 0;
-    local_storage = NULL; /* (kept per page only, since it lives in the heap) */
+    local_storage = session_storage = local_changed = NULL;
     global_obj = NULL;
     location_obj = NULL;
     elements_end();

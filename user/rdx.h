@@ -336,9 +336,11 @@ typedef struct {
     int cpu;                                    /* core it is running on, or -1 */
     u64 cpu_ms;                                 /* processor time used */
     u64 started_ms;                             /* uptime when it started */
-    unsigned user;                              /* 1 = a program, 0 = part of the kernel */
+    unsigned short user;                        /* 1 = a program, 0 = part of the kernel */
+    unsigned short waits;                       /* what it waits for: index into WAIT_NAMES */
     char name[28];
 } proc_info;
+#define WAIT_NAMES {"", "a key", "a pipe", "a program", "the network", "work", "the disk", "several things", "a lock"}
 #define TASK_STATES {"ready", "running", "sleeping", "waiting", "dead", "stopped"}
 #define TASK_DEAD 4
 #define TASK_STOPPED 5
@@ -371,7 +373,8 @@ int kernel_debug(int what);
 /* ---- shared memory: a named block several programs can all map and then
         read and write directly ---- */
 void *shm_open(const char *name, size_t size);  /* creates it if new; NULL on failure */
-int shm_unlink(const char *name);
+void *shm_find(const char *name, size_t size);  /* only one that is there and at least so large; NULL if not */
+int shm_unlink(const char *name);               /* its name goes; it itself when nobody has it any more */
 int shm_close(void *address);                   /* unmap it from this program */
 
 /* ---- local connections: talking to a server on the same machine ----

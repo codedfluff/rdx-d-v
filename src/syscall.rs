@@ -474,8 +474,8 @@ fn string_to_user(text: &str, addr: u64, max: u64) -> u64 {
 
 /// One line of the task list, as proc_list hands it to programs (64 bytes):
 /// pid, tid, state, cpu (-1: none) as 32-bit values; CPU time used and
-/// uptime at start, both in milliseconds, as 64-bit; then a 32-bit "is a
-/// user program" flag and the name in the remaining 28 bytes.
+/// uptime at start, both in milliseconds, as 64-bit; then a 16-bit "is a
+/// user program" flag, what it waits for (16 bits, WAIT_NAMES in rdx.h) and the name in the remaining 28 bytes.
 fn task_record(t: &sched::TaskInfo) -> [u8; 64] {
     let mut record = [0u8; 64];
     let state: u32 = match t.state {
@@ -492,7 +492,19 @@ fn task_record(t: &sched::TaskInfo) -> [u8; 64] {
     record[12..16].copy_from_slice(&t.cpu.map_or(-1i32, |c| c as i32).to_le_bytes());
     record[16..24].copy_from_slice(&(t.cpu_us / 1000).to_le_bytes());
     record[24..32].copy_from_slice(&(t.started * 1000 / TICK_HZ).to_le_bytes());
-    record[32..36].copy_from_slice(&(t.user as u32).to_le_bytes());
+    record[32..34].copy_from_slice(&(t.user as u16).to_le_bytes());
+    let waits: u16 = match t.waiting {
+        None => 0,
+        Some(sched::Wait::Input) => 1,
+        Some(sched::Wait::Pipe(_)) => 2,
+        Some(sched::Wait::Exit) => 3,
+        Some(sched::Wait::Net) => 4,
+        Some(sched::Wait::NetWork) | Some(sched::Wait::DiskWork) => 5,
+        Some(sched::Wait::Disk) => 6,
+        Some(sched::Wait::Poll) => 7,
+        Some(sched::Wait::Word(_)) => 8,
+    };
+    record[34..36].copy_from_slice(&waits.to_le_bytes());
     let name = t.name.as_bytes();
     let n = name.len().min(27);
     record[36..36 + n].copy_from_slice(&name[..n]);

@@ -1088,6 +1088,10 @@ print by a pattern: printf '%5d %s\n' 12 apples
 
 #### ps
 list the tasks the kernel is running: programs and its own threads.
+Usage: ps [-l]
+-l also says what each one waits for: a key, a pipe or connection, a
+program (or thread) to end, the network, the disk, several things at once,
+or a lock another thread has.
 
 #### ptyrun
 run a program inside a pseudo-terminal, and be its terminal.
@@ -1662,6 +1666,7 @@ the name of the account that is working here ("system" where there are none)
 #### write
 create or replace a file with one line of text.
 Usage: write <file> <text...>
+The text is taken as it was typed: the shell changes nothing in it.
 
 #### writer
 a word processor: formatted text on pages, with pictures, tables,

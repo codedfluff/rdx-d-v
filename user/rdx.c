@@ -482,6 +482,7 @@ void *shm_open(const char *name, size_t size) {
     return r == -1 ? NULL : (void *)r;
 }
 
+void *shm_find(const char *name, size_t size) { return shm_open(name, size | (size_t)1 << 62); }
 int shm_unlink(const char *name) { return (int)syscall(24, (i64)name, 0, 0); }
 int shm_close(void *address) { return (int)syscall(69, (i64)address, 0, 0); }
 int local_listen(const char *name) { return (int)syscall(66, (i64)name, 0, 0); }

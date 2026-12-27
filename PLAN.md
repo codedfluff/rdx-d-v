@@ -198,7 +198,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 9.7 Clipboard: pictures and formatted text, history kept, pinned entries (M)
 - [x] 9.8 Screenshot tool: part, window, delay, draw on it; screen recording to video (M)
 - [x] 9.9 Pointer themes and pointers for sizing, text and links (S)
-- [ ] 9.10 Slide show, a different picture per desktop, living backgrounds (S) (slide show and a picture per desktop are there; nothing living yet)
+- [x] 9.10 Slide show, a different picture per desktop, living backgrounds (S)
 - [ ] 9.11 Taskbar at any side, small icons, hides by itself (S) (hiding and icons without titles are there; other sides are not)
 - [x] 9.12 Tiling mode, as in i3 and Hyprland, per desktop (M)
 - [x] 9.13 Shortcuts you can change; a list of them on Super+/ (M)
@@ -244,7 +244,7 @@ Marks: [ ] to do, [~] partly done, [x] done and tested. Sizes: **S** small,
 - [x] 11.4 A cache on disk for pages, pictures and scripts (M)
 - [x] 11.5 Bookmarks, history, address suggestions, tabs back after a restart (M)
 - [x] 11.6 Find in page, zoom, reader view, save page (M)
-- [ ] 11.7 Private windows, settings per site, clearing of data (M)
+- [x] 11.7 Private windows, settings per site, clearing of data (M)
 - [ ] 11.8 Developer tools: elements, console, network, script stepping (L)
 - [x] 11.9 Canvas complete, WebGL in software, WebAssembly (XL)
 - [ ] 11.10 Media in pages with sound and video in step (L)
@@ -398,4 +398,7 @@ One line per finished stretch: date, what, numbers, what was not tested.
 - 2026-12-27, 10.9: Paint is new. Layers with eight ways of mixing, transparency, soft brushes, fill and fade, shapes, text, choosing (box, oval, freely, alike), moving and resizing what is chosen, corrections with a live preview, any zoom, 100 steps back. Files: .ora (keeps layers), .png with transparency, .jpg. Tested with 11,794 random runs. Not tried: .ora files from Krita and GIMP, pictures over 16 million pixels (refused), dropping files.
 - 2026-12-27, part of 9.14: one colour chooser for Paint, Writer and the spreadsheet (`gui_choose_color`).
 - 2026-12-27, 9.19: "Time and focus" counts which program is in front (60 days, only on this computer, can be off) and keeps notifications back for a set time.
-- 2026-12-27, part of 11.7: private browser windows (`browser --private`, Ctrl+Shift+N) that write no cookies, history, cache or list of tabs. Settings per site and clearing of data are open.
+- 2026-12-27, part of 11.7: private browser windows (`browser --private`, Ctrl+Shift+N) that write no cookies, history, cache or list of tabs.
+- 2026-12-27, 11.7 done: `rdx:site/HOST` (right click, "Settings for this site") lets a site run no scripts, load no pictures, keep cookies and storage only until the browser closes or not at all, and forgets what it kept; the page of bookmarks and history clears everything. With it came storage that lasts: `localStorage` had ended with each page, so sites forgot everything with every click; now it is kept for each site (5 MB), `sessionStorage` for each tab, and pages inside pages from elsewhere have a store of their own for each site. Not there: the `storage` event between tabs, IndexedDB.
+- 2026-12-27, 9.10 done: "Moving light", "Stars" and "Snow" (Control panel, Desktop). Only what no window covers is drawn; 8 % of one processor at 1280x800 in QEMU, at most an eighth of one.
+- 2026-12-27, found by the test with one processor: a program could wait for ever when it opened a second window. A window's pixels are memory with a name; a program that learnt late of a new size opened the old name again, which made it anew, and it stayed after logging out. A larger window with the same number then got none, and nobody told the program. Now programs can only open what the desktop made, old names are cleared away, and a window that cannot be had is an answer, not silence. `ps -l` says what each task waits for (made to find this). The test saves a picture of the screen (`build/fail-PART-N.ppm`) when a check fails.

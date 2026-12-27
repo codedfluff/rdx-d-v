@@ -91,7 +91,10 @@ static int my_realm_id(void); /* (realm.c) */
 #include "web/video.c"
 #include "web/download.c"
 #include "web/places.c"
+#include "web/storage.c"
+#include "web/sites.c"
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
+static int pictures_off; /* the site is not to load any */
 
 #pragma clang section bss="" data=""
 static int win_w = 820, win_h = 628; /* the window's size (it can be resized) */
@@ -941,6 +944,8 @@ static void load(const char *address, const char *post) {
     int after_crash = crashed_before;
     crashed_before = 0;
     int own_page = after_crash || (!here && !strcmp(url, PLACES_PAGE) && realm_list[realm_now].kind == REALM_PAGE);
+    int of_site = !after_crash && !here && !strncmp(url, SITE_PAGE, strlen(SITE_PAGE)) && realm_list[realm_now].kind == REALM_PAGE;
+    own_page |= of_site;
     page_failed = 0;
     int simple = !own_page && !here && !strcmp(url, "rdx:reader") && realm_list[realm_now].kind == REALM_PAGE;
     if (simple) {
@@ -952,7 +957,7 @@ static void load(const char *address, const char *post) {
         own_page = 1;
     } else if (own_page) {
         memset(&f, 0, sizeof(f));
-        f.body = after_crash ? copy_of("", 0) : places_page();
+        f.body = after_crash ? copy_of("", 0) : of_site ? site_page(url + strlen(SITE_PAGE)) : places_page();
         f.len = f.body ? strlen(f.body) : 0;
         strcpy(f.type, "text/html");
         strcpy(f.security, "kept on this computer");
@@ -974,6 +979,9 @@ static void load(const char *address, const char *post) {
     if (getenv("BROWSER_TIMING")) printf("[heap] fetched: %d KiB\n", heap_kib());
     strcpy(current_url, url);
     if (fragment[0] && strlen(current_url) + strlen(fragment) < sizeof(current_url)) strcat(current_url, fragment);
+    sites_read();
+    js_enabled = !getenv("BROWSER_NOJS") && !site_says_url(url, SITE_SCRIPTS);
+    pictures_off = site_says_url(url, SITE_PICTURES);
     if (win_there() && realm_now == shown_realm) window_size(); /* (each site has its zoom) */
     if (after_crash) {
         free(f.body);
@@ -1184,6 +1192,7 @@ static int lazy_left; /* pictures with loading=lazy wait until they are nearly s
 
 static void pictures_look_at(Node *n) {
     if (n->type != NODE_ELEMENT || (n->style.display == D_NONE && !is(n->tag, "link"))) return;
+    if (pictures_off && !is(n->tag, "svg") && !is(n->tag, "link")) return;
     css_picture_settle(n->style.bg_image, &n->bg_from, &n->bg_img, &n->bg_state, NULL);
     css_picture_settle(n->style.mask_image, &n->mask_from, &n->mask_img, &n->mask_state, NULL);
     if (n->img_state) return;
@@ -1222,6 +1231,7 @@ static void lazy_look(void) {
 }
 
 static int load_images(int (*each)(void)) {
+    if (pictures_off) return 0;
     if (pictures_behind()) {
         pictures_look();
         return 0;
@@ -1587,6 +1597,7 @@ static int dump(const char *address, const char *paper) { /* (paper: print it in
                    g->style.display == D_NONE ? "not shown" : "shown", g->first ? g->first->text_len : 0);
         }
     }
+    storages_save();
     for (int i = 1; i < MAX_REALMS; i++) { /* and what the frames show */
         if (!realm_list[i].used || realm_list[i].kind != REALM_FRAME) continue;
         printf("\n--- frame %s (%dx%d) ---\n", realm_list[i].url, realm_list[i].width, realm_list[i].height);
@@ -1904,7 +1915,7 @@ static void draw_bar(void) {
     } else if (!editing && current_url[0]) {
         ui_surface(c, x + 1, TABS_H + 9, w - 2, 26, 2, 0xFFFFFF, 0xFFFFFF);
         if (lock) ui_icon(c, x + 6, TABS_H + 14, 16, ICON_LOCK);
-        ui_text_fit(c, x + 8 + lock, TABS_H + 14, w - 14 - lock - STAR_W - (page_zoom != 100 ? ZOOM_W : 0), !strcmp(current_url, PLACES_PAGE) ? "Bookmarks and history" : !strcmp(current_url, READER_PAGE) ? "Made simple to read (F9: back to the page)" : current_url, UI_SIZE, 0, UI_INK);
+        ui_text_fit(c, x + 8 + lock, TABS_H + 14, w - 14 - lock - STAR_W - (page_zoom != 100 ? ZOOM_W : 0), !strcmp(current_url, PLACES_PAGE) ? "Bookmarks and history" : !strncmp(current_url, SITE_PAGE, strlen(SITE_PAGE)) ? "Settings for a site" : !strcmp(current_url, READER_PAGE) ? "Made simple to read (F9: back to the page)" : current_url, UI_SIZE, 0, UI_INK);
         if (page_zoom != 100) { /* how big the page is shown; a click: as it was */
             char text[12];
             snprintf(text, sizeof(text), "%d %%", page_zoom);
@@ -2857,6 +2868,15 @@ static int click_page(int x, int vy) {
             }
             return 1;
         }
+        if (!strncasecmp(url, "rdx-site:", 9)) { /* (as well) */
+            if (!strncmp(current_url, SITE_PAGE, strlen(SITE_PAGE))) {
+                static char again[URL_MAX];
+                strcpy(again, current_url);
+                site_do(again + strlen(SITE_PAGE), url + 9);
+                go(again, 0, NULL);
+            }
+            return 1;
+        }
         char named[120] = "";
         for (Node *a = target; a && a != document; a = a->parent)
             if (a->type == NODE_ELEMENT && is(a->tag, "a") && has_attr(a, "download")) {
@@ -3041,7 +3061,7 @@ static void page_menu(int x, int y) {
         if (own) return;
     }
     int web_link = !strncasecmp(link, "http", 4), web_picture = !strncasecmp(picture, "http", 4);
-    enum { M_TAB, M_SAVE, M_COPY, M_PICTURE, M_COPY_PICTURE, M_BACK, M_FORWARD, M_AGAIN, M_COPY_PAGE, M_COPY_TEXT, M_ALL, M_CUT, M_PASTE, M_COPY_IMAGE, M_FIND, M_READER, M_SAVE_PAGE, M_PRINT, M_BIGGER, M_SMALLER, M_PRIVATE_LINK, M_PRIVATE };
+    enum { M_TAB, M_SAVE, M_COPY, M_PICTURE, M_COPY_PICTURE, M_BACK, M_FORWARD, M_AGAIN, M_COPY_PAGE, M_COPY_TEXT, M_ALL, M_CUT, M_PASTE, M_COPY_IMAGE, M_FIND, M_READER, M_SAVE_PAGE, M_PRINT, M_BIGGER, M_SMALLER, M_PRIVATE_LINK, M_PRIVATE, M_SITE };
     gui_menu_item items[28];
     int what[28], n = 0;
     SelEnd sel_from, sel_to;
@@ -3090,6 +3110,7 @@ static void page_menu(int x, int y) {
     ADD("Bigger", "Ctrl++", 0, page_zoom >= 400, M_BIGGER);
     ADD("Smaller", "Ctrl+-", 0, page_zoom <= 30, M_SMALLER);
     ADD(NULL, NULL, 0, 0, -1);
+    ADD("Settings for this site", NULL, ICON_CONTROL, strncasecmp(current_url, "http", 4) != 0, M_SITE);
     ADD("New private window", "Ctrl+Shift+N", 0, 0, M_PRIVATE);
 #undef ADD
     int chosen = gui_menu(win, x, y, items, n);
@@ -3097,6 +3118,12 @@ static void page_menu(int x, int y) {
     switch (what[chosen]) {
     case M_TAB: tab_ask(TAB_OPEN_BEHIND, link); break;
     case M_SAVE: download_start(link, NULL); break;
+    case M_SITE: {
+        char host[256], path[8], to[300];
+        int https;
+        if (url_host_path(current_url, &https, host, sizeof(host), path, sizeof(path))) snprintf(to, sizeof(to), "%s%s", SITE_PAGE, host), go(to, 1, NULL);
+        break;
+    }
     case M_PRIVATE: gui_launch("browser --private"); break;
     case M_PRIVATE_LINK: {
         char *args[] = {"browser", "--private", link, NULL};
@@ -3400,6 +3427,7 @@ int main(int argc, char **argv) {
         longest_blind = 0;
         if (got < 0) { /* the desktop is gone */
             visits_save(1);
+            storages_save();
             cache_close(1);
             return 0;
         }
@@ -3440,6 +3468,7 @@ int main(int argc, char **argv) {
     mutex_lock(&fetch_lock);
     cookies_save();
     mutex_unlock(&fetch_lock);
+    storages_save();
     visits_save(1);
     if (downloads_running()) { /* the tab is gone, what it was fetching comes nevertheless */
         gui_message stay;

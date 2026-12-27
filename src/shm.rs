@@ -16,6 +16,7 @@ use crate::sync::IrqLock;
 /// How much of a process's address space shared mappings may use (from
 /// Layout::shared on).
 pub const MAP_ROOM: u64 = 4 << 30;
+pub const MUST_EXIST: u64 = 1 << 62;
 const MAX_SIZE: u64 = 64 * 1024 * 1024;
 
 pub struct Shm {
@@ -41,15 +42,18 @@ impl Drop for Shm {
 static OBJECTS: IrqLock<BTreeMap<String, Arc<Shm>>> = IrqLock::new(BTreeMap::new());
 
 /// Find the object called `name`, creating it (zero-filled, `size` bytes
-/// rounded up to whole pages) if it does not exist yet.
+/// rounded up to whole pages) if it does not exist yet; with MUST_EXIST in
+/// the size only one that is there.
 pub fn open(name: &str, size: u64) -> Option<Arc<Shm>> {
+    let must_exist = size & MUST_EXIST != 0;
+    let size = size & !MUST_EXIST;
     let mut objects = OBJECTS.lock();
     if let Some(existing) = objects.get(name) {
         // (One that is smaller than asked for would be used past its end.)
         let me = crate::sched::who().0;
         return (size <= existing.size() && (me == 0 || existing.user == 0 || existing.user == me)).then(|| existing.clone());
     }
-    if size == 0 || size > MAX_SIZE {
+    if must_exist || size == 0 || size > MAX_SIZE {
         return None;
     }
     if !memory::room_for(size, true) {

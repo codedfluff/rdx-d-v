@@ -317,6 +317,9 @@ static void put_place(PlacesText *t, const Place *p, const char *what, const cha
     put_plain(t, "</span></div>");
 }
 
+static void put_clearing(PlacesText *t); /* (sites.c) */
+static void forget_kept(void);
+
 /* As HTML (malloc'd). */
 static char *places_page(void) {
     PlacesText t = {0};
@@ -331,6 +334,7 @@ static char *places_page(void) {
                   "</style></head><body><h1>Bookmarks and history</h1><p><input id=q placeholder='Look for...'></p><h2>Bookmarks</h2>");
     if (!mark_count) put_plain(&t, "<p class=u>None yet. The star in the address bar, or Ctrl+D, keeps a page here.</p>");
     for (int i = 0; i < mark_count; i++) put_place(&t, &marks[i], "bookmark:", NULL);
+    put_clearing(&t);
     put_plain(&t, "<h2>Pages visited</h2>");
     if (!visited_count) put_plain(&t, "<p class=u>None.</p>");
     else put_plain(&t, "<p><a href='rdx-forget:all:'>Forget all of them</a> <span class=u>and what was kept of them on the disk</span></p>");
@@ -367,6 +371,8 @@ static char *places_page(void) {
 /* A click on one of its crosses (the address after "rdx-forget:"). */
 static void places_forget(const char *what) {
     visits_save(1);
+    if (!strncmp(what, "kept:", 5) || !strncmp(what, "everything:", 11)) forget_kept();
+    if (!strncmp(what, "kept:", 5)) return;
     if (!strncmp(what, "bookmark:", 9)) {
         marks_read();
         int i = place_find(marks, mark_count, what + 9);
@@ -378,7 +384,7 @@ static void places_forget(const char *what) {
         if (i >= 0) {
             cache_forget(what + 6);
             place_remove(visited, &visited_count, i);
-        } else if (!strncmp(what, "all:", 4)) {
+        } else if (!strncmp(what, "all:", 4) || !strncmp(what, "everything:", 11)) {
             places_free(&visited, &visited_count);
             cache_forget(NULL);
         }

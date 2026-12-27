@@ -133,7 +133,7 @@ enum {
     ID_DEVICE = 200,     /* + row */
     ID_MODE = 300,       /* + screen mode */
     ID_FOUND = 400,      /* + row of what the search found */
-    ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST, ID_OWN_PICTURE, ID_SOUNDS, ID_MICROPHONE, ID_LOUD, ID_LOUD_MUTE = ID_LOUD + 4, ID_LOUD_END = ID_LOUD_MUTE + 4,
+    ID_VOLUME = 500, ID_MUTE, ID_SOUND_TEST, ID_OWN_PICTURE, ID_SOUNDS, ID_LIVING_PLACE, ID_MICROPHONE, ID_LOUD, ID_LOUD_MUTE = ID_LOUD + 4, ID_LOUD_END = ID_LOUD_MUTE + 4,
     ID_THEME = 600,      /* + theme */
     ID_ACCENT = 620,     /* + colour */
     ID_GLASS = 640,      /* + colour */
@@ -1640,6 +1640,14 @@ static void set_password(void) {
     password.len = 0;
 }
 
+static const char *const LIVING_NAMES[] = {"Nothing moves", "Moving light", "Stars", "Snow"};
+static int living_now(void) {
+    char text[8];
+    int k = gui_setting("living", text, sizeof(text)) == 0 ? atoi(text) : 0;
+    return k < 0 || k > 3 ? 0 : k;
+}
+static const char *living_name(void) { return LIVING_NAMES[living_now()]; }
+
 static void draw_desktop(canvas *c) {
     heading(c, 22, "Background");
     int step = (ROOM + 10) / DESKTOP_BACKGROUNDS, bw = step - 10;
@@ -1653,6 +1661,7 @@ static void draw_desktop(canvas *c) {
         hit(x - 4, y - 4, bw + 8, 78, ID_BACKGROUND + i);
     }
 
+    button(c, LEFT + ROOM - 284, 14, 150, living_name(), ID_LIVING_PLACE, 1);
     button(c, LEFT + ROOM - 130, 14, 130, own_picture[0] ? "Another picture" : "Your own picture", ID_OWN_PICTURE, 1);
 
     heading(c, 150, "Start-up");
@@ -2303,6 +2312,11 @@ static void click(int x, int y) {
         char text[8];
         int on = gui_setting("sounds", text, sizeof(text)) != 0 || atoi(text);
         if (gui_setting_set("sounds", on ? "0" : "1") == 0) gui_settings_changed();
+    } else if (id == ID_LIVING_PLACE) {
+        gui_menu_item items[4];
+        for (int i = 0; i < 4; i++) items[i] = (gui_menu_item){.label = LIVING_NAMES[i], .keys = i == living_now() ? "\xE2\x9C\x93" : NULL, .off = i == 1 && own_picture[0]};
+        int k = gui_menu(win, LEFT + ROOM - 284, HEAD + 42, items, 4);
+        if (k >= 0) look_set("living", k ? k : -1);
     } else if (id == ID_OWN_PICTURE) {
         char path[256], now[20];
         if (own_picture[0]) { /* there is one: what about it? */
