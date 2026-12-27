@@ -296,6 +296,37 @@ static void fuzz_pattern(const unsigned char *d, size_t n) {
     free(text);
 }
 
+#include "../../user/terminal/screen.c"
+
+/* A terminal: how many columns and rows, then what programs send to it. */
+static void fuzz_screen(const unsigned char *d, size_t n) {
+    if (n < 2) return;
+    Screen *s = malloc(sizeof(Screen));
+    screen_init(s, d[0] % 60 + 2, d[1] % 20 + 1);
+    for (size_t i = 2; i < n; i++) {
+        if (d[i] == 0xFF && i + 2 < n) {
+            screen_resize(s, d[i + 1] % 60 + 2, d[i + 2] % 20 + 1);
+            i += 2;
+        } else screen_put(s, (const char *)d + i, 1);
+        s->answer_len = 0;
+        if (i % 8 && i + 1 < n) continue;
+        int bad = s->cx < 0 || s->cx > s->cols || s->cy < 0 || s->cy >= s->rows || s->top > s->bottom || s->bottom >= s->rows;
+        for (i64 at = screen_line(s); at < end_line(s); at++) { /* both halves of each wide character are there */
+            const Row *row = line_at(s, at);
+            bad |= row->len != s->cols;
+            for (int c = 0; c < row->len; c++) {
+                int wide = row->cells[c].ch > HALF && utf8_cells(row->cells[c].ch) == 2;
+                bad |= wide != (c + 1 < row->len && row->cells[c + 1].ch == HALF);
+                bad |= c == 0 && row->cells[c].ch == HALF;
+            }
+        }
+        if (bad) __builtin_trap();
+    }
+    for (i64 at = first_line(s); at < end_line(s); at++) look(line_at(s, at)->cells, sizeof(Cell) * (size_t)line_at(s, at)->len);
+    screen_free(s);
+    free(s);
+}
+
 void host_ready(void);
 void _start(char *line) { (void)line; } /* (hostsys.c has a start for whole programs, not used here) */
 int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size);
@@ -308,6 +339,6 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
     guard_try(data, size);
     TARGET(data, size);
     guard_done();
-    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package;
+    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen;
     return 0;
 }

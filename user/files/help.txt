@@ -213,7 +213,23 @@ The terminal runs a shell that understands what other Unix shells do: pipes, wil
 = Up, Down | Lines typed before
 = Ctrl + C | Stop the program
 = Ctrl + D | Leave the shell
-= right click | Paste (dragging copies)
+= Ctrl + Z | Stop it for now; fg goes on with it, bg behind, jobs lists
+= Ctrl + R | Find a line typed before
+= Right | Take what is shown in grey
+
+## The window
+Drag to copy; two clicks take a word or an address, three a line. The right button has a menu with all of this.
+= Ctrl + Shift + V | Paste
+= Ctrl + Shift + T | Another tab, in the same folder; Ctrl + Tab goes to the next
+= Ctrl + Shift + D, E | Split: another shell on the right, or below
+= Alt + arrows | From one part to another
+= Ctrl + Shift + W | Close this part or tab
+= Ctrl + Shift + F | Find something in what was printed
+= wheel, Shift + Page Up | See what went off the top
+= Ctrl + click | Open the address or file under the pointer
+= Ctrl + plus, minus, 0 | Larger and smaller text
+
+man and the name of a program tell what it does and which options it has, in the terminal and in Help.
 
 ## Your own settings
 What is in the file /.shrc is run by every new shell. Short names for commands go there: alias ll='ls -l'

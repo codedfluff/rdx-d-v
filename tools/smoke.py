@@ -31,7 +31,9 @@ ESP = os.path.join(ROOT, "build", "esp")
 
 # The parts do not depend on each other: each boots machines of its own,
 # with its own disks, ports and copy of the boot disk. Without arguments
-# they all run at the same time (about as long as the longest one);
+# they all run at the same time (about as long as the longest one), or with
+# `--jobs N` so many at once (when the PC has other work: the checks need
+# machines that are not starved);
 # `--part NAME` runs one, `--serial` one after the other in this process.
 ALL_PARTS = ["core", "browser", "net", "usb", "desktop", "disk", "doom", "inputs", "accounts", "line", "apps"]
 if "--part" in sys.argv:
@@ -59,7 +61,10 @@ if not (os.path.exists(BOOT_EFI) and filecmp.cmp(EFI, BOOT_EFI, shallow=False)):
 if not ALONE and "--serial" not in sys.argv:
     started = time.time()
     children = {}
-    for part in ALL_PARTS:
+    at_once = int(sys.argv[sys.argv.index("--jobs") + 1]) if "--jobs" in sys.argv else len(ALL_PARTS)
+    for part in sorted(ALL_PARTS, key=lambda p: p not in ("desktop", "browser", "core")):  # (the longest first)
+        while sum(child.poll() is None for child, _ in children.values()) >= at_once:
+            time.sleep(0.5)
         out = open(os.path.join(ROOT, "build", f"smoke-{part}.txt"), "w+", encoding="utf-8")
         children[part] = (subprocess.Popen([sys.executable, "-u", os.path.abspath(__file__), "--part", part], stdout=out, stderr=subprocess.STDOUT), out)
     bad = 0
@@ -562,8 +567,9 @@ def type_keys(text):
 
 
 def tap(key, ms=120):
+    # (QEMU waits that long after each key that goes down and each that goes up)
     mon.sendall(f"sendkey {key} {ms}\n".encode())
-    time.sleep(ms / 1000 + 0.15)
+    time.sleep(ms / 1000 * (2 * len(key.split("-")) - 1) + 0.15)
 
 
 def layouts_typed():
@@ -665,7 +671,8 @@ try:
               and run("service on ticker; sleep 4; service log ticker", "ticker 1.0\r\n") and wait_for("it ended with code 0", 5) and wait_for("ticker 1.0\r\n", 5) and wait_for("rdx> ", 5))
         check("what runs the services is started again when it dies, and stops them with it",
               run("mkdir /etc; mkdir /etc/services; echo run=/sleep.exe 5000 > /etc/services/long.service; service reload; service on long", "long: running, on") and wait_for("rdx> ", 5)
-              and run("pkill -9 services; sleep 2; ps | grep -c sleep.exe", "1\r\n") and wait_for("rdx> ", 5) and run("service status long", "long: running, on") and wait_for("rdx> ", 5))
+              and run("pkill -9 services; sleep 2; ps | grep -c sleep.exe", "1\r\n") and wait_for("rdx> ", 5) and run("service status long", "long: running, on") and wait_for("rdx> ", 5)
+              and run("for i in 1 2 3; do pkill -9 services; sleep 1; done; service status long", "long: running, on") and wait_for("rdx> ", 5))
         check("removing a package removes its service", run("pkg remove -y ticker parrot; service", "was removed") and wait_for("rdx> ", 5) and "Ticks" not in log[log.rindex("was removed"):]
               and run("service off long; sleep 1; rm -r /etc/services /etc/services.cfg /Apps shop; rm changed.rdxapp; service reload", "services are known") and wait_for("rdx> ", 5))
 
@@ -734,7 +741,7 @@ try:
               and run("fg", "| cat") and (time.sleep(0.3) or run("some", "1\tsome")) and (send(b"\x04") or prompt()) and run("jobs; echo no''ne", "ne\r\nnone\r\n") and prompt())
         check("a program behind that wants to read waits for its turn",
               run("cat &", "rdx> ") and time.sleep(0.5) is None and run("jobs", "[1]+ stopped") and prompt() and run("echo ty''ped", "\r\ntyped\r\n") and prompt()
-              and run("fg", "cat") and (time.sleep(0.3) or run("ab", "ab\r\nab\r\n")) and (send(b"\x04") or prompt()))
+              and run("fg", "cat") and (time.sleep(0.3) or run("ab", "ab\r\n")) and (time.sleep(0.3) or send(b"\x04") or prompt()))
         check("the prompt says what has ended, exit asks about what is stopped",
               run("sh -c 'sleep 0.3; exit 7' &", "rdx> ") and time.sleep(0.8) is None and run("", "[1]+ exit 7") and prompt()
               and run("sh", "rdx> ", 8) and run("sleep 302", "302") and (time.sleep(0.5) or run("\x1a", "[1]+ stopped")) and prompt()
@@ -1384,6 +1391,44 @@ try:
               and "find pear here" in log and "and plum" in log)
         check("text editor: what was not saved is there again after it was killed, and the copy is gone",
               run("cat /ed/back.txt; ls -a /.recover | wc -l", "precious") and wait_for("rdx> ", 5))
+
+        # The terminal: another tab begins in the same folder, one can be split,
+        # Alt and an arrow go from part to part, text is found and copied.
+        run("mkdir /tt", "rdx> ")
+        run("desktop", "desktop: running on a", 15)
+        tap("ctrl-alt-t")
+        time.sleep(2.0)
+        type_keys("cd /tt; echo first > a.txt; echo see /tt/a.txt\r")
+        tap("ctrl-shift-t")
+        time.sleep(1.5)
+        type_keys("pwd > second.txt; tty >> second.txt\r")
+        tap("ctrl-shift-d")
+        time.sleep(1.5)
+        type_keys("here=right; seq 300; pwd > third.txt\r")
+        tap("alt-left")
+        type_keys("echo left $here > left.txt\r")
+        tap("alt-right")
+        type_keys("echo on the $here > right.txt\r")
+        tap("ctrl-shift-f")                 # (what is typed now is looked for, not run)
+        type_keys("27\r\r")
+        time.sleep(0.3)
+        tap("esc")
+        tap("shift-pgup")
+        type_keys("exit\r")                 # this part goes, the other one has the whole tab
+        time.sleep(1.0)
+        type_keys("echo wide $(tty) >> left.txt; exit\r")
+        time.sleep(1.0)
+        type_keys("echo back in the first >> a.txt; ls\r")
+        time.sleep(0.5)
+        tap("ctrl-esc")
+        time.sleep(0.5)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        check("terminal: tabs begin in the same folder, a split one has two shells, closing them goes back to the first",
+              run("cat /tt/second.txt /tt/third.txt /tt/left.txt /tt/right.txt /tt/a.txt; rm -r /tt", "/tt\r\na terminal\r\n/tt\r\nleft\r\nwide a terminal\r\non the right\r\nfirst\r\nback in the first\r\n") and wait_for("rdx> ", 5))
+        check("terminal: escape sequences do what they should, lines wrap anew at other widths",
+              run("termtest", "terminal: all right", 20) and wait_for("rdx> ", 5))
 
         # Choosing text on a page, pasting and editing in a form, and the clipboard's looks and pictures.
         run("echo '<h1>Big</h1><p>one <b>two</b></p><p id=o>three</p><form><input oninput=\"o.textContent=value+1\"></form>' > /sel.html", "rdx> ")
@@ -2644,7 +2689,7 @@ try:
         check("reboots with the USB drive", wait_for("rdx> ", 60))
         time.sleep(2.0)
         check("files saved on the USB drive survived the reboot",
-              run("usb", "4 saved file(s) restored") and wait_for("rdx> ", 5)
+              run("usb", "5 saved file(s) restored") and wait_for("rdx> ", 5)
               and run("cat last.txt", "the last words\r\n") and wait_for("rdx> ", 5)
               and run("cat stick.txt", "kept on a usb stick\r\n") and wait_for("rdx> ", 5)
               and run("wc -l numbers.txt", "500 numbers.txt\r\n") and wait_for("rdx> ", 5)
@@ -2809,8 +2854,8 @@ try:
         # shutting down ends it in time for that.
         send(b"filetest slow unfinished.txt &\r")
         wait_for("rdx> ", 5)
-        # Damage: in a file's contents it is noticed, in the bitmap it is repaired.
-        run("echo a line with a mark in it: QQXXQQ > marked.txt", "rdx> ")
+        # Damage: in a file's contents it is noticed, in the bitmap it is mended.
+        run(" echo a line with a mark in it: QQXXQQ > marked.txt", "rdx> ")  # (the blank: not into the history, where the mark would be found too)
         run("seq 3000 >> marked.txt", "rdx> ")
         run("sync", "rdx> ")
         send(b"shutdown\r")
@@ -2831,6 +2876,10 @@ try:
             byte = f.read(1)
             f.seek(log_len * 4096 + 2000)
             f.write(bytes([byte[0] ^ 0x10]))
+            # (The last save is done again at the start: were the bitmap in
+            # it, that would mend it. So the log is made empty.)
+            f.seek(struct.unpack_from("<Q", head, 4096 + 40 + 80)[0] * 4096)
+            f.write(bytes(4096))
         mark = len(log)
         start_qemu()
         check("damage in a file is an error, not wrong contents",
@@ -2839,7 +2888,8 @@ try:
               run("head -n 1 unfinished.txt", "until the end\r\n") and wait_for("rdx> ", 5) and run("rm unfinished.txt", "rdx> "))
         check("a disk that was closed properly is not checked at the start", run("dmesg | grep properly | wc -l", "0\r\n") and wait_for("rdx> ", 5))
         check("fsck finds the damage",
-              run("fsck", "problem(s):", 20) and wait_for("bitmap 0 is damaged", 5) and wait_for("fsck repair", 5) and wait_for("rdx> ", 5))
+              run("fsck", "problem(s):", 20) and wait_for("of file", 5) and wait_for("fsck repair", 5) and wait_for("rdx> ", 5))
+        check("a damaged bitmap was made anew by the first save", run("dmesg | grep bitmap", "1 damaged bitmap(s), which say what is free, were made anew") and wait_for("rdx> ", 5))
         check("fsck repair puts it in order",
               run("fsck repair", "Repaired.", 30) and wait_for("rdx> ", 5)
               and run("cat old/deep/one.txt", "kept from the old disk\r\n") and wait_for("rdx> ", 5)
@@ -2990,10 +3040,10 @@ try:
         wait_for("> ", 5)
         check("with the right one, the program runs as the system", typed("sudo whoami", "first-word", expect="system\r\n") and wait_for("> ", 5))
         # Watching everything tells her nothing of what she may not see.
-        run("changes -d -n 3 / > seen & sleep 300ms", "> ")
-        typed("sudo sh -c 'mkdir /tmp/shared; echo x > /home/ben/surprise-party; mkdir /home/ben/hidden; echo y > /tmp/shared/open'", "first-word", expect="> ")
+        run(" changes -d -n 3 / > seen & sleep 300ms", "> ")  # (blanks in front: or her history is what changes)
+        typed(" sudo sh -c 'mkdir /tmp/shared; echo x > /home/ben/surprise-party; mkdir /home/ben/hidden; echo y > /tmp/shared/open'", "first-word", expect="> ")
         check("somebody who watches all folders hears only of what they may see",
-              run("sleep 500ms; echo z > last; sleep 500ms; cat seen; echo th''at is it", "th" + "at is it", 10) and wait_for("> ", 5)
+              run(" sleep 500ms; echo z > last; sleep 500ms; cat seen; echo th''at is it", "th" + "at is it", 10) and wait_for("> ", 5)
               and "new     tmp/shared\r\nnew     tmp/shared/open\r\nnew     home/anna/last\r\n" in log and "new     home/ben" not in log)
         check("...and cannot watch a folder that is closed to them", run("changes /home/ben", "not allowed") and wait_for("> ", 5))
         run("rm last seen", "> ")

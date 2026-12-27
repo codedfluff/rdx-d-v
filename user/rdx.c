@@ -55,6 +55,7 @@ i64 fd_write(int fd, const void *buf, size_t len) {
     return (i64)done;
 }
 
+i64 fd_write_part(int fd, const void *buf, size_t len) { return syscall(17, fd, (i64)buf, (i64)(len > 65536 ? 65536 : len)); }
 i64 file_seek(int fd, i64 offset, int from) { return syscall(76, fd, offset, from); }
 int file_truncate(int fd, i64 size) { return size < 0 ? -1 : (int)syscall(77, fd, size, 0); }
 int file_abandon(int fd) { return (int)syscall(77, fd, -1, 0); }

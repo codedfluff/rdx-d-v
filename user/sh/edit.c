@@ -64,8 +64,13 @@ static void prompt(void) {
         screen_color(COLOR_DEFAULT);
         return;
     }
-    if (own_prompt()) return;
     getcwd(path, sizeof(path));
+    if (getenv("TERM_WINDOW")) { /* (a new tab of the terminal begins where this one is) */
+        printf("\x1b]7;file://");
+        for (const char *p = path; *p; p++) printf(*p == '%' ? "%%25" : "%c", *p);
+        printf("\x07");
+    }
+    if (own_prompt()) return;
     screen_color(GREEN);
     printf("rdx");
     if (strcmp(path, "/") != 0) {

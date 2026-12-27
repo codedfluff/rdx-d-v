@@ -61,7 +61,9 @@ What's in it:
   - windows that can be moved, resized, maximized and minimized, and
     scrolled with the mouse wheel;
   - a clipboard shared by all programs (select and copy in the terminal and
-    the text editor), and 1000 lines of scrollback in the terminal;
+    the text editor), a terminal with tabs, split
+    panes, 10000 lines to scroll and search, links to click and the usual
+    escape sequences (colours, other screen, scroll regions, mouse);
   - in the text editor: undo and redo, find (Ctrl+F, then Ctrl+G for the
     next match) and replace all (Ctrl+R), go to a line (Ctrl+L), and line
     numbers and colours for C, JavaScript, Rust, rx, Python and shell files;

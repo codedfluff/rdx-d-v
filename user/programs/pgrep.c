@@ -22,9 +22,14 @@ int main(int argc, char **argv) {
         eprintf("%s: %s: %s\n", program_name(), text, why);
         return 2;
     }
-    proc_info info;
+    /* All of them first: one that is ended may be started again at once, and
+       that new one is not meant. */
+    static proc_info all[2048];
+    int count = 0;
+    while (count < 2048 && proc_list(count, &all[count]) == 0) count++;
     unsigned last = 0;
-    for (int i = 0; proc_list(i, &info) == 0; i++) {
+    for (int i = 0; i < count; i++) {
+        proc_info info = all[i];
         if (!info.user || info.state == 4 || info.pid == last || (int)info.pid == getpid()) continue;
         char name[28];
         strcpy(name, info.name);

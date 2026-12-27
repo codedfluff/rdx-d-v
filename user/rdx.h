@@ -38,6 +38,7 @@ void yield(void);
 i64 read(int fd, void *buf, size_t max);        /* bytes read; 0 = end of input */
 i64 recv_nb(int fd, void *buf, size_t max);     /* like read, but -2 = nothing ready yet */
 i64 fd_write(int fd, const void *buf, size_t len);    /* writes it all; -1 on error */
+i64 fd_write_part(int fd, const void *buf, size_t len); /* as much as fits now (waits for room for 1 byte); how much */
 int pipe(int fds[2]);                           /* fds[0] = read end, fds[1] = write end */
 int close(int fd);
 /* Start another program. Its stdin/stdout are copies of the given

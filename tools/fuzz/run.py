@@ -31,7 +31,7 @@ FOUND = os.path.join(HERE, "found")
 LLVM = os.environ.get("LLVM", r"C:\Program Files\LLVM\bin")
 CLANG = os.path.join(LLVM, "clang.exe")
 # target: longest input
-TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000,
+TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000,
            "html": 3000, "css": 2000, "js": 1500, "svg": 2000, "font": 60000, "jsparse": 5000, "regex": 150}
 BROWSER = ("html", "css", "js", "svg", "font", "jsparse", "regex")  # (browser.c here; the others are in targets.c)
 WORDY = ("html", "css", "js", "svg", "jsparse", "regex")
@@ -257,6 +257,13 @@ def seeds_aac():
             frames.append(data[at + 7:at + size])
             at += size
         yield bytes([len(config)]) + config + framed(frames[1:6])
+
+
+def seeds_screen():
+    """The terminal: columns, rows, then what programs send; FF and two bytes: another size."""
+    yield b"\x14\x05" + b"hello \x1b[31;1mred\x1b[0m\r\n" * 9 + b"\xff\x08\x03" + "wide \u4e2d\u6587 e\u0301\n".encode() * 4 + b"\xff\x30\x09end"
+    yield b"\x28\x0a\x1b[?7700h\x1b[?1049h\x1b[2;6r\x1b[H\x1b[3L\x1b[2M\x1b[4@ab\x1b[2P\x1b[3X\x1b7\x1bM\x1bD\x1b8\x1b[?1049l\x1b[3J\x1b[6n\x1b[c"
+    yield b"\x1e\x06\x1b]0;title\x07\x1b]7;file:///a%20b\x07\x1b]8;;http://a.b/\x1b\\link\x1b]8;;\x07\x1b(0lqqk\x1b(B\x1b[38;5;200;48:2::1:2:3m\x1b[4:3mx\x1b[9b\t\x1b[Z\x1b[3g\x1bH\x1b[1;1H\x1b[J\x1b[1J\x1b[K"
 
 
 def web_pages():

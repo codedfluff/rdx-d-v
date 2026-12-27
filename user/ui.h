@@ -23,6 +23,7 @@ int ui_text_break(const char *text, int room, int size, int bold);
 /* `len` characters of fixed width (Liberation Mono), each in a cell `cell`
    pixels wide and twice as high; 8 is the usual size, 6 to 24 work. */
 void ui_mono(canvas *c, int x, int y, const char *text, int len, int cell, int bold, unsigned color);
+void ui_mono_style(canvas *c, int x, int y, const char *text, int len, int cell, int bold, int italic, unsigned color);
 
 /* How much larger than designed the person wants text: 0, 1 or 2 (the
    textsize setting; MSG_THEME says when it changes). All ui_text... do it by

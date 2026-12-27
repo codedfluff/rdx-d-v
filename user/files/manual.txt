@@ -1269,10 +1269,29 @@ a terminal window on the desktop, with a shell in it.
 
 The shell runs in a pseudo-terminal, so to it this window is just like
 the console: it edits lines, shows its prompt, and full-screen programs
-(edit, top, more) work. What the shell prints arrives here, colour and
-cursor commands included (as ANSI escape sequences), and is drawn as a
-grid of characters. Keys typed while the window has the focus go to the
-shell. Closing the window hangs up the shell.
+(edit, top, less) work. Closing the window hangs up the shell.
+
+Several can be in one window: as tabs, and side by side.
+  Ctrl+Shift+T       another tab
+  Ctrl+Tab           the next one (with Shift the one before; Alt+1 to 9)
+  Ctrl+Shift+D       split: another one on the right
+  Ctrl+Shift+E       split: another one below
+  Alt and an arrow   go to the one on that side
+  Ctrl+Shift+W       close this one
+The line between two can be moved with the mouse.
+
+What went off the top is kept (10000 lines): the wheel and Shift with
+Page Up and Page Down go through it, Ctrl+Shift+F finds something in it.
+Typing returns to the end.
+
+Dragging with the mouse selects text and copies it to the clipboard; a
+double click takes a word, three clicks take a line. Ctrl+Shift+V pastes,
+and the right button opens a menu. Where a program uses the mouse
+itself, hold Shift. Ctrl and a click opens the address or the file whose
+name is under the pointer.
+
+Ctrl with + and - makes the text bigger and smaller (kept for the next
+terminal), Ctrl+0 as it was.
 
 Started with a command - which is how the desktop and the file manager
 run text programs - the window is titled "Terminal - name.exe" and stays
@@ -1281,13 +1300,12 @@ be read. The shell in a terminal window also renames the window after
 whatever it is running, with the standard escape sequence for that
 (ESC ] 0 ; title BEL).
 
-Dragging with the mouse selects text and copies it to the clipboard;
-a right click pastes (types) what is on the clipboard. The mouse wheel
-scrolls back through the last 1000 lines that went off the top; typing
-returns to the live screen. Ctrl with + and - makes the text bigger and
-smaller (kept for the next terminal), Ctrl+0 as it was.
-
 Usage: terminal [command]    (default: sh)
+
+#### termtest
+tests what the terminal makes of escape sequences: writes them
+to a screen that nobody sees and compares what is on it.
+Usage: termtest
 
 #### test
 is it true? test -f file, or [ -f file ]

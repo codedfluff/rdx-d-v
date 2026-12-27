@@ -37,25 +37,29 @@ int ui_text(canvas *c, int x, int y, const char *text, int size, int bold, unsig
 
 int ui_text_width(const char *text, int size, int bold) { return font_width(FACE_SANS, bold, 0, wanted(size), text, (int)strlen(text)); }
 
-void ui_mono(canvas *c, int x, int y, const char *text, int len, int cell, int bold, unsigned color) {
+void ui_mono_style(canvas *c, int x, int y, const char *text, int len, int cell, int bold, int italic, unsigned color) {
     int size = cell * 10665 / 100; /* (the font's characters are 0.6 of its size wide) */
     for (int i = 0; i < len;) {
         if ((unsigned char)text[i] < 0x80 && (i + 1 >= len || (unsigned char)text[i + 1] < 0x80)) {
-            if (text[i] > ' ') font_draw(c, x, y + cell * 3 / 2, text + i, 1, FACE_MONO, bold, 0, size, color);
+            if (text[i] > ' ') font_draw(c, x, y + cell * 3 / 2, text + i, 1, FACE_MONO, bold, italic, size, color);
             x += cell;
             i++;
             continue;
         }
         int next = (int)utf8_next(text, len, i), room = text_cells(text + i, next - i) * cell;
-        int is = size, w = font_width(FACE_MONO, bold, 0, size, text + i, next - i);
+        int is = size, w = font_width(FACE_MONO, bold, italic, size, text + i, next - i);
         if (w > room + 1 && room) { /* (from another font, whose letters are wider) */
             is = size * room / w;
             w = room;
         }
-        font_draw(c, x + (room - w) / 2, y + cell * 3 / 2, text + i, next - i, FACE_MONO, bold, 0, is, color);
+        font_draw(c, x + (room - w) / 2, y + cell * 3 / 2, text + i, next - i, FACE_MONO, bold, italic, is, color);
         x += room;
         i = next;
     }
+}
+
+void ui_mono(canvas *c, int x, int y, const char *text, int len, int cell, int bold, unsigned color) {
+    ui_mono_style(c, x, y, text, len, cell, bold, 0, color);
 }
 
 /* How many bytes fit, whole characters. */

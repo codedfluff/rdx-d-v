@@ -16,11 +16,22 @@ static u64 earlier_cpu(const proc_info *p) {
     return 0;
 }
 
-/* End a line. On the live screen, first blank whatever the previous update
-   left further along it. */
-static void end_line(void) {
-    if (interactive) screen_clear_eol();
-    printf("\n");
+static int width; /* of the screen */
+
+/* A line, no wider than the live screen; there, blank whatever the previous
+   update left further along it. */
+static void line(const char *fmt, ...) {
+    char text[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof(text), fmt, ap);
+    va_end(ap);
+    if (interactive) {
+        text[text_fit(text, (i64)strlen(text), width - 1)] = 0;
+        printf("%s", text);
+        screen_clear_eol();
+        printf("\n");
+    } else printf("%s\n", text);
 }
 
 int main(int argc, char **argv) {
@@ -43,27 +54,25 @@ int main(int argc, char **argv) {
         sysinfo(&sys);
 
         if (round > 0) {
-            if (interactive) screen_goto(0, 0);
-            printf("RDX %s   up %llu s   %llu cores   %d tasks", sys.version, sys.uptime_ms / 1000, sys.cpus,
+            if (interactive) {
+                int rows;
+                screen_size(&width, &rows);
+                screen_goto(0, 0);
+            }
+            line("RDX %s   up %llu s   %llu cores   %d tasks", sys.version, sys.uptime_ms / 1000, sys.cpus,
                    now_count);
-            end_line();
-            printf("memory: %llu MiB used of %llu MiB", sys.mem_used >> 20, sys.mem_total >> 20);
-            end_line();
-            end_line();
-            printf("  PID  TID   CPU%%  STATE     NAME");
-            end_line();
+            line("memory: %llu MiB used of %llu MiB", sys.mem_used >> 20, sys.mem_total >> 20);
+            line("");
+            line("  PID  TID   CPU%%  STATE     NAME");
             for (int i = 0; i < now_count; i++) {
                 const proc_info *p = &now[i];
                 u64 tenths = (p->cpu_ms - earlier_cpu(p)) * 1000 / elapsed;
                 if (tenths > 1000) tenths = 1000;
                 const char *state = states[p->state > 5 ? 4 : p->state];
-                printf(" %4u %4u  %3llu.%llu  %s", p->pid, p->tid, tenths / 10, tenths % 10, state);
-                for (size_t pad = strlen(state); pad < 8; pad++) putchar(' ');
-                printf("  %s", p->name);
-                end_line();
+                line(" %4u %4u  %3llu.%llu  %-8s  %s", p->pid, p->tid, tenths / 10, tenths % 10, state, p->name);
             }
             /* Blank a few lines in case the list just got shorter. */
-            for (int i = 0; interactive && i < 4; i++) end_line();
+            for (int i = 0; interactive && i < 4; i++) line("");
             flush();
         }
         memcpy(before, now, sizeof(now));

@@ -2,10 +2,29 @@
 
    The shell runs in a pseudo-terminal, so to it this window is just like
    the console: it edits lines, shows its prompt, and full-screen programs
-   (edit, top, more) work. What the shell prints arrives here, colour and
-   cursor commands included (as ANSI escape sequences), and is drawn as a
-   grid of characters. Keys typed while the window has the focus go to the
-   shell. Closing the window hangs up the shell.
+   (edit, top, less) work. Closing the window hangs up the shell.
+
+   Several can be in one window: as tabs, and side by side.
+     Ctrl+Shift+T       another tab
+     Ctrl+Tab           the next one (with Shift the one before; Alt+1 to 9)
+     Ctrl+Shift+D       split: another one on the right
+     Ctrl+Shift+E       split: another one below
+     Alt and an arrow   go to the one on that side
+     Ctrl+Shift+W       close this one
+   The line between two can be moved with the mouse.
+
+   What went off the top is kept (10000 lines): the wheel and Shift with
+   Page Up and Page Down go through it, Ctrl+Shift+F finds something in it.
+   Typing returns to the end.
+
+   Dragging with the mouse selects text and copies it to the clipboard; a
+   double click takes a word, three clicks take a line. Ctrl+Shift+V pastes,
+   and the right button opens a menu. Where a program uses the mouse
+   itself, hold Shift. Ctrl and a click opens the address or the file whose
+   name is under the pointer.
+
+   Ctrl with + and - makes the text bigger and smaller (kept for the next
+   terminal), Ctrl+0 as it was.
 
    Started with a command - which is how the desktop and the file manager
    run text programs - the window is titled "Terminal - name.exe" and stays
@@ -14,512 +33,815 @@
    whatever it is running, with the standard escape sequence for that
    (ESC ] 0 ; title BEL).
 
-   Dragging with the mouse selects text and copies it to the clipboard;
-   a right click pastes (types) what is on the clipboard. The mouse wheel
-   scrolls back through the last 1000 lines that went off the top; typing
-   returns to the live screen. Ctrl with + and - makes the text bigger and
-   smaller (kept for the next terminal), Ctrl+0 as it was.
-
    Usage: terminal [command]    (default: sh) */
 #include "gui.h"
 #include "ui.h"
+#include "../terminal/screen.c"
+#include "../terminal/view.c"
 
-#define MAX_COLS 240
-#define MAX_ROWS 100
-#define PAD 4
-#define BG 0x0B0E14
-#define FG 0xD0D4DC
+#define MAX_TABS 20
+#define MAX_PANES 40
+#define STRIP 30  /* the height of the tabs, when there are several */
+#define BORDER 5  /* between two panes */
+#define SMALL_W 90
+#define SMALL_H 50
+
+/* A tab's window is split in two, and those again: a tree with the panes at
+   its ends. */
+typedef struct Node {
+    struct Node *up, *part[2];
+    Pane *pane;         /* or, if NULL, the two parts */
+    int stacked;        /* one above the other */
+    int share;          /* the first one's, of 1000 */
+    int x, y, w, h;
+} Node;
 
 typedef struct {
-    unsigned ch; /* a character, or HALF */
-    unsigned fg;
-    unsigned short mark[2]; /* accents that go on it */
-} Cell;
+    Node *root;
+    Pane *last; /* the one that had the keys */
+} Tab;
 
-#define HALF 1 /* the right half of the wide character before it */
-static const Cell BLANK = {' ', FG, {0, 0}};
+static Tab tabs[MAX_TABS];
+static int tab_count, tab_now;
+static char shown_title[GUI_TEXT];
+static int closing; /* the window is to go */
+static Node *moving; /* the split whose border is being moved */
+static int tab_lit = -1; /* what of the strip the pointer is on: a tab, its x (+100), the + (200) */
 
-static Cell cells[MAX_ROWS][MAX_COLS];
-static int cols = 80, rows = 25; /* the grid's size now (it follows the window's) */
-static int cell_w = CHAR_WIDTH, cell_h = CHAR_HEIGHT; /* a character's size in pixels */
-static int cx, cy;
-static unsigned fg = FG;
-static gui_window *win;
-static int focused = 1;
-/* The window's title when nothing else is running in it. */
-static char base_title[40] = "Terminal";
-static char shown_title[40];
+static int strip_height(void) { return tab_count > 1 ? STRIP : 0; }
 
-static void set_title(const char *program) {
-    char title[40];
-    if (program && *program) {
-        strcpy(title, "Terminal - ");
-        size_t n = strlen(title);
-        for (size_t i = 0; program[i] && n < sizeof(title) - 1; i++) title[n++] = program[i];
-        title[n] = 0;
-        utf8_trim(title);
+/* ---------------------------------------------------------------- the tree */
+
+static int panes_of(Node *n, Pane **out, int count) {
+    if (n->pane) {
+        out[count] = n->pane;
+        return count + 1;
+    }
+    return panes_of(n->part[1], out, panes_of(n->part[0], out, count));
+}
+
+static int all_panes(Pane **out) {
+    int count = 0;
+    for (int i = 0; i < tab_count; i++) count = panes_of(tabs[i].root, out, count);
+    return count;
+}
+
+static Node *node_of(Node *n, const Pane *p) {
+    if (n->pane) return n->pane == p ? n : NULL;
+    Node *found = node_of(n->part[0], p);
+    return found ? found : node_of(n->part[1], p);
+}
+
+static int tab_of(const Pane *p) {
+    for (int i = 0; i < tab_count; i++)
+        if (node_of(tabs[i].root, p)) return i;
+    return -1;
+}
+
+static int is_shown(const Pane *p) { return tab_count && node_of(tabs[tab_now].root, p) != NULL; }
+
+/* ---------------------------------------------------------------- titles and tabs */
+
+static const char *title_of(const Pane *p) { return p->running[0] ? p->running : p->name; }
+
+static void show_title(void) {
+    char title[GUI_TEXT];
+    const char *what = title_of(now);
+    snprintf(title, sizeof(title), *what ? "Terminal - %s" : "Terminal", what);
+    utf8_trim(title);
+    if (!strcmp(title, shown_title)) return;
+    strcpy(shown_title, title);
+    gui_set_title(win, title);
+}
+
+static int tab_width(void) {
+    int w = (win->width - 40) / tab_count;
+    return w > 190 ? 190 : w;
+}
+
+static void draw_strip(void) {
+    if (tab_count < 2) return;
+    canvas *g = &win->pixels;
+    int w = tab_width();
+    fill_rect(g, 0, 0, win->width, STRIP, 0x1A2130);
+    for (int i = 0; i < tab_count; i++) {
+        int x = 4 + i * w, chosen = i == tab_now, lit = tab_lit % 100 == i && tab_lit >= 0 && tab_lit < 200;
+        if (chosen || lit) ui_box(g, x, 4, w - 2, STRIP, 5, chosen ? BG : 0x263042, chosen ? BG : 0x263042);
+        else if (i && i != tab_now + 1) fill_rect(g, x - 1, 10, 1, STRIP - 18, 0x3A465A);
+        const char *title = title_of(tabs[i].last);
+        const char *folder = tabs[i].last->s.folder;
+        if (!*title) title = !folder[0] || !folder[1] ? "Shell" : strrchr(folder, '/') && strrchr(folder, '/')[1] ? strrchr(folder, '/') + 1 : folder;
+        if (tabs[i].last->rang && !chosen) fill_rect(g, x + 7, 15, 5, 5, 0xFFB454);
+        ui_text_fit(g, x + 16, 8, w - 42, title, 12, chosen, chosen ? 0xFFFFFF : 0xAEB9C9);
+        if ((chosen || lit) && w > 60) {
+            if (tab_lit == 100 + i) ui_box(g, x + w - 23, 9, 16, 16, 4, 0x4A5870, 0x4A5870);
+            for (int k = 0; k < 7; k++) fill_rect(g, x + w - 19 + k, 13 + k, 2, 1, 0xC8D0DC), fill_rect(g, x + w - 19 + k, 19 - k, 2, 1, 0xC8D0DC);
+        }
+    }
+    fill_rect(g, 0, STRIP - 1, win->width, 1, BG);
+    int x = 4 + tab_count * w + 6;
+    if (tab_lit == 200) ui_box(g, x, 6, 20, 20, 4, 0x3A465A, 0x3A465A);
+    fill_rect(g, x + 5, 15, 11, 1, 0xC8D0DC);
+    fill_rect(g, x + 10, 10, 1, 11, 0xC8D0DC);
+    gui_update(win, 0, 0, win->width, STRIP);
+}
+
+static int strip_hit(int x, int y) {
+    if (tab_count < 2 || y < 0 || y >= STRIP || x < 4) return -1;
+    int w = tab_width(), i = (x - 4) / w;
+    if (i >= tab_count) return x < 4 + tab_count * w + 30 ? 200 : -1;
+    return x - 4 - i * w >= w - 25 && w > 60 ? 100 + i : i;
+}
+
+/* ---------------------------------------------------------------- the layout */
+
+static void place_pane(Pane *p, int x, int y, int w, int h) {
+    int cols = (w - 2 * PAD) / cell_w, rows = (h - 2 * PAD) / cell_h;
+    cols = cols < 2 ? 2 : cols > MAX_COLS ? MAX_COLS : cols;
+    rows = rows < 1 ? 1 : rows > MAX_ROWS ? MAX_ROWS : rows;
+    p->x = x, p->y = y, p->w = w, p->h = h;
+    if (cols != p->s.cols || rows != p->s.rows) {
+        screen_resize(&p->s, cols, rows);
+        pty_resize(p->master, cols, rows);
+        p->chosen = p->link = p->up = 0;
+        p->found = -1;
+        p->drawn_cy = p->s.cy;
+    }
+    touch_all(&p->s);
+}
+
+static void lay_out(Node *n, int x, int y, int w, int h) {
+    n->x = x, n->y = y, n->w = w, n->h = h;
+    if (n->pane) {
+        place_pane(n->pane, x, y, w, h);
+        return;
+    }
+    int all = (n->stacked ? h : w) - BORDER, first = all * n->share / 1000;
+    canvas *g = &win->pixels;
+    if (n->stacked) {
+        lay_out(n->part[0], x, y, w, first);
+        lay_out(n->part[1], x, y + first + BORDER, w, all - first);
+        fill_rect(g, x, y + first, w, BORDER, 0x1A2130);
+        fill_rect(g, x, y + first + BORDER / 2, w, 1, 0x4A5870);
     } else {
-        strcpy(title, base_title);
-    }
-    if (strcmp(title, shown_title) != 0) {
-        strcpy(shown_title, title);
-        gui_set_title(win, title);
-    }
-}
-
-/* Rows that need drawing again. */
-static int dirty_top = MAX_ROWS, dirty_bottom = -1;
-
-/* Text selected with the mouse, from one cell to another (as positions
-   row * MAX_COLS + col, in either order); none when sel_a < 0. */
-static int sel_a = -1, sel_b = -1;
-
-static void mark(int row) {
-    if (row < dirty_top) dirty_top = row;
-    if (row > dirty_bottom) dirty_bottom = row;
-}
-
-/* Scrollback: the lines that went off the top, newest last (a ring). */
-#define HISTORY 1000
-static Cell history[HISTORY][MAX_COLS];
-static int history_count, history_next;
-static int back; /* how many lines the view is scrolled back (0: the live screen) */
-
-static void keep_line(const Cell *row) {
-    memcpy(history[history_next], row, sizeof(history[0]));
-    history_next = (history_next + 1) % HISTORY;
-    if (history_count < HISTORY) history_count++;
-    /* Scrolled back, the view stays on the same text while more arrives. */
-    if (back && back < history_count) back++;
-}
-
-/* What is shown on screen row r: the live grid, or older lines while scrolled back. */
-static const Cell *shown_row(int r) {
-    int at = r - back;
-    if (at >= 0) return cells[at];
-    return history[((history_next + at) % HISTORY + HISTORY) % HISTORY];
-}
-
-static void scroll_view(int to) {
-    if (to > history_count) to = history_count;
-    if (to < 0) to = 0;
-    if (to == back) return;
-    back = to;
-    sel_a = sel_b = -1;
-    mark(0);
-    mark(rows - 1);
-}
-
-static void clear_screen(void) {
-    for (int r = 0; r < rows; r++) {
-        for (int c = 0; c < cols; c++) cells[r][c] = BLANK;
-    }
-    cx = cy = 0;
-    sel_a = sel_b = -1;
-    mark(0);
-    mark(rows - 1);
-}
-
-static void newline(void) {
-    cx = 0;
-    if (cy + 1 < rows) {
-        cy++;
-        return;
-    }
-    int was_back = back;
-    keep_line(cells[0]);
-    memmove(cells[0], cells[1], sizeof(cells[0]) * (rows - 1));
-    for (int c = 0; c < cols; c++) cells[rows - 1][c] = BLANK;
-    /* A selection moves up with its text (and is gone once that is) -
-       unless the view is scrolled back and so did not move. */
-    if (!was_back || back == was_back) {
-        sel_a -= MAX_COLS;
-        sel_b -= MAX_COLS;
-        if (sel_a < 0 || sel_b < 0) sel_a = sel_b = -1;
-    }
-    mark(0);
-    mark(rows - 1);
-}
-
-/* ---- ANSI escape sequences: the same set the kernel console handles ---- */
-
-static const unsigned ANSI[16] = {0x2E3440, 0xFF5C57, 0x5AF78E, 0xF3F99D, 0x57C7FF, 0xFF6AC1, 0x9AEDFE, 0xD0D4DC,
-                                  0x6C7380, 0xFF8A85, 0x8CFFB0, 0xFAFFC8, 0x8FDBFF, 0xFF9CD8, 0xC6F7FF, 0xFFFFFF};
-static int esc, params[8], nparams;
-static char osc[64]; /* the text of an ESC ] ... BEL sequence */
-static int osc_len;
-
-/* "0;title" or "2;title": set the window title. */
-static void operating_system_command(void) {
-    osc[osc_len] = 0;
-    if ((osc[0] == '0' || osc[0] == '2') && osc[1] == ';') set_title(osc + 2);
-}
-
-static int param(int i) { return i < nparams ? params[i] : 0; }
-
-static void control_sequence(char last) {
-    int count = param(0) > 0 ? param(0) : 1;
-    switch (last) {
-    case 'A': cy = cy - count < 0 ? 0 : cy - count; break;
-    case 'B': cy = cy + count >= rows ? rows - 1 : cy + count; break;
-    case 'C': cx = cx + count >= cols ? cols - 1 : cx + count; break;
-    case 'D':
-        while (count--) {
-            if (cx > 0) {
-                cx--;
-            } else if (cy > 0) {
-                cy--;
-                cx = cols - 1;
-            }
-        }
-        break;
-    case 'H':
-    case 'f':
-        cy = (param(0) > 0 ? param(0) : 1) - 1;
-        cx = (param(1) > 0 ? param(1) : 1) - 1;
-        if (cy >= rows) cy = rows - 1;
-        if (cx >= cols) cx = cols - 1;
-        break;
-    case 'J':
-        if (param(0) == 2) {
-            int x = cx, y = cy;
-            clear_screen();
-            cx = x;
-            cy = y;
-        }
-        break;
-    case 'K':
-        for (int c = cx; c < cols; c++) cells[cy][c] = BLANK;
-        break;
-    case 'm':
-        if (nparams == 0) fg = FG;
-        for (int i = 0; i < nparams; i++) {
-            int p = params[i];
-            if (p == 0 || p == 39) fg = FG;
-            else if (p >= 30 && p <= 37) fg = ANSI[p - 30];
-            else if (p >= 90 && p <= 97) fg = ANSI[p - 90 + 8];
-            else if (p == 38 && param(i + 1) == 2) {
-                fg = (unsigned)(param(i + 2) & 0xFF) << 16 | (unsigned)(param(i + 3) & 0xFF) << 8 |
-                     (unsigned)(param(i + 4) & 0xFF);
-                i += 4;
-            }
-        }
-        break;
-    }
-    mark(cy);
-}
-
-/* Change a cell of the cursor's row; of a wide character that loses one
-   half, the other goes too. */
-static void set_cell(int c, Cell to) {
-    Cell *row = cells[cy];
-    if (row[c].ch == HALF && to.ch != HALF && c) row[c - 1] = BLANK;
-    if (c + 1 < cols && row[c + 1].ch == HALF) row[c + 1] = BLANK;
-    row[c] = to;
-}
-
-static void put_character(unsigned code) {
-    int width = utf8_cells(code);
-    if (!width) { /* an accent: onto the letter before */
-        int c = cx - 1;
-        if (c > 0 && cells[cy][c].ch == HALF) c--;
-        if (c < 0 || code > 0xFFFF || (code >= 0x200B && code <= 0x200F) || (code >= 0xFE00 && code <= 0xFE0F)) return;
-        unsigned short *mark = cells[cy][c].mark;
-        if (!mark[0]) mark[0] = (unsigned short)code;
-        else if (!mark[1]) mark[1] = (unsigned short)code;
-        return;
-    }
-    if (cx + width > cols) newline();
-    set_cell(cx, (Cell){code, fg, {0, 0}});
-    if (width == 2) {
-        set_cell(cx + 1, BLANK); /* (what was there goes, with its other half) */
-        cells[cy][cx + 1] = (Cell){HALF, fg, {0, 0}};
-    }
-    cx += width;
-}
-
-static void put(unsigned char b);
-
-/* Bytes from 0x80 up, until they are a character. */
-static char part[4];
-static int part_len;
-
-static void put_utf8(unsigned char b) {
-    part[part_len++] = (char)b;
-    while (part_len) {
-        unsigned code;
-        unsigned char lead = (unsigned char)part[0];
-        int want = lead < 0xC2 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : lead < 0xF5 ? 4 : 1, k = 1;
-        while (k < part_len && ((unsigned char)part[k] & 0xC0) == 0x80) k++;
-        if (part_len < want && k == part_len) return; /* (not all of it yet) */
-        int n = utf8_get(part, part_len, &code);
-        part_len -= n;
-        memmove(part, part + n, (size_t)part_len);
-        if (code >= 0x80) {
-            put_character(code);
-        } else {
-            int left = part_len; /* (an ordinary character cut the one before short: it is the last) */
-            part_len = 0;
-            put((unsigned char)code);
-            if (left) return;
-        }
+        lay_out(n->part[0], x, y, first, h);
+        lay_out(n->part[1], x + first + BORDER, y, all - first, h);
+        fill_rect(g, x + first, y, BORDER, h, 0x1A2130);
+        fill_rect(g, x + first + BORDER / 2, y, 1, h, 0x4A5870);
     }
 }
 
-static void put(unsigned char b) {
-    if (esc == 1) {
-        esc = b == '[' ? 2 : b == ']' ? 3 : 0;
-        nparams = 0;
-        osc_len = 0;
-        memset(params, 0, sizeof(params));
-        return;
-    }
-    if (esc == 3 || esc == 4) { /* ESC ] text, ended by BEL or by ESC \ */
-        if (b == 7 || esc == 4) {
-            esc = 0;
-            operating_system_command();
-        } else if (b == 0x1B) {
-            esc = 4;
-        } else if (osc_len < (int)sizeof(osc) - 1) {
-            osc[osc_len++] = (char)b;
-        }
-        return;
-    }
-    if (esc == 2) {
-        if (b >= '0' && b <= '9') {
-            if (nparams == 0) nparams = 1;
-            if (nparams <= 8) params[nparams - 1] = params[nparams - 1] * 10 + (b - '0');
-        } else if (b == ';') {
-            nparams = (nparams < 1 ? 1 : nparams) + 1;
-            if (nparams > 8) nparams = 8;
-        } else if (b < 0x20 || b > 0x3F) {
-            esc = 0;
-            control_sequence((char)b);
-        }
-        return;
-    }
-    mark(cy);
-    if (b >= 0x80 || part_len) {
-        put_utf8(b);
-        mark(cy);
-        return;
-    }
-    switch (b) {
-    case 0x1B: esc = 1; return;
-    case '\n': newline(); break;
-    case '\r': cx = 0; break;
-    case 8:
-        if (cx > 0) {
-            cx--;
-            set_cell(cx, BLANK);
-        }
-        break;
-    case '\t':
-        do put(' ');
-        while (cx % 4);
-        break;
-    default:
-        if (b < 32) break;
-        put_character(b);
-    }
-    mark(cy);
+/* Everything again: another size, tab or split. */
+static void show_all(void) {
+    if (!tab_count) return;
+    Pane *seen[MAX_PANES];
+    fill_rect(&win->pixels, 0, 0, win->width, win->height, BG);
+    lay_out(tabs[tab_now].root, 0, strip_height(), win->width, win->height - strip_height());
+    now = tabs[tab_now].last;
+    now->rang = 0;
+    int count = panes_of(tabs[tab_now].root, seen, 0);
+    several = count > 1;
+    for (int i = 0; i < count; i++) draw_pane(seen[i]);
+    draw_strip();
+    show_title();
+    gui_update(win, 0, 0, win->width, win->height);
 }
 
-/* ---- selecting and the clipboard ---- */
-
-static int selected(int r, int c) {
-    if (sel_a < 0 || sel_a == sel_b) return 0;
-    int lo = sel_a < sel_b ? sel_a : sel_b, hi = sel_a < sel_b ? sel_b : sel_a, at = r * MAX_COLS + c;
-    return at >= lo && at < hi;
+static void focus_told(Pane *p, int on) {
+    if (p && p->s.tell_focus) type(p, on ? "\x1b[I" : "\x1b[O", 3);
 }
 
-static int cell_at(int x, int y) {
-    int r = (y - PAD) / cell_h, c = (x - PAD + cell_w / 2) / cell_w;
-    if (r < 0) r = 0;
-    if (r >= rows) r = rows - 1;
-    if (c < 0) c = 0;
-    if (c > cols) c = cols;
-    return r * MAX_COLS + c;
+static void go_to_pane(Pane *p) {
+    if (p == now) return;
+    Pane *was = now;
+    int same = is_shown(p);
+    focus_told(was, 0);
+    if (!same) tab_now = tab_of(p);
+    tabs[tab_now].last = now = p;
+    if (focused) focus_told(p, 1);
+    if (same) {
+        touch_all(&was->s);
+        touch_all(&p->s);
+        draw_pane(was);
+        draw_pane(p);
+        draw_strip();
+        show_title();
+    } else show_all();
 }
 
-static void mark_selection(void) {
-    if (sel_a < 0) return;
-    mark(sel_a / MAX_COLS);
-    mark(sel_b / MAX_COLS);
+static void go_to_tab(int i) {
+    if (i >= 0 && i < tab_count && i != tab_now) go_to_pane(tabs[i].last);
 }
 
-static void drop_selection(void) {
-    mark_selection();
-    sel_a = sel_b = -1;
+/* ---------------------------------------------------------------- opening and closing */
+
+/* Show a line of our own. */
+static void say(Pane *p, const char *text) { screen_put(&p->s, text, strlen(text)); }
+
+/* A terminal with this running in it, in the folder of `like`. */
+static Pane *new_pane(const char *command, const char *name, const Pane *like, int cols, int rows) {
+    Pane *had[MAX_PANES];
+    if (all_panes(had) >= MAX_PANES) return NULL;
+    int ends[2];
+    if (pty_open(ends) != 0) return NULL;
+    Pane *p = calloc(1, sizeof(Pane));
+    if (!p) {
+        close(ends[0]);
+        close(ends[1]);
+        return NULL;
+    }
+    screen_init(&p->s, cols, rows);
+    p->master = ends[0];
+    p->found = -1;
+    p->own_program = name != NULL;
+    snprintf(p->name, sizeof(p->name), "%s", name ? name : "");
+    pty_resize(p->master, cols, rows);
+    char here[300];
+    getcwd(here, sizeof(here));
+    int moved = like && like->s.folder[0] && chdir(like->s.folder) == 0;
+    getcwd(p->s.folder, sizeof(p->s.folder));
+    p->child = spawn_fds(command, ends[1], ends[1], ends[1]);
+    if (moved) chdir(here);
+    close(ends[1]);
+    /* A program with no shell around it: Ctrl+C goes straight to it, and
+       closing the window hangs it up. */
+    if (name && p->child >= 0) pty_foreground(p->master, &p->child, 1);
+    if (p->child < 0) {
+        say(p, "cannot start ");
+        say(p, command);
+        say(p, ": ");
+        say(p, last_error());
+        p->over = 1;
+    }
+    return p;
 }
 
-/* What is in a cell, as UTF-8. */
-static int cell_text(const Cell *cell, char *out) {
-    int n = utf8_put(out, cell->ch ? cell->ch : ' ');
-    for (int i = 0; i < 2 && cell->mark[i]; i++) n += utf8_put(out + n, cell->mark[i]);
+static Node *new_node(Pane *p) {
+    Node *n = need(calloc(1, sizeof(Node)));
+    n->pane = p;
+    n->share = 500;
     return n;
 }
 
-/* The selected text to the clipboard: lines without their trailing blanks. */
-static void copy_selection(void) {
-    if (sel_a < 0 || sel_a == sel_b) return;
-    int lo = sel_a < sel_b ? sel_a : sel_b, hi = sel_a < sel_b ? sel_b : sel_a;
-    static char out[MAX_ROWS * (MAX_COLS * 6 + 1)];
-    int n = 0;
-    for (int r = lo / MAX_COLS; r <= hi / MAX_COLS && r < rows; r++) {
-        int from = r == lo / MAX_COLS ? lo % MAX_COLS : 0, to = r == hi / MAX_COLS ? hi % MAX_COLS : cols;
-        if (to > cols) to = cols;
-        int end = to;
-        const Cell *row = shown_row(r);
-        while (end > from && (row[end - 1].ch == ' ' || !row[end - 1].ch)) end--;
-        if (from && row[from].ch == HALF) from--;
-        for (int c = from; c < end && n < (int)sizeof(out) - 16; c++)
-            if (row[c].ch != HALF) n += cell_text(&row[c], out + n);
-        if (r < hi / MAX_COLS) out[n++] = '\n';
-    }
-    gui_clipboard_set(out, n);
+static void add_tab(Pane *p) {
+    if (!p) return;
+    int at = tab_count ? tab_now + 1 : 0;
+    memmove(&tabs[at + 1], &tabs[at], sizeof(Tab) * (size_t)(tab_count - at));
+    tabs[at] = (Tab){new_node(p), p};
+    tab_count++;
+    if (now) focus_told(now, 0);
+    tab_now = at;
+    now = p;
 }
 
-static void paste(int master) {
-    static char clip[8192];
-    int n = gui_clipboard_get(clip, sizeof(clip)), k = 0;
-    for (int i = 0; i < n; i++)
-        if (clip[i] != '\r') clip[k++] = clip[i];
-    if (k) fd_write(master, clip, (size_t)k);
+static void new_tab(void) {
+    if (tab_count >= MAX_TABS) return;
+    add_tab(new_pane("sh", NULL, now, now->s.cols, now->s.rows));
+    show_all();
 }
 
-/* ---- drawing ---- */
+static void split(int stacked) {
+    Node *n = node_of(tabs[tab_now].root, now);
+    if (stacked ? n->h < 2 * SMALL_H + BORDER : n->w < 2 * SMALL_W + BORDER) return;
+    Pane *p = new_pane("sh", NULL, now, now->s.cols, now->s.rows);
+    if (!p) return;
+    focus_told(now, 0);
+    n->part[0] = new_node(n->pane);
+    n->part[1] = new_node(p);
+    n->part[0]->up = n->part[1]->up = n;
+    n->pane = NULL;
+    n->stacked = stacked;
+    n->share = 500;
+    tabs[tab_now].last = p;
+    show_all();
+}
 
-static int drawn_cy;
-
-static void render(void) {
-    /* The row the cursor was drawn on needs repainting too. */
-    mark(drawn_cy);
-    if (cy + back < rows) mark(cy + back);
-    if (back) mark(0); /* (the note) */
-    if (dirty_bottom < dirty_top) return;
-    for (int r = dirty_top; r <= dirty_bottom; r++) {
-        int y = PAD + r * cell_h;
-        fill_rect(&win->pixels, 0, y, win->width, cell_h, BG);
-        const Cell *row = shown_row(r);
-        for (int c = 0; c < cols; c++) {
-            int sel = selected(r, c);
-            if (sel) fill_rect(&win->pixels, PAD + c * cell_w, y, cell_w, cell_h, 0x3A5A9A);
+/* Take a terminal away; closing our end of it hangs up what runs in it. */
+static void close_pane(Pane *p) {
+    int t = tab_of(p);
+    if (t < 0) return;
+    Node *n = node_of(tabs[t].root, p), *up = n->up;
+    moving = NULL;
+    if (up) { /* the other half takes the whole place */
+        Node *other = up->part[up->part[0] == n];
+        Node *above = up->up;
+        int x = up->x, y = up->y, w = up->w, h = up->h;
+        *up = *other;
+        up->up = above;
+        up->x = x, up->y = y, up->w = w, up->h = h;
+        for (int i = 0; i < 2; i++)
+            if (up->part[i]) up->part[i]->up = up;
+        free(other);
+        if (tabs[t].last == p) {
+            Pane *rest[MAX_PANES];
+            panes_of(up, rest, 0);
+            tabs[t].last = rest[0];
         }
-        /* (the letters after all of the ground: some reach beyond their cell) */
-        for (int c = 0; c < cols; c++) {
-            if (row[c].ch <= ' ') continue;
-            char text[16];
-            int n = cell_text(&row[c], text);
-            ui_mono(&win->pixels, PAD + c * cell_w, y, text, n, cell_w, 0, selected(r, c) ? 0xFFFFFF : row[c].fg);
+    } else {
+        memmove(&tabs[t], &tabs[t + 1], sizeof(Tab) * (size_t)(tab_count - t - 1));
+        tab_count--;
+        if (tab_now > t || tab_now >= tab_count) tab_now--;
+    }
+    free(n);
+    close(p->master);
+    screen_free(&p->s);
+    free(p->waiting);
+    free(p);
+    tab_lit = -1;
+    if (!tab_count) {
+        closing = 1;
+        now = NULL;
+        return;
+    }
+    show_all();
+}
+
+/* The program has ended. Of one without a shell the output stays until it
+   has been read. */
+static void ended(Pane *p) {
+    if (!p->own_program || p->child < 0) {
+        close_pane(p);
+        return;
+    }
+    int status = wait(p->child);
+    char text[120];
+    p->running[0] = 0;
+    use_other(&p->s, 0);
+    p->s.fg = 0x6C7380;
+    p->s.bg = 0;
+    if (status == 0) snprintf(text, sizeof(text), "[%s finished]", p->name);
+    else if (status == -1) snprintf(text, sizeof(text), "[%s was stopped]", p->name);
+    else if (status == CRASHED) snprintf(text, sizeof(text), "[%s crashed: there is a report in /crashes]", p->name);
+    else snprintf(text, sizeof(text), "[%s exited with code %d]", p->name, status);
+    say(p, p->s.cx ? "\r\n\n" : "\r\n");
+    say(p, text);
+    say(p, "  Press any key to close this window.");
+    p->over = 1;
+}
+
+/* ---------------------------------------------------------------- what the program sends */
+
+static void take_output(Pane *p) {
+    static char buf[32768];
+    u64 began = uptime_ms();
+    int over = 0;
+    do {
+        i64 n = read(p->master, buf, sizeof(buf));
+        if (n <= 0) {
+            over = 1;
+            break;
         }
+        screen_put(&p->s, buf, (size_t)n);
+        if (p->s.answer_len) {
+            type(p, p->s.answer, (size_t)p->s.answer_len);
+            p->s.answer_len = 0;
+        }
+        pollfd more = {p->master, POLLIN, 0};
+        if (poll(&more, 1, 0) <= 0 || !(more.revents & (POLLIN | POLLHUP))) break;
+    } while (uptime_ms() - began < 12); /* (then what was typed gets its turn) */
+    int strip = 0;
+    if (p->s.new_title) {
+        strcpy(p->running, p->s.title);
+        p->s.new_title = 0;
+        strip = 1;
     }
-    /* The cursor: a bar under the character, solid when focused (where
-       its row is in view). */
-    int x = PAD + (cx < cols ? cx : cols - 1) * cell_w, y = PAD + (cy + back) * cell_h;
-    if (cy + back < rows) {
-        if (focused) fill_rect(&win->pixels, x, y + cell_h - 3, cell_w, 3, FG);
-        else draw_rect(&win->pixels, x, y + cell_h - 3, cell_w, 3, 0x6C7380);
+    if (p->s.new_folder) {
+        p->s.new_folder = 0;
+        strip = 1;
     }
-    /* Scrolled back: say so, top right. */
-    if (back && dirty_top == 0) {
-        char note[48];
-        snprintf(note, sizeof(note), "%d line%s back, type to return", back, back == 1 ? "" : "s");
-        int w = ui_text_width(note, 12, 0) + 16, nx = win->width - PAD - w;
-        ui_box(&win->pixels, nx, PAD, w, cell_h, 3, ui_accent(0x3F7FC0), ui_accent(0x1D5FA8));
-        ui_text(&win->pixels, nx + 8, PAD + (cell_h - 15) / 2, note, 12, 0, 0xFFFFFF);
+    if (p->s.bell) {
+        p->s.bell = 0;
+        if (!is_shown(p)) p->rang = strip = 1;
     }
-
-    drawn_cy = cy + back < rows ? cy + back : 0;
-    gui_update(win, 0, PAD + dirty_top * cell_h, win->width, (dirty_bottom - dirty_top + 1) * cell_h);
-    dirty_top = MAX_ROWS;
-    dirty_bottom = -1;
+    if (over) {
+        ended(p);
+        if (closing) return;
+        /* (p may be gone) */
+        Pane *left[MAX_PANES];
+        int count = all_panes(left), there = 0;
+        for (int i = 0; i < count; i++) there |= left[i] == p;
+        if (!there) return;
+    }
+    if (is_shown(p)) draw_pane(p);
+    if (strip || over) {
+        draw_strip();
+        show_title();
+    }
 }
 
-/* The window changed size: as many cells as fit in it now. What is on
-   screen stays (cut off at the right, and moved up if the cursor's row no
-   longer fits); the program is told the new size through the terminal. */
-static void resize_grid(int master) {
-    int nc = (win->width - 2 * PAD) / cell_w, nr = (win->height - 2 * PAD) / cell_h;
-    if (nc < 10) nc = 10;
-    if (nr < 3) nr = 3;
-    if (nc > MAX_COLS) nc = MAX_COLS;
-    if (nr > MAX_ROWS) nr = MAX_ROWS;
-    for (int r = 0; r < MAX_ROWS; r++)
-        for (int c = r < rows ? cols : 0; c < MAX_COLS; c++) cells[r][c] = BLANK;
-    if (cy >= nr) {
-        int shift = cy - nr + 1;
-        for (int r = 0; r < shift; r++) keep_line(cells[r]);
-        memmove(cells[0], cells[shift], sizeof(cells[0]) * (size_t)(rows - shift));
-        for (int r = rows - shift; r < rows; r++)
-            for (int c = 0; c < MAX_COLS; c++) cells[r][c] = BLANK;
-        cy -= shift;
-    }
-    cols = nc;
-    rows = nr;
-    sel_a = sel_b = -1;
-    back = 0;
-    if (cx > cols) cx = cols;
-    fill_rect(&win->pixels, 0, 0, win->width, win->height, BG);
-    mark(0);
-    mark(rows - 1);
-    drawn_cy = cy;
-    pty_resize(master, cols, rows);
-}
+/* ---------------------------------------------------------------- keys */
 
 /* The text bigger or smaller: as many characters as fit then. */
-static void text_size(int master, int to) {
+static void text_size(int to) {
     char value[8];
     if (to < 6 || to > 20 || to == cell_w) return;
     cell_w = to;
     cell_h = 2 * to;
     snprintf(value, sizeof(value), "%d", to);
     gui_setting_set("terminal_text", value);
-    resize_grid(master);
-    render();
+    show_all();
 }
 
-/* Show a line of our own in the window. */
-static void say(const char *text) {
-    for (const char *p = text; *p; p++) put((unsigned char)*p);
+/* What terminals of other systems send for a key that is no letter. */
+static int strict_key(const Pane *p, int key, int mods, char *out, size_t max) {
+    static const struct { int key; char last; int number; } KEYS[] = {
+        {KEY_UP, 'A', 0}, {KEY_DOWN, 'B', 0}, {KEY_RIGHT, 'C', 0}, {KEY_LEFT, 'D', 0}, {KEY_HOME, 'H', 0}, {KEY_END, 'F', 0},
+        {KEY_INSERT, '~', 2}, {KEY_DELETE, '~', 3}, {KEY_PAGE_UP, '~', 5}, {KEY_PAGE_DOWN, '~', 6},
+        {KEY_F1, 'P', 0}, {KEY_F1 + 1, 'Q', 0}, {KEY_F1 + 2, 'R', 0}, {KEY_F1 + 3, 'S', 0}, {KEY_F1 + 4, '~', 15}, {KEY_F1 + 5, '~', 17},
+        {KEY_F1 + 6, '~', 18}, {KEY_F1 + 7, '~', 19}, {KEY_F1 + 8, '~', 20}, {KEY_F1 + 9, '~', 21}, {KEY_F1 + 10, '~', 23}, {KEY_F1 + 11, '~', 24}};
+    int with = 1 + (mods & MOD_SHIFT ? 1 : 0) + (mods & MOD_ALT ? 2 : 0) + (mods & MOD_CTRL ? 4 : 0);
+    for (int i = 0; i < (int)(sizeof(KEYS) / sizeof(KEYS[0])); i++) {
+        if (KEYS[i].key != key) continue;
+        if (KEYS[i].number) return with > 1 ? snprintf(out, max, "\x1b[%d;%d~", KEYS[i].number, with) : snprintf(out, max, "\x1b[%d~", KEYS[i].number);
+        if (with > 1) return snprintf(out, max, "\x1b[1;%d%c", with, KEYS[i].last);
+        return snprintf(out, max, "\x1b%c%c", key >= KEY_F1 || p->s.app_keys ? 'O' : '[', KEYS[i].last);
+    }
+    return 0;
+}
+
+static void send_key(Pane *p, int key, int mods) {
+    char out[24];
+    int n = 0;
+    if (p->up) { /* typing returns to the end */
+        p->up = 0;
+        touch_all(&p->s);
+    }
+    drop_selection(p);
+    if (p->s.strict) {
+        n = strict_key(p, key, mods, out, sizeof(out));
+        if (!n && key < KEY_SPECIAL) {
+            if (mods & MOD_ALT) out[n++] = 0x1B;
+            if (key == '\n') key = '\r';
+            if (key == 8) key = 127;
+            char text[5];
+            int k = key_text(key, text);
+            if (k) memcpy(out + n, text, (size_t)k), n += k;
+            else out[n++] = (char)key;
+        }
+    } else {
+        if (key > KEY_SWITCH_BACK) return; /* (F1 and the like: RDX's text programs do not know them) */
+        n = key_text(key, out); /* (a character as UTF-8, an arrow as its byte) */
+        if (!n) out[n++] = (char)key;
+    }
+    type(p, out, (size_t)n);
+    draw_pane(p);
+}
+
+static void find_key(Pane *p, int key, int mods) {
+    char was[sizeof(p->find)];
+    strcpy(was, p->find);
+    if (key == KEY_ESCAPE) {
+        p->finding = 0;
+        touch_all(&p->s);
+    } else if (key == '\n' || key == '\r' || key == KEY_UP || key == KEY_DOWN) {
+        find_next(p, key == KEY_DOWN || (key != KEY_UP && (mods & MOD_SHIFT)) ? 1 : -1);
+    } else {
+        text_edit(p->find, sizeof(p->find), &p->find_caret, key);
+        if (strcmp(was, p->find)) { /* (from the end again) */
+            p->found = -1;
+            find_next(p, -1);
+        }
+    }
+    draw_pane(p);
+}
+
+/* The pane next to this one on one side. */
+static Pane *beside(const Pane *p, int key) {
+    Pane *all[MAX_PANES], *best = NULL;
+    int count = panes_of(tabs[tab_now].root, all, 0), best_far = 1 << 30;
+    int mx = p->x + p->w / 2, my = p->y + p->h / 2;
+    for (int i = 0; i < count; i++) {
+        const Pane *q = all[i];
+        int along = key == KEY_LEFT || key == KEY_RIGHT, far, off;
+        if (q == p) continue;
+        far = key == KEY_LEFT ? p->x - (q->x + q->w) : key == KEY_RIGHT ? q->x - (p->x + p->w) : key == KEY_UP ? p->y - (q->y + q->h) : q->y - (p->y + p->h);
+        if (far < 0) continue;
+        if (along) off = my < q->y ? q->y - my : my > q->y + q->h ? my - q->y - q->h : 0;
+        else off = mx < q->x ? q->x - mx : mx > q->x + q->w ? mx - q->x - q->w : 0;
+        if (far + off * 4 < best_far) best = all[i], best_far = far + off * 4;
+    }
+    return best;
+}
+
+/* 1 if the key is for the terminal itself. */
+static int own_key(int key, int mods) {
+    int three = mods & (MOD_CTRL | MOD_SHIFT | MOD_ALT);
+    if (three == (MOD_CTRL | MOD_SHIFT)) {
+        switch (key) {
+        case CTRL('T'): new_tab(); return 1;
+        case CTRL('W'): close_pane(now); return 1;
+        case CTRL('D'): split(0); return 1;
+        case CTRL('E'): split(1); return 1;
+        case CTRL('C'): copy_selection(now); return 1;
+        case CTRL('V'): paste(now); return 1;
+        case CTRL('F'):
+            now->finding = 1;
+            now->find_caret = (int)strlen(now->find);
+            now->found = -1;
+            if (now->find[0]) find_next(now, -1);
+            touch_all(&now->s);
+            draw_pane(now);
+            return 1;
+        }
+    }
+    if (key == '\t' && (mods & MOD_CTRL)) {
+        if (tab_count > 1) go_to_tab((tab_now + (mods & MOD_SHIFT ? tab_count - 1 : 1)) % tab_count);
+        return tab_count > 1;
+    }
+    if (three == MOD_ALT && key >= '1' && key <= '9' && tab_count > 1) {
+        go_to_tab(key - '1');
+        return 1;
+    }
+    if (three == MOD_ALT && (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP || key == KEY_DOWN) && several) {
+        Pane *to = beside(now, key);
+        if (to) go_to_pane(to);
+        return 1;
+    }
+    if (three == MOD_SHIFT && (key == KEY_PAGE_UP || key == KEY_PAGE_DOWN || key == KEY_HOME || key == KEY_END) && !now->s.on_other) {
+        if (key == KEY_HOME) scroll_to(now, 0);
+        else if (key == KEY_END) scroll_to(now, screen_line(&now->s));
+        else scroll_by(now, key == KEY_PAGE_UP ? 1 - now->s.rows : now->s.rows - 1);
+        draw_pane(now);
+        return 1;
+    }
+    if ((mods & MOD_CTRL) && !(mods & MOD_ALT) && (key == '+' || key == '=' || key == '-' || key == '0')) {
+        text_size(key == '0' ? CHAR_WIDTH : key == '-' ? cell_w - 1 : cell_w + 1);
+        return 1;
+    }
+    return 0;
+}
+
+static void key_pressed(const gui_message *m) {
+    if (m->a == CTRL('V') && m->b == 1) { /* (chosen from what was copied lately) */
+        paste(now);
+        return;
+    }
+    if (now->link) {
+        drop_link(now);
+        draw_pane(now);
+    }
+    if (own_key(m->a, m->d)) return;
+    if (now->finding) find_key(now, m->a, m->d);
+    else if (now->over) close_pane(now);
+    else send_key(now, m->a, m->d);
+}
+
+/* ---------------------------------------------------------------- the mouse */
+
+static Pane *pane_at(int x, int y) {
+    Pane *all[MAX_PANES];
+    int count = panes_of(tabs[tab_now].root, all, 0);
+    for (int i = 0; i < count; i++)
+        if (x >= all[i]->x && x < all[i]->x + all[i]->w && y >= all[i]->y && y < all[i]->y + all[i]->h) return all[i];
+    return NULL;
+}
+
+static Node *border_at(Node *n, int x, int y) {
+    if (n->pane || x < n->x || y < n->y || x >= n->x + n->w || y >= n->y + n->h) return NULL;
+    int first = ((n->stacked ? n->h : n->w) - BORDER) * n->share / 1000, at = n->stacked ? y - n->y : x - n->x;
+    if (at >= first - 1 && at <= first + BORDER) return n;
+    Node *in = border_at(n->part[0], x, y);
+    return in ? in : border_at(n->part[1], x, y);
+}
+
+/* Tell a program that asked for it what the mouse does. */
+static void send_mouse(Pane *p, int button, int x, int y, int mods, int up) {
+    int c = (x - p->x - PAD) / cell_w, r = (y - p->y - PAD) / cell_h;
+    c = c < 0 ? 0 : c >= p->s.cols ? p->s.cols - 1 : c;
+    r = r < 0 ? 0 : r >= p->s.rows ? p->s.rows - 1 : r;
+    button += (mods & MOD_ALT ? 8 : 0) + (mods & MOD_CTRL ? 16 : 0);
+    char out[32];
+    int n;
+    if (p->s.mouse_sgr) n = snprintf(out, sizeof(out), "\x1b[<%d;%d;%d%c", button, c + 1, r + 1, up ? 'm' : 'M');
+    else {
+        if (c > 222 || r > 222) return;
+        out[0] = 0x1B, out[1] = '[', out[2] = 'M';
+        out[3] = (char)(32 + (up ? 3 : button)), out[4] = (char)(33 + c), out[5] = (char)(33 + r);
+        n = 6;
+    }
+    type(p, out, (size_t)n);
+}
+
+static void open_menu(Pane *p, int x, int y) {
+    char some[2];
+    int alone = tab_count < 2 && !several;
+    enum { COPY, PASTE, FIND, BIGGER = 5, SMALLER, TAB = 8, RIGHT, BELOW, FORGET = 12, CLOSE };
+    const gui_menu_item items[] = {
+        {"Copy", "Ctrl+Shift+C", 0, !p->chosen}, {"Paste", "Ctrl+Shift+V", 0, !gui_clipboard_get(some, 2) || p->over}, {"Find...", "Ctrl+Shift+F", 0, 0}, {NULL, NULL, 0, 0},
+        {NULL, NULL, 0, 0}, {"Bigger text", "Ctrl++", 0, cell_w >= 20}, {"Smaller text", "Ctrl+-", 0, cell_w <= 6}, {NULL, NULL, 0, 0},
+        {"New tab", "Ctrl+Shift+T", 0, tab_count >= MAX_TABS}, {"Split: one on the right", "Ctrl+Shift+D", 0, p->w < 2 * SMALL_W + BORDER},
+        {"Split: one below", "Ctrl+Shift+E", 0, p->h < 2 * SMALL_H + BORDER}, {NULL, NULL, 0, 0},
+        {"Forget the lines above", NULL, 0, !p->s.history_count}, {alone ? "Close" : several ? "Close this part" : "Close this tab", "Ctrl+Shift+W", 0, 0}};
+    /* (the second line is left out: it keeps the numbers simple) */
+    gui_menu_item shown[14];
+    int what[14], n = 0;
+    for (int i = 0; i < 14; i++)
+        if (i != 4) shown[n] = items[i], what[n++] = i;
+    int pick = gui_menu(win, x, y, shown, n);
+    if (pick < 0) return;
+    switch (what[pick]) {
+    case COPY: copy_selection(p); break;
+    case PASTE: paste(p); break;
+    case FIND: own_key(CTRL('F'), MOD_CTRL | MOD_SHIFT); break;
+    case BIGGER: text_size(cell_w + 1); break;
+    case SMALLER: text_size(cell_w - 1); break;
+    case TAB: new_tab(); break;
+    case RIGHT: split(0); break;
+    case BELOW: split(1); break;
+    case FORGET:
+        p->up = p->chosen = p->link = 0;
+        p->found = -1;
+        drop_history(&p->s);
+        draw_pane(p);
+        break;
+    case CLOSE: close_pane(p); break;
+    }
+}
+
+static void mouse(const gui_message *m) {
+    static int buttons, clicks, sent, sent_c, sent_r;
+    static u64 last_click;
+    static i64 press_line;
+    static int press_col, selecting;
+    int x = m->a, y = m->b, mods = m->d, pressed = m->c & ~buttons, released = buttons & ~m->c;
+    buttons = m->c;
+    if (moving) {
+        int all = (moving->stacked ? moving->h : moving->w) - BORDER, least = moving->stacked ? SMALL_H : SMALL_W;
+        int at = (moving->stacked ? y - moving->y : x - moving->x) - BORDER / 2;
+        if (all >= 2 * least) {
+            at = at < least ? least : at > all - least ? all - least : at;
+            if (at * 1000 / all != moving->share) {
+                moving->share = at * 1000 / all;
+                show_all();
+            }
+        }
+        if (!m->c) moving = NULL;
+        return;
+    }
+    if (!selecting && !sent) {
+        int lit = strip_hit(x, y);
+        if (lit != tab_lit) {
+            tab_lit = lit;
+            draw_strip();
+        }
+        if (y >= 0 && y < strip_height()) {
+            if (now->link) drop_link(now), draw_pane(now);
+            if (lit == 200 && (pressed & MOUSE_LEFT)) new_tab();
+            else if (lit >= 0 && lit < 200) {
+                if ((pressed & MOUSE_MIDDLE) || (lit >= 100 && (pressed & MOUSE_LEFT))) { /* the whole tab */
+                    Pane *all[MAX_PANES];
+                    int count = panes_of(tabs[lit % 100].root, all, 0);
+                    for (int i = 0; i < count; i++) close_pane(all[i]);
+                } else if (pressed & MOUSE_LEFT) go_to_tab(lit);
+            }
+            return;
+        }
+        if (pressed & MOUSE_LEFT && (moving = border_at(tabs[tab_now].root, x, y)) != NULL) return;
+    }
+    Pane *p = selecting || sent ? now : pane_at(x, y);
+    if (!p || p != now) {
+        if (now->link) drop_link(now), draw_pane(now);
+        if (!p) return;
+    }
+    if (pressed && p != now) go_to_pane(p);
+    if (!m->c && !released) {
+        if (p == now) { /* only pointing */
+            if (p->s.mouse == 1003 && !(mods & MOD_SHIFT)) send_mouse(p, 35, x, y, mods, 0);
+            look_for_link(p, x, y, (mods & MOD_CTRL) != 0);
+            draw_pane(p);
+        }
+        return;
+    }
+    if ((p->s.mouse && !(mods & MOD_SHIFT) && !selecting) || sent) {
+        int changed = pressed | released, which = changed ? changed : m->c;
+        int button = which & MOUSE_LEFT ? 0 : which & MOUSE_MIDDLE ? 1 : 2, c = x / cell_w, r = y / cell_h;
+        if (changed) {
+            send_mouse(p, button, x, y, mods, !pressed);
+            sent = m->c != 0;
+        } else if (p->s.mouse >= 1002 && (c != sent_c || r != sent_r)) send_mouse(p, button + 32, x, y, mods, 0);
+        sent_c = c, sent_r = r;
+        return;
+    }
+    i64 line;
+    int col;
+    if (pressed & MOUSE_LEFT) {
+        if (mods & MOD_CTRL) {
+            look_for_link(p, x, y, 1);
+            if (p->link) {
+                open_link(p);
+                return;
+            }
+        }
+        place_at(p, x, y, 0, &line, &col);
+        clicks = uptime_ms() - last_click < 400 && line == press_line && (col == press_col || clicks) ? clicks % 3 + 1 : 1;
+        last_click = uptime_ms();
+        if (clicks == 2) look_for_link(p, x, y, 0);
+        else drop_link(p);
+        drop_selection(p);
+        press_line = line, press_col = col;
+        if (clicks == 2 && p->link) { /* (the whole address) */
+            p->a = p->la, p->ac = p->lac, p->b = p->lb, p->bc = p->lbc;
+            p->chosen = 1;
+        } else if (clicks == 2) choose_word(p, line, col);
+        else if (clicks == 3) choose_line(p, line);
+        else {
+            place_at(p, x, y, 1, &line, &col);
+            p->a = p->b = line, p->ac = p->bc = col;
+        }
+        selecting = 1;
+        draw_pane(p);
+    } else if (selecting && (m->c & MOUSE_LEFT)) {
+        if (clicks > 1) return;
+        if (y < p->y) scroll_by(p, -1); /* (dragged out at the top or bottom: more comes into view) */
+        else if (y >= p->y + p->h && p->up) scroll_by(p, 1);
+        place_at(p, x, y, 1, &line, &col);
+        if (line != p->b || col != p->bc) {
+            p->b = line, p->bc = col;
+            p->chosen = p->a != p->b || p->ac != p->bc;
+            touch_all(&p->s);
+        }
+        draw_pane(p);
+    } else if (selecting) {
+        selecting = 0;
+        copy_selection(p);
+    }
+    if (pressed & MOUSE_MIDDLE) paste(p);
+    if (pressed & MOUSE_RIGHT) {
+        drop_link(p);
+        draw_pane(p);
+        open_menu(p, x, y);
+        buttons = 0;
+    }
+}
+
+static void wheel(const gui_message *m) {
+    if (tab_count > 1 && m->b < STRIP) {
+        go_to_tab(tab_now + (m->c > 0 ? 1 : -1));
+        return;
+    }
+    Pane *p = pane_at(m->a, m->b);
+    if (!p) return;
+    int steps = m->c < 0 ? -m->c : m->c;
+    if (steps > 10) steps = 10;
+    if (m->d & MOD_CTRL) text_size(cell_w + (m->c < 0 ? 1 : -1));
+    else if (p->s.mouse && !(m->d & MOD_SHIFT)) while (steps--) send_mouse(p, m->c < 0 ? 64 : 65, m->a, m->b, m->d, 0);
+    else if (p->s.on_other) { /* a full-screen program: as the arrow keys */
+        for (int i = 0; i < steps * 3; i++) send_key(p, m->c < 0 ? KEY_UP : KEY_DOWN, 0);
+    } else {
+        drop_link(p);
+        scroll_by(p, m->c * 3);
+        draw_pane(p);
+    }
 }
 
 /* Files were dropped here: their names, as if typed. */
-static void type_names(int master) {
+static void type_names(const gui_message *m) {
+    Pane *p = pane_at(m->a, m->b);
     char *list = gui_dropped_files();
+    if (p) go_to_pane(p);
     for (char *line = list; line && *line;) {
-        char *end = strchr(line, '\n'), text[300];
+        char *end = strchr(line, '\n'), text[600];
         if (end) *end = 0;
         int n = snprintf(text, sizeof(text), strchr(line, ' ') ? "\"%s\" " : "%s ", line);
-        fd_write(master, text, (size_t)n);
+        if (n > 0 && n < (int)sizeof(text)) type(now, text, (size_t)n);
         line = end ? end + 1 : NULL;
     }
     free(list);
+}
+
+static void message(const gui_message *m) {
+    switch (m->type) {
+    case MSG_KEY: key_pressed(m); break;
+    case MSG_WHEEL: wheel(m); break;
+    case MSG_MOUSE: mouse(m); break;
+    case MSG_DROP: type_names(m); break;
+    case MSG_CLOSE: closing = 1; break;
+    case MSG_THEME: show_all(); break;
+    case MSG_FOCUS:
+        focused = m->a;
+        focus_told(now, focused);
+        touch_all(&now->s);
+        draw_pane(now);
+        break;
+    case MSG_RESIZED:
+        if (gui_resized(win, m) == 0) show_all();
+        break;
+    }
 }
 
 int main(int argc, char **argv) {
     GUI_PROGRAM();
     /* One argument may be a whole command line: terminal "ls -l". */
     char *command = argc > 2 ? join_args(argv + 1) : argc > 1 ? argv[1] : "sh";
-    int for_program = argc > 1;
-    if (for_program) {
-        /* The program's name, as the title: "Terminal - name.exe". */
-        char name[48];
+    char name[48] = "";
+    if (argc > 1) { /* The program's name, for the title. */
         size_t n = 0;
-        while (argv[1][n] && argv[1][n] != ' ' && n < 40) {
-            name[n] = argv[1][n];
-            n++;
-        }
+        while (argv[1][n] && argv[1][n] != ' ' && n < 40) name[n] = argv[1][n], n++;
         name[n] = 0;
-        const char *base = name;
-        for (const char *p = name; *p; p++) {
-            if (*p == '/') base = p + 1;
-        }
-        size_t len = strlen(base);
-        strcpy(base_title, "Terminal - ");
-        strcpy(base_title + 11, base);
-        if (len < 4 || strcmp(base + len - 4, ".exe") != 0) strcpy(base_title + 11 + len, ".exe");
-        base_title[39] = 0;
+        const char *base = strrchr(name, '/');
+        if (base) memmove(name, base + 1, strlen(base));
+        n = strlen(name);
+        if (n < 4 || strcmp(name + n - 4, ".exe") != 0) strcpy(name + n, ".exe");
     }
     if (gui_connect() < 0) {
         printf("terminal: the desktop is not running (start it with: desktop)\n");
@@ -530,149 +852,41 @@ int main(int argc, char **argv) {
         cell_w = atoi(value);
         cell_h = 2 * cell_w;
     }
-    win = gui_window_new_resizable(cols * cell_w + 2 * PAD, rows * cell_h + 2 * PAD, base_title);
-    if (win) gui_want_files(win, "Type the name here");
+    snprintf(shown_title, sizeof(shown_title), *name ? "Terminal - %s" : "Terminal", name);
+    win = gui_window_new_resizable(80 * cell_w + 2 * PAD, 25 * cell_h + 2 * PAD, shown_title);
     if (!win) return 1;
-    cols = (win->width - 2 * PAD) / cell_w; /* (big text: the window may have been kept to the screen) */
-    rows = (win->height - 2 * PAD) / cell_h;
-    strcpy(shown_title, base_title);
+    gui_want_files(win, "Type the name here");
+    gui_want_hover(win);
     /* The shell checks this to know it may rename the window. */
     setenv("TERM_WINDOW", "1");
-    fill_rect(&win->pixels, 0, 0, win->width, win->height, BG);
-    clear_screen();
+    /* (big text: the window may have been kept to the screen) */
+    Pane *first = new_pane(command, argc > 1 ? name : NULL, NULL, (win->width - 2 * PAD) / cell_w, (win->height - 2 * PAD) / cell_h);
+    if (!first) return 1;
+    add_tab(first);
+    show_all();
 
-    int ends[2];
-    if (pty_open(ends) != 0) return 1;
-    int master = ends[0];
-    pty_resize(master, cols, rows);
-    int child = spawn_fds(command, ends[1], ends[1], ends[1]);
-    close(ends[1]);
-    /* A program with no shell around it: Ctrl+C goes straight to it, and
-       closing the window hangs it up. */
-    if (for_program && child >= 0) pty_foreground(master, &child, 1);
-    if (child < 0) {
-        say("cannot start ");
-        say(command);
-        say(": ");
-        say(last_error());
-    }
-    render();
-
-    char buf[4096];
-    int window_closed = 0, buttons = 0, selecting = 0;
-    for (;;) {
-        pollfd watch[2] = {{gui_fd(), POLLIN, 0}, {master, POLLIN, 0}};
-        int ready = poll(watch, 2, -1);
+    while (!closing) {
+        Pane *all[MAX_PANES];
+        pollfd watch[MAX_PANES + 1];
+        int count = all_panes(all);
+        for (int i = 0; i < count; i++) watch[i] = (pollfd){all[i]->over ? -1 : all[i]->master, (short)(POLLIN | (all[i]->waiting_len ? POLLOUT : 0)), 0};
+        watch[count] = (pollfd){gui_fd(), POLLIN, 0};
+        int ready = poll(watch, count + 1, -1);
         if (ready == EINTR) continue;
         if (ready < 0) break;
-        if (watch[1].revents & (POLLIN | POLLHUP)) {
-            i64 n = read(master, buf, sizeof(buf));
-            if (n <= 0) break; /* the shell has exited */
-            for (i64 i = 0; i < n; i++) put((unsigned char)buf[i]);
-            render();
+        for (int i = 0; i < count && !closing; i++) {
+            if (watch[i].revents & POLLOUT) push(all[i]);
+            if (watch[i].revents & (POLLIN | POLLHUP)) take_output(all[i]);
         }
-        if (watch[0].revents) {
+        if (watch[count].revents) {
             gui_message m;
-            int got, closing = 0;
-            while ((got = gui_poll(&m)) > 0) {
-                if (m.type == MSG_KEY) {
-                    if (m.a == CTRL('V') && m.b == 1) { /* (chosen from what was copied lately) */
-                        paste(master);
-                        continue;
-                    }
-                    if (m.a > KEY_SWITCH_BACK) continue; /* (F1 and the like: text programs do not know them) */
-                    if ((m.d & MOD_CTRL) && !(m.d & MOD_ALT) && (m.a == '+' || m.a == '=' || m.a == '-' || m.a == '0')) {
-                        text_size(master, m.a == '0' ? CHAR_WIDTH : m.a == '-' ? cell_w - 1 : cell_w + 1);
-                        continue;
-                    }
-                    char key[5] = {(char)m.a}; /* (a character as UTF-8, an arrow as its byte) */
-                    int key_len = key_text(m.a, key);
-                    if (!key_len) key[0] = (char)m.a;
-                    if (back) { /* typing returns to the live screen */
-                        scroll_view(0);
-                        render();
-                    }
-                    if (sel_a >= 0) {
-                        drop_selection();
-                        render();
-                    }
-                    fd_write(master, key, key_len ? (size_t)key_len : 1);
-                } else if (m.type == MSG_WHEEL) {
-                    scroll_view(back - m.c * 3);
-                    render();
-                } else if (m.type == MSG_MOUSE) {
-                    /* Drag to select (the selection is copied when the button
-                       is let go); a right click pastes. */
-                    int pressed = m.c & ~buttons;
-                    buttons = m.c;
-                    if (pressed & MOUSE_LEFT) {
-                        drop_selection();
-                        sel_a = sel_b = cell_at(m.a, m.b);
-                        selecting = 1;
-                    } else if (selecting && (m.c & MOUSE_LEFT)) {
-                        int at = cell_at(m.a, m.b);
-                        if (at != sel_b) {
-                            mark_selection();
-                            sel_b = at;
-                            mark_selection(); /* (marks the rows between too) */
-                            render();
-                        }
-                    } else if (selecting) {
-                        selecting = 0;
-                        copy_selection();
-                    }
-                    if (pressed & MOUSE_RIGHT) paste(master);
-                } else if (m.type == MSG_DROP) {
-                    type_names(master);
-                } else if (m.type == MSG_CLOSE) {
-                    closing = 1;
-                } else if (m.type == MSG_FOCUS) {
-                    focused = m.a;
-                    render();
-                } else if (m.type == MSG_RESIZED && gui_resized(win, &m) == 0) {
-                    resize_grid(master);
-                    render();
-                }
-            }
-            if (got < 0 || closing) { /* the desktop has gone, or the window was closed */
-                window_closed = 1;
-                break;
-            }
-        }
-    }
-    /* A program run in its own window: keep its output on screen until it
-       has been read. */
-    if (for_program && !window_closed && child >= 0) {
-        int status = wait(child);
-        set_title(NULL);
-        fg = 0x6C7380;
-        say(cx ? "\n\n[" : "\n[");
-        say(base_title + 11);
-        if (status == 0) {
-            say(" finished]");
-        } else if (status == -1) {
-            say(" was stopped]");
-        } else if (status == CRASHED) {
-            say(" crashed: there is a report in /crashes]");
-        } else {
-            char code[16];
-            int k = 0, v = status < 0 ? -status : status;
-            do code[k++] = (char)('0' + v % 10);
-            while (v /= 10);
-            say(" exited with code ");
-            if (status < 0) put('-');
-            while (k) put((unsigned char)code[--k]);
-            say("]");
-        }
-        say("  Press any key to close this window.");
-        render();
-        gui_message m;
-        int got;
-        while ((got = gui_next(&m, -1)) >= 0) {
-            if (got > 0 && (m.type == MSG_KEY || m.type == MSG_CLOSE)) break;
+            int got = 0;
+            while (!closing && (got = gui_poll(&m)) > 0) message(&m);
+            if (got < 0) break; /* the desktop has gone */
         }
     }
     gui_window_close(win);
-    close(master); /* hangs up whatever is still running in it */
+    Pane *left[MAX_PANES];
+    for (int i = all_panes(left) - 1; i >= 0; i--) close(left[i]->master); /* hangs up whatever is still running */
     return 0;
 }

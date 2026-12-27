@@ -148,13 +148,20 @@ struct Services {
 }
 
 impl Services {
-    /// Start it, or start it again if it has ended; not if it keeps ending at once.
+    /// Start it, or start it again if it has ended. If it keeps ending at
+    /// once, only every minute.
     fn look_after(&mut self) {
-        if self.pid.is_some_and(sched::exists) || self.quick_exits >= 5 || crate::syscall::LEAVING.load(Ordering::SeqCst) {
+        if self.pid.is_some_and(sched::exists) || crate::syscall::LEAVING.load(Ordering::SeqCst) {
             return;
         }
         if self.pid.take().is_some() {
             self.quick_exits = if arch::ticks() < self.started + 5 * TICK_HZ { self.quick_exits + 1 } else { 0 };
+            if self.quick_exits == 5 {
+                crate::klog::write_fmt(format_args!("[services] {} keeps ending as soon as it starts: from now on it is tried once a minute\n", SERVICES_PROGRAM));
+            }
+        }
+        if self.quick_exits >= 5 && arch::ticks() < self.started + 60 * TICK_HZ {
+            return;
         }
         self.started = arch::ticks();
         let Some((file, image)) = exec::resolve(SERVICES_PROGRAM, "", exec::DEFAULT_PATH) else { return };
