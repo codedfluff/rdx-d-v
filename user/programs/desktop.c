@@ -109,23 +109,47 @@ static int quit;                            /* 1 log out, 2 restart, 3 shut down
 static u64 last_click_ms;                   /* for double clicks */
 static int last_click_x, last_click_y, last_click_what = -1;
 
-/* The part of the screen that needs drawing again. */
-static int dirty_x0, dirty_y0, dirty_x1, dirty_y1, dirty_any;
+/* The parts of the screen that need drawing again. Those that are close to
+   each other are put together: a little more to draw, but only once. */
+typedef struct {
+    int x0, y0, x1, y1;
+} Area;
+#define MOST_AREAS 12
+static Area dirty[MOST_AREAS + 1];
+static int dirty_count, plain_drawing; /* (plain_drawing: the way it was before, to compare: measure.c) */
+
+static i64 area_size(const Area *a) { return (i64)(a->x1 - a->x0) * (a->y1 - a->y0); }
+
+static Area area_both(const Area *a, const Area *b) {
+    Area c = {a->x0 < b->x0 ? a->x0 : b->x0, a->y0 < b->y0 ? a->y0 : b->y0, a->x1 > b->x1 ? a->x1 : b->x1, a->y1 > b->y1 ? a->y1 : b->y1};
+    return c;
+}
 
 static void touched(int x, int y, int w, int h) {
-    if (w <= 0 || h <= 0) return;
-    if (!dirty_any) {
-        dirty_x0 = x;
-        dirty_y0 = y;
-        dirty_x1 = x + w;
-        dirty_y1 = y + h;
-        dirty_any = 1;
-        return;
+    Area a = {x < 0 ? 0 : x, y < 0 ? 0 : y, x + w > screen.width ? screen.width : x + w, y + h > screen.height ? screen.height : y + h};
+    if (a.x1 <= a.x0 || a.y1 <= a.y0) return;
+    for (int i = 0; i < dirty_count; i++) {
+        Area both = area_both(&a, &dirty[i]);
+        i64 more = area_size(&both) - area_size(&a) - area_size(&dirty[i]);
+        if (more > 6000 && !plain_drawing) continue;
+        a = both; /* (it may touch others now) */
+        dirty[i] = dirty[--dirty_count];
+        i = -1;
     }
-    if (x < dirty_x0) dirty_x0 = x;
-    if (y < dirty_y0) dirty_y0 = y;
-    if (x + w > dirty_x1) dirty_x1 = x + w;
-    if (y + h > dirty_y1) dirty_y1 = y + h;
+    dirty[dirty_count++] = a;
+    if (dirty_count <= MOST_AREAS) return;
+    int p = 0, q = 1; /* the two that cost least together */
+    i64 least = -1;
+    for (int i = 0; i < dirty_count; i++)
+        for (int k = i + 1; k < dirty_count; k++) {
+            Area both = area_both(&dirty[i], &dirty[k]);
+            i64 more = area_size(&both) - area_size(&dirty[i]) - area_size(&dirty[k]);
+            if (least < 0 || more < least) least = more < 0 ? 0 : more, p = i, q = k;
+        }
+    a = area_both(&dirty[p], &dirty[q]);
+    dirty[q] = dirty[--dirty_count];
+    dirty[p] = dirty[--dirty_count]; /* (q is after p: neither is moved into the other) */
+    touched(a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0);
 }
 
 static void touch_taskbar(void) { touched(0, screen.height - TASKBAR_H, screen.width, TASKBAR_H); }
@@ -177,6 +201,7 @@ static void motion_away(int slot);
 static void motion_back(int slot);
 static void motion_close(int slot);
 static void note_leave(void); /* (sticky.c) */
+static void measure_size(const char *size); /* (measure.c) */
 static void files_begin(int slot, int count, int icon); /* (drop.c) */
 static void set_menu(int open);
 static void close_panel(void);
@@ -1697,7 +1722,6 @@ static void draw_lock(canvas *v, int ox, int oy) {
 static int locked_now(void) { return locked; }
 static int overview_now(void) { return overview; }
 
-/* Recompose the dirty part of the screen and copy it out. */
 /* Is the night light on now? */
 static int night_on(void) {
     int hour = (int)(local_time() / 3600 % 24);
@@ -1706,25 +1730,22 @@ static int night_on(void) {
 
 #include "desktop/magnify.c"
 
-static void redraw(void) {
-    if (!dirty_any) return;
-    int x0 = dirty_x0 < 0 ? 0 : dirty_x0, y0 = dirty_y0 < 0 ? 0 : dirty_y0;
-    int x1 = dirty_x1 > screen.width ? screen.width : dirty_x1;
-    int y1 = dirty_y1 > screen.height ? screen.height : dirty_y1;
-    dirty_any = 0;
-    if (x1 <= x0 || y1 <= y0) return;
-    /* A view of just the dirty part, so all drawing is clipped to it. */
+/* Everything on one part of the screen, from what is at `first` in `order`
+   on (-1: the background, too). */
+static void draw_area(int x0, int y0, int x1, int y1, int first) {
+    /* A view of just this part, so all drawing is clipped to it. */
     canvas v = {frame.pixels + (size_t)y0 * (size_t)frame.stride + x0, x1 - x0, y1 - y0, frame.stride};
     if (locked) { /* (nothing else shows) */
         draw_lock(&v, -x0, -y0);
-        show_part( x0, y0, x1 - x0, y1 - y0);
         return;
     }
-    blit(&v, 0, 0, &wallpaper, x0, y0, x1 - x0, y1 - y0);
-    draw_lit_icons(&v, -x0, -y0);
-    draw_gadgets(&v, -x0, -y0);
-    draw_stickies(&v, -x0, -y0);
-    for (int i = 0; i < window_count; i++)
+    if (first < 0) {
+        blit(&v, 0, 0, &wallpaper, x0, y0, x1 - x0, y1 - y0);
+        draw_lit_icons(&v, -x0, -y0);
+        draw_gadgets(&v, -x0, -y0);
+        draw_stickies(&v, -x0, -y0);
+    }
+    for (int i = first < 0 ? 0 : first; i < window_count; i++)
         if (shown(&windows[order[i]])) {
             if (!see_through && in_flight(order[i])) continue; /* (its picture is on the way) */
             if (!see_through && appearing[order[i]].since) {
@@ -1762,11 +1783,45 @@ static void redraw(void) {
     if (help_open) draw_help(&v, -x0, -y0);
     if (snipping) draw_snip(&v, -x0, -y0);
     draw_wait(&v, -x0, -y0);
-    show_part( x0, y0, x1 - x0, y1 - y0);
+}
+
+/* The same, but nothing that is behind the contents of a window is drawn:
+   the part a window covers is drawn from that window on, and what is left
+   around it by itself. `below`: only windows under this one are looked at. */
+static void draw_covered(Area a, int below) {
+    if (a.x1 <= a.x0 || a.y1 <= a.y0) return;
+    for (int i = below - 1; i >= 0 && !locked && !see_through && !plain_drawing; i--) {
+        const Window *w = &windows[order[i]];
+        if (!shown(w) || in_flight(order[i]) || appearing[order[i]].since || !w->content.pixels) continue;
+        int cw = w->w < w->content.width ? w->w : w->content.width, ch = w->h < w->content.height ? w->h : w->content.height;
+        Area in = {w->x > a.x0 ? w->x : a.x0, w->y > a.y0 ? w->y : a.y0, w->x + cw < a.x1 ? w->x + cw : a.x1, w->y + ch < a.y1 ? w->y + ch : a.y1};
+        if (in.x1 <= in.x0 || in.y1 <= in.y0) continue;
+        if (area_size(&in) < 40000 && area_size(&in) < area_size(&a)) continue; /* (not worth cutting it up) */
+        draw_area(in.x0, in.y0, in.x1, in.y1, i);
+        draw_covered((Area){a.x0, a.y0, a.x1, in.y0}, i);
+        draw_covered((Area){a.x0, in.y1, a.x1, a.y1}, i);
+        draw_covered((Area){a.x0, in.y0, in.x0, in.y1}, i);
+        draw_covered((Area){in.x1, in.y0, a.x1, in.y1}, i);
+        return;
+    }
+    draw_area(a.x0, a.y0, a.x1, a.y1, -1);
+}
+
+/* Recompose the parts of the screen that changed and copy them out. */
+static void redraw(void) {
+    Area now[MOST_AREAS + 1];
+    if (zoom > 100) /* (magnified, everything is shown again each time) */
+        for (; dirty_count > 1; dirty_count--) dirty[0] = area_both(&dirty[0], &dirty[dirty_count - 1]);
+    int count = dirty_count;
+    memcpy(now, dirty, sizeof(now));
+    dirty_count = 0;
+    for (int i = 0; i < count; i++) draw_covered(now[i], window_count);
+    for (int i = 0; i < count; i++) show_part(now[i].x0, now[i].y0, now[i].x1 - now[i].x0, now[i].y1 - now[i].y0);
 }
 
 static void touch_pointer(void);
 #include "desktop/play.c"
+#include "desktop/measure.c"
 
 /* The pointer, drawn straight onto the screen over everything. */
 static const char *ARROW[] = {
@@ -1908,8 +1963,6 @@ static void tell_hover(int x, int y) {
     if (slot >= 0) send_to(windows[slot].client, MSG_MOUSE, windows[slot].id, x - windows[slot].x, y - windows[slot].y, 0, NULL);
 }
 
-static int bar_lit; /* the pointer is on the taskbar */
-
 static void mouse_event(const input_event *e) {
     if (grab_mouse(e)) return;
     int x = e->x, y = e->y, now = (int)e->code & 7;
@@ -1917,6 +1970,7 @@ static void mouse_event(const input_event *e) {
     touch_pointer();
     /* Buttons light up under the pointer: redraw the title bars and the taskbar it crosses. */
     int before = window_at(pointer_x, pointer_y), after = window_at(x, y);
+    int bar_before = pointer_y >= work_height(), toast_before = toast_count && toast_at(pointer_x, pointer_y) >= 0;
     pointer_x = x;
     pointer_y = y;
     int edges;
@@ -1927,11 +1981,10 @@ static void mouse_event(const input_event *e) {
     if (after >= 0 && after != before) touch_title(&windows[after]);
     if (after >= 0) touch_title(&windows[after]);
     light_icon(&icon_lit, after < 0 && y < work_height() && !locked && !menu_open && !popup_open && !snipping ? icon_at(x, y) : -1);
-    if (toast_count && toast_at(x, y) >= 0) touch_toasts(); /* (the little cross, the buttons) */
+    if (toast_before || (toast_count && toast_at(x, y) >= 0)) touch_toasts(); /* (the little cross, the buttons) */
     if (clock_panel_open()) touch_panel();
     if (pressed) answer_left(); /* (a press on its line begins again) */
-    if (y >= work_height() || bar_lit) touch_taskbar(); /* (its buttons light up too) */
-    bar_lit = y >= work_height();
+    if (y >= work_height() || bar_before) touch_taskbar(); /* (its buttons light up too) */
     if (pressed) hide_tip();
     if (locked) {
         if (pressed && !lock_has_password) unlock();
@@ -2237,6 +2290,8 @@ static int boot_says_text(void) {
 int main(int argc, char **argv) {
     int itself = argc > 1 && !strcmp(argv[1], "--itself"), again = argc > 1 && !strcmp(argv[1], "--again");
     if (itself) argc--, argv++;
+    int measure = itself && argc > 1 && !strcmp(argv[1], "--measure"); /* (measure.c) */
+    if (measure) argc--, argv++;
     int boot = argc > 1 && strcmp(argv[1], "--boot") == 0;
     if (boot) {
         if (boot_says_text()) return 0;
@@ -2259,6 +2314,10 @@ int main(int argc, char **argv) {
         return boot ? 0 : 1;
     }
     proc_nice_set(0, -5); /* (what it starts does not get this) */
+    if (measure && argc > 1 && argv[1][0] >= '1' && argv[1][0] <= '9') {
+        measure_size(argv[1]);
+        argc--, argv++;
+    }
     setenv("RDX_DESKTOP", "1"); /* (so the shells in its terminals do not start another) */
     frame = canvas_new(screen.width, screen.height);
     load_settings();
@@ -2288,13 +2347,16 @@ int main(int argc, char **argv) {
         if (gui_setting("toured", seen, sizeof(seen)) != 0 && file_stat(USES_FILE, NULL, NULL) < 0) launch("tour");
     }
 
+    gfx_helpers(cpu_count() > 4 ? 3 : cpu_count() - 1);
     finder_start();
+    if (measure) measure_start();
     u64 last_second = time_now();
     input_event batch[64];
     while (!quit || unsaved_work()) {
         leave_tick();
         if (quit) continue;
         int moving = motion_tick();
+        if (measure && measure_tick()) quit = 1;
         if (!blanked) {
             redraw();
             draw_pointer();

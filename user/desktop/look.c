@@ -54,6 +54,13 @@ static unsigned gloss(unsigned white) {
     return (255 - (255 - (white >> 24)) * 2 / 5) << 24 | (white & 0xFFFFFF);
 }
 
+typedef struct {
+    canvas *v;
+    int x, y, w, h, ox, oy, r, corners, x0, x1;
+    unsigned top, bottom;
+} glass_rows;
+static void glass_some(void *what, int y0, int y1);
+
 static void draw_glass(canvas *v, int x, int y, int w, int h, int ox, int oy, int r, int corners, unsigned top, unsigned bottom) {
     top = glass_tint(top);
     bottom = glass_tint(bottom);
@@ -63,6 +70,15 @@ static void draw_glass(canvas *v, int x, int y, int w, int h, int ox, int oy, in
     if (y0 < 0) y0 = 0;
     if (x1 > screen.width) x1 = screen.width;
     if (y1 > screen.height) y1 = screen.height;
+    glass_rows g = {v, x, y, w, h, ox, oy, r, corners, x0, x1, top, bottom};
+    gfx_rows(glass_some, &g, y0, y1, x1 - x0);
+}
+
+static void glass_some(void *what, int y0, int y1) {
+    const glass_rows *q = what;
+    canvas *v = q->v;
+    int x = q->x, y = q->y, w = q->w, h = q->h, ox = q->ox, oy = q->oy, r = q->r, corners = q->corners, x0 = q->x0, x1 = q->x1;
+    unsigned top = q->top, bottom = q->bottom;
     for (int j = y0; j < y1; j++) {
         int at = (j - y) * 256 / (h > 1 ? h - 1 : 1);
         unsigned keep = ((top >> 24) * (unsigned)(256 - at) + (bottom >> 24) * (unsigned)at) >> 8, rb = 0, g = 0;

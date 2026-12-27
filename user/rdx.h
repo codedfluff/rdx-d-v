@@ -256,6 +256,13 @@ void draw_text_scaled(canvas *c, int x, int y, const char *text, int scale, unsi
 void draw_glyphs(canvas *c, int x, int y, const char *text, int len, int cell, unsigned color, int flags);
 #define CHAR_WIDTH 8
 #define CHAR_HEIGHT 16
+/* Have so many threads help with what is large (a program says so once, at
+   its start; the usual is none). gfx_rows does work(what, from, to) for all
+   rows, shared out if there are helpers and it is worth it; width: how many
+   pixels a row has. The parts must not depend on each other. */
+void gfx_helpers(int count);
+void gfx_alone(int on);                         /* do without them for now, to compare */
+void gfx_rows(void (*work)(void *what, int from, int to), void *what, int from, int to, int width);
 /* Copy part of one canvas onto another. */
 void blit(canvas *dst, int dx, int dy, const canvas *src, int sx, int sy, int w, int h);
 /* Copy part of a canvas (which covers the whole screen) to the same place

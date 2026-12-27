@@ -291,6 +291,102 @@ void draw_glyphs(canvas *c, int x, int y, const char *text, int len, int cell, u
     }
 }
 
+/* ---- helpers for large pictures ----
+
+   A piece of work is cut into parts. Which part is next is in one number,
+   together with which piece of work it is and how many parts it has, so that
+   a helper that comes late can never take a part of the wrong one. Helpers
+   look for more for a moment before they go to sleep: often it comes at once. */
+
+#define ROWS_WORTH 120000 /* pixels: less is done faster alone */
+#define COPY_EASY 8       /* (just copying is that much less work, and it is the memory that limits it) */
+
+static struct {
+    void (*work)(void *, int, int);
+    void *what;
+    int from, to;
+    volatile u64 ticket;        /* the piece << 40 | its parts << 20 | the next one */
+    volatile int pieces, done, asleep, waiting, busy;
+    int helpers, alone;
+} rows;
+
+static int rows_part(void) { /* do one; 0: there is none left */
+    u64 t = __atomic_load_n(&rows.ticket, __ATOMIC_ACQUIRE);
+    int parts = (int)(t >> 20 & 0xFFFFF), next = (int)(t & 0xFFFFF);
+    if (next >= parts) return 0;
+    if (!__atomic_compare_exchange_n(&rows.ticket, &t, t + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+    int all = rows.to - rows.from; /* (nobody changes these before this part is done) */
+    rows.work(rows.what, rows.from + (int)((i64)all * next / parts), rows.from + (int)((i64)all * (next + 1) / parts));
+    if (__atomic_add_fetch(&rows.done, 1, __ATOMIC_SEQ_CST) == parts && __atomic_load_n(&rows.waiting, __ATOMIC_SEQ_CST)) word_wake(&rows.done, 1);
+    return 1;
+}
+
+static void rows_helper(void *unused) {
+    (void)unused;
+    for (;;) {
+        int seen = __atomic_load_n(&rows.pieces, __ATOMIC_SEQ_CST);
+        while (rows_part()) {}
+        int more = 0;
+        for (int i = 0; i < 400 && !more; i++) {
+            __asm__ volatile("pause");
+            more = __atomic_load_n(&rows.pieces, __ATOMIC_ACQUIRE) != seen;
+        }
+        if (more) continue;
+        __atomic_add_fetch(&rows.asleep, 1, __ATOMIC_SEQ_CST);
+        word_wait(&rows.pieces, seen, -1);
+        __atomic_sub_fetch(&rows.asleep, 1, __ATOMIC_SEQ_CST);
+    }
+}
+
+void gfx_helpers(int count) {
+    while (rows.helpers < count && rows.helpers < 8 && thread_create(rows_helper, NULL) >= 0) rows.helpers++;
+}
+
+void gfx_alone(int on) { rows.alone = on; }
+
+void gfx_rows(void (*work)(void *, int, int), void *what, int from, int to, int width) {
+    if (to <= from) return;
+    if (!rows.helpers || rows.alone || to - from < 8 || (i64)(to - from) * width < ROWS_WORTH || __atomic_exchange_n(&rows.busy, 1, __ATOMIC_ACQUIRE)) {
+        work(what, from, to);
+        return;
+    }
+    int parts = (rows.helpers + 1) * 3;
+    if (parts > to - from) parts = to - from;
+    rows.work = work, rows.what = what, rows.from = from, rows.to = to;
+    rows.done = 0;
+    u64 piece = (rows.ticket >> 40) + 1;
+    __atomic_store_n(&rows.ticket, piece << 40 | (u64)parts << 20, __ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&rows.pieces, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&rows.asleep, __ATOMIC_SEQ_CST)) word_wake(&rows.pieces, rows.helpers);
+    while (rows_part()) {}
+    for (int i = 0; i < 4000 && __atomic_load_n(&rows.done, __ATOMIC_ACQUIRE) < parts; i++) __asm__ volatile("pause");
+    __atomic_store_n(&rows.waiting, 1, __ATOMIC_SEQ_CST);
+    for (int d; (d = __atomic_load_n(&rows.done, __ATOMIC_SEQ_CST)) < parts;) word_wait(&rows.done, d, 2000);
+    __atomic_store_n(&rows.waiting, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&rows.busy, 0, __ATOMIC_RELEASE);
+}
+
+typedef struct {
+    unsigned *to;
+    const unsigned *from;
+    int to_stride, from_stride, w;
+} copy_rows;
+
+static void copy_some(void *what, int from, int to) {
+    const copy_rows *c = what;
+    for (int row = from; row < to; row++)
+        memcpy(c->to + (size_t)row * (size_t)c->to_stride, c->from + (size_t)row * (size_t)c->from_stride, (size_t)c->w * 4);
+}
+
+static void swap_some(void *what, int from, int to) { /* (the screen has red and blue the other way round) */
+    const copy_rows *c = what;
+    for (int row = from; row < to; row++) {
+        unsigned *out = c->to + (size_t)row * (size_t)c->to_stride;
+        const unsigned *in = c->from + (size_t)row * (size_t)c->from_stride;
+        for (int i = 0; i < c->w; i++) out[i] = (in[i] & 0xFF00) | (in[i] >> 16 & 0xFF) | (in[i] & 0xFF) << 16;
+    }
+}
+
 void blit(canvas *dst, int dx, int dy, const canvas *src, int sx, int sy, int w, int h) {
     /* Clip against the source, then the destination. */
     if (sx < 0) { w += sx; dx -= sx; sx = 0; }
@@ -302,26 +398,16 @@ void blit(canvas *dst, int dx, int dy, const canvas *src, int sx, int sy, int w,
     if (dx + w > dst->width) w = dst->width - dx;
     if (dy + h > dst->height) h = dst->height - dy;
     if (w <= 0 || h <= 0) return;
-    for (int row = 0; row < h; row++)
-        memcpy(dst->pixels + (size_t)(dy + row) * (size_t)dst->stride + dx,
-               src->pixels + (size_t)(sy + row) * (size_t)src->stride + sx, (size_t)w * 4);
+    copy_rows c = {dst->pixels + (size_t)dy * (size_t)dst->stride + dx, src->pixels + (size_t)sy * (size_t)src->stride + sx, dst->stride, src->stride, w};
+    if (dst->pixels == src->pixels) copy_some(&c, 0, h); /* (within itself: in order) */
+    else gfx_rows(copy_some, &c, 0, h, w / COPY_EASY);
 }
 
 void present(const display_info *screen, const canvas *c, int x, int y, int w, int h) {
     canvas target = screen_canvas(screen);
     if (!clip(&target, &x, &y, &w, &h) || !clip(c, &x, &y, &w, &h)) return;
-    for (int row = y; row < y + h; row++) {
-        unsigned *to = screen->pixels + (size_t)row * (size_t)screen->stride + x;
-        const unsigned *from = c->pixels + (size_t)row * (size_t)c->stride + x;
-        if (screen->format == 0) {
-            memcpy(to, from, (size_t)w * 4);
-        } else {
-            for (int i = 0; i < w; i++) {
-                unsigned v = from[i];
-                to[i] = (v & 0xFF00) | (v >> 16 & 0xFF) | (v & 0xFF) << 16;
-            }
-        }
-    }
+    copy_rows r = {screen->pixels + (size_t)y * (size_t)screen->stride + x, c->pixels + (size_t)y * (size_t)c->stride + x, screen->stride, c->stride, w};
+    gfx_rows(screen->format == 0 ? copy_some : swap_some, &r, 0, h, screen->format == 0 ? w / COPY_EASY : w);
 }
 
 canvas screen_canvas(const display_info *screen) {
@@ -745,9 +831,24 @@ char *strcpy(char *dst, const char *src) {
     return dst;
 }
 
+typedef long long block16 __attribute__((vector_size(16), may_alias));
+typedef struct __attribute__((packed, may_alias)) {
+    block16 b;
+} block16_any; /* (anywhere) */
+
 void *memcpy(void *dst, const void *src, size_t n) {
     unsigned char *d = dst;
     const unsigned char *s = src;
+    /* 64 bytes at a time, written where multiples of 16 are. ("rep movs" is
+       as fast for whole pages, but ten times slower for rows of pictures
+       that begin at an odd place.) */
+    if (n >= 128) {
+        while ((size_t)d & 15) *d++ = *s++, n--;
+        for (; n >= 64; n -= 64, d += 64, s += 64) {
+            block16 a = ((const block16_any *)s)[0].b, b = ((const block16_any *)s)[1].b, c = ((const block16_any *)s)[2].b, e = ((const block16_any *)s)[3].b;
+            ((block16 *)d)[0] = a, ((block16 *)d)[1] = b, ((block16 *)d)[2] = c, ((block16 *)d)[3] = e;
+        }
+    }
     while (n--) *d++ = *s++;
     return dst;
 }
@@ -755,6 +856,7 @@ void *memcpy(void *dst, const void *src, size_t n) {
 void *memmove(void *dst, const void *src, size_t n) {
     unsigned char *d = dst;
     const unsigned char *s = src;
+    if (d + n <= s || s + n <= d) return memcpy(dst, src, n);
     if (d < s) {
         while (n--) *d++ = *s++;
     } else {

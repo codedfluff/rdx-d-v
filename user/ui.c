@@ -125,16 +125,36 @@ int ui_corner(int px, int py, int w, int h, int r) {
     return in >= 1 ? 255 : in <= 0 ? 0 : (int)(in * 255);
 }
 
+typedef struct {
+    canvas *c;
+    int x, y, w, h, r;
+    unsigned top, bottom;
+} box_rows;
+static void box_some(void *what, int y0, int y1);
+
 void ui_box(canvas *c, int x, int y, int w, int h, int r, unsigned top, unsigned bottom) {
     if (r * 2 > w) r = w / 2;
     if (r * 2 > h) r = h / 2;
-    int x0 = x < 0 ? 0 : x, x1 = x + w > c->width ? c->width : x + w;
     int y0 = y < 0 ? 0 : y, y1 = y + h > c->height ? c->height : y + h;
+    box_rows b = {c, x, y, w, h, r, top, bottom};
+    gfx_rows(box_some, &b, y0, y1, x + w > c->width ? c->width - (x < 0 ? 0 : x) : x < 0 ? x + w : w);
+}
+
+static void box_some(void *what, int y0, int y1) {
+    const box_rows *b = what;
+    const canvas *c = b->c;
+    int x = b->x, y = b->y, w = b->w, h = b->h, r = b->r;
+    int x0 = x < 0 ? 0 : x, x1 = x + w > c->width ? c->width : x + w;
     for (int j = y0; j < y1; j++) {
-        unsigned color = between(top, bottom, j - y, h - 1), alpha = 255 - (color >> 24);
+        unsigned color = between(b->top, b->bottom, j - y, h - 1), alpha = 255 - (color >> 24);
         unsigned *row = c->pixels + (size_t)j * (size_t)c->stride;
         int round = j - y < r || j - y >= h - r;
         color &= 0xFFFFFF;
+        if (!round) {
+            if (alpha >= 255) for (int i = x0; i < x1; i++) row[i] = color;
+            else for (int i = x0; i < x1; i++) row[i] = over(row[i], color, alpha);
+            continue;
+        }
         for (int i = x0; i < x1; i++) {
             unsigned a = alpha;
             if (round && (i - x < r || i - x >= w - r)) a = a * (unsigned)ui_corner(i - x, j - y, w, h, r) / 255;
@@ -153,7 +173,7 @@ void ui_frame(canvas *c, int x, int y, int w, int h, int r, unsigned color) {
         unsigned *row = c->pixels + (size_t)j * (size_t)c->stride;
         for (int i = x0; i < x1; i++) {
             int px = i - x;
-            if (!edge && px == 1 && x + w - 1 > i) { /* (the middle of a side: only its two ends) */
+            if (!edge && px >= 1 && x + w - 1 > i) { /* (between the two sides: nothing; the left one may be out of sight) */
                 i = x + w - 2;
                 continue;
             }

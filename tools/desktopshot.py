@@ -60,8 +60,8 @@ if os.path.dirname(prefix):
 steps = sys.argv[2:]
 
 proc = subprocess.Popen([
-    qemu, "-machine", "q35", "-cpu", "max", "-m", os.environ.get("SHOT_MEM", "1G"), "-smp", "2",
-    ] + sum([["-accel", a] for a in os.environ.get("RDX_ACCEL", "whpx,tcg").split(",")], []) + [
+    qemu, "-machine", "q35", "-cpu", "max", "-m", os.environ.get("SHOT_MEM", "1G"), "-smp", os.environ.get("RDX_CPUS", "2"),
+    ] + (["-vga", "none", "-device", "VGA,edid=on,vgamem_mb=64,xres=%s,yres=%s" % tuple(os.environ["SHOT_SCREEN"].split("x"))] if os.environ.get("SHOT_SCREEN") else []) + sum([["-accel", a] for a in os.environ.get("RDX_ACCEL", "whpx,tcg").split(",")], []) + [
     "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}",
     "-drive", f"format=raw,file=fat:rw:{ESP}",
     ] + (

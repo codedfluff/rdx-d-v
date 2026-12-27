@@ -78,6 +78,12 @@ static void show_magnified(void) {
     }
 }
 
+static void show_warm(void *what, int from, int to) {
+    const int *part = what;
+    for (int row = from; row < to; row++)
+        show_row(screen.pixels + (size_t)row * (size_t)screen.stride + part[0], frame.pixels + (size_t)row * (size_t)frame.stride + part[0], part[1], 1);
+}
+
 /* Copy part of the frame to the screen. */
 static void show_part(int x, int y, int w, int h) {
     share_part(x, y, w, h);
@@ -89,6 +95,6 @@ static void show_part(int x, int y, int w, int h) {
         present(&screen, &frame, x, y, w, h);
         return;
     }
-    for (int row = y; row < y + h; row++)
-        show_row(screen.pixels + (size_t)row * (size_t)screen.stride + x, frame.pixels + (size_t)row * (size_t)frame.stride + x, w, 1);
+    int part[2] = {x, w};
+    gfx_rows(show_warm, part, y, y + h, w);
 }

@@ -1528,8 +1528,17 @@ try:
 
     if "apps" in PARTS:
         if ALONE:
-            start_qemu()
+            start_qemu(memory="768M")
             check("boots to shell prompt", wait_for("rdx> ", 60))
+        # Drawing only what can be seen, by several processors, gives the same
+        # picture as drawing everything (also as if the screen were 4K).
+        at = len(log)
+        done = run("desktop --measure 3840x2160 files terminal calendar", "the same picture\r\n", 60) and wait_for("rdx> ", 20)
+        took = {name.strip(): (int(a), int(b)) for name, a, b in re.findall(r"^([a-z][a-z, ]+?) +(\d+) +(\d+)\r?$", log[at:], re.M)}
+        print("drawing at 4K, us (plain, now):", took)
+        check("the desktop draws only what can be seen, and the picture is the same", done and len(took) == 4)
+        check("...a whole 4K screen in less than a sixtieth of a second", took.get("the whole screen", (0, 99999))[1] < 16667)
+        check("...and what is in a window in much less", took.get("what is in a window", (0, 99999))[1] < 4000)
         # Notes: written in the program, seen and ticked off on the desktop, and the other way round.
         # (The one on the desktop is from before there could be several.)
         run("mkdir -p ~/Documents; printf 'Shopping\\n[ ] milk\\n[ ] bread\\n' > '/Documents/Desktop note.txt'; echo 'gadgets=note 700 200' >> ~/desktop.cfg", "rdx> ")
