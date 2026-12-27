@@ -484,6 +484,57 @@ static void fuzz_sheet(const unsigned char *d, size_t n) {
     free(s);
 }
 
+#define Words DocWords /* (pages of a PDF have Words, too) */
+#include "words.h"
+#undef Words
+
+/* Documents. First byte 0: text, 1: HTML, 2: the parts of a .docx, put
+   together here, each after a 0; else: a .docx as it is. */
+static void fuzz_words(const unsigned char *d, size_t n) {
+    const char *why = "";
+    size_t len;
+    DocWords *w = NULL;
+    if (n < 2) return;
+    if (d[0] == 0) w = words_from_text((const char *)d + 1, n - 1);
+    else if (d[0] == 1) w = words_from_html((const char *)d + 1, n - 1);
+    else if (d[0] == 2) {
+        static const char *const PARTS[] = {"word/document.xml", "word/_rels/document.xml.rels", "word/styles.xml", "word/numbering.xml", "word/header1.xml", "word/footer1.xml", "word/media/image1.png"};
+        ZipOut z = {0};
+        char *s = malloc(n);
+        memcpy(s, d + 1, n - 1), s[n - 1] = 0;
+        for (size_t i = 0, at = 0; i < 7 && at < n - 1; i++) { size_t m = strlen(s + at); zip_put(&z, PARTS[i], s + at, m), at += m + 1; }
+        unsigned char *zip = zip_done(&z, &len);
+        if (zip) w = words_from_docx(zip, len, &why);
+        free(zip), free(s);
+    } else {
+        unsigned char *copy = malloc(n);
+        memcpy(copy, d + 1, n - 1);
+        w = words_from_docx(copy, n - 1, &why), free(copy);
+    }
+    if (!w) return;
+    for (int round = 0; round < 2; round++) {
+        words_lay_out(w);
+        for (int i = 0; i < w->line_count && i < 300; i++) { WordRun r; for (int at = 0; words_run(w, &w->lines[i], &at, &r);) if (r.len) look(r.text, (size_t)r.len); words_at_x(w, &w->lines[i], 100); }
+        for (int i = 0; i < w->picture_count && i < 3; i++) words_pixels(w, i + 1);
+        char *t = words_to_text(w, (WordPlace){0, 0}, words_end(w), &len), *h = words_to_html(w, (WordPlace){0, 0}, words_end(w), 1, &len);
+        if (!t || !h) __builtin_trap();
+        if (!round) { DocWords *v = words_from_html(h, len); words_free(v); }
+        free(t), free(h);
+        if (round) break;
+        /* some changes, and back */
+        WordPlace a = {w->count / 3, 0}, b = {w->count * 2 / 3, 0}, end = words_end(w);
+        DocWords *part = words_part(w, a, end);
+        words_step(w, 0), words_delete(w, &a, b), words_step(w, 0), words_put(w, &a, part), words_step(w, 0), words_table_new(w, &a, 2, 3);
+        for (int i = 0; i < 3 && w->table_count; i++) { int has = 0; for (int k = 0; k < w->count; k++) has |= w->paras[k].table == w->table_count; if (has) words_table_col(w, w->table_count, 0, i ? -1 : 1), words_table_row(w, w->table_count, 0, i & 1 ? -1 : 1); }
+        words_free(part), words_lay_out(w);
+        while (words_undo(w, -1, &a)) ;
+    }
+    unsigned char *x = words_to_docx(w, &len); /* (written, it has to be readable) */
+    DocWords *again = x ? words_from_docx(x, len, &why) : NULL;
+    if (x && !again) __builtin_trap();
+    free(x), words_free(again), words_free(w);
+}
+
 /* What a server sends over a WebSocket: its first lines (before a 0), then
    frames, which come in pieces of any size and must read the same as in one. */
 static void fuzz_socket(const unsigned char *d, size_t n) {
@@ -696,6 +747,6 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size) {
     guard_try(data, size);
     TARGET(data, size);
     guard_done();
-    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound, (void)fuzz_pdf, (void)fuzz_sheet, (void)fuzz_socket, (void)fuzz_glsl, (void)fuzz_gl;
+    (void)fuzz_image, (void)fuzz_inflate, (void)fuzz_brotli, (void)fuzz_x509, (void)fuzz_mp4, (void)fuzz_h264, (void)fuzz_aac, (void)fuzz_pattern, (void)fuzz_package, (void)fuzz_screen, (void)fuzz_sound, (void)fuzz_pdf, (void)fuzz_sheet, (void)fuzz_words, (void)fuzz_socket, (void)fuzz_glsl, (void)fuzz_gl;
     return 0;
 }

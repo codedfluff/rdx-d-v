@@ -106,7 +106,7 @@ What's in it:
     the Trash and the desktop (Ctrl copies; resting on a taskbar button
     brings its window up; Esc lets go);
   - apps: terminal, file manager, web browser, text editor, paint,
-    calculator (sums as written, whole numbers for programmers, graphs, units), a spreadsheet (200 functions, charts, .xlsx and .csv), sound recorder, Mines, Solitaire, Blocks, Doom, a clock with alarms, a music player (library, playlists, covers, equalizer; MP3, FLAC, Ogg Vorbis, M4A), a PDF viewer (own renderer: search, copying, contents, links, locked files), a media player, system
+    calculator (sums as written, whole numbers for programmers, graphs, units), a word processor (.docx, tables, pictures, PDF), a spreadsheet (200 functions, charts, .xlsx and .csv), sound recorder, Mines, Solitaire, Blocks, Doom, a clock with alarms, a music player (library, playlists, covers, equalizer; MP3, FLAC, Ogg Vorbis, M4A), a PDF viewer (own renderer: search, copying, contents, links, locked files), a media player, system
     monitor and image viewer.
 - **Sound:** an Intel HD Audio driver with a mixer, so several programs can
   play at once, each with a volume of its own; recording from the microphone

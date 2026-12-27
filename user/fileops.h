@@ -21,6 +21,9 @@ i64 tree_size(const char *path, int *files);
 /* Make `path` one where nothing is yet: "a.txt" becomes "a (2).txt" and so
    on. path has PATH_ROOM bytes. */
 void path_make_free(char *path);
+/* Write a file so that the old one stays whole until the new one is there:
+   beside it first, then in its place. 0, or -1. */
+int file_put(const char *path, const void *data, size_t len);
 /* The part of a path after the last slash. */
 const char *path_name(const char *path);
 

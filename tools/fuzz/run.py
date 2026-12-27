@@ -23,6 +23,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import zipfile
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,7 +34,7 @@ FOUND = os.path.join(HERE, "found")
 LLVM = os.environ.get("LLVM", r"C:\Program Files\LLVM\bin")
 CLANG = os.path.join(LLVM, "clang.exe")
 # target: longest input
-TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000, "pdf": 6000, "sheet": 6000, "socket": 700, "glsl": 3000, "gl": 1200,
+TARGETS = {"image": 6000, "inflate": 3000, "brotli": 3000, "x509": 6000, "mp4": 6000, "h264": 6000, "aac": 3000, "pattern": 200, "package": 5000, "ics": 1500, "vcf": 1500, "index": 2000, "screen": 3000, "sound": 8000, "pdf": 6000, "sheet": 6000, "words": 6000, "socket": 700, "glsl": 3000, "gl": 1200,
            "html": 3000, "css": 2000, "js": 1500, "svg": 2000, "font": 60000, "jsparse": 5000, "regex": 150}
 BROWSER = ("html", "css", "js", "svg", "font", "jsparse", "regex")  # (browser.c here; the others are in targets.c)
 WORDY = ("glsl", "html", "css", "js", "svg", "jsparse", "regex")
@@ -442,6 +444,21 @@ def seeds_sheet():
         '<worksheet><sheetViews><sheetView><pane xSplit="1" ySplit="2" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="2" width="12"/></cols><sheetData><row r="1" ht="20" customHeight="1"><c r="A1" t="s" s="0"><v>0</v></c><c r="B1"><f t="shared" si="0" ref="B1:B2">A2+N</f><v>1</v></c></row><row r="2"><c r="A2"><v>2.5</v></c><c r="B2"><f t="shared" si="0"/></c><c r="C2" t="str"><f>X(1)</f><v>q</v></c></row></sheetData><mergeCells><mergeCell ref="A3:B4"/></mergeCells><drawing r:id="r1"/></worksheet>',
         rel(1, "../drawings/drawing1.xml"), '<wsDr><twoCellAnchor><from><col>3</col><row>1</row></from><to><col>9</col><row>12</row></to><chart r:id="r1"/></twoCellAnchor></wsDr>', rel(1, "../charts/chart1.xml"),
         "<chartSpace><chart><title><t>T</t></title><plotArea><lineChart><ser><cat><f>A!$A$1:$A$2</f></cat><val><f>A!$B$1:$B$2</f></val></ser></lineChart></plotArea></chart></chartSpace>", '<theme><clrScheme><accent1><srgbClr val="123456"/></accent1></clrScheme></theme>']).encode())
+    return out
+
+
+def seeds_words():
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import mkdoc
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "a.docx")
+        mkdoc.foreign(path)
+        whole = open(path, "rb").read()
+        with zipfile.ZipFile(path) as z:
+            parts = [z.read(n) for n in ("word/document.xml", "word/_rels/document.xml.rels", "word/styles.xml", "word/numbering.xml", "word/header1.xml", "word/footer1.xml")]
+    out = [b"\3" + whole, b"\2" + b"\0".join(parts), b"\0One two\n\n- three\tfour \xc3\xa4\xe4\xb8\xad\n", b"\2<w:document><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:gridSpan w:val='3'/></w:tcPr></w:tc></w:tr><w:tr/></w:tbl></w:body></w:document>\0"]
+    out += [b"\1" + s for s in (b"<h1>A</h1><p style='text-align:center'>b <b>c</b><i style='color:#ff0000;font-size:14pt'>d</i><br>e<a href='http://x/'>l</a></p><ul><li>1<ul><li>2</ul></ul><ol><li>3</ol>",
+                                 b"<table border=0><tr><th colspan=2 style='background:#aabbcc'>h</th></tr><tr><td>1<td><p>2</p><p>3</p><table><tr><td>4</table></td></tr></table>after<pre>a\n b</pre>")]
     return out
 
 

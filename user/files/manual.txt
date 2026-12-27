@@ -1554,6 +1554,20 @@ the name of the account that is working here ("system" where there are none)
 create or replace a file with one line of text.
 Usage: write <file> <text...>
 
+#### writer
+a word processor: formatted text on pages, with pictures, tables,
+lists and links. Opens and saves .docx, .html and .txt, prints to .pdf.
+
+  writer [FILE]                    the window
+  writer --text FILE               prints only its text
+  writer --convert FROM TO         .docx, .html, .txt; TO may be a .pdf
+
+Ctrl+B, I, U make text bold, slanted, underlined; Ctrl+1, 2, 3 headings,
+Ctrl+0 plain text. "- " or "1. " at the beginning of a line starts a
+list, Tab goes deeper. Ctrl+Enter begins a page, Ctrl+K makes a link
+(Ctrl and a click opens it), Ctrl+F finds, Ctrl+H replaces, Ctrl+P
+prints. Drag a picture's corner to size it, a table's line to move it.
+
 #### ws
 talk with a web server over a WebSocket.
 Usage: ws [-n COUNT] [-q] <url> [message...]

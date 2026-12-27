@@ -23,6 +23,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import doomlevel  # noqa: E402
 import mkpkg  # noqa: E402
+import mkdoc  # noqa: E402
 import mktable  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "shtests"))
 import make as shtests  # noqa: E402
@@ -95,6 +96,7 @@ if "apps" in PARTS:
 SOUNDS_LOUD = [2733, 3029, 3056, 3031, 2729]  # (what play says of them: how loud they are on the whole)
 FORMULAS = mktable.formulas(os.path.join(TEST_ESP, "bin", "formulas.xlsx"))
 mktable.foreign(os.path.join(TEST_ESP, "bin", "foreign.xlsx"))
+mkdoc.foreign(os.path.join(TEST_ESP, "bin", "foreign.docx"))
 with open(os.path.join(TEST_ESP, "bin", "desktop.cfg"), "w", newline="\n") as f:
     f.write("toured=1\n")  # (no welcome window over what is tested)
 for name in ["hello", "primes", "wc", "uniq"]:
@@ -1774,6 +1776,38 @@ try:
         wait_for("rdx> ", 5)
         check("spreadsheet by keyboard: a formula by pointing, filled down, taken back, saved",
               run("sheet --csv /w.xlsx", "9,18") and wait_for("rdx> ", 5) and "\n5,10\n7,14\n9,18\n" in log[-400:].replace("\r", ""))
+        # The word processor by keyboard: a heading, bold letters, a list that ends, taking back, a table, saving.
+        run('desktop "writer /w.docx"', "desktop: running on a", 15)
+        time.sleep(4.0)
+        tap("ctrl-1")
+        type_keys("heading\r")
+        tap("ctrl-b")
+        type_keys("fat")
+        tap("ctrl-b")
+        type_keys(" thin\r- one\rtwo\r\rgone")
+        time.sleep(0.3)
+        tap("ctrl-z")
+        time.sleep(0.3)
+        type_keys("end\r")
+        click_at(446, 86)
+        time.sleep(0.5)
+        tap("down")
+        tap("ret")
+        time.sleep(0.5)
+        type_keys("a\tb\tc\td\te")
+        time.sleep(0.3)
+        tap("ctrl-s")
+        time.sleep(1.5)
+        tap("alt-f4")
+        time.sleep(1.0)
+        click_at(38, 783)
+        type_keys("log out\r")
+        wait_for("desktop: logged out", 10)
+        wait_for("rdx> ", 5)
+        begin = len(log)
+        check("word processor by keyboard: heading, bold, a list, taken back, a table with a new row, saved",
+              run("writer --convert /w.docx /w.html; cat /w.html; echo 'THE' END", "THE END\r\n", 10) and wait_for("rdx> ", 5)
+              and (lambda s: all(x in s for x in ("<h1>heading</h1>", "<p><b>fat</b> thin</p>", "<ul><li>one</li>", "<li>two</li>", "<p>end</p>", "<td><p>a</p>", "<td><p>e</p>")) and "gone" not in s and s.count("<tr>") == 3)(log[begin:]))
         # Sound files of every kind: decoded, gone about in, found, played one after the other.
         check("MP3, FLAC, Ogg Vorbis and M4A are decoded, and gone about in to the sample",
               run("play -check snd1.mp3 snd2.flac snd3.ogg snd4.m4a snd5.mp3", "snd5.mp3: MP3, 26460 samples, loudness", 30) and wait_for("all right", 5) and wait_for("rdx> ", 5)
@@ -1830,6 +1864,12 @@ try:
               and log[begin:].replace("\r", "").count("\n".join(mktable.FOREIGN)) == 2
               and run("printf 'a;b\\n1,5;\"x;y\"\\n007;50%%\\n' > /t.csv; sheet --convert /t.csv /t.xlsx; sheet --csv /t.xlsx", '007,50%') and wait_for("rdx> ", 5)
               and run("sheet --calc '=SUM('", "sheet: The formula is not finished") and wait_for("rdx> ", 5))
+        begin = len(log)
+        check("word processor: a file of another program, saved and opened again; as PDF; a damaged one",
+              run("writer --text /foreign.docx; writer --convert /foreign.docx /own.docx; writer --text /own.docx; echo 'THE' END", "THE END\r\n", 20) and wait_for("rdx> ", 5)
+              and log[begin:].replace("\r", "").count("\n".join(mkdoc.FOREIGN)) == 2
+              and run("writer --convert /own.docx /own.pdf; pdf --text /own.pdf", "in a control", 20) and wait_for("rdx> ", 5) and log[begin:].count("Report & more") == 3
+              and run("head -c 900 /foreign.docx > /bad.docx; writer --text /bad.docx", "writer: /bad.docx: This is no document") and wait_for("rdx> ", 5))
         check("calc works out sums, whole numbers and units", all(run(f"calc {what}", f"\n{gives}\r\n") and wait_for("rdx> ", 5) for what, gives in sums)
               and run('calc "2+"', "calc: Something is missing at the end") and wait_for("rdx> ", 5))
         # The other way round: a text, a picture and a web page become PDF files.

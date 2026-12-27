@@ -188,6 +188,12 @@ Type a sum as you would write it, 2(3+4)^2 - 10%, and press Enter; the result so
 "Programmer" is for whole numbers in base 16, 10, 8 and 2, with and, or, xor and shifts; click a bit to turn it over. "Graphs" draws up to four curves: write x^2 - 2, pull the paper with the mouse, turn the wheel to come nearer; zeros and highest and lowest places are marked. "Units" shows an amount in all units at once.
 
 The start menu's search and calc "5 km in miles" in a terminal answer the same questions.
+# The word processor | writer
+Letters and longer texts, on pages as they will be printed. The second row of buttons is for looks: what kind of paragraph it is (title, headings, quotation), font, size, bold, colours, where the text stands, lists. Ctrl+B, I and U, Ctrl+1 to 3 for headings and Ctrl+0 for plain text do it from the keyboard. "- " or "1. " at the beginning of a line starts a list; Tab goes deeper, Enter on an empty point ends it.
+
+"Picture" puts one in (or drop its file on the page, or paste it); click it and pull its corner to size it. "Table" makes a table; Tab goes from cell to cell, and after the last one adds a row. Pull the lines to make columns wider. "Page" has the paper, the margins, page numbers and what stands at the top and the foot. Ctrl+Enter begins a new page. Ctrl+Z takes back what you did, step by step.
+
+It opens and saves .docx, .html and .txt files; "Print" makes a PDF. If a .docx has something RDX cannot keep (footnotes, comments, charts), it says so before saving over it. In a terminal, writer --text letter.docx prints only the text and writer --convert letter.docx letter.pdf makes a PDF.
 # The spreadsheet | sheet
 Tables that work things out. Type into a cell; Enter goes down, Tab to the right. What begins with = is a formula: =A1*1.2, =SUM(B2:B9), =IF(C2>10,"many","few"). While you write one, click the cells it is about; the first letters of a function show which there are, Tab writes the first one out. F2 changes a cell, F4 puts in the $ that keeps a row or column where it is when the formula is copied.
 

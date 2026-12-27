@@ -209,3 +209,18 @@ void trash_empty(void) {
     tree_delete(TRASH);
     mkdir(TRASH);
 }
+
+int file_put(const char *path, const void *data, size_t len) {
+    char part[PATH_ROOM + 2];
+    file_info old;
+    int there = file_look(path, &old, 0) == 0;
+    /* A link stays one, and what may not be written or is somebody else's stays as it is. */
+    if (there && (old.kind != KIND_FILE || !(old.mode & 0200) || (int)old.owner != user_id())) return file_write(path, data, len) < 0 ? -1 : 0;
+    snprintf(part, sizeof(part), "%s~", path);
+    if (strlen(path) + 2 > sizeof(part) || file_stat(part, NULL, NULL) >= 0) return file_write(path, data, len) < 0 ? -1 : 0; /* (that name is somebody's) */
+    if (file_write(part, data, len) < 0) { file_delete(part); return -1; }
+    if (there) file_set_mode(part, (int)old.mode);
+    if (file_replace(part, path) == 0) return 0;
+    file_delete(part);
+    return -1;
+}

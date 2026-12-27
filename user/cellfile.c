@@ -4,6 +4,7 @@
    widths, joined cells, frozen rows, names, charts. What else there is in a
    file is not kept; b->lost says what. */
 #include "cells.h"
+#include "fileops.h"
 #include "numbers.h"
 #include "libc/math.h"
 #include "xml.h"
@@ -996,7 +997,7 @@ int book_save(Book *b, const char *path, int sheet) {
     void *d = text ? (void *)book_to_csv(b, sheet, ends(path, ".csv") ? ',' : '\t', &len) : (void *)book_to_xlsx(b, &len);
     b->trouble[0] = 0;
     if (!d) snprintf(b->trouble, sizeof(b->trouble), "There is not enough memory.");
-    else if (file_write(path, d, len) < 0) snprintf(b->trouble, sizeof(b->trouble), "%s", last_error());
+    else if (file_put(path, d, len) != 0) snprintf(b->trouble, sizeof(b->trouble), "%s", last_error());
     free(d);
     return b->trouble[0] ? -1 : 0;
 }
