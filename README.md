@@ -129,7 +129,9 @@ What's in it:
   - backgrounds, gradients, rounded corners and shadows;
   - a JavaScript engine with a DOM, `fetch`, iframes and workers;
   - tabs that come back after a restart, bookmarks (Ctrl+D), the pages
-    visited (Ctrl+Shift+O), and suggestions while typing an address.
+    visited (Ctrl+Shift+O), and suggestions while typing an address;
+  - finding words on the page (Ctrl+F), zoom remembered for each site, pages
+    made simple to read (F9) or saved with their pictures (Ctrl+S).
 
 ## Building and running
 

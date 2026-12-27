@@ -4860,7 +4860,7 @@ static void js_page_start(void) {
     define_hidden(w, "closed", v_bool(0));
     define_hidden(w, "isSecureContext", v_bool(!strncasecmp(current_url, "https://", 8)));
     define_hidden(w, "origin", v_str(S_empty));
-    define_hidden(w, "devicePixelRatio", v_num(1));
+    define_hidden(w, "devicePixelRatio", v_num(page_zoom / 100.0));
     define_hidden(w, "scrollX", v_num(0));
     define_hidden(w, "pageXOffset", v_num(0));
     define_hidden(w, "onload", v_null());

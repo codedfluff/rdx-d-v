@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html><head><title>Fruit: a guide</title>
+<style>body{margin:16px;font:16px sans-serif} .card{border:2px solid #357;border-radius:10px;padding:10px;box-shadow:0 3px 8px #0006;background:linear-gradient(#fff,#dfe9f5)} nav a{margin-right:12px} .bar{position:fixed;right:8px;bottom:8px;background:#222;color:#fff;padding:6px 10px;border-radius:6px}</style></head>
+<body><nav><a href="/a">Shop</a><a href="/b">Contact pears</a></nav>
+<article><h1>Fruit</h1>
+<p class="card">An apple, a <b>PEAR</b> tree and a p<i>ear</i> on the table, which is more than forty letters long.</p>
+<p>A second paragraph with a <a href="other.html">link to follow</a>, long enough to be worth reading for a person.</p>
+<form><input value="written" size="12"> <input type="checkbox" checked> <input type="radio" checked> <select><option>One</option></select> <textarea rows="2">two
+lines</textarea></form>
+<img src="sprite.png" alt="signs">
+<div style="height:2600px"></div>
+<p>The last pear is down here, below everything else, and this line is long as well.</p></article>
+<p id="o">sizes</p><div class="bar">always here</div>
+<script>onresize = function () { document.getElementById('o').textContent = 'sizes ' + innerWidth + ' ' + devicePixelRatio + ' ' + document.querySelector('.card').offsetWidth; };</script>
+</body></html>

@@ -431,10 +431,10 @@ static void video_draw(canvas *v, const Node *n, int x, int y, int w, int h) {
 }
 
 /* A click on the controls (px, py: within its box): 1 if it did something. */
-static int media_click(Node *n, int px, int py) {
+static int media_click(Node *n, int px, int py) { /* (in pixels of the screen) */
     if ((!is(n->tag, "video") && !is(n->tag, "audio")) || !has_attr(n, "controls") || !media_handler) return 0;
     Media *m = media_of(n);
-    int h = n->h - n->style.border[0] - n->style.border[2], w = n->w - n->style.border[1] - n->style.border[3], from, track = media_track(w, &from);
+    int h = zoomed(n->h - n->style.border[0] - n->style.border[2]), w = zoomed(n->w - n->style.border[1] - n->style.border[3]), from, track = media_track(w, &from);
     if (m && (py >= h - CONTROLS || is(n->tag, "audio")) && track && px >= from - 6 && px <= from + track + 6) {
         char what[48];
         int at = px - from < 0 ? 0 : px - from > track ? track : px - from;

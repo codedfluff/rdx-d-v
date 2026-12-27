@@ -118,6 +118,10 @@ Type an address or what you look for in the bar at the top and press Enter.
 = Ctrl + Shift + T | The closed tab again
 = Ctrl + Tab | To the next tab
 = Ctrl + D | Keep this page as a bookmark, or forget it
+= Ctrl + F | Find words on the page (F3 or Enter: the next one)
+= Ctrl + +, Ctrl + -, Ctrl + 0 | Show this site bigger, smaller, or as it was (also Ctrl and the wheel); it is remembered
+= F9 | Only the text and its pictures, simple to read; F9 again goes back
+= Ctrl + S | Save the page with its pictures as one file in Downloads
 = Ctrl + Shift + O | Bookmarks and history
 = Ctrl + R | Load the page again
 = Backspace | Back

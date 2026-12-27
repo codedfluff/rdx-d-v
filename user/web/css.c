@@ -15,10 +15,19 @@ enum { VA_BASELINE, VA_MIDDLE, VA_TOP, VA_BOTTOM, VA_TEXT_TOP, VA_TEXT_BOTTOM, V
 static int layout_viewport_w, layout_viewport_h; /* a frame's size (0 in the window: the usual) */
 #pragma clang section bss="" data=""
 static int window_view_w = 808, window_view_h = 526; /* the page's part of the browser window */
+static int page_zoom = 100; /* percent: the page is laid out for a window that much smaller, and drawn that much bigger */
 static int css_dark; /* prefers-color-scheme: the desktop's theme is dark */
 #pragma clang section bss=".rlmb$m" data=".rlmd$m"
 #define VIEW_W (layout_viewport_w ? layout_viewport_w : window_view_w) /* the page width, for vw units and @media */
 #define VIEW_H (layout_viewport_h ? layout_viewport_h : window_view_h)
+
+/* From the page's pixels to the screen's, and back. */
+static int zoomed(int n) {
+    if (page_zoom == 100) return n;
+    long long v = (long long)n * page_zoom;
+    return (int)(v >= 0 ? v / 100 : -((99 - v) / 100));
+}
+static int unzoomed(int n) { return page_zoom == 100 ? n : (int)((long long)n * 100 / page_zoom); }
 
 static int root_font64 = 16 * 64; /* <html>'s font size, 1/64 px: what rem is */
 

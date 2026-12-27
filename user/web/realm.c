@@ -313,6 +313,7 @@ static int frame_paint(Node *n, canvas *v, int x, int y) {
     if (realm_list[i].job) return 1; /* (nothing to show yet) */
     int fx, fy, w, h;
     frame_box(n, &fx, &fy, &w, &h);
+    w = zoomed(w), h = zoomed(h);
     /* the part of the frame inside v */
     int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
     int x1 = x + w > v->width ? v->width : x + w, y1 = y + h > v->height ? v->height : y + h;

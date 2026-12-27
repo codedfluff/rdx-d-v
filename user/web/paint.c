@@ -59,13 +59,15 @@ static void draw_control(canvas *v, Item *it, int x, int y) {
     unsigned color = n->style.color;
     if (is(n->tag, "input") && (!strcasecmp_word(type, "checkbox") || !strcasecmp_word(type, "radio"))) {
         int radio = !strcasecmp_word(type, "radio");
-        fill_rect(v, x, y, 13, 13, 0xFFFFFF);
-        draw_rect(v, x, y, 13, 13, n == focused_control() ? 0x3D7DFF : 0x767676);
+        int s = zoomed(13);
+        fill_rect(v, x, y, s, s, 0xFFFFFF);
+        draw_rect(v, x, y, s, s, n == focused_control() ? 0x3D7DFF : 0x767676);
         if (n->checked) {
-            if (radio) fill_rect(v, x + 4, y + 4, 5, 5, 0x1A5FD6);
+            if (radio) fill_rect(v, x + zoomed(4), y + zoomed(4), s - 2 * zoomed(4), s - 2 * zoomed(4), 0x1A5FD6);
             else { /* a tick: down from (3,6) to (5,9), then up to (10,3) */
-                for (int i = 0; i <= 3; i++) fill_rect(v, x + 3 + i * 2 / 3, y + 6 + i, 2, 2, 0x1A5FD6);
-                for (int i = 0; i <= 6; i++) fill_rect(v, x + 5 + i * 5 / 6, y + 9 - i, 2, 2, 0x1A5FD6);
+                int long_way = zoomed(6), short_way = zoomed(3), dot = zoomed(2);
+                for (int i = 0; i <= short_way; i++) fill_rect(v, x + zoomed(3) + i * 2 / 3, y + zoomed(6) + i, dot, dot, 0x1A5FD6);
+                for (int i = 0; i <= long_way; i++) fill_rect(v, x + zoomed(5) + i * 5 / 6, y + zoomed(9) - i, dot, dot, 0x1A5FD6);
             }
         }
         return;
@@ -229,8 +231,8 @@ static int radii_for(const Style *s, int w, int h, Radii *r) {
     int any = 0;
     for (int i = 0; i < 4; i++) {
         int a = s->radius[i], d = s->radius[i + 4];
-        r->rx[i] = a >= 0 ? (float)a : (float)w * (float)-a / 100.0f;
-        r->ry[i] = d >= 0 ? (float)d : (float)h * (float)-d / 100.0f;
+        r->rx[i] = a >= 0 ? (float)a * (float)page_zoom / 100.0f : (float)w * (float)-a / 100.0f;
+        r->ry[i] = d >= 0 ? (float)d * (float)page_zoom / 100.0f : (float)h * (float)-d / 100.0f;
         if (r->rx[i] <= 0 || r->ry[i] <= 0) r->rx[i] = r->ry[i] = 0;
         any |= r->rx[i] > 0;
     }
@@ -487,7 +489,7 @@ static float stop_pos(const char *t, float length) {
     if (t[used] == '%') return (float)n / 10000.0f;
     int ok;
     Len l = parse_len(t, 16, &ok);
-    if (ok && l.unit == 'p' && length > 0) return (float)l.value / length;
+    if (ok && l.unit == 'p' && length > 0) return (float)l.value * (float)page_zoom / 100.0f / length;
     return -1;
 }
 
@@ -714,8 +716,8 @@ static int bg_length(const char *t, int of, int *is_pct, int *pct) {
         *pct = l.value / 100;
         return (int)((long long)of * l.value / 10000);
     }
-    if (l.unit == 'c') return (int)((long long)of * l.value / 10000) + l.px;
-    return l.unit == 'p' ? l.value : 0;
+    if (l.unit == 'c') return (int)((long long)of * l.value / 10000) + zoomed(l.px);
+    return l.unit == 'p' ? zoomed(l.value) : 0;
 }
 
 static void picture_natural(const image *img, int *w, int *h); /* (browser.c: drawings are kept bigger than they are) */
@@ -743,6 +745,7 @@ static void paint_placed(canvas *v, int x, int y, int w, int h, const char *size
                          int mask, unsigned color) {
     int iw, ih;
     picture_natural(img, &iw, &ih);
+    iw = zoomed(iw), ih = zoomed(ih);
     if (iw <= 0 || ih <= 0 || w <= 0 || h <= 0) return;
     int dw = iw, dh = ih;
     if (size_s) {
@@ -984,7 +987,6 @@ static void paint_shadow(canvas *v, int x, int y, int w, int h, const short shad
     }
 }
 
-/* Draw the page, `scroll` pixels down, into `v` (the visible part). */
 /* A picture in its box, as object-fit says. */
 static void paint_fitted(canvas *v, const Node *n, int x, int y, int w, int h) {
     const image *img = n->img;
@@ -1002,17 +1004,50 @@ static void paint_fitted(canvas *v, const Node *n, int x, int y, int w, int h) {
 
 #include "select.c"
 
+static void find_paint(canvas *v, int i, int x, int y); /* (find.c) */
+static int find_wanted(void);
+
+/* A form's control, with its letters as big as the page is shown. */
+static void draw_control_zoomed(canvas *v, Item *it, int x, int y) {
+    Style *s = &it->node->style;
+    int size = s->size, size64 = s->size64, line = s->line_height;
+    s->size = zoomed(size);
+    s->size64 = zoomed(size64);
+    if (line > 0) s->line_height = zoomed(line);
+    draw_control(v, it, x, y);
+    s->size = size;
+    s->size64 = size64;
+    s->line_height = line;
+}
+
+/* Draw the page, `scroll` of its pixels down, into `v`: the part of the
+   view that begins `top` screen pixels down and -left to the right. */
 static void paint_page(canvas *v, int scroll, int top, int left) {
     SelEnd sel_from, sel_to;
     int sel = sel_ends(&sel_from, &sel_to);
     fill_rect(v, 0, 0, v->width, v->height, page_bg & 0xFFFFFF);
     canvas whole = *v;
+    int find = find_wanted(), above = zoomed(scroll) + top;
     for (int k = 0; k < paint_count; k++) {
         int i = paint_order[k];
-        Item *it = &items[i];
-        int up = scroll + top - seen_moved(it->node, scroll); /* from its place on the page to its place in v */
-        int x = it->x + left, y = it->y - up;
-        if (y > whole.height || y + it->h < 0 || it->w <= 0) continue;
+        Item *it = &items[i], bigger;
+        int up = above - zoomed(seen_moved(it->node, scroll)); /* from its place on the page to its place in v */
+        int x = zoomed(it->x) + left, y = zoomed(it->y) - up;
+        if (y > whole.height || y + zoomed(it->h) < -1 || it->w <= 0) continue;
+        if (page_zoom != 100) {
+            bigger = *it;
+            it = &bigger;
+            it->w = zoomed(it->x + it->w) - zoomed(it->x); /* (so that neighbours still touch) */
+            it->h = zoomed(it->y + it->h) - zoomed(it->y);
+            it->base = (short)zoomed(it->base);
+            it->size = (short)(zoomed(it->size) > 32767 ? 32767 : zoomed(it->size));
+            for (int e = 0; e < 4; e++) {
+                it->clip[e] = zoomed(it->clip[e]);
+                if (it->border[e] > 0) it->border[e] = zoomed(it->border[e]) > 0 ? zoomed(it->border[e]) : 1;
+            }
+            if (it->w < 1) it->w = 1;
+            if (it->h < 1) it->h = 1;
+        }
         v = &whole;
         canvas part;
         if (it->clipped) {
@@ -1039,9 +1074,13 @@ static void paint_page(canvas *v, int scroll, int top, int left) {
         switch (it->kind) {
         case IT_RECT:
             if (it->node && it->node->type == NODE_ELEMENT && it->node->style.has_shadow && it->node->bg_item == i)
-                paint_shadow(v, x, y, it->w, it->h, it->node->style.shadow, it->node->style.shadow_color, 0, round ? &radii : NULL);
+{
+                const short *had = it->node->style.shadow;
+                const short shadow[4] = {(short)zoomed(had[0]), (short)zoomed(had[1]), (short)zoomed(had[2]), (short)zoomed(had[3])};
+                paint_shadow(v, x, y, it->w, it->h, shadow, it->node->style.shadow_color, 0, round ? &radii : NULL);
+            }
             if (it->node && it->node->type == NODE_ELEMENT && it->node->style.blur && it->node->bg_item == i && !it->node->style.bg_image) {
-                const short soft[4] = {0, 0, (short)(2 * it->node->style.blur), 0}; /* (a shadow's blur is twice a filter's) */
+                const short soft[4] = {0, 0, (short)zoomed(2 * it->node->style.blur), 0}; /* (a shadow's blur is twice a filter's) */
                 paint_shadow(v, x, y, it->w, it->h, soft, it->color, 1, round ? &radii : NULL);
                 break;
             }
@@ -1074,6 +1113,7 @@ static void paint_page(canvas *v, int scroll, int top, int left) {
             break;
         case IT_TEXT:
         case IT_MARKER: {
+            if (find && it->kind == IT_TEXT) find_paint(v, i, x, y);
             if (sel && it->kind == IT_TEXT) sel_paint(v, &sel_from, &sel_to, i, x, y);
             unsigned color = (it->color & 0xFFFFFF) | (255 - color_alpha(it->color)) << 24;
             font_draw(v, x, y + it->base, pool + it->text, it->len, it->face, it->bold, it->italic, it->size, color);
@@ -1117,16 +1157,17 @@ static void paint_page(canvas *v, int scroll, int top, int left) {
                 char alt[80];
                 if (attr(n, "alt", alt, sizeof(alt)) && alt[0] && it->h >= 14) {
                     int len = (int)strlen(alt);
-                    while (len > 0 && text_w(&n->style, alt, len) > it->w - 4) len--;
+                    while (len > 0 && zoomed(text_w(&n->style, alt, len)) > it->w - 4) len--;
                     int a, d, g;
                     font_metrics(FONT_OF(&n->style), &a, &d, &g);
-                    font_draw(v, x + 2, y + 1 + a, alt, len, FONT_OF(&n->style), 0x6A7287);
+                    font_draw(v, x + 2, y + 1 + zoomed(a), alt, len, n->style.face, n->style.bold, n->style.italic, zoomed(n->style.size64), 0x6A7287);
                 }
             }
             break;
         }
         case IT_CONTROL:
-            draw_control(v, it, x, y);
+            if (page_zoom == 100) draw_control(v, it, x, y);
+            else draw_control_zoomed(v, it, x, y);
             break;
         }
     }

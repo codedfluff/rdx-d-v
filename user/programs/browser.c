@@ -93,6 +93,7 @@ static int marks_h; /* the bar of bookmarks: MARKS_H, or 0 (for all tabs) */
 #define STATUS (STATUS_H + shelf_h) /* (with the strip of downloads above it) */
 #define SCROLLBAR 12
 #define PAGE_W (W - SCROLLBAR)
+#define PAGE_ROOM unzoomed(PAGE_W) /* the same in the page's own pixels (as view_height) */
 #define HOME "/home.html"
 #define MAX_IMAGES 60
 
@@ -813,7 +814,7 @@ static void relayout(void) {
     compute_styles();
     u64 t1 = uptime_ms();
     if (ts - t0 > 20 && getenv("BROWSER_TIMING")) printf("[layout] style sheets read again: %d ms\n", (int)(ts - t0));
-    layout_page(layout_viewport_w ? layout_viewport_w : PAGE_W);
+    layout_page(layout_viewport_w ? layout_viewport_w : PAGE_ROOM);
     generated_detach();
     buried_free();
     page_paintable = 1;
@@ -888,6 +889,9 @@ static void show_kept(const char *url, const Fetched *f) {
 }
 
 /* Load `address` (GET, or POST with `post`) and lay it out. */
+static char *reader_text(void); /* (reader.c) */
+static int win_there(void);
+static void window_size(void);
 static void load(const char *address, const char *post) {
     page_epoch++;
     static char url[URL_MAX];
@@ -906,7 +910,15 @@ static void load(const char *address, const char *post) {
     load_from = NULL;
     int own_page = !here && !strcmp(url, PLACES_PAGE) && realm_list[realm_now].kind == REALM_PAGE;
     page_failed = 0;
-    if (own_page) {
+    int simple = !own_page && !here && !strcmp(url, "rdx:reader") && realm_list[realm_now].kind == REALM_PAGE;
+    if (simple) {
+        memset(&f, 0, sizeof(f));
+        f.body = reader_text();
+        f.len = f.body ? strlen(f.body) : 0;
+        strcpy(f.type, "text/html");
+        strcpy(f.security, "made simple to read");
+        own_page = 1;
+    } else if (own_page) {
         memset(&f, 0, sizeof(f));
         f.body = places_page();
         f.len = f.body ? strlen(f.body) : 0;
@@ -930,6 +942,7 @@ static void load(const char *address, const char *post) {
     if (getenv("BROWSER_TIMING")) printf("[heap] fetched: %d KiB\n", heap_kib());
     strcpy(current_url, url);
     if (fragment[0] && strlen(current_url) + strlen(fragment) < sizeof(current_url)) strcat(current_url, fragment);
+    if (win_there() && realm_now == shown_realm) window_size(); /* (each site has its zoom) */
     if (failed) {
         error_page(error, url);
         strcpy(status_text, "Failed");
@@ -1057,7 +1070,7 @@ static int srcset_pick(const char *set, int want, char *out, size_t max) {
    srcset or src (data-src, for pages that fill it in later). 0: none. */
 static int image_address(Node *n, char *out, size_t max) {
     static char set[8192], pick[2048], t[256];
-    int want = n->w > 0 ? n->w : VIEW_W;
+    int want = zoomed(n->w > 0 ? n->w : VIEW_W);
     pick[0] = 0;
     if (n->parent && n->parent->type == NODE_ELEMENT && is(n->parent->tag, "picture"))
         for (Node *s = n->parent->first; s && s != n && !pick[0]; s = s->next) {
@@ -1688,6 +1701,12 @@ static void print_page_text(void) {
 
 #pragma clang section bss="" data=""
 static gui_window *win;
+static void draw(void);
+static void draw_status(void);
+static void fit_page(void);
+static int max_scroll(void);
+static int view_height(void);
+static void find_draw(void);
 static char address[URL_MAX];
 static int editing, selected_all, caret; /* the address bar: typing in it, at byte `caret` */
 #define HISTORY_MAX 100
@@ -1720,7 +1739,8 @@ static void forget_ahead(void) {
     while (ahead_count) free(ahead[--ahead_count]);
 }
 
-static int view_height(void) { return H - BAR - STATUS; }
+static int view_px(void) { return H - BAR - STATUS; } /* on the screen */
+static int view_height(void) { return unzoomed(view_px()); } /* in the page's pixels */
 
 static int max_scroll(void) {
     int m = page_height - view_height();
@@ -1803,7 +1823,8 @@ static void draw_tabs(void) {
 #define STAR_W 28
 
 /* The button with three lines, and the star in the address bar. */
-enum { HOT_PLACES = 5, HOT_STAR = 6, HOT_MARK = 300 };
+#define ZOOM_W 52
+enum { HOT_PLACES = 5, HOT_STAR = 6, HOT_ZOOM = 7, HOT_MARK = 300 };
 
 static int web_page(void) { return !strncasecmp(current_url, "http://", 7) || !strncasecmp(current_url, "https://", 8); }
 
@@ -1837,6 +1858,14 @@ static void draw_marks(canvas *c) {
         ui_icon(c, x + 5, BAR - MARKS_H + 4, 16, ICON_WEB);
         ui_text_fit(c, x + 25, BAR - MARKS_H + 5, w + 1, marks[i].title, 12, 0, UI_INK);
     }
+}
+
+#include "web/find.c"
+#include "web/reader.c"
+static int find_wanted(void) {
+    if (!find_open || realm_now != shown_realm) return 0;
+    find_fresh();
+    return find_count > 0;
 }
 
 /* What is offered hangs under the address bar, over the page. */
@@ -1888,7 +1917,13 @@ static void draw_bar(void) {
     } else if (!editing && current_url[0]) {
         ui_surface(c, x + 1, TABS_H + 9, w - 2, 26, 2, 0xFFFFFF, 0xFFFFFF);
         if (lock) ui_icon(c, x + 6, TABS_H + 14, 16, ICON_LOCK);
-        ui_text_fit(c, x + 8 + lock, TABS_H + 14, w - 14 - lock - STAR_W, strcmp(current_url, PLACES_PAGE) ? current_url : "Bookmarks and history", UI_SIZE, 0, UI_INK);
+        ui_text_fit(c, x + 8 + lock, TABS_H + 14, w - 14 - lock - STAR_W - (page_zoom != 100 ? ZOOM_W : 0), !strcmp(current_url, PLACES_PAGE) ? "Bookmarks and history" : !strcmp(current_url, READER_PAGE) ? "Made simple to read (F9: back to the page)" : current_url, UI_SIZE, 0, UI_INK);
+        if (page_zoom != 100) { /* how big the page is shown; a click: as it was */
+            char text[12];
+            snprintf(text, sizeof(text), "%d %%", page_zoom);
+            ui_surface(c, x + w - STAR_W - ZOOM_W, TABS_H + 12, ZOOM_W - 4, 20, 4, hot == HOT_ZOOM ? 0xD3E2F3 : 0xEAF1F9, hot == HOT_ZOOM ? 0xC3D6EC : 0xDFE9F5);
+            ui_text(c, x + w - STAR_W - ZOOM_W + (ZOOM_W - 4 - ui_text_width(text, 12, 0)) / 2, TABS_H + 15, text, 12, 0, UI_BLUE);
+        }
         if (web_page()) {
             int kept = place_find(marks, mark_count, current_url) >= 0;
             ui_text(c, x + w - 23, TABS_H + 12, kept ? "\xE2\x98\x85" : "\xE2\x98\x86", 16, 0, kept ? 0xE0A020 : hot == HOT_STAR ? UI_BLUE : UI_FAINT);
@@ -1914,12 +1949,13 @@ static void draw(void) {
     canvas *c = &win->pixels;
     draw_bar();
 
-    canvas view = {c->pixels + (size_t)BAR * (size_t)c->stride, PAGE_W, view_height(), c->stride};
+    canvas view = {c->pixels + (size_t)BAR * (size_t)c->stride, PAGE_W, view_px(), c->stride};
     if (page_paintable) paint_page(&view, scroll, 0, 0);
-    int track = view_height();
+    int track = view_px();
     fill_rect(c, PAGE_W, BAR, SCROLLBAR, track, ui_theme(0xEFF3F8));
-    ui_scrollbar(c, PAGE_W, BAR, SCROLLBAR, track, scroll, track, page_height);
+    ui_scrollbar(c, PAGE_W, BAR, SCROLLBAR, track, scroll, view_height(), page_height);
     draw_status();
+    find_draw();
     draw_offers();
     gui_update(win, 0, 0, W, H);
 }
@@ -1943,16 +1979,21 @@ static void draw_videos(void) {
     int several;
     Node *n = media_picture_due(&several);
     if (!n || (editing && offer_count)) return;
-    int x = n->x, y = n->y - scroll + seen_moved(n, scroll), r = x + n->w, b = y + n->h;
+    int down = zoomed(seen_moved(n, scroll)) - zoomed(scroll), x = zoomed(n->x), y = zoomed(n->y) + down, r = zoomed(n->x + n->w), b = zoomed(n->y + n->h) + down;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     if (r > PAGE_W) r = PAGE_W;
-    if (b > view_height()) b = view_height();
-    if (several) x = y = 0, r = PAGE_W, b = view_height();
+    if (b > view_px()) b = view_px();
+    if (several) x = y = 0, r = PAGE_W, b = view_px();
     if (x >= r || y >= b) return;
     canvas *c = &win->pixels;
     canvas part = {c->pixels + (size_t)(BAR + y) * (size_t)c->stride + (size_t)x, r - x, b - y, c->stride};
     paint_page(&part, scroll, y, -x);
+    if (find_open) { /* (it may be over it) */
+        find_draw();
+        gui_update(win, 0, BAR, PAGE_W, view_px());
+        return;
+    }
     gui_update(win, x, BAR + y, r - x, b - y);
 }
 
@@ -2259,7 +2300,7 @@ static void scroll_by(int dy) {
 
 /* The wheel turned over (x, vy) of the page's view: scroll what is there. */
 static void wheel(int x, int vy, int dy) {
-    if (!document || vy < 0 || x >= PAGE_W) {
+    if (!document || vy < 0 || x >= PAGE_ROOM) {
         scroll_by(dy);
         return;
     }
@@ -2522,6 +2563,7 @@ static Node *control_for_label(Node *label) {
 static int button_at(int x, int y) {
     if (y >= TABS_H + 8 && y < TABS_H + 36 && x >= 8 + 4 * 34 && x < 8 + 4 * 34 + 30) return HOT_PLACES;
     if (y >= TABS_H + 8 && y < TABS_H + 36 && x >= W - 8 - STAR_W && x < W - 8 && !editing && web_page()) return HOT_STAR;
+    if (y >= TABS_H + 8 && y < TABS_H + 36 && x >= W - 8 - STAR_W - ZOOM_W && x < W - 8 - STAR_W && !editing && page_zoom != 100) return HOT_ZOOM;
     if (mark_at(x, y) >= 0) return HOT_MARK + mark_at(x, y);
     return y >= TABS_H + 8 && y < TABS_H + 36 && x >= 8 && x < 8 + 4 * 34 && (x - 8) % 34 < 30 ? 1 + (x - 8) / 34 : 0;
 }
@@ -2535,10 +2577,11 @@ static int tab_at(int x, int y) {
     return (tabs[i] == shown_realm || w > 90) && in >= w - 26 && in < w - 5 ? HOT_CLOSE + i : HOT_TAB + i;
 }
 
-/* Where the link at (x, vy) of the page's view leads, or "". */
+/* Where the link at (x, vy) of the page's view (on the screen) leads, or "". */
 static void link_at(int x, int vy, char *out, size_t max) {
     out[0] = 0;
     if (!document) return;
+    x = unzoomed(x), vy = unzoomed(vy);
     int i = item_at(x, vy + scroll, scroll), link = i >= 0 ? items[i].link : -1;
     if (i >= 0 && link < 0 && items[i].node) link = link_of(real_node(items[i].node));
     if (link >= 0 && link < link_count) resolve_url(base_url, links[link], out, max);
@@ -2546,14 +2589,14 @@ static void link_at(int x, int vy, char *out, size_t max) {
 
 /* How long the scroll bar's handle is, and where (as ui_scrollbar draws it). */
 static int thumb_size(void) {
-    int track = view_height(), size = page_height > track ? (int)((long long)track * track / page_height) : track;
+    int track = view_px(), seen = view_height(), size = page_height > seen ? (int)((long long)track * seen / page_height) : track;
     return size < 28 ? 28 : size;
 }
-static int thumb_top(void) { return max_scroll() ? (int)((long long)(view_height() - thumb_size()) * scroll / max_scroll()) : 0; }
+static int thumb_top(void) { return max_scroll() ? (int)((long long)(view_px() - thumb_size()) * scroll / max_scroll()) : 0; }
 
 /* The scroll bar's handle follows the pointer. */
 static void drag_bar(int vy) {
-    int room = view_height() - thumb_size();
+    int room = view_px() - thumb_size();
     if (room > 0) scroll_by((int)((long long)(vy - bar_grab) * max_scroll() / room) - scroll);
 }
 
@@ -2571,6 +2614,12 @@ static void hover(int x, int y) {
         draw_status();
         gui_update(win, 0, H - STATUS, W, STATUS);
     }
+    int on_find = find_at(x, y);
+    if (on_find != find_hot && find_open) {
+        find_hot = on_find;
+        find_draw();
+        gui_update(win, find_x(), BAR, FIND_W + 14, FIND_H + 14);
+    }
     int on = y < TABS_H ? tab_at(x, y) : button_at(x, y);
     if (on != hot) {
         hot = on;
@@ -2579,8 +2628,9 @@ static void hover(int x, int y) {
     }
     static char leads[2048];
     leads[0] = 0;
-    if (x >= 0 && x < PAGE_W && y >= BAR && y < H - STATUS) link_at(x, y - BAR, leads, sizeof(leads));
+    if (!on_find && x >= 0 && x < PAGE_W && y >= BAR && y < H - STATUS) link_at(x, y - BAR, leads, sizeof(leads));
     if (on == HOT_PLACES) strcpy(leads, "Bookmarks and history (Ctrl+Shift+O)");
+    if (on == HOT_ZOOM) strcpy(leads, "Show this site at 100 % again (Ctrl+0)");
     if (on == HOT_STAR) strcpy(leads, place_find(marks, mark_count, current_url) >= 0 ? "Forget this bookmark (Ctrl+D)" : "Keep this page as a bookmark (Ctrl+D)");
     if (on >= HOT_MARK) snprintf(leads, sizeof(leads), "%s", marks[on - HOT_MARK].url);
     else if (on >= HOT_TAB) snprintf(leads, sizeof(leads), "%s", tab_title(on % 100));
@@ -2596,6 +2646,16 @@ static void hover(int x, int y) {
 static void fit_page(void);
 static void mark_this(void);
 static void click(int x, int y) {
+    if (find_at(x, y) && !(editing && offer_count)) {
+        editing = 0;
+        find_press(x, y);
+        return;
+    }
+    if (find_typing) {
+        find_typing = 0;
+        find_draw();
+        gui_update(win, find_x(), BAR, FIND_W + 14, FIND_H + 14);
+    }
     if (offer_at(x, y) >= 0) {
         static char url[URL_MAX];
         strcpy(url, offer[offer_at(x, y)].url);
@@ -2617,6 +2677,7 @@ static void click(int x, int y) {
         else if (on == 4) go(HOME, 1, NULL);
         else if (on == HOT_PLACES) go(PLACES_PAGE, 1, NULL);
         else if (on == HOT_STAR) mark_this();
+        else if (on == HOT_ZOOM) zoom_set(100);
         else if (on >= HOT_MARK) {
             static char url[URL_MAX];
             snprintf(url, sizeof(url), "%s", marks[on - HOT_MARK].url);
@@ -2663,6 +2724,7 @@ static void click(int x, int y) {
     leads[0] = 0;
     link_at(x, vy, leads, sizeof(leads));
     field_drag = 0;
+    x = unzoomed(x), vy = unzoomed(vy); /* (from here on in the page's pixels) */
     if (!leads[0] && sel_press(x, vy + scroll, scroll, page_mods & MOD_SHIFT)) draw();
     if (leads[0]) sel_drag = 0;
     user_clicking = 1;
@@ -2746,7 +2808,7 @@ static int click_page(int x, int vy) {
     /* Form controls and labels. */
     for (Node *n = target; n && n != document; n = n->parent) {
         if (n->type != NODE_ELEMENT) continue;
-        if (media_click(n, x - n->x - n->style.border[3], vy + scroll - n->y - seen_moved(n, scroll) - n->style.border[0])) {
+        if (media_click(n, zoomed(x - n->x - n->style.border[3]), zoomed(vy + scroll - n->y - seen_moved(n, scroll) - n->style.border[0]))) {
             after_js();
             draw();
             return 1;
@@ -2860,10 +2922,12 @@ static JsObj *mouse_event(const char *type, int bubbles, Node *t, int x, int vy,
 
 static int last_buttons;
 
+static int win_there(void) { return win && !dumping; }
 static void window_size(void) {
     win_w = win->width;
     win_h = win->height;
-    window_view_w = PAGE_W;
+    zoom_look();
+    window_view_w = PAGE_ROOM;
     window_view_h = view_height();
     css_dark = ui_theme_dark();
 }
@@ -2878,6 +2942,7 @@ static void fit_page(void) {
         sheets_again = 1; /* (the style sheets' @media rules: read them again) */
         relayout();
         if (js_enabled && global_obj) {
+            define_hidden(global_obj, "devicePixelRatio", v_num(page_zoom / 100.0));
             js_fire(NULL, "resize", 0, 0);
             after_js();
         }
@@ -2998,7 +3063,8 @@ static void tab_show(int realm) {
     shown_realm = realm;
     editing = 0;
     hover_link[0] = 0;
-    if (window_view_w != PAGE_W || window_view_h != view_height() || page_dark != css_dark) fit_page(); /* (the window changed meanwhile) */
+    zoom_look();
+    if (window_view_w != PAGE_ROOM || window_view_h != view_height() || page_dark != css_dark) fit_page(); /* (the window changed meanwhile) */
     set_window_title();
     if (asleep) {
         static char url[URL_MAX];
@@ -3122,12 +3188,39 @@ static void tabs_finish(void) {
 }
 
 /* The keys for tabs. Returns 0 for any other. */
+static void reader_toggle(void) {
+    if (!strcmp(current_url, READER_PAGE)) {
+        back();
+        return;
+    }
+    if (web_page() || strncmp(current_url, "rdx:", 4)) {
+        if (reader_make()) go(READER_PAGE, 1, NULL);
+    }
+}
+
 static int tab_key(int k, int mods) {
     int at = tab_of(shown_realm), to = -1;
+    if (k == KEY_F1 + 2) { /* F3 */
+        if (find_open || find_words[0]) {
+            if (!find_open) find_begin();
+            else find_step(mods & MOD_SHIFT ? -1 : 1);
+        } else find_begin();
+        return 1;
+    }
+    if (k == KEY_F1 + 8) { /* F9 */
+        reader_toggle();
+        return 1;
+    }
     if (!(mods & MOD_CTRL) || (mods & MOD_ALT)) return 0;
     if (k == CTRL('T')) tab_ask(mods & MOD_SHIFT ? TAB_REOPEN : TAB_OPEN, 0, NULL);
     else if (k == CTRL('W')) tab_ask(TAB_CLOSE, shown_realm, NULL);
     else if (k == CTRL('D')) mark_this();
+    else if (k == CTRL('F')) find_begin();
+    else if (k == CTRL('G')) find_open ? find_step(mods & MOD_SHIFT ? -1 : 1) : find_begin();
+    else if (k == CTRL('S')) page_save();
+    else if (k == '+' || k == '=') zoom_step(1);
+    else if (k == '-' || k == '_') zoom_step(-1);
+    else if (k == '0') zoom_set(100);
     else if (k == CTRL('O') && (mods & MOD_SHIFT)) go(PLACES_PAGE, 1, NULL);
     else if (k == CTRL('B') && (mods & MOD_SHIFT)) {
         gui_setting_set("browser_marks", marks_h ? "0" : NULL);
@@ -3148,7 +3241,8 @@ static void page_menu(int x, int y) {
     char link[2048] = "", picture[2048] = "";
     const image *shown = NULL;
     link_at(x, y - BAR, link, sizeof(link));
-    for (Node *n = node_at(x, y - BAR + scroll, scroll); n && n != document; n = n->parent)
+    int px = unzoomed(x), vy = unzoomed(y - BAR);
+    for (Node *n = node_at(px, vy + scroll, scroll); n && n != document; n = n->parent)
         if (n->type == NODE_ELEMENT && is(n->tag, "img")) {
             char src[2048];
             if (image_address(n, src, sizeof(src))) resolve_url(base_url, src, picture, sizeof(picture));
@@ -3156,18 +3250,18 @@ static void page_menu(int x, int y) {
             break;
         }
     if (js_enabled && global_obj) { /* (a page may have a menu of its own) */
-        Node *t = node_at(x, y - BAR + scroll, scroll);
-        int own = js_dispatch(t ? t : body_element, mouse_event("contextmenu", 1, t ? t : body_element, x, y - BAR, 2));
+        Node *t = node_at(px, vy + scroll, scroll);
+        int own = js_dispatch(t ? t : body_element, mouse_event("contextmenu", 1, t ? t : body_element, px, vy, 2));
         after_js();
         if (own) return;
     }
     int web_link = !strncasecmp(link, "http", 4), web_picture = !strncasecmp(picture, "http", 4);
-    enum { M_TAB, M_SAVE, M_COPY, M_PICTURE, M_COPY_PICTURE, M_BACK, M_FORWARD, M_AGAIN, M_COPY_PAGE, M_COPY_TEXT, M_ALL, M_CUT, M_PASTE, M_COPY_IMAGE };
-    gui_menu_item items[18];
-    int what[18], n = 0;
+    enum { M_TAB, M_SAVE, M_COPY, M_PICTURE, M_COPY_PICTURE, M_BACK, M_FORWARD, M_AGAIN, M_COPY_PAGE, M_COPY_TEXT, M_ALL, M_CUT, M_PASTE, M_COPY_IMAGE, M_FIND, M_READER, M_SAVE_PAGE, M_BIGGER, M_SMALLER };
+    gui_menu_item items[26];
+    int what[26], n = 0;
     SelEnd sel_from, sel_to;
     char some[2];
-    Node *field = node_at(x, y - BAR + scroll, scroll);
+    Node *field = node_at(px, vy + scroll, scroll);
     if (field && is_text_control(field)) {
         int a, b;
         focused_node = field;
@@ -3202,6 +3296,12 @@ static void page_menu(int x, int y) {
     ADD("Load again", "Ctrl+R", 0, 0, M_AGAIN);
     ADD("Copy this page's address", NULL, 0, 0, M_COPY_PAGE);
     ADD("Select all", "Ctrl+A", 0, 0, M_ALL);
+    ADD(NULL, NULL, 0, 0, -1);
+    ADD("Find on this page", "Ctrl+F", 0, 0, M_FIND);
+    ADD(!strcmp(current_url, READER_PAGE) ? "Back to the page" : "Simple to read", "F9", 0, 0, M_READER);
+    ADD("Save this page", "Ctrl+S", ICON_DOWNLOADS, 0, M_SAVE_PAGE);
+    ADD("Bigger", "Ctrl++", 0, page_zoom >= 400, M_BIGGER);
+    ADD("Smaller", "Ctrl+-", 0, page_zoom <= 30, M_SMALLER);
 #undef ADD
     int chosen = gui_menu(win, x, y, items, n);
     if (chosen < 0) return;
@@ -3229,6 +3329,11 @@ static void page_menu(int x, int y) {
     case M_BACK: back(); break;
     case M_FORWARD: forward(); break;
     case M_AGAIN: go(current_url, 0, NULL); break;
+    case M_FIND: find_begin(); break;
+    case M_READER: reader_toggle(); break;
+    case M_SAVE_PAGE: page_save(); break;
+    case M_BIGGER: zoom_step(1); break;
+    case M_SMALLER: zoom_step(-1); break;
     }
     if (what[chosen] == M_SAVE || what[chosen] == M_PICTURE) {
         fit_page();
@@ -3243,10 +3348,11 @@ static void handle(gui_message *m) {
     }
     if (m->type == MSG_KEY || m->type == MSG_MOUSE) page_mods = m->d;
     if (m->type == MSG_KEY) user_clicked = uptime_ms();
-    if (m->type == MSG_KEY && !tab_key(m->a, m->d)) key(m->a);
+    if (m->type == MSG_KEY && !tab_key(m->a, m->d) && !find_key(m->a, m->d)) key(m->a);
     char given[256];
     if (m->type == MSG_DROP && gui_dropped_file(given, sizeof(given)) == 0) tab_ask(TAB_OPEN, 0, given);
-    if (m->type == MSG_WHEEL) wheel(m->a, m->b - BAR, m->c * 60);
+    if (m->type == MSG_WHEEL && (m->d & MOD_CTRL)) zoom_step(m->c < 0 ? 1 : -1);
+    else if (m->type == MSG_WHEEL) wheel(unzoomed(m->a), unzoomed(m->b - BAR), m->c * 60);
     if (m->type == MSG_MOUSE) {
         int pressed = m->c & ~last_buttons;
         last_buttons = m->c;
@@ -3272,12 +3378,12 @@ static void handle(gui_message *m) {
             draw();
         } else if (bar_grab >= 0) drag_bar(m->b - BAR);
         else if ((m->c & MOUSE_LEFT) && field_drag && focused_node && is_text_control(focused_node)) {
-            field_click(focused_node, m->a, m->b - BAR + scroll - seen_moved(focused_node, scroll), 1);
+            field_click(focused_node, unzoomed(m->a), unzoomed(m->b - BAR) + scroll - seen_moved(focused_node, scroll), 1);
             draw();
         } else if ((m->c & MOUSE_LEFT) && sel_drag) { /* choosing text; at the edges the page goes on */
-            int vy = m->b - BAR;
+            int vy = unzoomed(m->b - BAR);
             if (sel_on && (vy < 0 || vy > view_height())) scroll_by(vy < 0 ? vy : vy - view_height());
-            if (sel_move(m->a, vy + scroll, scroll)) draw();
+            if (sel_move(unzoomed(m->a), vy + scroll, scroll)) draw();
         }
         else if (!m->c) hover(m->a, m->b);
     }
@@ -3310,7 +3416,7 @@ static int leaves(const gui_message *m) {
     if (offer_at(m->a, m->b) >= 0) return 1;
     if (m->b < TABS_H) return tab_at(m->a, m->b) >= HOT_TAB;
     int on = m->b < BAR ? button_at(m->a, m->b) : 0;
-    return on && on != HOT_STAR;
+    return on && on != HOT_STAR && on != HOT_ZOOM;
 }
 
 static void window_alive_here(void) {
@@ -3320,9 +3426,9 @@ static void window_alive_here(void) {
         gui_message m;
         while (kept_count < 64 && gui_poll(&m) > 0) {
             int page_y = m.b - BAR;
-            if (m.type == MSG_WHEEL && page_paintable && document && page_y >= 0 && page_y < view_height()) {
+            if (m.type == MSG_WHEEL && !(m.d & MOD_CTRL) && page_paintable && document && page_y >= 0 && page_y < view_px()) {
                 int dy = m.c * 60;
-                if (m.a >= PAGE_W || !scroller_at(m.a, page_y + scroll, scroll, dy)) {
+                if (m.a >= PAGE_W || !scroller_at(unzoomed(m.a), unzoomed(page_y) + scroll, scroll, dy)) {
                     scroll += dy;
                     moved = 1;
                     continue;
@@ -3347,7 +3453,7 @@ static void window_alive_here(void) {
                 /* the address, and the scroll bar */
                 int pressed = m.type == MSG_MOUSE && (m.c & MOUSE_LEFT) && !(last_buttons & MOUSE_LEFT);
                 if (pressed && ((m.b >= TABS_H + 8 && m.b < TABS_H + 36 && m.a >= ADDRESS_X && !button_at(m.a, m.b)) ||
-                                (page_paintable && page_y >= 0 && page_y < view_height() && m.a >= PAGE_W && !editing))) {
+                                (page_paintable && page_y >= 0 && page_y < view_px() && m.a >= PAGE_W && !editing))) {
                     last_buttons = m.c;
                     click(m.a, m.b);
                     continue;

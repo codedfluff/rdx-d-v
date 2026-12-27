@@ -185,18 +185,25 @@ void ui_frame(canvas *c, int x, int y, int w, int h, int r, unsigned color) {
 }
 
 void ui_shadow(canvas *c, int x, int y, int w, int h, int spread, int strength) {
+    int r = 7; /* (as round as windows; cards are nearly) */
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
     int x0 = x - spread < 0 ? 0 : x - spread, x1 = x + w + spread > c->width ? c->width : x + w + spread;
     int y0 = y - spread < 0 ? 0 : y - spread, y1 = y + h + spread > c->height ? c->height : y + h + spread;
     for (int j = y0; j < y1; j++) {
         unsigned *row = c->pixels + (size_t)j * (size_t)c->stride;
-        int dy = j < y ? y - j : j >= y + h ? j - (y + h) + 1 : 0;
+        /* How far outside the box, or (up to -r) how near its edge inside:
+           the shadow goes round the corners as what is drawn on it does. */
+        int dy = j < y + r ? y - j : j >= y + h - r ? j - (y + h) + 1 : -r;
         for (int i = x0; i < x1; i++) {
-            if (!dy && i >= x && i < x + w) { /* (inside: nothing) */
-                i = x + w - 1;
+            if (dy <= 0 && i >= x + (dy > -r ? r : 0) && i < x + w - (dy > -r ? r : 0)) { /* (inside: nothing) */
+                i = x + w - (dy > -r ? r : 0) - 1;
                 continue;
             }
-            int dx = i < x ? x - i : i >= x + w ? i - (x + w) + 1 : 0;
-            float d = dx && dy ? root((float)(dx * dx + dy * dy)) : (float)(dx + dy), left = 1 - d / (float)(spread + 1);
+            int dx = i < x + r ? x - i : i >= x + w - r ? i - (x + w) + 1 : -r;
+            float d = dx > -r && dy > -r ? root((float)((dx + r) * (dx + r) + (dy + r) * (dy + r))) - (float)r : (float)(dx > dy ? dx : dy);
+            if (d < -1) continue; /* (inside the round corner) */
+            float left = 1 - (d > 0 ? d : 0) / (float)(spread + 1);
             if (left > 0) row[i] = over(row[i], 0, (unsigned)((float)strength * left * left));
         }
     }

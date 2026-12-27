@@ -75,7 +75,7 @@ static void sel_paint(canvas *v, const SelEnd *from, const SelEnd *to, int i, in
     }
     unsigned keep = paint_opacity;
     paint_opacity = 255;
-    paint_fill(v, x + x0, y, x1 - x0 + gap, it->h, 0x8C3390FF);
+    paint_fill(v, x + zoomed(x0), y, zoomed(x1 + gap) - zoomed(x0), zoomed(it->h), 0x8C3390FF);
     paint_opacity = keep;
 }
 
