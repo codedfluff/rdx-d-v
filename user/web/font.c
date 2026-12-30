@@ -7,8 +7,9 @@
    cache. Without the files, text falls back to the 8x16 bitmap font.
 
    A letter that a font lacks is taken from DejaVu Sans, from RDX's own
-   emoji (tools/genemoji.py), or from any font that was put into /Fonts,
-   in the order of their names; in no font: a box with its number. */
+   emoji (tools/genemoji.py), from any font that was put into /Fonts, in
+   the order of their names, or from Noto Sans CJK (Chinese, Japanese and
+   Korean); in no font: a box with its number. */
 
 enum { FACE_SANS, FACE_SERIF, FACE_MONO, FACE_WIDE, FACE_COUNT }; /* (wide: DejaVu Sans, for Verdana) */
 
@@ -28,8 +29,8 @@ typedef struct {
 
 #define FONT_FALLBACK (FACE_WIDE * 4) /* DejaVu Sans: symbols and letters the others lack */
 #define WEB_FONTS 48
-#define EXTRA_FONTS 24
-#define FONT_EMOJI (FACE_COUNT * 4)  /* then those from /Fonts */
+#define EXTRA_FONTS 25
+#define FONT_EMOJI (FACE_COUNT * 4)  /* then those from /Fonts, and last the one for Chinese, Japanese and Korean */
 #define FONT_WEB0 (FACE_COUNT * 4 + EXTRA_FONTS) /* fonts that pages bring (@font-face), after the others */
 static Font font_table[FONT_WEB0 + WEB_FONTS];
 
@@ -325,7 +326,7 @@ char **folder_names(const char *path, int *count); /* (tools.c) */
 static int extra_add(const char *folder, int n) {
     int count;
     char **names = folder_names(folder, &count);
-    for (int i = 0; names && i < count && n < EXTRA_FONTS; i++) {
+    for (int i = 0; names && i < count && n < EXTRA_FONTS - 1; i++) {
         size_t len = strlen(names[i]);
         const char *end = len > 4 ? names[i] + len - 4 : "";
         if (strncasecmp(end, ".ttf", 5) && strncasecmp(end, ".otf", 5) && strncasecmp(end, ".ttc", 5)) continue;
@@ -345,17 +346,27 @@ static void extra_look(void) {
     if (looked) return;
     looked = 1;
     extra_files[0] = (char *)"/rdxemoji.ttf";
+    extra_files[EXTRA_FONTS - 1] = (char *)"/notosanscjk-regular.ttc";
     int n = extra_add("/Fonts", 1);
     if (strcmp(home_path("Fonts"), "/Fonts")) extra_add(home_path("Fonts"), n);
 }
 
-/* Fonts with thousands of letters are large: in memory once for all
-   programs of a user. (All that open one write the same into it, so it
+/* Fonts with thousands of letters are large. One that comes with RDX is in
+   memory already, for all programs; another once for all programs of a user. (All that open one write the same into it, so it
    does not matter who is first. Where there are accounts, the system's
    own programs read theirs: others could have made the block.) */
 static unsigned char *font_file(const char *path, size_t *len) {
     file_info info;
     if (!path || !*path) return NULL;
+    if (path[0] == '/' && !strchr(path + 1, '/') && file_look(path, &info, 1) == 0 && info.size >= 1 << 20) {
+        char boot[200];
+        snprintf(boot, sizeof(boot), "boot:%s", path + 1);
+        unsigned char *there = shm_find(boot, (size_t)info.size);
+        if (there) {
+            *len = (size_t)info.size;
+            return there;
+        }
+    }
     if (file_look(path, &info, 1) != 0 || info.size < 1 << 20 || (user_id() == 0 && file_stat("/etc/accounts", NULL, NULL) == 0)) return (unsigned char *)read_all(path, len);
     char name[200];
     snprintf(name, sizeof(name), "font%d:%s:%lld:%llu", user_id(), path, (long long)info.size, (unsigned long long)info.changed);
@@ -760,6 +771,7 @@ static void font_edge(float *a, int w, int h, FontSeg e) {
         FontSeg t = {e.x1, e.y1, e.x0, e.y0};
         e = t;
     }
+    if (!(e.y1 - e.y0 > 1e-6f)) return; /* (level, if only since it was moved here and rounded: nothing to add, and no slope) */
     float dxdy = (e.x1 - e.x0) / (e.y1 - e.y0), x = e.x0;
     int y0 = e.y0 < 0 ? 0 : (int)e.y0;
     if (e.y0 < 0) x -= e.y0 * dxdy;

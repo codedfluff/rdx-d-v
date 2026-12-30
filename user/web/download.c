@@ -35,6 +35,8 @@ static void file_name_from(const char *text, size_t n, char *out, size_t max) {
         if (ch < 32 || ch == 127 || strchr("/\\:*?\"<>|", ch)) ch = '_';
         out[at++] = (char)ch;
     }
+    out[at] = 0;
+    at = whole_letters(out);
     while (at && (out[at - 1] == ' ' || out[at - 1] == '.')) at--;
     out[at] = 0;
     if (out[0] == '.') out[0] = '_'; /* (no hidden files, and no "..") */

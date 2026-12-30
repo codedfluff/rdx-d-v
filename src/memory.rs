@@ -775,6 +775,9 @@ fn map_user(pml4: u64, virt: u64, rights: u64) -> Option<u64> {
 const PTE_SHARED: u64 = 1 << 9;
 /// And this one: it is another program's page (see procmem.rs).
 const PTE_VIEW: u64 = 1 << 10;
+/// And this one: a file of the boot disk, which nobody may write to, whatever
+/// rights they ask for (all programs have the same one: see shm.rs).
+const PTE_FIXED: u64 = 1 << 53;
 
 /// The table entry for a page in use or promised, and whether it is for 2 MiB.
 unsafe fn entry_of(pml4: u64, virt: u64) -> Option<(*mut u64, bool)> {
@@ -814,6 +817,9 @@ pub fn copy_across(their_space: u64, theirs: u64, our_space: u64, ours: u64, len
     settle(our_space, ours);
     // Held for the copy: neither side can give the page back meanwhile.
     let _guard = VM_LOCK.lock();
+    if write && unsafe { *entry_of(their_space, theirs)?.0 } & PTE_FIXED != 0 {
+        return None;
+    }
     let there = reach_locked(their_space, theirs)?;
     let here = translate_user(our_space, ours, !write)?;
     let (from, to) = if write { (here, there) } else { (there, here) };
@@ -876,7 +882,10 @@ pub fn protect_user(pml4: u64, addr: u64, len: u64, writable: bool, code: bool) 
     unsafe {
         let mut page = first;
         while page < end {
-            let Some((_, big)) = entry_of(pml4, page) else { return false };
+            let Some((entry, big)) = entry_of(pml4, page) else { return false };
+            if *entry & PTE_FIXED != 0 && (writable || code) {
+                return false;
+            }
             page = if big { (page & !(BIG_SIZE - 1)) + BIG_SIZE } else { page + PAGE };
         }
         page = first;
@@ -951,9 +960,10 @@ pub fn map_view_page(pml4: u64, virt: u64, frame: u64) -> bool {
     map_foreign_page(pml4, virt, frame, PTE_SHARED | PTE_VIEW)
 }
 
-/// Map an existing frame (owned by a shared memory object) at `virt`.
-pub fn map_shared_page(pml4: u64, virt: u64, frame: u64) -> bool {
-    map_foreign_page(pml4, virt, frame, PTE_SHARED)
+/// Map an existing frame (owned by a shared memory object) at `virt`;
+/// `fixed`: only to be read.
+pub fn map_shared_page(pml4: u64, virt: u64, frame: u64, fixed: bool) -> bool {
+    map_foreign_page(pml4, virt, frame, PTE_SHARED | if fixed { PTE_FIXED } else { 0 })
 }
 
 fn map_foreign_page(pml4: u64, virt: u64, frame: u64, kind: u64) -> bool {
@@ -979,7 +989,8 @@ fn map_foreign_page(pml4: u64, virt: u64, frame: u64, kind: u64) -> bool {
         if *entry != 0 {
             return false; // something is already mapped there
         }
-        *entry = frame | PTE_PRESENT | PTE_WRITE | PTE_USER | kind | no_run();
+        let write = if kind & PTE_FIXED != 0 { 0 } else { PTE_WRITE };
+        *entry = frame | PTE_PRESENT | write | PTE_USER | kind | no_run();
     }
     true
 }

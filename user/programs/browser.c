@@ -506,9 +506,8 @@ static int update_page_title(void) {
     page_title[0] = 0;
     Node *title = document ? find_element(document, "title") : NULL;
     if (title) {
-        char raw[256], text[256];
-        int raw_len = text_content(title, raw, sizeof(raw));
-        ascii_text(raw, raw_len, text, sizeof(text));
+        char text[512];
+        text_content(title, text, sizeof(text));
         int k = 0, space = 0;
         for (const char *p = text; *p && k < (int)sizeof(page_title) - 2; p++) { /* (room for a space and a letter) */
             if (is_space(*p)) {
@@ -520,6 +519,7 @@ static int update_page_title(void) {
             page_title[k++] = *p;
         }
         page_title[k] = 0;
+        whole_letters(page_title);
     }
     return strcmp(was, page_title) != 0;
 }

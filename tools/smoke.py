@@ -985,6 +985,7 @@ try:
             places.append(dict(re.findall(r"(code|data|heap|stack|thread|shared) +([0-9a-f]+)", log[log.rindex("rdx> where"):])) if ok else {})
         check("each part of a program is somewhere else each time",
               all(len(p) == 6 for p in places) and all(len({p[k] for p in places}) == 4 for k in places[0]) and "WRONG: an address" not in log)
+        check("every Chinese, Japanese and Korean letter can be drawn", run("fonttest", "missing: all good", 30) and wait_for("rdx> ", 5))
         ok = run("memtest", "memtest: ", 20) and wait_for("rdx> ", 10)
         check("programs can read, change, map and run code in each other", ok and "memtest: all good" in log)
         for _ in range(20):
@@ -2357,6 +2358,7 @@ try:
               and wait_for("1. home.html", 5) and wait_for("rdx> ", 5))
         check("letters missing in a font come from others: one in /Fonts (PostScript, a collection), emoji",
               run("mkdir /Fonts; cp rdxtest.ttc /Fonts; browser --dump fonts.html", "FONTS TEST OK", 20) and wait_for("rdx> ", 5)
+              and "Title: Fonts \u2013 \u65e5\u672c\u8a9e \ud55c\uad6d\uc5b4" in log[log.rindex("browser --dump fonts.html"):]
               and run("rm -r /Fonts", "rdx> "))
         check("with no network, the browser says why a page cannot be opened",
               run("browser --dump https://example.com/", "Could not find the address of example.com", 15)

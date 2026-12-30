@@ -183,7 +183,7 @@ pub fn acquire(pid: u32, process: Arc<Process>, above: bool) -> Result<Info, &'s
     }
     let (space, at) = (process.space, process.layout.display);
     for i in 0..pages {
-        if !memory::map_shared_page(space, at + i * PAGE, if covered { holders.nowhere } else { first + i * PAGE }) {
+        if !memory::map_shared_page(space, at + i * PAGE, if covered { holders.nowhere } else { first + i * PAGE }, false) {
             (0..i).for_each(|k| {
                 memory::unmap_shared_page(space, at + k * PAGE);
             });

@@ -121,6 +121,7 @@ struct File {
 
 // Indices into the boot services function table (after the 24-byte header).
 const BS_GET_MEMORY_MAP: usize = 4;
+const BS_ALLOCATE_PAGES: usize = 2;
 const BS_ALLOCATE_POOL: usize = 5;
 const BS_HANDLE_PROTOCOL: usize = 16;
 const BS_EXIT_BOOT_SERVICES: usize = 26;
@@ -128,13 +129,19 @@ const BS_LOCATE_HANDLE_BUFFER: usize = 36;
 const BS_LOCATE_PROTOCOL: usize = 37;
 
 type GetMemoryMapFn = extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut usize, *mut u32) -> usize;
+type AllocatePagesFn = extern "efiapi" fn(u32, u32, usize, *mut u64) -> usize;
 type AllocatePoolFn = extern "efiapi" fn(u32, usize, *mut *mut u8) -> usize;
 type HandleProtocolFn = extern "efiapi" fn(Handle, *const Guid, *mut *mut c_void) -> usize;
 type ExitBootServicesFn = extern "efiapi" fn(Handle, usize) -> usize;
 type LocateProtocolFn = extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> usize;
 type LocateHandleBufferFn = extern "efiapi" fn(u32, *const Guid, *mut c_void, *mut usize, *mut *mut Handle) -> usize;
 
-pub const MAX_BOOT_FILES: usize = 512;
+pub const MAX_BOOT_FILES: usize = 2048;
+/// (Not in BootInfo: that is on the stack, and the firmware's is small.)
+static mut BOOT_FILES: [BootFile; MAX_BOOT_FILES] = [BootFile::EMPTY; MAX_BOOT_FILES];
+/// Files from this size on begin at a page of their own, so that programs can
+/// have them in their address space as they are (see shm.rs).
+const BIG_FILE: usize = 1 << 20;
 
 /// A file read from the boot disk before leaving boot services.
 #[derive(Clone, Copy)]
@@ -150,6 +157,11 @@ impl BootFile {
 
     pub fn name(&self) -> &[u8] {
         &self.name[..self.name_len]
+    }
+
+    /// Where a large file is, if it has its pages to itself.
+    pub fn pages(&self) -> Option<(u64, u64)> {
+        (self.size >= BIG_FILE && self.data as usize % 4096 == 0).then_some((self.data as u64, self.size as u64))
     }
 
     /// The contents, where the firmware put them: that memory stays ours, and
@@ -169,6 +181,7 @@ impl BootFile {
 unsafe fn load_boot_files(image: Handle, bs: *mut c_void, info: &mut BootInfo) {
     let handle_protocol: HandleProtocolFn = core::mem::transmute(bs_fn(bs, BS_HANDLE_PROTOCOL));
     let allocate_pool: AllocatePoolFn = core::mem::transmute(bs_fn(bs, BS_ALLOCATE_POOL));
+    let allocate_pages: AllocatePagesFn = core::mem::transmute(bs_fn(bs, BS_ALLOCATE_PAGES));
 
     let mut loaded_image: *mut c_void = null_mut();
     if handle_protocol(image, &LOADED_IMAGE_GUID, &mut loaded_image) != 0 || loaded_image.is_null() {
@@ -223,12 +236,24 @@ unsafe fn load_boot_files(image: Handle, bs: *mut c_void, info: &mut BootInfo) {
         }
         // Pool type 2 = EfiLoaderData: stays reserved after ExitBootServices.
         let mut data: *mut u8 = null_mut();
-        if allocate_pool(2, size, &mut data) == 0 && !data.is_null() {
+        let got = if size >= BIG_FILE {
+            let (pages, mut at) = (size.div_ceil(4096), 0u64);
+            let got = allocate_pages(0, 2, pages, &mut at); // (0: anywhere)
+            data = at as *mut u8;
+            if got == 0 && at != 0 {
+                // Programs see the last page whole: nothing of the firmware's in it.
+                core::ptr::write_bytes(data.add((pages - 1) * 4096), 0, 4096);
+            }
+            got
+        } else {
+            allocate_pool(2, size, &mut data)
+        };
+        if got == 0 && !data.is_null() {
             let mut read_len = size;
             if ((*file).read)(file, &mut read_len, data) == 0 {
                 bf.data = data;
                 bf.size = read_len;
-                info.files[info.file_count] = bf;
+                (&raw mut BOOT_FILES as *mut BootFile).add(info.file_count).write(bf);
                 info.file_count += 1;
             }
         }
@@ -268,7 +293,6 @@ pub struct BootInfo {
     mmap: *const u8,
     mmap_len: usize,
     desc_size: usize,
-    files: [BootFile; MAX_BOOT_FILES],
     file_count: usize,
     /// \bin held more files than fit (MAX_BOOT_FILES): the rest were not loaded.
     pub files_skipped: bool,
@@ -346,7 +370,8 @@ fn wanted_mode(sector: &[u8]) -> (u32, u32) {
 
 impl BootInfo {
     pub fn files(&self) -> &[BootFile] {
-        &self.files[..self.file_count]
+        // Safety: written only by load_boot_files, before anybody has a BootInfo.
+        unsafe { core::slice::from_raw_parts(&raw const BOOT_FILES as *const BootFile, self.file_count) }
     }
 
     pub fn memory_map(&self) -> impl Iterator<Item = MemDescriptor> + '_ {
@@ -382,7 +407,6 @@ pub unsafe fn exit_to_kernel(image: Handle, st: *const SystemTable) -> BootInfo 
         mmap: null_mut(),
         mmap_len: 0,
         desc_size: 0,
-        files: [BootFile::EMPTY; MAX_BOOT_FILES],
         file_count: 0,
         files_skipped: false,
         rsdp: 0,

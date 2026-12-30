@@ -636,6 +636,16 @@ static int ascii_text(const char *s, int len, char *out, int max) {
     return k;
 }
 
+/* UTF-8 text that was cut to fit: without the half letter there may be at
+   its end. Returns the length. */
+static size_t whole_letters(char *s) {
+    size_t len = strlen(s), at = len;
+    while (at > 0 && len - at < 4 && ((unsigned char)s[at - 1] & 0xC0) == 0x80) at--;
+    unsigned char lead = at > 0 ? (unsigned char)s[at - 1] : 0;
+    if (lead >= 0xC0 && len - at + 1 < (lead >= 0xF0 ? 4u : lead >= 0xE0 ? 3u : 2u)) s[len = at - 1] = 0;
+    return len;
+}
+
 /* Decode &entities; in place, keeping text as UTF-8 (the result is never
    longer; bytes that are not UTF-8 are read as Latin-1 and shown as their
    nearest ASCII). */

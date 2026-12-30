@@ -80,8 +80,8 @@ What's in it:
     the desktop's settings (wallpaper, start-up, lock screen);
   - text in any script, as UTF-8, in every program, in file names and on the
     text console. Letters the font in use lacks are taken from others:
-    RDX comes with Latin, Greek and Cyrillic, a few more scripts and 699
-    emoji. For Chinese, Japanese, Korean and so on, copy a font (`.ttf`,
+    RDX comes with Latin, Greek and Cyrillic, Chinese, Japanese and Korean,
+    a few more scripts and 699 emoji. For others, copy a font (`.ttf`,
     `.otf` or `.ttc`) into `/Fonts`, or into `Fonts` in your own folder;
   - several keyboard layouts at once: Super+Space goes from one to the next,
     and the taskbar shows which it is (also on the login screen);
@@ -243,6 +243,7 @@ These files in `user/files` come from other projects, under their own licences:
 
 - the Liberation fonts (SIL Open Font License; `liberation-license.txt`)
 - DejaVu Sans (`dejavu-license.txt`)
+- Noto Sans CJK (SIL Open Font License; `noto-license.txt`)
 - the Brotli dictionary (MIT; `brotli-license.txt`)
 - `roots.pem`, Mozilla's CA certificate list (MPL 2.0)
 

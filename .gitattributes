@@ -1,3 +1,4 @@
 *.ttf binary
+*.ttc binary
 *.bin binary
 tools/fuzz/found/* -text

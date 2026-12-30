@@ -533,6 +533,12 @@ Tests: -name -iname -path PATTERN, -type f|d|l, -size [+-]N[c|k|M|G], -empty, -m
   -mmin [+-]MINUTES, -newer FILE, -maxdepth N, -mindepth N, ! and -not, -a, -o, ( )
 What to do: -print, -print0, -delete, -prune, -exec PROGRAM {} ; (or {} + for many at once)
 
+#### fonttest
+draws every letter of the font for Chinese, Japanese and Korean
+at the sizes programs use, and says which come out wrong: none may crash,
+and none may be blank or a box with a number.
+Usage: fonttest
+
 #### fputest
 do new programs and threads start with clean floating point
 registers? It fills its own (x87 and SSE) with numbers and ends, again

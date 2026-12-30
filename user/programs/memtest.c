@@ -122,6 +122,12 @@ int main(int argc, char **argv) {
     }
     expect("code made while running", good);
 
+    /* The font that all programs have the same one of: nobody changes it. */
+    unsigned char *font = shm_find("boot:notosanscjk-regular.ttc", 1 << 20);
+    good = font && !memcmp(font, "ttcf", 4) && proc_protect(0, (u64)font, 4096, MEM_WRITE) == -1 && proc_protect(0, (u64)font, 4096, MEM_RUN) == -1
+        && proc_write(0, (u64)font, "bad!", 4) == -1 && file_read("/readme.txt", font, 4) <= 0 && !memcmp(font, "ttcf", 4);
+    expect("a font in memory once is only read", good && shm_unlink("boot:notosanscjk-regular.ttc") == -1 && !shm_find("boot:nothing", 1) && shm_close(font) == 0);
+
     /* Break it: it cannot write its own score any more. */
     expect("protect", proc_protect(pid, THERE(&score), 4, 0) == 0);
     look('+');

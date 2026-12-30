@@ -1762,6 +1762,9 @@ pub fn init(boot: &BootInfo) -> (usize, Option<usize>) {
     let mut from_boot = 1;
     for f in boot.files() {
         let name = String::from_utf8_lossy(f.name()).to_ascii_lowercase();
+        if let Some((at, size)) = f.pages() {
+            crate::shm::add_boot_file(&name, at, size);
+        }
         files.insert(name, f.bytes());
         from_boot += 1;
     }
